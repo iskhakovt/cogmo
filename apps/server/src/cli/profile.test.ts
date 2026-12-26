@@ -72,8 +72,47 @@ describe("profileCli", () => {
     ]);
     expect(await run("tools", "research", "mcp__mail__*", "mcp__github__*")).toBe(0);
     expect(err).toEqual([
-      "warning: private tool servers offer nothing to a profile that isn't private: mail. Mark it with `cogmo profile private`.",
+      "warning: private tool servers offer nothing to a profile that isn't private: mail. Name them in one marked with `cogmo profile private`.",
     ]);
+  });
+
+  it("warns of the same when it shows the tools", async () => {
+    const { run, mcpStore, out, err } = setup({
+      listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, toolSet: ["mcp__mail__*"] }]),
+    });
+    mcpStore.listServers.mockResolvedValue([mcpServer({ name: "mail", private: true })]);
+    expect(await run("tools", "research")).toBe(0);
+    expect(out).toEqual(["mcp__mail__*"]);
+    expect(err.join("\n")).toContain("offer nothing to a profile that isn't private: mail");
+  });
+
+  it("lists an entry that holds a space in quotes, apart from its neighbours", async () => {
+    const { run, out } = setup({
+      listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, toolSet: ["!a b", "c"] }]),
+    });
+    expect(await run("list")).toBe(0);
+    expect(out[1]).toBe('research\tp-1\tuser\tno\t"!a b" c');
+  });
+
+  it("takes a profile whose name starts with a dash, after --", async () => {
+    const { run, agentStore } = setup({
+      listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, name: "-research" }]),
+    });
+    expect(await run("tools", "--", "-research", "web_search")).toBe(0);
+    expect(agentStore.updateProfile).toHaveBeenCalledWith(expect.anything(), "p-1", {
+      toolSet: ["web_search"],
+    });
+  });
+
+  it.each([
+    ["a list in one pair of quotes", "web_search fetch_url", /quote each by itself/],
+    ["a pattern the matcher can't compile", "a".repeat(65_537), /exceeds maximum/],
+    ["an option it doesn't have", "--nothing", /--nothing/],
+  ])("refuses %s (exit 2)", async (_case, tool, message) => {
+    const { run, loadDeps, err } = setup();
+    expect(await run("tools", "research", tool)).toBe(2);
+    expect(err.join("\n")).toMatch(message);
+    expect(loadDeps).not.toHaveBeenCalled();
   });
 
   it("shows the tools, changing nothing, when none is given", async () => {

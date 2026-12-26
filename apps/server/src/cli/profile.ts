@@ -3,7 +3,15 @@
  * its tool set and its private mark, on org profiles as on the user's own.
  */
 
-import { command, flag, positional, restPositionals, subcommands } from "cmd-ts";
+import {
+  command,
+  extendType,
+  flag,
+  positional,
+  restPositionals,
+  subcommands,
+  type Type,
+} from "cmd-ts";
 import { match } from "ts-pattern";
 import { type FindProfileError, findProfile } from "../agent/profile/find-profile.js";
 import {
@@ -13,10 +21,10 @@ import {
 import { privateToolReach } from "../agent/profile/private-tool-reach.js";
 import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
-import { namesServer } from "../agent/tool-matchers.js";
+import { compileToolMatchers, namesServer } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
 import type { McpStore } from "../mcp/store/index.js";
-import { identifier } from "./args.js";
+import { identifier, text } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
 export interface ProfileCliDeps {
@@ -29,9 +37,22 @@ export interface ProfileCliDeps {
 }
 
 const profileArg = positional({
-  type: identifier("profile"),
+  type: text,
   displayName: "profile",
   description: "A profile's name, or its id where two share a name.",
+});
+
+/** An entry of a tool set. No tool's name holds a space, so one there is a whole list in one pair of quotes. */
+const toolEntry: Type<string, string> = extendType(identifier("tool"), {
+  displayName: "tool",
+  async from(value) {
+    if (/\s/.test(value)) {
+      throw new Error(`expected one tool or pattern, got "${value}": quote each by itself`);
+    }
+    // A pattern the matcher can't compile would fail every turn of the profile.
+    compileToolMatchers([value]);
+    return value;
+  },
 });
 
 export function profileCli(io: CliIo, loadDeps: LoadDeps<ProfileCliDeps>) {
@@ -53,7 +74,7 @@ export function profileCli(io: CliIo, loadDeps: LoadDeps<ProfileCliDeps>) {
           profile: profileArg,
           none: flag({ long: "none", description: "Leave the profile without tools." }),
           tools: restPositionals({
-            type: identifier("tool"),
+            type: toolEntry,
             displayName: "tool",
             description: "A tool's name or a pattern such as 'mcp__github__*'. Quote patterns.",
           }),
@@ -107,6 +128,7 @@ async function showTools(nameOrId: string, deps: ProfileCliDeps, io: CliIo): Pro
   const found = await deps.runInTx((tx) =>
     findProfile(tx, deps.agentStore, { userId: user.id, nameOrId }),
   );
+  if (found.isOk() && !found.value.private) await warnWithheld(found.value, deps, io);
   return found.match(
     (profile) => {
       for (const tool of profile.toolSet) io.out(tool);
@@ -156,7 +178,7 @@ async function warnWithheld(profile: Profile, deps: ProfileCliDeps, io: CliIo): 
   const withheld = servers.filter((s) => s.private && namesServer(profile.toolSet, s.name));
   if (withheld.length === 0) return;
   io.err(
-    `warning: private tool servers offer nothing to a profile that isn't private: ${withheld.map((s) => s.name).join(", ")}. Mark it with \`cogmo profile private\`.`,
+    `warning: private tool servers offer nothing to a profile that isn't private: ${withheld.map((s) => s.name).join(", ")}. Name them in one marked with \`cogmo profile private\`.`,
   );
 }
 
@@ -173,11 +195,17 @@ async function markPrivate(
     apply: args.yes,
   });
   return result.match(
-    ({ profile, marked }) => {
-      if (profile.private) io.out(`Profile "${profile.name}" is already private.`);
-      else if (marked) io.out(`Profile "${profile.name}" is private.`);
-      else io.out(`Marking profile "${profile.name}" private can't be undone. With --yes:`);
-      if (!profile.private) for (const line of WHAT_THE_MARK_DOES) io.out(`- ${line}`);
+    ({ kind, profile }) => {
+      for (const line of match(kind)
+        .with("already_private", () => [`Profile "${profile.name}" is already private.`])
+        .with("marked", () => [`Profile "${profile.name}" is private.`, ...WHAT_THE_MARK_DOES])
+        .with("would_mark", () => [
+          `Marking profile "${profile.name}" private can't be undone. With --yes:`,
+          ...WHAT_THE_MARK_DOES,
+        ])
+        .exhaustive()) {
+        io.out(line);
+      }
       const models = [profile.model, profile.summarizationModel, profile.extractionModel];
       io.out(
         `Its models: ${[...new Set(models.filter((m) => m !== null))].join(", ")}. One that browses the web by itself is a way out no tool set shows.`,
@@ -190,13 +218,13 @@ async function markPrivate(
 }
 
 const WHAT_THE_MARK_DOES = [
-  "Nothing from its conversations, earlier turns included, goes to long-term memory, learned rules or core memory.",
-  "Its conversations can't be switched to another profile.",
-  "It can read the file workspace but not write to it, and can't define pipelines or register skills.",
-  "Other profiles don't see its scheduled tasks.",
-  "In every profile, file tools and skills stop seeing stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
-  "It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
-  "Memories, rules, core memory, files, pipelines and skills made before stay where they are.",
+  "- Nothing from its conversations, earlier turns included, goes to long-term memory, learned rules or core memory.",
+  "- Its conversations can't be switched to another profile.",
+  "- It can read the file workspace but not write to it, and can't define pipelines or register skills.",
+  "- Other profiles don't see its scheduled tasks.",
+  "- In every profile, file tools and skills stop reaching stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
+  "- It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
+  "- Memories, rules, core memory, files, pipelines and skills made before stay where they are.",
 ];
 
 /** Which entries of a private profile's tool set reach outside, and which offer nothing. */
@@ -217,8 +245,10 @@ function reportReach({ toolSet }: Profile, io: CliIo): void {
   }
 }
 
+/** The tool set on one line, an entry that holds a space in quotes. */
 function describeTools({ toolSet }: Profile): string {
-  return toolSet.length === 0 ? "(none)" : toolSet.join(" ");
+  if (toolSet.length === 0) return "(none)";
+  return toolSet.map((entry) => (/\s/.test(entry) ? JSON.stringify(entry) : entry)).join(" ");
 }
 
 async function firstUser(deps: ProfileCliDeps, io: CliIo): Promise<{ id: string } | null> {

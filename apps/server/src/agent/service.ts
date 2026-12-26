@@ -59,6 +59,8 @@ export type FileError =
   | { kind: "identical_strings"; path: string }
   | { kind: "old_string_not_found"; path: string }
   | { kind: "ambiguous_old_string"; path: string; occurrences: number }
+  /** A write or edit under a prefix that holds hidden attachments. */
+  | { kind: "attachment_path"; path: string }
   /** The turn's profile is private, and every profile reads the workspace. */
   | { kind: "private_profile" };
 

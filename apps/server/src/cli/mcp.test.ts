@@ -17,7 +17,9 @@ const MAIL = mcpServer({
   },
 });
 
-function setup(profiles: ReadonlyArray<{ name: string; toolSet: string[]; private: boolean }>) {
+function setup(
+  profiles: ReadonlyArray<{ id?: string; name: string; toolSet: string[]; private: boolean }>,
+) {
   const mcpStore = mockMcpStore();
   mcpStore.listServers.mockResolvedValue([MAIL]);
   const agentStore = mockAgentStore({ listProfiles: vi.fn().mockResolvedValue(profiles) });
@@ -47,6 +49,33 @@ describe("mcpCli private", () => {
       "Withheld from these, which aren't private: chat",
       "Refused to skills: mcp:mail:authorization",
     ]);
+  });
+
+  it("tells two profiles of one name apart by their ids", async () => {
+    const { run, out } = setup([
+      { id: "p-1", name: "mail", toolSet: ["mcp__mail__*"], private: true },
+      { id: "p-2", name: "mail", toolSet: ["mcp__mail__*"], private: false },
+    ]);
+
+    expect(await run("private", "mail")).toBe(0);
+
+    expect(out).toContain("Offered to: mail (p-1)");
+    expect(out).toContain("Withheld from these, which aren't private: mail (p-2)");
+  });
+
+  it("warns of a server that isn't private and uses the same secret", async () => {
+    const { run, mcpStore, err } = setup([]);
+    const other = { ...MAIL, id: "mcp-2" };
+    mcpStore.listServers.mockResolvedValue([
+      MAIL,
+      { ...other, name: "calendar" },
+      { ...other, id: "mcp-3", name: "contacts", private: true },
+      mcpServer({ id: "mcp-4", name: "github" }),
+    ]);
+
+    expect(await run("private", "mail")).toBe(0);
+
+    expect(err).toEqual([expect.stringMatching(/may reach the same data: calendar$/)]);
   });
 
   it("says how to give it to a profile when none has it", async () => {

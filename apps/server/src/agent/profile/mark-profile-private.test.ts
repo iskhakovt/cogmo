@@ -36,16 +36,17 @@ describe("markProfilePrivate", () => {
     const id = await profile("mail");
     expect(await isPrivate(id)).toBe(false);
 
-    expect((await mark("mail", { apply: true }))._unsafeUnwrap().marked).toBe(true);
+    expect((await mark("mail", { apply: true }))._unsafeUnwrap().kind).toBe("marked");
     expect(await isPrivate(id)).toBe(true);
-    expect((await mark("mail", { apply: true }))._unsafeUnwrap().marked).toBe(false);
+    expect((await mark("mail", { apply: true }))._unsafeUnwrap().kind).toBe("already_private");
+    expect((await mark("mail", { apply: false }))._unsafeUnwrap().kind).toBe("already_private");
     expect(await isPrivate(id)).toBe(true);
   });
 
   it("writes nothing without apply", async () => {
     const id = await profile("mail");
     expect((await mark("mail", { apply: false }))._unsafeUnwrap()).toMatchObject({
-      marked: false,
+      kind: "would_mark",
       profile: { id },
     });
     expect(await isPrivate(id)).toBe(false);

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { AttachmentStore } from "../../transport/attachment-store.js";
 import { builtInToolSpecs } from "../built-ins.js";
-import { PRIVATE_PROFILE_CLOSED_TOOLS, TOOLS_KNOWN_INSIDE } from "../tool-matchers.js";
+import { createDocumentTools } from "../document-tools.js";
+import {
+  PRIVATE_PROFILE_CLOSED_TOOLS,
+  TOOLS_KNOWN_INSIDE,
+  TOOLS_REACHING_OUTSIDE,
+} from "../tool-matchers.js";
+import { createWebTools } from "../web-tools.js";
 import { privateToolReach } from "./private-tool-reach.js";
 
 describe("privateToolReach", () => {
@@ -24,9 +32,16 @@ describe("privateToolReach", () => {
 
   // A new built-in is reported as reaching outside until someone decides otherwise here.
   it("has decided on every built-in", () => {
-    const reaching = builtInToolSpecs({ webTools: [], documentTools: [] })
-      .map((spec) => spec.name)
-      .filter((name) => !TOOLS_KNOWN_INSIDE.has(name) && !PRIVATE_PROFILE_CLOSED_TOOLS.has(name));
-    expect(reaching).toEqual(["delegate_coding"]);
+    const names = builtInToolSpecs({
+      webTools: createWebTools(undefined, undefined, async () => []),
+      documentTools: createDocumentTools(mock<AttachmentStore>()),
+    }).map((spec) => spec.name);
+    const decided = [
+      ...TOOLS_KNOWN_INSIDE,
+      ...TOOLS_REACHING_OUTSIDE,
+      ...PRIVATE_PROFILE_CLOSED_TOOLS,
+    ];
+    // Two come from elsewhere: the registry's own, and the image tool, there once a model is.
+    expect([...names, "get_current_time", "generate_image"].toSorted()).toEqual(decided.toSorted());
   });
 });

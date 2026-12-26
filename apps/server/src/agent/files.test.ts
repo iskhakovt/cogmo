@@ -14,6 +14,7 @@ import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { encryptBuffer, isEncrypted } from "../secrets/blob-envelope.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../secrets/encryption.js";
+import { expectDefined } from "../test/assertions.js";
 import { createFileWorkspace, describeFileError, type FileWorkspace } from "./files.js";
 
 type S3Command = HeadObjectCommand | GetObjectCommand | PutObjectCommand | ListObjectsV2Command;
@@ -47,6 +48,7 @@ interface PutResponse {
 }
 interface ListResponse {
   Contents?: ReadonlyArray<{ Key?: string; Size?: number; LastModified?: Date }>;
+  NextContinuationToken?: string;
 }
 
 interface Routes {
@@ -126,6 +128,10 @@ function conversationFiles(
 
 const T0 = new Date("2026-05-19T10:00:00Z");
 const T1 = new Date("2026-05-19T11:00:00Z");
+
+it("says a private profile can only read the workspace", () => {
+  expect(describeFileError({ kind: "private_profile" })).toContain("it can only be read here");
+});
 
 describe("createFileWorkspace.read", () => {
   it("returns file content from S3 GET", async () => {
@@ -909,6 +915,50 @@ describe("createFileWorkspace — attachments in the bucket", () => {
 
     expect(await files.read(path)).toEqual(err({ kind: "not_found", path }));
     expect(calls).toEqual([]);
+  });
+
+  it.each(["inbound/a.jpg", "generated/new.md", "./normalized/a.jpg"])(
+    "refuses a write and an edit of %s, without reaching the bucket",
+    async (path) => {
+      let hidden = false;
+      const { files, calls } = filesOver(async () => hidden);
+      await files.read(path);
+      hidden = true;
+      calls.length = 0;
+
+      const refused = err({ kind: "attachment_path", path });
+      expect(await files.write(path, "bytes")).toEqual(refused);
+      expect(await files.edit(path, "bytes", "x")).toEqual(refused);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it("shows and reads a file named like a prefix", async () => {
+    const s3 = s3Mock({
+      get: () => ({ Body: body("bytes"), LastModified: T0 }),
+      list: () => ({
+        Contents: ["generated", "inbound/a.jpg"].map((Key) => ({ Key, LastModified: T0 })),
+      }),
+    });
+    const files = createFileWorkspace(s3.client, "bucket", async () => true).forRun();
+
+    expect((await files.list()).map((f) => f.path)).toEqual(["generated"]);
+    expect(await files.read("generated")).toEqual(ok("bytes"));
+  });
+
+  it("reads on past pages of hidden keys to the first file", async () => {
+    const pages: Record<string, ListResponse> = {
+      first: { Contents: [{ Key: "generated/a.png" }], NextContinuationToken: "second" },
+      second: { Contents: [{ Key: "inbound/a.jpg" }], NextContinuationToken: "third" },
+      third: { Contents: [{ Key: "notes/a.md" }], NextContinuationToken: "fourth" },
+    };
+    const { client, calls } = s3Mock({
+      list: ({ ContinuationToken }) => expectDefined(pages[ContinuationToken ?? "first"], "page"),
+    });
+    const files = createFileWorkspace(client, "bucket", async () => true).forRun();
+
+    expect((await files.list()).map((f) => f.path)).toEqual(["notes/a.md"]);
+    expect(calls).toHaveLength(3);
   });
 
   it("reads the workspace's own files without asking", async () => {

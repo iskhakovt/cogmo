@@ -11,17 +11,17 @@ function checkOver(hasPrivateProfile: AgentStore["hasPrivateProfile"]) {
 }
 
 describe("createPrivateProfileCheck", () => {
-  it("sees a mark set after it answered no, then asks no more", async () => {
+  it("reads each time, so it sees a mark and the last private profile's deletion", async () => {
     const read = vi
       .fn<AgentStore["hasPrivateProfile"]>()
       .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
     const check = checkOver(read);
 
     expect(await check()).toBe(false);
     expect(await check()).toBe(true);
-    expect(await check()).toBe(true);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(await check()).toBe(false);
   });
 
   it("answers yes when the read fails, and reads again the next time", async () => {

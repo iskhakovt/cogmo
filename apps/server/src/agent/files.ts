@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import {
+  type _Object,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
@@ -13,7 +14,7 @@ import { match } from "ts-pattern";
 import { logger } from "../logger.js";
 import { decryptBuffer, encryptBuffer, isEncrypted } from "../secrets/blob-envelope.js";
 import { ATTACHMENT_PREFIXES } from "../transport/attachment-store.js";
-import type { FileError, Service } from "./service.js";
+import type { FileEntry, FileError, Service } from "./service.js";
 
 /**
  * Cap on bytes returned by `read`. Files larger than this come back
@@ -70,6 +71,10 @@ export function describeFileError(error: FileError): string {
       { kind: "ambiguous_old_string" },
       (e) =>
         `Cannot edit ${e.path}: old_string appears ${e.occurrences} times. Pass replace_all to replace every occurrence, or extend old_string with surrounding context to make it unique.`,
+    )
+    .with(
+      { kind: "attachment_path" },
+      (e) => `Cannot write ${e.path}: that folder holds stored attachments. Use another one.`,
     )
     .with(
       { kind: "private_profile" },
@@ -176,13 +181,14 @@ export function createFileWorkspace(
 }
 
 /**
- * Whether `path` is under one of the attachment store's prefixes. An
+ * Whether `path` is under one of the attachment store's prefixes; a file
+ * named like one isn't. An
  * S3-compatible server that maps keys to file names can resolve `./` and
  * `//`, so the path is compared as it would.
  */
 function isAttachmentPath(path: string): boolean {
-  const [first] = posix.normalize(`/${path}`).slice(1).split("/");
-  return ATTACHMENT_PREFIXES.some((prefix) => prefix === first);
+  const key = posix.normalize(`/${path}`).slice(1);
+  return ATTACHMENT_PREFIXES.some((prefix) => key.startsWith(`${prefix}/`));
 }
 
 /** The AWS SDK's per-request options for a caller's signal. */
@@ -197,6 +203,9 @@ function createFiles(
   encryption: FileServiceEncryption | undefined,
   readState: ReadState,
 ): Service["files"] {
+  const isHidden = async (path: string): Promise<boolean> =>
+    isAttachmentPath(path) && (await attachmentsHidden());
+
   async function fetchObject(path: string, signal: AbortSignal | undefined): Promise<FetchResult> {
     const response = await client.send(
       new GetObjectCommand({ Bucket: bucket, Key: path }),
@@ -311,9 +320,7 @@ function createFiles(
 
   return {
     async read(path, opts) {
-      if (isAttachmentPath(path) && (await attachmentsHidden())) {
-        return err({ kind: "not_found", path });
-      }
+      if (await isHidden(path)) return err({ kind: "not_found", path });
       let fetched: FetchResult;
       try {
         fetched = await fetchObject(path, opts?.signal);
@@ -336,6 +343,7 @@ function createFiles(
     },
 
     async write(path, content, opts) {
+      if (await isHidden(path)) return err({ kind: "attachment_path", path });
       const signal = opts?.signal;
       const head = await headExisting(path, signal);
       if (head) {
@@ -366,6 +374,7 @@ function createFiles(
     },
 
     async edit(path, oldString, newString, opts) {
+      if (await isHidden(path)) return err({ kind: "attachment_path", path });
       const replaceAll = opts?.replaceAll ?? false;
       const signal = opts?.signal;
       if (oldString === "") return err({ kind: "empty_old_string", path });
@@ -396,20 +405,35 @@ function createFiles(
 
     // TODO: handle pagination for >1000 files (ListObjectsV2 returns max 1000 per call)
     async list(prefix, opts) {
-      const command = new ListObjectsV2Command({
-        Bucket: bucket,
-        ...(prefix ? { Prefix: prefix } : {}),
-      });
-      const response = await client.send(command, requestOptions(opts?.signal));
-
-      const files = (response.Contents ?? []).map((obj) => ({
-        path: obj.Key ?? "",
-        size: obj.Size ?? 0,
-        lastModified: obj.LastModified ?? new Date(0),
-      }));
-      const workspace = files.filter((file) => !isAttachmentPath(file.path));
-      if (workspace.length === files.length || !(await attachmentsHidden())) return files;
-      return workspace;
+      const page = (token: string | undefined) =>
+        client.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            ...(prefix ? { Prefix: prefix } : {}),
+            ...(token !== undefined && { ContinuationToken: token }),
+          }),
+          requestOptions(opts?.signal),
+        );
+      let response = await page(undefined);
+      let keys = (response.Contents ?? []).map(toListed);
+      if (!keys.some(({ path }) => isAttachmentPath(path)) || !(await attachmentsHidden())) {
+        return keys;
+      }
+      // Hidden keys can fill whole pages, so read on until one shows a file.
+      const shown = () => keys.filter(({ path }) => !isAttachmentPath(path));
+      while (shown().length === 0 && response.NextContinuationToken !== undefined) {
+        response = await page(response.NextContinuationToken);
+        keys = (response.Contents ?? []).map(toListed);
+      }
+      return shown();
     },
+  };
+}
+
+function toListed(object: _Object): FileEntry {
+  return {
+    path: object.Key ?? "",
+    size: object.Size ?? 0,
+    lastModified: object.LastModified ?? new Date(0),
   };
 }

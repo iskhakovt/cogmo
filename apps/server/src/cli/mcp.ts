@@ -1,6 +1,7 @@
 /** `cogmo mcp <command>` — what chat commands can't change about a tool server: its private mark. */
 
 import { command, positional, subcommands } from "cmd-ts";
+import * as R from "remeda";
 import type { AgentStore, Profile } from "../agent/store/index.js";
 import { secretNamesOf } from "../mcp/config.js";
 import { type MarkServerPrivateDeps, markServerPrivate } from "../mcp/mark-server-private.js";
@@ -41,7 +42,8 @@ async function markPrivate(name: string, deps: McpCliDeps, io: CliIo): Promise<n
   }
   const result = await markServerPrivate(deps, { userId: user.id, name });
   return result.match(
-    ({ server, marked, offeredTo, withheldFrom }) => {
+    ({ server, marked, offeredTo, withheldFrom, sharingSecrets }) => {
+      const names = profileNamer([...offeredTo, ...withheldFrom]);
       io.out(`Tool server "${server.name}" is ${marked ? "private" : "already private"}.`);
       io.out(
         offeredTo.length > 0
@@ -53,6 +55,11 @@ async function markPrivate(name: string, deps: McpCliDeps, io: CliIo): Promise<n
       }
       const secrets = secretNamesOf(server.config);
       if (secrets.length > 0) io.out(`Refused to skills: ${secrets.join(", ")}`);
+      if (sharingSecrets.length > 0) {
+        io.err(
+          `warning: these use one of its secrets and aren't private, so their tools may reach the same data: ${sharingSecrets.map((s) => s.name).join(", ")}`,
+        );
+      }
       return 0;
     },
     ({ known }) => {
@@ -66,6 +73,9 @@ async function markPrivate(name: string, deps: McpCliDeps, io: CliIo): Promise<n
   );
 }
 
-function names(profiles: ReadonlyArray<Profile>): string {
-  return profiles.map((profile) => profile.name).join(", ");
+/** Lists profiles by name, with the id where two of `all` share one. */
+function profileNamer(all: ReadonlyArray<Profile>): (profiles: ReadonlyArray<Profile>) => string {
+  const count = R.countBy(all, (profile) => profile.name);
+  return (profiles) =>
+    profiles.map(({ name, id }) => ((count[name] ?? 0) > 1 ? `${name} (${id})` : name)).join(", ");
 }

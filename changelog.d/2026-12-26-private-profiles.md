@@ -4,6 +4,6 @@ A profile can be marked private, for conversations that read data other profiles
 - **Conversations stay with it.** `/profile switch` away from one is refused; `/new` starts one elsewhere. `list_tasks` and `remove_task` in another profile don't see its scheduled tasks; `/schedules` shows them all.
 - **Tools by name only.** `*` and other patterns offer nothing in a private profile, except one that spells out a server, such as `mcp__mail__*`. `define_pipeline` and `register_skill` aren't offered. `cogmo profile private` and `cogmo profile tools` list the named tools that may send what the profile reads somewhere else.
 
-Not covered: other profiles' file tools can read the images, documents and voice clips such a conversation stored, and a profile whose tool set holds `*` is still offered every tool server.
+Not covered: other profiles' file tools can read the images, documents and voice clips such a conversation stored, Telegram fetches a link in a reply to show its preview, and a profile whose tool set holds `*` is still offered every tool server.
 
 Migration `0138` adds `profiles.private`, false for every existing profile, which changes nothing for them. An older release ignores the mark.

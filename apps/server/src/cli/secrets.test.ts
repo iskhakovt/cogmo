@@ -104,6 +104,22 @@ describe("secretsCli set", () => {
     },
   );
 
+  it("reports a secret another command stored meanwhile, leaving it (exit 1)", async () => {
+    const { run, secretsStore, out, err } = setup(ok(VALUE));
+    secretsStore.getSecretMeta.mockResolvedValueOnce(undefined).mockResolvedValue({
+      id: "s2",
+      name: "mcp:mail:authorization",
+      description: null,
+      validatedAt: null,
+    });
+
+    expect(await run(["set", "mcp:mail:authorization"])).toBe(1);
+
+    expect(err.join("\n")).toContain("run this again to replace it");
+    expect(out).toEqual([]);
+    expect(secretsStore.putSecret).not.toHaveBeenCalled();
+  });
+
   it.each([
     [["set", "tavily_api_key", VALUE]],
     [[VALUE]],

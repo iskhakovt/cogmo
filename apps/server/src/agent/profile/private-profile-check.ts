@@ -10,17 +10,15 @@ export interface PrivateProfileCheckDeps {
 
 /**
  * Whether the installation has a private profile, for what one closes in
- * every profile (design/agents.md → Private Profiles). It never rejects: a
- * read that fails answers yes. A mark set by another process shows at the
- * next call, and a yes the database gave is kept, since a mark is permanent.
+ * every profile (design/agents.md → Private Profiles). It reads the database
+ * each time, so a mark another process sets, or the last private profile's
+ * deletion, shows at the next call. It never rejects: a read that fails
+ * answers yes.
  */
 export function createPrivateProfileCheck(deps: PrivateProfileCheckDeps): () => Promise<boolean> {
-  let found = false;
   return async () => {
-    if (found) return true;
     try {
-      found = await deps.runInTx((tx) => deps.agentStore.hasPrivateProfile(tx));
-      return found;
+      return await deps.runInTx((tx) => deps.agentStore.hasPrivateProfile(tx));
     } catch (error) {
       logger.warn(
         { err: loggableError(error) },

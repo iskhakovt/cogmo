@@ -134,7 +134,7 @@ export interface SchedulingService {
 
 export interface SchedulingServiceDeps {
   runInTx: Transactor;
-  agentStore: ScheduledTaskStore & Pick<AgentStore, "getProfile">;
+  agentStore: ScheduledTaskStore & Pick<AgentStore, "getProfile" | "listProfiles">;
   userId: string;
   profileId: string;
   /** Fallback IANA tz when create() args omit `timezone`. Sourced from `env.USER_TIMEZONE`. */
@@ -323,10 +323,10 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
     async list() {
       return deps.runInTx(async (tx) => {
         const rows = await deps.agentStore.listScheduledTasks(tx, deps.userId);
-        const shown = new Set<string>();
-        for (const profileId of new Set(rows.map((row) => row.profileId))) {
-          if (await visible(tx, profileId)) shown.add(profileId);
-        }
+        const profiles = await deps.agentStore.listProfiles(tx, deps.userId);
+        const shown = new Set(
+          profiles.filter((p) => !p.private || p.id === deps.profileId).map((p) => p.id),
+        );
         return rows.filter((row) => shown.has(row.profileId)).map(toSummary);
       });
     },

@@ -4,7 +4,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { AgentStore, Profile } from "../agent/store/index.js";
 import { namesServer, profileToolMatcher } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
-import { composeMcpToolName, type McpServer } from "./config.js";
+import { composeMcpToolName, type McpServer, secretNamesOf } from "./config.js";
 import type { McpStore } from "./store/index.js";
 
 /** No server has the name; `known` are those there are. */
@@ -27,6 +27,8 @@ export interface ServerMarked {
   offeredTo: ReadonlyArray<Profile>;
   /** Profiles whose tool set matches its tools, or names it, but which aren't private. */
   withheldFrom: ReadonlyArray<Profile>;
+  /** Servers that aren't private and name one of its secrets, so they reach what it opens. */
+  sharingSecrets: ReadonlyArray<McpServer>;
 }
 
 /** `userId` is whose profiles are reported on, beside the org's. */
@@ -47,11 +49,16 @@ export async function markServerPrivate(
       const offers = profileToolMatcher(profile);
       return namesServer(profile.toolSet, server.name) || tools.some((t) => offers(t, "mcp"));
     });
+    const secrets = new Set(secretNamesOf(server.config));
     return ok({
       server,
       marked,
       offeredTo: reaching.filter((profile) => profile.private),
       withheldFrom: reaching.filter((profile) => !profile.private),
+      sharingSecrets: servers.filter(
+        (s) =>
+          s.id !== server.id && !s.private && secretNamesOf(s.config).some((n) => secrets.has(n)),
+      ),
     });
   });
 }
