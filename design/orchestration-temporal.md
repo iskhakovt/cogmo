@@ -236,7 +236,7 @@ A window hands on one event. The others, dropped arrivals included, lose nothing
 
 ### Entity workflow
 
-**Unit:** the domain row the key names, whose states and failure modes its own design holds. The workflow, id `<functionId>:<key>`, drives the row for as long as it is open; others may move the row too, each by a guarded transition that owes a wake ([owed-events.md](owed-events.md)). No function uses one yet; the first is the skill draft ([skills.md → The wake](skills.md#the-wake)).
+**Unit:** the domain row the key names, whose states and failure modes its own design holds. The workflow, id `<functionId>:<key>`, drives the row for as long as it is open; others may move the row too, each by a guarded transition that owes a wake ([owed-events.md](owed-events.md)). No function uses one yet; the first is the skill draft ([skill-drafts.md → The wake](skill-drafts.md#the-wake)).
 
 The dispatcher delivers each event by `signalWithStart` with `ALLOW_DUPLICATE`: the server signals the key's open workflow or, whatever way the last one closed, starts one and signals it. The workflow's argument is the key, a row's id, whole even where the workflow id holds its hash. The `wake` signal carries nothing, and nothing else of the event reaches history. So the workflow:
 

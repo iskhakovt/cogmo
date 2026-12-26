@@ -1054,7 +1054,7 @@ verify:  claim → credentials → stageTree → runVerify → publishTree → r
 | Register step | In the dry run |
 |-|-|
 | 1. Lock | no: it is inside the deploy transaction |
-| 2. Base, and S10's spec comparison, for a draft's register | with S10, both read-only: spec drift is a finding, and a moved base is a `base_moved` verdict |
+| 2. Base, and the spec comparison, for a draft's register | both read-only: with S10 spec drift is a finding; a moved base is a `base_moved` verdict once drafts edit live skills |
 | 3. Fast-forward | yes, read-only; `main` not an ancestor of the tip is `stale_base`, and the dry run stops there, as register does |
 | 4. Read and classify | yes: host-side, no session. A `blocked` tier is a verdict, not a finding: the dry run goes on through step 5, and a refusal there wins over it, as register's would |
 | 5. Lockfile, Pyodide, CPython checks, schemas, ajv | yes: sandbox sessions, and nothing of the deploy written |
@@ -1073,7 +1073,7 @@ type RegisterDryRun =
 type DryRunUnavailable =
   | "registrar_unavailable" | "schema_import_unavailable" | "lockfile_transport"  // register's pausing rejections
   | "fetch_failed" | "branch_moved" | "deadline";
-// with S10, a draft's dry run adds (PresubmitVerdictSchema holds it already) | { kind: "base_moved"; sha: string; liveGitSha: string | null }
+// once drafts edit live skills, a draft's dry run adds (PresubmitVerdictSchema holds it already) | { kind: "base_moved"; sha: string; liveGitSha: string | null }
 ```
 
 `blocked` arrives with the blocked tier ([skills.md → Risk tiers without a human](skills.md#risk-tiers-without-a-human)); until then the dry run never returns it. Each verdict maps to one transition, with its reason, in the [State machine](#state-machine) table.
@@ -1115,7 +1115,7 @@ Every non-terminal status, `pending_fix` included, keeps its `→ failed` and `�
 |-|-|-|-|-|
 | `verifying`, no status change | verify, `runPresubmit` | conditional on `verifying`; skipped when the row already holds this run's verdict for this pass, or a repeated refusal | `presubmit_verdict`, keyed by this run and pass | a re-run tells its own earlier write from an earlier pass's refusal by the key |
 | `pending_verify → verifying` | verify, `claimCodingTask` | the verify claim, also matching `presubmit_fix_passes` to the trigger's `fixPass` | `claimed_by_run_id` | a trigger from an earlier pass loses here |
-| `verifying → pushed` | verify, `markPushed` ([Task lifecycle](#task-lifecycle-confirmed)) | a `passed`, `blocked` or `unavailable` verdict, or `base_moved`, which the stage reads and nothing writes before S10 | — | `base_moved` ends nothing here: the draft's register ends the draft ([skills.md → Coding failures](skills.md#coding-failures)). `blocked` is the owner's call: the author cannot fix a deployment that lacks enforcement, so register writes the `blocked` deploy row, and under S10 the draft parks at `risk_blocked` for the owner's Override. `unavailable` is skipped, neither paused nor failed: `coding_tasks` has no pausing state, failing would end the task (and spend an S10 round) on an outage, and register runs the same checks again with its own pausing outcome |
+| `verifying → pushed` | verify, `markPushed` ([Task lifecycle](#task-lifecycle-confirmed)) | a `passed`, `blocked` or `unavailable` verdict, or `base_moved`, which the stage reads and nothing writes before drafts edit live skills | — | `base_moved` ends nothing here: the draft's register ends the draft ([skills.md → Coding failures](skills.md#coding-failures)). `blocked` is the owner's call: the author cannot fix a deployment that lacks enforcement, so register writes the `blocked` deploy row, and once the `blocked` tier ships the draft parks at `risk_blocked` for the owner's Override. `unavailable` is skipped, neither paused nor failed: `coding_tasks` has no pausing state, failing would end the task on an outage, and register runs the same checks again with its own pausing outcome |
 | `verifying → pending_fix` | verify, `handBackForFix` | conditional on `verifying` under this run's token, on the row's verdict being `refused` and keyed to this run at pass `$n`, and on `presubmit_fix_passes = $n`, where `$n` is the trigger's `fixPass` and `$n < 2`; taken only when `runPresubmit`'s decision is `hand_back`, so is not a repeated refusal | `presubmit_fix_passes = $n + 1`, `verify_output` cleared; `coding/task/presubmit-refused` follows only when it fires | [The fix pass](#the-fix-pass) |
 | `pending_fix → executing` | execute, `claimCodingTask` at the fix pass | conditional on `pending_fix` and `presubmit_fix_passes` equal to the trigger's `fixPass` | `claimed_by_run_id` | — |
 | `verifying → failed` | verify, `failPresubmit` | conditional on `verifying` under this run's token; a `refused` verdict that is repeated (keyed to an earlier pass, whose refusal of the same tip and release `runPresubmit` returned) or has no pass left, or `stale_base` | `presubmit_refused` with the findings, or `presubmit_stale_base` with both shas | `refused`: [The bound](#the-fix-pass). `stale_base`: register refuses the tip whatever the author changes, since `main` only moves forward. The fix is a merge of `main`, which Cogmo makes at an attempt's start (S9), and the sandbox's `origin/main` can lag the bare repo's. Failing here spares register's sessions and a PR, and S10 reads it as a new attempt |
@@ -1180,9 +1180,9 @@ Every run reaps its own sandbox: execute at its hand-off, verify in `releaseVeri
 
 ### With S10
 
-S10's rounds are the outer loop. An exhausted pre-submit, and a refusal the pre-submit could not foresee, spend a round as a register rejection does; `presubmit_stale_base` starts a new attempt in the same round, which starts from `main`. Which of S10's checks the pre-submit covers is in [skills.md → Coding failures](skills.md#coding-failures).
+A draft is the outer loop. In its first version an exhausted pre-submit, a register refusal and `presubmit_stale_base` each park the draft, and the owner's Retry buys the next task ([skill-drafts.md → Why it stops](skill-drafts.md#why-it-stops)). With S10b's rounds the first two spend a round and start the next task without a tap, and a stale base starts a new attempt in the same round ([skills.md → Coding failures](skills.md#coding-failures)).
 
-**Credentials.** The dry run is a draftless register for credentials, on a draft's task too. Where the egress proxy is on, it takes its own `skill_register_sessions` row ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → Draftless register phases), so its sessions hold the egress credentials a draftless register's hold. It never moves the attempt's `verify_phase`, which the draft's verify and register stages own.
+**Credentials.** The dry run is a draftless register for credentials, on a draft's task too. Where the egress proxy is on, it takes its own `skill_register_sessions` row ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → Draftless register phases), so its sessions hold the egress credentials a draftless register's hold. With S10b it never moves the attempt's `verify_phase`, which the draft's verify and register stages own.
 
 Under S10 the draft reports its own attempts, so the announcer skips a `skill_draft` task.
 
@@ -1227,7 +1227,7 @@ A skill draft authors each attempt through a coding task of its own ([skills.md 
 | [`closeTaskPr`](#closing-a-pr-confirmed) | The draft closes the PR of an attempt it superseded |
 | [Names](#names-confirmed) from the task's full id, a draft's under `draft/` | Two tasks never share a branch or a directory, and no release without drafts registers a draft's branch |
 | [`install_unavailable`](#a-fault-that-is-not-the-authors) | A package index that is down is not the author's failure, and the finished work waits for it |
-| [`usage_limited`](#a-usage-limit-confirmed), with the reset time | A draft goes on by itself after the reset |
+| [`usage_limited`](#a-usage-limit-confirmed), with the reset time | A draft says when to retry, and with S10b goes on by itself |
 
 [Tests without credentials](#tests-without-credentials-confirmed) is a prerequisite: a draft's code is written from a spec nobody reads as code, so it must never run beside a credential.
 
@@ -1238,7 +1238,7 @@ A skill draft authors each attempt through a coding task of its own ([skills.md 
 | Column | Value |
 |-|-|
 | `trigger_ref` | the draft's id |
-| `idempotency_key` | `skill-draft:<draftId>:<round>:<attempt>` |
+| `idempotency_key` | `skill-draft:<draftId>:<attempt>`, the attempt counted over the whole draft |
 | `conversation_id` | null, even when the draft came from a conversation: the draft posts its own cards and notices, so no plan, progress or failure of the task reaches a chat. `cogmo coding` lists the task |
 
 Every place that reads the source, or acts on a finished skills-repo task:
@@ -1393,7 +1393,7 @@ The fields are the pinned CLI's (2.1.355), read from its answers to a loopback s
 
 ### Rounds and fix passes
 
-The task owns one counter and the draft two, and neither writes the other's:
+The task owns one counter and the draft the others, and neither writes the other's. S10's draft has `attempt` alone and starts every task on a tap; its automatic retries, its cap and `round` are S10b's:
 
 | Counter | Counts | Bound | Moved by |
 |-|-|-|-|
@@ -1401,11 +1401,11 @@ The task owns one counter and the draft two, and neither writes the other's:
 | `attempt`, on the draft | tasks within a round, a re-merge's included | two automatic retries of attempts that judged nothing, and six tasks per draft; past either, each tap buys one task | the draft's transitions ([skills.md → Skill lifecycle](skills.md#skill-lifecycle)) |
 | `round`, on the draft | versions that a check judged and refused | `max_rounds` | the same |
 
-A fix pass never moves the draft, which reads only a terminal row. The task's reason then moves the draft once, by [Coding failures](skills.md#coding-failures): **a round is spent only when a check judged the author's work and refused it.** A session that died, a push that failed or a bug judged nothing, so it is a new attempt after a pause, and past two of those in a round, or the same reason twice in a row, the draft asks the owner.
+A fix pass never moves the draft, which reads only a terminal row. The task's reason then moves the draft once, by [Coding failures](skills.md#coding-failures): **with rounds, one is spent only when a check judged the author's work and refused it.** A session that died, a push that failed or a bug judged nothing, so it is a new attempt after a pause, and past two of those in a round, or the same reason twice in a row, the draft asks the owner.
 
 ### What a task can cost
 
-`task_token_budget` is a line in the prompt, so nothing enforces it. What bounds a task is its sessions: a plan, an execute and at most two fix passes, each one activity attempt and each ended by the exec's 30-minute cap. That is four sessions and two hours of Claude, and the draft cancels a task that is not terminal 8 hours after its insert. The bound per draft is [skills.md → Cost bounds](skills.md#cost-bounds).
+`task_token_budget` is a line in the prompt, so nothing enforces it. What bounds a task is its sessions: a plan, an execute and at most two fix passes, each one activity attempt and each ended by the exec's 30-minute cap. That is four sessions and two hours of Claude, and the owner's Abandon cancels a task that is still running. S10b's draft cancels one that is not terminal 8 hours after its insert. The bound per draft is [skills.md → Cost bounds](skills.md#cost-bounds).
 
 ### Failure modes
 
@@ -1418,16 +1418,16 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 | Two admissions pass each other's count | two tasks on the repo | the cap's accepted race. The two are of different drafts, each in a directory named by its full id |
 | The owed start is refused by the relay | `queued` with no run | the draft cancels it 8 h after its insert and parks. The admission logs the refusal |
 | The process dies while the worktree is cut or seeded | `failed: run_terminated`; a `.partial` clone, or the whole one when only the result was lost | one attempt; a new task has its own path. **Residual:** the clone stays, as for any allocation lost today |
-| The author changes nothing in a seeded attempt | as its checks decide | the seed is published as a new commit and judged again, so a repeated refusal spends one round, and rounds are bounded |
+| The author changes nothing in a seeded attempt | as its checks decide | the seed is published as a new commit and judged again, so a repeated refusal parks the draft again, or with S10b spends one round |
 | `coding/task/pr-opened` or `coding/task/failed` for a draft's task | unchanged | both subscribers read the row and skip |
 | A commit cannot be fetched into the local repo, for verify or for a seed | `blocked: stage_unavailable` (`credentials` or `remote`), no task admitted | nothing was judged; Retry fetches again. **Residual:** a commit the remote no longer has never comes, and the owner abandons the draft; GitHub keeps a PR's commits after its branch is deleted |
 | The task is cancelled by the draft's Abandon, the 8 h limit or `cogmo coding cancel` | `cancelled` | one conditional write (`cancelTaskIfActive`); the first two are in the draft's transaction, and the third reaches the draft when it next reads the row. A run in flight stops at its watch and cleans up. **Residual:** cancelled while parked between two runs, the worktree stays on disk, as for any task |
 | Abandon while the PR is being created | `cancelled`, the PR attached and closed | the run's exit does both, after the draft may have stamped `none`. A PR only the close's own lookup finds is closed and not attached. **Residual:** the PR stays open when the exit cannot close it, looks before GitHub lists it, or never runs. Nothing registers it, and `cogmo coding` names the task |
 | `closeTaskPr` closes, and its result is lost | the PR closed, `pr_closed_at` null | the repeat reads `already_closed` |
 | The process dies while a run waits for the index | `verifying`, no container | the sleep is Temporal's, so the run goes on when a worker is back |
-| `stageTree` writes `install_retry_at` and its result is lost | `failed: run_terminated` | one attempt, as for any loss there; a draft's next attempt is seeded from what was published |
-| The task is past 8 h while it waits | `cancelled`, the draft parked (`task_stalled`) | the draft reads the insert's time, not the run |
-| Temporal is rebuilt | `queued` and `pending_*` re-armed; `planning`, `executing`, `verifying` and `pushed` → `cutover_abandoned` | as for any task. The draft's wake comes after the coding step: it waits on a re-armed task and starts a new attempt for an abandoned one, seeded with what it had published |
+| `stageTree` writes `install_retry_at` and its result is lost | `failed: run_terminated` | one attempt, as for any loss there; a draft's next task is seeded from what was published |
+| The task is past 8 h while it waits, with S10b | `cancelled`, the draft parked (`task_stalled`) | the draft reads the insert's time, not the run |
+| Temporal is rebuilt | `queued` and `pending_*` re-armed; `planning`, `executing`, `verifying` and `pushed` → `cutover_abandoned` | as for any task. The draft's wake comes after the coding step: it waits on a re-armed task and parks on an abandoned one, whose Retry starts from what it had published |
 | A deploy of each part with a task in flight | unchanged | the only new command follows a result no older run holds. A row that has names keeps them. A user's task whose base holds the older `.cogmo/prepare` still ends `install_failed` on an outage; only the launcher's control applies to it |
 | Rollback to a release that has this section but no drafts | as the task's run leaves it | it knows the source, the seed, the reasons, the columns and every value S10 stores on a task, and nothing registers or announces the task. The draft row waits for the upgrade. A `skills/draft.wake` still owed is refused there as unparseable and stays listed; after the upgrade the hourly sweep wakes every open draft |
 | Rollback to a release older than this section | a task not yet named → `failed: unexpected_error`, before any session; a named one not past its gate → `failed`, since `resolveGate` has no arm for the source; one past it goes on to `pr_open` | nothing goes live: that release's auto-register refuses the branch ([Names](#names-confirmed)). **3.0.0 runs a suite beside the push credentials**, as it does for every task, and a draft's code has had no reader, so a rollback past [Tests without credentials](#tests-without-credentials-confirmed) stops `cogmo serve` first, so that no draft admits another task, then cancels every draft's task that is not terminal (`cogmo coding cancel`, which writes the row alone), and only then starts the older release, whose runs find their rows cancelled. S10, which ships the first draft, puts this in `deploy.md`. It has no label for the new reasons, refuses a `coding/task/failed` still owed with one, so that failure gets no notice, and cannot load a row with a `base_moved` verdict. The upgrade reads every row again |
