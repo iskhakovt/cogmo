@@ -39,6 +39,14 @@ describe("REPLY_CHECKS", () => {
       expect(wordCount("**1. Evaporation** – the refrigerant absorbs heat")).toBe(6);
     });
 
+    it("counts a contraction, a compound and a measurement as one word each", () => {
+      expect(wordCount("It doesn't need a well-known 1,345.5 m peak at 16°C")).toBe(10);
+    });
+
+    it("separates words joined by a dash or a slash", () => {
+      expect(wordCount("heat—moved outside—and/or stored")).toBe(6);
+    });
+
     it("requires fewer than 100 words", () => {
       expect(follows(Array(99).fill("word").join(" "))).toBe(true);
       expect(follows(Array(100).fill("word").join(" "))).toBe(false);
