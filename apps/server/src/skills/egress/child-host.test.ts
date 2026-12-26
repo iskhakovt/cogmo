@@ -262,14 +262,11 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
       .toEqual([["row-1", { kind: "forwarded", status: 200, responseBytes: expect.any(Number) }]]);
   });
 
-  it("sends a bound secret's value, which is asked for here", async () => {
-    const begin = vi.fn<EgressAudit["begin"]>().mockResolvedValue("row-1");
-    const secrets = vi
-      .fn<EgressChildOptions["secrets"]>()
-      .mockResolvedValue(new Map([["key", "v&1"]]));
+  describe("a bound secret", () => {
     const subject = { class: "run", runId: RUN } as const;
-    await running({
-      admit: async () => ({
+    const path = `/there?k=${secretPlaceholder(KEY, RUN, "key")}`;
+    const admit = async () =>
+      ({
         kind: "admitted",
         subject,
         allow: [`upstream.test:${port}`],
@@ -285,18 +282,34 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
             },
           },
         ],
-      }),
-      secrets,
-      audit: auditing({ begin }),
+      }) as const;
+
+    it("is sent as its value, which is asked for here", async () => {
+      const begin = vi.fn<EgressAudit["begin"]>().mockResolvedValue("row-1");
+      const secrets = vi
+        .fn<EgressChildOptions["secrets"]>()
+        .mockResolvedValue(new Map([["key", "v&1"]]));
+      await running({ admit, secrets, audit: auditing({ begin }) });
+
+      await send(path);
+
+      expect(asked).toEqual(["/there?k=v%261"]);
+      expect(secrets).toHaveBeenCalledExactlyOnceWith(subject, ["key"]);
+      expect(begin).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ bindings: [{ name: "key", use: "substituted" }] }),
+      );
     });
 
-    await send(`/there?k=${secretPlaceholder(KEY, RUN, "key")}`);
+    it("refuses the request of a run that is over when its value is asked for", async () => {
+      const refused = vi.fn<EgressAudit["refused"]>().mockResolvedValue();
+      await running({ admit, secrets: async () => null, audit: auditing({ refused }) });
 
-    expect(asked).toEqual(["/there?k=v%261"]);
-    expect(secrets).toHaveBeenCalledExactlyOnceWith(subject, ["key"]);
-    expect(begin).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ bindings: [{ name: "key", use: "substituted" }] }),
-    );
+      expect(await refusal(path)).toContain("no longer in flight");
+      expect(refused).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ reason: "credential_revoked" }),
+      );
+      expect(asked).toEqual([]);
+    });
   });
 
   it("holds a populate's connection to its own limits", async () => {

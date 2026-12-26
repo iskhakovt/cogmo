@@ -639,6 +639,27 @@ describe("a bound secret", () => {
     ]);
   });
 
+  it("is withheld when another of the request's secrets has no value", async () => {
+    bind(HEADER, "s3cret");
+    const query = { location: "query", query: "k" } as const;
+    const destination = `https://upstream.test:${tlsPort}`;
+    secrets.bound.push({ name: "unset", binding: { destination, ...query } });
+
+    const url = at(`/a?k=${secretPlaceholder(KEY, RUN, "unset")}`);
+    expect(await send(url, { headers: bearer })).toMatchObject({
+      reason: "credential_unavailable",
+    });
+
+    expect(rows).toMatchObject([
+      {
+        bindings: [
+          { name: "unset", use: "unavailable" },
+          { name: "key", use: "withheld" },
+        ],
+      },
+    ]);
+  });
+
   it("goes nowhere once its run is over", async () => {
     bind(HEADER);
     secrets.values = null;
