@@ -62,9 +62,11 @@ export const codingTaskFailureReason = pgEnum(
 /**
  * Admin-registered repositories Cogmo can act on. `verify_command` is
  * `bash -lc`-evaluated inside the task container (login shell PATH covers
- * version-manager shims). `task_token_budget` and `task_wall_time_seconds`
- * are per-task ceilings; `max_concurrent_tasks` is the per-repo cap (default
- * 1, raised in P3 once the install-lock ships).
+ * version-manager shims). `task_token_budget` is a target the prompts name,
+ * and nothing reads `task_wall_time_seconds`: what bounds a task is the cap
+ * on each session (design/coding-delegation.md → Self-verify clause).
+ * `max_concurrent_tasks` is the per-repo cap (default 1, raised in P3 once
+ * the install-lock ships).
  */
 export const codingRepos = pgTable("coding_repos", {
   id: pk(),
@@ -91,11 +93,9 @@ export const codingRepos = pgTable("coding_repos", {
   // are useful when one project's PRs should be authored under a different
   // bot account (e.g. an org with separate per-team review trails).
   identityName: text("identity_name").notNull().default("default"),
-  // Wall-clock cap for the post-hoc verify step. The CLI already had
-  // `task_wall_time_seconds` during execute; this caps the single-shot verify
-  // exec separately so a runaway test suite is killed without affecting the
-  // CLI's iteration budget. 600s default covers `pnpm test` for most repos;
-  // monorepos override.
+  // Wall-clock cap for the post-hoc verify step, apart from the CLI session's
+  // own cap, so a runaway test suite is killed without shortening a session.
+  // 600s default covers `pnpm test` for most repos; monorepos override.
   verifyTimeoutSeconds: integer("verify_timeout_seconds").notNull().default(600),
   createdAt: ts(),
 });
