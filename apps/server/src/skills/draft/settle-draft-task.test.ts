@@ -91,12 +91,15 @@ describe("settleDraftTask", () => {
     ["verify_failed", "checks_refused", ["the output"]],
     ["verify_timed_out", "checks_refused", ["the output"]],
     ["install_failed", "checks_refused", ["the output"]],
-    ["presubmit_refused", "checks_refused", ["the output"]],
+    ["presubmit_refused", "checks_refused", ["entrypoint: none", "spec_drift: tier"]],
     ["presubmit_stale_base", "main_moved", ["told before"]],
     ["usage_limited", "task_failed", ["told before"]],
     ["run_terminated", "task_failed", ["told before"]],
   ])("stops at a task that ended %s as %s", async (reason, blockedReason, findings) => {
-    await fail(reason, "the output");
+    await fail(
+      reason,
+      reason === "presubmit_refused" ? "entrypoint: none\nspec_drift: tier" : "the output",
+    );
 
     expect(await settle()).toBe("moved");
 

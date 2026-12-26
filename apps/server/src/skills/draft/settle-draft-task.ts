@@ -1,4 +1,5 @@
 import { match, P } from "ts-pattern";
+import { splitFindings } from "../../agent/coding/presubmit-findings.js";
 import type { CodingStore, CodingTaskRow } from "../../agent/coding/store/index.js";
 import type { CodingTaskFailureReason } from "../../agent/coding/types.js";
 import type { Transactor } from "../../db/index.js";
@@ -59,8 +60,10 @@ function after(task: CodingTaskRow, told: string[]): SkillDraftTarget | null {
       const { failureReason, failureDetail } = task;
       const reason = failureReason === null ? "task_failed" : stopReason(failureReason);
       // The detail is the check's own output, masked and bounded on the row.
-      const refused = reason === "checks_refused" && failureDetail !== null;
-      return stopped(reason, refused ? [failureDetail] : told);
+      if (reason !== "checks_refused" || failureDetail === null) return stopped(reason, told);
+      const findings =
+        failureReason === "presubmit_refused" ? splitFindings(failureDetail) : [failureDetail];
+      return stopped(reason, findings);
     })
     .with(
       "queued",

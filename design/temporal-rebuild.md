@@ -82,7 +82,7 @@ Both kinds run one list, in this order, over rows created before the handover ro
 | 7 | **Parked gates** | `gate(w)` → `gate(w + 1)` with its owed `pipeline/gate.pending`, w read under the row's lock | w is 0 |
 | 8 | **Coding tasks** | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) | Unchanged |
 | 9 | **Running stages** | [Stages](#stages) | Every run is `none` |
-| 10 | **Open skill drafts** | `skills/draft.wake`, `skill-draft-wake-<draftId>-handover-<cutoverId>`. The draft's workflow reads its row and goes on ([skill-drafts.md → The workflow](skill-drafts.md#the-workflow)), after step 8 has settled its task | None exist |
+| 10 | **Open skill drafts** | `skills/draft.wake`, `skill-draft-wake-<draftId>-handover-<cutoverId>`. The draft's workflow reads its row and goes on ([skill-drafts.md → The workflow](skill-drafts.md#the-workflow)), after step 8 has settled its task or owed the task's next run | None exist |
 
 Steps 1, 2, 5, 6, 7, 9 and 10 record owed events, which the relay publishes after `done`; 3, 4 and part of 8 call the dispatcher. No worker runs until `done`, so only the order of signals to one window matters: idle before inbound, so a newer inbound cancels the timer. After `done` come the relay, the channels, the Schedules' reconcile and the worker, in today's order.
 

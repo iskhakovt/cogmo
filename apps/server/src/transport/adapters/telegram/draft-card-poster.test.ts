@@ -98,6 +98,13 @@ describe("the stuck card", () => {
     expect(text).toMatch(/Retry has the author fix this\.$/);
   });
 
+  it("keeps the end of a command's output, which says what failed", async () => {
+    const findings = [`${"x".repeat(5_000)}\nAssertionError: high water`];
+    const { text } = await posted(stuck({ reason: "checks_refused", findings }));
+    expect(text).toContain("AssertionError: high water\n\nRetry has the author fix this.");
+    expect(text.length).toBeLessThanOrEqual(4_096);
+  });
+
   it("quotes how the task failed, cut to fit", async () => {
     const { text } = await posted(
       stuck({

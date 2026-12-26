@@ -40,6 +40,8 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 - `inputs`, `outputs`: name, type, description, and whether it is required;
 - `examples`: one to five, each an input and what should come out.
 
+The whole takes 64 KB at most as JSON: the task's goal holds it, and the goal is the commit's message.
+
 The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
@@ -187,6 +189,7 @@ loop:
 | Two calls for one name at once | one row | the partial unique index on `skill_name`; the later call runs again and revises the draft the first opened, as it would have a moment later |
 | An edge transition commits, Temporal is down | moved, the workflow asleep | the wake is owed; the relay delivers it |
 | Two taps, or a tap on an old card | the first one's | the button's state and `park_seq`; the second is told what the draft is now |
+| A wake of an ended draft is delivered again, long after `finishDraft` | `abandoned` or `live` | the refs and closed PRs stay as they are. `[residual]` a PR the owner reopened in between is closed again |
 | The owner revises while a card is being posted | `specifying`, `cardPostedAt` null | the stamp carries the old `park_seq` and misses, so the new card is posted next |
 | The owner revises a draft parked at `internal` whose task may still run | `blocked` | refused, so no task goes on for a replaced spec, and a replayed call can't cancel one |
 | A card isn't posted | parked, `cardPostedAt` null | tried again every 10 minutes; `/skills` lists the draft |

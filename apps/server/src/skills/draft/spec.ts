@@ -20,6 +20,9 @@ const SpecFieldsSchema = z
     message: "each field has a name of its own",
   });
 
+/** The task's goal holds the spec and is its commit's message, one argument to git: Linux takes 128 KiB. */
+const SPEC_MAX_BYTES = 64 * 1024;
+
 /**
  * What the owner approves before any code is written, and the author works
  * from (design/skill-drafts.md → The spec). `manifest` is the whole
@@ -45,6 +48,9 @@ export const SkillSpecSchema = z
       .max(5),
   })
   .refine((spec) => withoutNul(spec).unwrapOr(null) === spec, "holds a NUL character")
+  .refine((spec) => Buffer.byteLength(JSON.stringify(spec)) <= SPEC_MAX_BYTES, {
+    message: "is too long: 64 KB at most, examples included",
+  })
   .refine((spec) => spec.manifest.schedule === undefined || spec.inputs.every((f) => !f.required), {
     path: ["inputs"],
     message: "a scheduled run is given no input, so none can be required",
