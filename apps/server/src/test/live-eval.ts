@@ -10,7 +10,9 @@
  * The core-memory tools run their production handlers against an in-memory
  * `EvalCoreMemory`, which the prompt's `# User` section also renders from, so
  * a later turn sees what an earlier one wrote. Every other handler returns a
- * canned result: nothing is persisted and nothing outside the model is called.
+ * canned result, or the caller's (`toolResult`), to arguments its schema
+ * accepts: nothing is persisted and
+ * nothing outside the model is called. `editSystemPrompt` rewrites the prompt.
  *
  * `EVAL_REPEATS` (default 1) runs every case that many times. Summary rates
  * count every sample, and each repeat's own rate follows in brackets; the pure
@@ -34,7 +36,7 @@ import { DefaultPromptSource } from "../agent/prompt.js";
 import type { SectionedRule } from "../agent/rule-sections.js";
 import type { CoreMemoryBlock, Service } from "../agent/service.js";
 import type { Profile } from "../agent/store/index.js";
-import { createDefaultTools, ToolRegistry } from "../agent/tools.js";
+import { createDefaultTools, reject, ToolRegistry } from "../agent/tools.js";
 import {
   NO_CORE_MEMORY_UPDATES,
   renderTurnContext,
@@ -208,8 +210,12 @@ export class EvalCoreMemory implements CoreMemoryNamespace {
   }
 }
 
-/** The production tool definitions; handlers other than core memory's return canned results. */
-function evalTools(): ToolRegistry {
+/**
+ * The production tool definitions. A handler other than core memory's refuses
+ * the arguments production refuses, then returns the case's result or a
+ * canned one.
+ */
+export function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry {
   const production = createDefaultTools(
     builtInToolSpecs({
       webTools: createWebTools(undefined, undefined, (hostname) => lookup(hostname, { all: true })),
@@ -222,7 +228,18 @@ function evalTools(): ToolRegistry {
     tools.register(
       spec.name.startsWith("core_memory_")
         ? spec
-        : { ...spec, handler: async () => ok(cannedResult(spec.name)) },
+        : {
+            ...spec,
+            handler: async (input) => {
+              try {
+                spec.normalizeInput?.(input);
+              } catch (e) {
+                if (e instanceof z.ZodError) return reject(e.message);
+                throw e;
+              }
+              return ok(toolResult?.(spec.name, input) ?? cannedResult(spec.name));
+            },
+          },
     );
   }
   return tools;
@@ -247,18 +264,28 @@ export interface EvalTurn {
   result: TurnLoopResult;
 }
 
+/** What a case changes in the harness's production setup. */
+interface EvalOverrides {
+  /** A call's result in place of the canned one, or undefined to keep that. */
+  toolResult?: (tool: string, input: unknown) => string | undefined;
+  /** Rewrites the assembled system prompt, for an arm that measures a section by leaving it out. */
+  editSystemPrompt?: (prompt: string) => string;
+}
+
 /** One turn: assemble the prompt from the current core memory and `rules`, then run the loop. */
-export async function runEvalTurn(params: {
-  provider: LlmProvider;
-  coreMemory: EvalCoreMemory;
-  rules: ReadonlyArray<SectionedRule>;
-  history: ReadonlyArray<Message>;
-  message: string;
-  cacheKey: string;
-}): Promise<EvalTurn> {
+export async function runEvalTurn(
+  params: EvalOverrides & {
+    provider: LlmProvider;
+    coreMemory: EvalCoreMemory;
+    rules: ReadonlyArray<SectionedRule>;
+    history: ReadonlyArray<Message>;
+    message: string;
+    cacheKey: string;
+  },
+): Promise<EvalTurn> {
   const { coreMemory } = params;
-  const tools = evalTools();
-  const systemPrompt = await new DefaultPromptSource({
+  const tools = evalTools(params.toolResult);
+  const assembled = await new DefaultPromptSource({
     serviceGuidance: BUILT_IN_SERVICE_GUIDANCE,
   }).assemble({
     profile: EVAL_PROFILE,
@@ -266,6 +293,7 @@ export async function runEvalTurn(params: {
     coreMemory: await coreMemory.get(),
     toolDefinitions: tools.definitions(),
   });
+  const systemPrompt = params.editSystemPrompt?.(assembled) ?? assembled;
   const userMessage = withTurnContext<ContentBlock>(
     { role: "user", content: params.message },
     renderTurnContext({
@@ -308,13 +336,15 @@ export interface EvalConversation {
 }
 
 /** Scripted user messages, one turn each; every turn sees the history and core memory so far. */
-export async function runEvalConversation(params: {
-  provider: LlmProvider;
-  coreMemory: EvalCoreMemory;
-  rules: ReadonlyArray<SectionedRule>;
-  messages: ReadonlyArray<string>;
-  cacheKey: string;
-}): Promise<EvalConversation> {
+export async function runEvalConversation(
+  params: EvalOverrides & {
+    provider: LlmProvider;
+    coreMemory: EvalCoreMemory;
+    rules: ReadonlyArray<SectionedRule>;
+    messages: ReadonlyArray<string>;
+    cacheKey: string;
+  },
+): Promise<EvalConversation> {
   const history: Message[] = [];
   const turns: EvalTurn[] = [];
   const blocksAfter: Array<ReadonlyArray<CoreMemoryBlock>> = [];
