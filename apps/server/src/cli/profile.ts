@@ -21,7 +21,7 @@ import {
 import { privateToolReach } from "../agent/profile/private-tool-reach.js";
 import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
-import { namesServer, toolPatternProblem } from "../agent/tool-matchers.js";
+import { isPlainToolPattern, namesServer } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
 import type { McpStore } from "../mcp/store/index.js";
 import { ATTACHMENT_PREFIXES } from "../transport/attachment-store.js";
@@ -43,15 +43,15 @@ const profileArg = positional({
   description: "A profile's name, or its id where two share a name.",
 });
 
-/** An entry of a tool set. No tool's name holds a space, so one there is a whole list in one pair of quotes. */
+/** An entry of a tool set: one tool's name, or a pattern that can only mean what it says. */
 const toolEntry: Type<string, string> = extendType(identifier("tool"), {
   displayName: "tool",
   async from(value) {
-    if (/\s/.test(value)) {
-      throw new Error(`expected one tool or pattern, got "${value}": quote each by itself`);
+    if (!isPlainToolPattern(value)) {
+      throw new Error(
+        `expected one tool's name or one pattern, got "${value}": a pattern takes *, ?, alternatives such as {a,b} and a leading !. Quote each entry by itself`,
+      );
     }
-    const problem = toolPatternProblem(value);
-    if (problem !== null) throw new Error(`not a valid pattern: ${problem}`);
     return value;
   },
 });
@@ -100,7 +100,7 @@ export function profileCli(io: CliIo, loadDeps: LoadDeps<ProfileCliDeps>) {
       private: command({
         name: "private",
         description:
-          "Mark a profile private, for good: nothing kept from its conversations reaches another profile, and only tools its tool set names are offered. Without --yes, says what would change and changes nothing.",
+          "Mark a profile private, for good: its conversations stay out of shared memory and learned rules, and only tools its tool set names are offered. Without --yes, says what that covers and what it doesn't, and changes nothing.",
         args: {
           profile: profileArg,
           yes: flag({ long: "yes", description: "Mark it. There is no way back." }),
@@ -226,6 +226,7 @@ const WHAT_THE_MARK_DOES = [
   "- Other profiles don't see its scheduled tasks.",
   "- In every profile, file tools and skills stop reaching stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
   `- A workspace file saved under ${ATTACHMENT_PREFIXES.map((prefix) => `${prefix}/`).join(", ")} is hidden with them, in every profile: move it first.`,
+  "- A tool server's tools still go to every other profile whose tool set matches them.",
   "- It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
   "- Memories, rules, core memory, files, pipelines and skills made before stay where they are.",
 ];
