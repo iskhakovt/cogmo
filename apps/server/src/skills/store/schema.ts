@@ -232,6 +232,12 @@ export const skillDeploys = pgTable(
      * `rolled_back`.
      */
     restoresGitSha: text("restores_git_sha"),
+    /**
+     * The commit whose files the deploy was judged on: the row's own
+     * `git_sha`, as every writer sets it. Null only on rows written by a
+     * release without the column.
+     */
+    reviewedGitSha: text("reviewed_git_sha"),
     createdAt: ts(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   },

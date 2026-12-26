@@ -415,6 +415,7 @@ function makeDeployRow(overrides: Partial<SkillDeployRow> = {}): SkillDeployRow 
     createdAt: new Date("2026-05-01T00:00:00Z"),
     resolvedAt: null,
     restoresGitSha: null,
+    reviewedGitSha: null,
     ...overrides,
   };
 }
