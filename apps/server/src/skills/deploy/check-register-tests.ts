@@ -57,9 +57,10 @@ function planTests(
 }
 
 /**
- * Register's run of a skill's tests, after its schemas and last in step 5. Resolves to what the deploy's classifier log records: the
- * count that passed, or why the suite did not run. A suite that cannot run is
- * logged at error without its detail, which the rejection carries.
+ * Register's run of a skill's tests, after its schemas and last in step 5.
+ * Resolves to what the deploy's classifier log records: the count that passed,
+ * or why the suite did not run. A suite that cannot run is logged at error
+ * without its detail, which the rejection carries.
  */
 export async function checkRegisterTests(
   tests: SkillTests | undefined,
