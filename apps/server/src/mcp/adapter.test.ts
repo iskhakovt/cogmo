@@ -315,6 +315,28 @@ describe("mcpDescriptorToToolSpec", () => {
       expect(out).toContain('"data":"…"');
     });
 
+    it("leaves out an image's bytes where the server's own text repeats them", async () => {
+      const image = { type: "image", data, mimeType: "image/png" };
+      const text = JSON.stringify({ preview: image, id: 7 });
+      const out = (await call({ content: [image, { type: "text", text }] }))._unsafeUnwrap();
+      expect(out).not.toContain(data);
+      expect(out).toContain('"id":7');
+    });
+
+    it("keeps empty strings beside an empty file", async () => {
+      const file = { type: "resource", resource: { uri: "file:///empty", blob: "" } };
+      const out = await call({ content: [file], structuredContent: { result: "" } });
+      expect(out._unsafeUnwrap()).toContain('{"result":""}');
+    });
+
+    it("cuts a data URI whole, whatever characters it holds", async () => {
+      const uri = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'(1)";
+      const link = { type: "resource_link", name: "logo", uri };
+      expect((await call({ content: [link] }))._unsafeUnwrap()).toBe(
+        externalContent("[link: logo, data:image/svg+xml,…]"),
+      );
+    });
+
     it("keeps the text around a data URI, wherever it is", async () => {
       const link = { type: "resource_link", name: "a", uri: "file:///a" };
       const description = `data:image/png;base64,${data} (thumbnail), or data:;base64,${data} plain`;
