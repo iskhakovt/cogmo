@@ -12,6 +12,7 @@ import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
 import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { deployDrafts } from "../test/skill-drafts.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import type { ContainerEgress } from "./egress/container-egress.js";
 import type { RunEgress, RunEgressSession } from "./egress/run-egress.js";
@@ -113,6 +114,7 @@ async function makeRunner(
     releaseVersion: "dev",
     store,
     runInTx: tx,
+    drafts: deployDrafts(),
     secretsStore: opts.secretsStore ?? makeMockSecrets(),
     mcpStore: mockMcpStore(),
     userTimezone: "UTC",
@@ -598,6 +600,7 @@ inputs:
       releaseVersion: "dev",
       store,
       runInTx: tx,
+      drafts: deployDrafts(),
       secretsStore: makeMockSecrets(),
       mcpStore: mockMcpStore(),
       userTimezone: "UTC",
@@ -1273,6 +1276,7 @@ describe("SkillRunnerImpl with the egress proxy", () => {
       releaseVersion: "dev",
       store,
       runInTx: tx,
+      drafts: deployDrafts(),
       secretsStore: makeMockSecrets(),
       mcpStore: mockMcpStore(),
       userTimezone: "UTC",
@@ -1366,6 +1370,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       releaseVersion: "dev",
       store,
       runInTx: tx,
+      drafts: deployDrafts(),
       secretsStore: makeMockSecrets(),
       mcpStore: mockMcpStore(),
       userTimezone: "UTC",
@@ -1569,6 +1574,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       releaseVersion: "dev",
       store,
       runInTx: tx,
+      drafts: deployDrafts(),
       secretsStore: makeMockSecrets(),
       mcpStore: mockMcpStore(),
       userTimezone: "UTC",

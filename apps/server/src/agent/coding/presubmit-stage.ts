@@ -18,6 +18,8 @@ import { cutDryRunText, type RegisterPause } from "../../skills/deploy/register-
 import { deleteRef, revParse } from "../../skills/git-ops.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { RegisterDryRun, SkillRunner } from "../../skills/runner.js";
+import type { SkillDraftStore } from "../../skills/store/drafts.js";
+import type { SkillManifest } from "../../skills/types.js";
 import { abortable } from "../../util/abortable.js";
 import { describeError } from "../../util/describe-error.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
@@ -28,7 +30,7 @@ import { exitOfLeft, failedExit, type OwnedWriteDeps, type RunOwner } from "./fa
 import { fitFindings } from "./presubmit-findings.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
-import { type CodingRepoRow, leftRow } from "./store/index.js";
+import { type CodingRepoRow, type CodingTaskRow, leftRow } from "./store/index.js";
 import { watchedWork } from "./task-watch.js";
 import {
   PRESUBMIT_FIX_PASSES,
@@ -43,6 +45,8 @@ const log = logger.child({ component: "coding.presubmit-stage" });
 export interface PresubmitDeps {
   /** Register's dry run. */
   skillRunner: Pick<SkillRunner, "checkRegister">;
+  /** A draft's spec, which its task's commit is held to. */
+  draftStore: Pick<SkillDraftStore, "getDraft">;
   /** The bare skills repo register reads, which the branch is fetched into. */
   skillsRepoPath: string;
   /** The server's release, recorded on each verdict. */
@@ -109,6 +113,7 @@ export async function runPresubmit(
   } as const;
   if (isMatching(repeated, stored)) return ok(decisionOf(stored, key));
 
+  const approved = await approvedManifest(deps, task);
   const identity = await loadRepoIdentity(deps, repo);
   if (identity.isErr()) return failedExit(deps, args, identity.error);
   const watched = await watchedWork(
@@ -123,6 +128,7 @@ export async function runPresubmit(
         branch: assignment.branch,
         branchSha: args.branchSha,
         identity: identity.value,
+        approved,
         signal,
       });
       // `watchedWork` returns the watch's exit or throws Temporal's
@@ -221,10 +227,25 @@ interface JudgeArgs {
   branch: string;
   branchSha: string;
   identity: GitHubIdentity;
+  approved: SkillManifest | null;
   /** The attempt's own scratch ref, `scratchRef`. */
   ref: string;
   /** Aborting it stops the fetch and the dry run as their deadline does; nothing is judged. */
   signal: AbortSignal;
+}
+
+/** The manifest a skill draft's task is held to; null for any other task. */
+async function approvedManifest(
+  deps: PresubmitStageDeps,
+  { id, triggerSource, triggerRef }: CodingTaskRow,
+): Promise<SkillManifest | null> {
+  if (triggerSource !== "skill_draft") return null;
+  const draft =
+    triggerRef === null
+      ? undefined
+      : await deps.runInTx((tx) => deps.presubmit.draftStore.getDraft(tx, triggerRef));
+  if (draft === undefined) throw new Error(`coding task ${id} has no skill draft`);
+  return draft.spec.manifest;
 }
 
 /**
@@ -281,7 +302,13 @@ async function judgeTip(deps: PresubmitDeps, args: JudgeArgs): Promise<Result<Ju
         ),
       );
     }
-    return await dryRunWithin(deps, { taskId: args.taskId, sha, signal, caller: args.signal });
+    return await dryRunWithin(deps, {
+      taskId: args.taskId,
+      sha,
+      approved: args.approved,
+      signal,
+      caller: args.signal,
+    });
   } finally {
     await deleteRef(deps.skillsRepoPath, ref).catch((err: unknown) => {
       log.warn(
@@ -303,10 +330,16 @@ async function judgeTip(deps: PresubmitDeps, args: JudgeArgs): Promise<Result<Ju
  */
 async function dryRunWithin(
   deps: PresubmitDeps,
-  opts: { taskId: string; sha: string; signal: AbortSignal; caller: AbortSignal },
+  opts: {
+    taskId: string;
+    sha: string;
+    approved: SkillManifest | null;
+    signal: AbortSignal;
+    caller: AbortSignal;
+  },
 ): Promise<Result<Judged, Aborted>> {
-  const { sha, signal, caller } = opts;
-  const dryRun = deps.skillRunner.checkRegister({ sha, signal });
+  const { sha, approved, signal, caller } = opts;
+  const dryRun = deps.skillRunner.checkRegister({ sha, approved, signal });
   return abortable(dryRun, signal).then(
     (judged) => ok<Judged, Aborted>(judged),
     (e: unknown) => {

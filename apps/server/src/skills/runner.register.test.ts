@@ -15,11 +15,13 @@ import { logger } from "../logger.js";
 import type { SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { GitHubIdentitySchema } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
-import { assertKind, assertStatus, expectDefined } from "../test/assertions.js";
+import { owedEvents } from "../temporal/store/schema.js";
+import { assertKind, assertStatus, expectDefined, expectOk } from "../test/assertions.js";
 import { EGRESS_SESSION, stubContainerEgress } from "../test/container-egress.js";
 import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { BRIDGE_LISTENS, type ExecScript, sessionHarness } from "../test/session-harness.js";
+import { deployDrafts, seedDeploy, seedDraft, seedUser, skillSpec } from "../test/skill-drafts.js";
 import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { channels, userIdentities } from "../transport/store/schema.js";
@@ -45,6 +47,7 @@ import {
   SkillRunnerImpl,
 } from "./runner.js";
 import type { SchemaImportError } from "./schema-import.js";
+import { DrizzleSkillDraftStore, type SkillDraftRow } from "./store/drafts.js";
 import { DrizzleSkillEgressStore } from "./store/egress.js";
 import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./store/index.js";
 import { skillDeploys, skillRegisterSessions, skills } from "./store/schema.js";
@@ -299,6 +302,7 @@ describe("SkillRunnerImpl.register (P3.3)", { timeout: 60_000 }, () => {
       releaseVersion: "dev",
       store,
       runInTx: tx,
+      drafts: deployDrafts(),
       secretsStore: makeMockSecrets(),
       mcpStore: mockMcpStore(),
       userTimezone: "UTC",
@@ -4324,9 +4328,9 @@ async def run(inputs, ctx):
         "registrar_unavailable: sandbox: the suite could not run: pytest refused its command line; retry the register";
 
       const refused = await runner.register({ branch: "skill/echo", origin: OWNER });
-      const dryRefused = await runner.checkRegister({ sha, signal: live });
+      const dryRefused = await runner.checkRegister({ sha, approved: null, signal: live });
       const paused = await runner.register({ branch: "skill/echo", origin: OWNER });
-      const dryPaused = await runner.checkRegister({ sha, signal: live });
+      const dryPaused = await runner.checkRegister({ sha, approved: null, signal: live });
 
       assertStatus(refused, "rejected");
       expect(refused.errors).toEqual([finding]);
@@ -4639,7 +4643,11 @@ async def run(inputs, ctx):
         "registrar_unavailable: index: the egress proxy does not answer; retry the register";
 
       const refused = await runner.register({ branch: "skill/echo", origin: OWNER });
-      const dry = await runner.checkRegister({ sha, signal: new AbortController().signal });
+      const dry = await runner.checkRegister({
+        sha,
+        approved: null,
+        signal: new AbortController().signal,
+      });
       const approved = await runner.approveDeploy({ pendingId: pending.deployId, origin: OWNER });
 
       assertStatus(refused, "rejected");
@@ -4667,7 +4675,11 @@ async def run(inputs, ctx):
       const sha = await pushTested();
       containers.healthy.mockResolvedValueOnce(true).mockResolvedValue(false);
 
-      const dry = await runner.checkRegister({ sha, signal: new AbortController().signal });
+      const dry = await runner.checkRegister({
+        sha,
+        approved: null,
+        signal: new AbortController().signal,
+      });
 
       expect(dry).toMatchObject({ kind: "unavailable", cause: "registrar_unavailable" });
       expect((await sessions()).map(({ phase }) => phase)).toEqual(["done"]);
@@ -4707,6 +4719,190 @@ async def run(inputs, ctx):
     });
   });
 
+  describe("registerDraft: a skill draft's commit", () => {
+    const TASK = "019e0df3-be2c-78b2-a392-c19ef36d1ff4";
+    const drafts = new DrizzleSkillDraftStore();
+    const approved = skillSpec().manifest;
+    const TIDES = `---\nname: ${approved.name}\ndescription: ${approved.description}\ntier: wasm\ninputs:\n  type: object\n---\n\n# Tides\n`;
+
+    /** A draft at `registering`. */
+    async function registering() {
+      return seedDraft(
+        tx,
+        await seedUser(db),
+        { state: { status: "authoring", taskId: TASK, findings: [] } },
+        { state: { status: "registering", taskId: TASK } },
+      );
+    }
+    const pushTides = (manifest: string) =>
+      pushFeatureBranch({ work: repo.work, branch: "draft/t", manifest, body: ECHO_BODY });
+    const registerDraft = (
+      runner: SkillRunnerImpl,
+      sha: string,
+      draft: SkillDraftRow,
+      manifest = approved,
+    ) =>
+      runner.registerDraft({
+        sha,
+        draft: { ...draft, status: "registering" },
+        taskId: TASK,
+        approved: manifest,
+        signal: new AbortController().signal,
+      });
+    const draftNow = async (id: string) =>
+      expectDefined(await tx((trx) => drafts.getDraft(trx, id)), "draft");
+    const wakeIds = async () => (await db.select().from(owedEvents)).map((row) => row.eventId);
+
+    it("files a deploy that waits for the owner, whatever its tier, and moves the draft with it", async () => {
+      const runner = await makeRunner();
+      const draft = await registering();
+      const main = await getMainSha(repo.bare);
+      const sha = await pushTides(TIDES);
+
+      const result = await registerDraft(runner, sha, draft);
+
+      assertKind(result, "filed");
+      const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
+      expect(deploy).toMatchObject({
+        gitSha: sha,
+        status: "pending_approval",
+        riskTier: "approve",
+        classifierLog: { risk_tier: "approve", reasons: ["no_review_panel"] },
+      });
+      expect((await draftNow(draft.id)).state).toEqual({
+        status: "awaiting_approval",
+        taskId: TASK,
+        deployId: result.deployId,
+        cardPostedAt: null,
+      });
+      expect(await getMainSha(repo.bare)).toBe(main);
+      expect(await registerDraft(runner, sha, draft)).toEqual({ kind: "stale" });
+      expect(await db.select().from(skillDeploys)).toHaveLength(1);
+    });
+
+    it("keeps the classifier's reasons, and names the missing review panel once", async () => {
+      const runner = await makeRunner();
+      const draft = await registering();
+      const sha = await pushTides(
+        TIDES.replace("tier: wasm", "tier: wasm\neffects: [sends_message]"),
+      );
+
+      const result = await registerDraft(runner, sha, draft, {
+        ...approved,
+        effects: ["sends_message"],
+      });
+
+      assertKind(result, "filed");
+      const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
+      expect(deploy?.riskTier).toBe("approve");
+      const reasons = deploy?.classifierLog.reasons ?? [];
+      expect(reasons.length).toBeGreaterThan(1);
+      expect(reasons.filter((reason) => reason === "no_review_panel")).toHaveLength(1);
+    });
+
+    it("files nothing for a draft that ended, and leaves it ended", async () => {
+      const runner = await makeRunner();
+      const ended = await seedDraft(tx, await seedUser(db), { state: { status: "abandoned" } });
+
+      expect(await registerDraft(runner, await pushTides(TIDES), ended)).toEqual({ kind: "stale" });
+
+      expect((await draftNow(ended.id)).status).toBe("abandoned");
+      expect(await db.select().from(skillDeploys)).toEqual([]);
+    });
+
+    it("files nothing while a check can't run, and says why within bounds", async () => {
+      const cpythonChecks = mock<CpythonChecks>();
+      cpythonChecks.check.mockResolvedValue(
+        err({ kind: "unavailable", detail: `daemon unreachable ${"x".repeat(100_000)}` }),
+      );
+      const runner = await makeRunner({ cpythonChecks });
+      const draft = await registering();
+
+      const result = await registerDraft(runner, await pushTides(TIDES), draft);
+
+      assertKind(result, "unavailable");
+      expect(result.detail).toContain("daemon unreachable");
+      expect(result.detail.length).toBeLessThan(5_000);
+      expect((await draftNow(draft.id)).status).toBe("registering");
+      expect(await db.select().from(skillDeploys)).toEqual([]);
+    });
+
+    it.each(["approve", "deny"] as const)("owes the draft's wake with its %s", async (verdict) => {
+      const runner = await makeRunner();
+      const draft = await registering();
+      const filed = await registerDraft(runner, await pushTides(TIDES), draft);
+      assertKind(filed, "filed");
+      // As a CLI argument may spell it; the wake goes by the row's own id.
+      const pendingId = filed.deployId.toUpperCase();
+
+      if (verdict === "approve") {
+        assertStatus(await runner.approveDeploy({ pendingId, origin: OWNER }), "live");
+      } else {
+        expectOk(await runner.denyDeploy({ pendingId }));
+      }
+
+      expect(await wakeIds()).toEqual([`skill-draft-wake-${draft.id}-deploy-${filed.deployId}`]);
+    });
+
+    it("refuses a commit whose manifest is not the approved one, and files nothing", async () => {
+      const runner = await makeRunner();
+      const draft = await registering();
+      const sha = await pushTides(TIDES.replace("tier: wasm", 'tier: wasm\nschedule: "0 8 * * *"'));
+
+      const refused = await registerDraft(runner, sha, draft);
+
+      const findings = [expect.stringMatching(/^spec_drift: schedule: SKILL.md must leave it out/)];
+      expect(refused).toEqual({ kind: "refused", findings });
+      expect(
+        await runner.checkRegister({ sha, approved, signal: new AbortController().signal }),
+      ).toEqual({ kind: "refused", sha, findings });
+      expect((await draftNow(draft.id)).status).toBe("registering");
+      expect(await db.select().from(skillDeploys)).toEqual([]);
+    });
+
+    it.each([
+      ["live", "skill_exists"],
+      ["pending_approval", "unavailable"],
+    ] as const)("files nothing over a %s deploy of the name: %s", async (status, kind) => {
+      const runner = await makeRunner();
+      const draft = await registering();
+      await seedDeploy(db, approved.name, status);
+
+      expect((await registerDraft(runner, await pushTides(TIDES), draft)).kind).toBe(kind);
+
+      expect((await draftNow(draft.id)).status).toBe("registering");
+      expect(await db.select().from(skillDeploys)).toHaveLength(1);
+    });
+
+    it("says that main moved off the commit's base", async () => {
+      const runner = await makeRunner();
+      const draft = await registering();
+      const sha = await pushTides(TIDES);
+      await resetToMain(repo);
+      await pushFeatureBranch({
+        work: repo.work,
+        branch: "skill/echo",
+        manifest: ECHO_MANIFEST,
+        body: ECHO_BODY,
+      });
+      assertStatus(await runner.register({ branch: "skill/echo", origin: OWNER }), "live");
+
+      expect(await registerDraft(runner, sha, draft)).toEqual({ kind: "main_moved" });
+    });
+
+    it("refuses any other register of the name while the draft is open", async () => {
+      const runner = await makeRunner();
+      await registering();
+      await pushTides(TIDES);
+
+      const result = await runner.register({ branch: "draft/t", origin: OWNER });
+
+      assertStatus(result, "rejected");
+      expect(result.errors).toEqual([expect.stringMatching(/^draft_open: /)]);
+      expect(await db.select().from(skillDeploys)).toEqual([]);
+    });
+  });
+
   describe("checkRegister: the register dry run", () => {
     const live = () => new AbortController().signal;
 
@@ -4734,7 +4930,7 @@ async def run(inputs, ctx):
       const sha = await pushEcho();
       const before = await deployState();
 
-      const dryRun = await runner.checkRegister({ sha, signal: live() });
+      const dryRun = await runner.checkRegister({ sha, approved: null, signal: live() });
 
       expect(dryRun).toEqual({ kind: "passed", sha, riskTier: "notify" });
       expect(await deployState()).toEqual(before);
@@ -4762,7 +4958,7 @@ async def run(inputs, ctx):
       const runner = await makeRunner({ cpythonChecks });
       const sha = await pushEcho();
 
-      const dryRun = await runner.checkRegister({ sha, signal: live() });
+      const dryRun = await runner.checkRegister({ sha, approved: null, signal: live() });
       const registered = await runner.register({ branch: "skill/echo", origin: OWNER });
 
       assertKind(dryRun, "refused");
@@ -4806,7 +5002,7 @@ async def run(inputs, ctx):
       const runner = await makeRunner({ cpythonChecks });
       const sha = await pushEcho();
 
-      const dryRun = await runner.checkRegister({ sha, signal: live() });
+      const dryRun = await runner.checkRegister({ sha, approved: null, signal: live() });
 
       assertKind(dryRun, "refused");
       expect(dryRun.findings.slice(100)).toEqual([
@@ -4836,7 +5032,7 @@ async def run(inputs, ctx):
       const runner = await makeRunner({ cpythonChecks });
       const sha = await pushEcho();
 
-      const dryRun = await runner.checkRegister({ sha, signal: live() });
+      const dryRun = await runner.checkRegister({ sha, approved: null, signal: live() });
 
       assertKind(dryRun, "refused");
       const [finding] = dryRun.findings;
@@ -4866,7 +5062,7 @@ async def run(inputs, ctx):
       const runner = await makeRunner({ cpythonChecks });
       const sha = await pushEcho();
 
-      const dryRun = await runner.checkRegister({ sha, signal: live() });
+      const dryRun = await runner.checkRegister({ sha, approved: null, signal: live() });
 
       assertKind(dryRun, "refused");
       const [finding] = dryRun.findings;
@@ -4886,7 +5082,7 @@ async def run(inputs, ctx):
       });
       assertStatus(await runner.register({ branch: "skill/echo-later", origin: OWNER }), "live");
 
-      expect(await runner.checkRegister({ sha: stale, signal: live() })).toEqual({
+      expect(await runner.checkRegister({ sha: stale, approved: null, signal: live() })).toEqual({
         kind: "stale_base",
         sha: stale,
         mainSha,
@@ -5021,7 +5217,10 @@ async def run(inputs, ctx):
         const runner = await makeRunner(arrange());
         const sha = tip === "plain" ? await pushEcho() : await pushEchoWithBundledDep();
 
-        expect(await runner.checkRegister({ sha, signal: live() })).toEqual({ ...judged, sha });
+        expect(await runner.checkRegister({ sha, approved: null, signal: live() })).toEqual({
+          ...judged,
+          sha,
+        });
       } finally {
         __setWasmPathForTests(null);
         __resetParserForTests();
@@ -5033,7 +5232,7 @@ async def run(inputs, ctx):
       const runner = await makeRunner(checksAnswering(err({ kind: "unavailable", detail })));
       const sha = await pushEcho();
 
-      const dryRun = await runner.checkRegister({ sha, signal: live() });
+      const dryRun = await runner.checkRegister({ sha, approved: null, signal: live() });
 
       assertKind(dryRun, "unavailable");
       const paused = `registrar_unavailable: sandbox: ${detail}; retry the register`;
@@ -5057,13 +5256,13 @@ async def run(inputs, ctx):
       await execFileP("git", ["-C", repo.work, "push", "origin", "HEAD:refs/heads/skill/echo"]);
       const sha = await git(repo.work, "rev-parse", "HEAD");
 
-      expect(await runner.checkRegister({ sha, signal: live() })).toEqual({
+      expect(await runner.checkRegister({ sha, approved: null, signal: live() })).toEqual({
         kind: "unavailable",
         sha,
         cause: "lockfile_transport",
         detail: "requirements_lock_transport_failed: exec was disposed",
       });
-      expect(await runner.checkRegister({ sha, signal: live() })).toEqual({
+      expect(await runner.checkRegister({ sha, approved: null, signal: live() })).toEqual({
         kind: "refused",
         sha,
         findings: ["requirements_lock_resolver_failed: no httpx"],
@@ -5081,7 +5280,9 @@ async def run(inputs, ctx):
       const runner = await makeRunner({ cpythonChecks });
       const sha = await pushEcho();
 
-      await expect(runner.checkRegister({ sha, signal: controller.signal })).rejects.toBe(reason);
+      await expect(
+        runner.checkRegister({ sha, approved: null, signal: controller.signal }),
+      ).rejects.toBe(reason);
     });
 
     it("an aborted signal runs no check", async () => {
@@ -5090,9 +5291,9 @@ async def run(inputs, ctx):
       const sha = await pushEcho();
       const reason = new Error("dry-run deadline");
 
-      await expect(runner.checkRegister({ sha, signal: AbortSignal.abort(reason) })).rejects.toBe(
-        reason,
-      );
+      await expect(
+        runner.checkRegister({ sha, approved: null, signal: AbortSignal.abort(reason) }),
+      ).rejects.toBe(reason);
       expect(cpythonChecks.check).not.toHaveBeenCalled();
     });
   });
@@ -5889,6 +6090,7 @@ effects:
           releaseVersion: "dev",
           store,
           runInTx: tx,
+          drafts: deployDrafts(),
           secretsStore: makeMockSecrets(),
           mcpStore: mockMcpStore(),
           userTimezone: "UTC",
@@ -6028,6 +6230,7 @@ effects:
           releaseVersion: "dev",
           store,
           runInTx: tx,
+          drafts: deployDrafts(),
           secretsStore,
           mcpStore: mockMcpStore(),
           userTimezone: "UTC",
@@ -6347,6 +6550,7 @@ effects:
         releaseVersion: "dev",
         store,
         runInTx: tx,
+        drafts: deployDrafts(),
         secretsStore: makeMockSecrets(),
         mcpStore: mockMcpStore(),
         userTimezone: "UTC",

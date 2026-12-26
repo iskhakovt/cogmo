@@ -34,6 +34,7 @@ import type { Database, Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { mockMcpStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { deployDrafts } from "../test/skill-drafts.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
 import { bootstrapSkillsRepo, ensureSkillsCodingRepo, SKILLS_CODING_REPO_NAME } from "./repo.js";
@@ -257,6 +258,7 @@ describe("skill authoring bootstrap — boot → fetch → register chain", () =
       releaseVersion: "dev",
       store: skillStore,
       runInTx: tx,
+      drafts: deployDrafts(),
       secretsStore: mock<SecretsStore>(),
       mcpStore: mockMcpStore(),
       userTimezone: "UTC",

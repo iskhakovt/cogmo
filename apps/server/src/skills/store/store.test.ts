@@ -2386,7 +2386,7 @@ describe("DrizzleSkillStore", () => {
     it("deny resolves a pending deploy and leaves the skills row alone", async () => {
       const { pendingId, skill } = await pendingUpgrade();
       const outcome = await tx((trx) => store.denyPendingDeploy(trx, { pendingId }));
-      expect(outcome).toEqual({ kind: "transitioned" });
+      expect(outcome).toEqual({ kind: "transitioned", deployId: pendingId });
       const deploy = await reloadDeploy(pendingId);
       expect(deploy.status).toBe("denied");
       expect(deploy.resolvedAt).toBeInstanceOf(Date);

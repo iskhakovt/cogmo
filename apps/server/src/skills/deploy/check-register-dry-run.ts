@@ -1,5 +1,6 @@
 import * as R from "remeda";
 import { match } from "ts-pattern";
+import type { SkillManifest } from "../types.js";
 import { type DeployDeps, requireRepo } from "./deploy-deps.js";
 import { prepareRegister } from "./register.js";
 import { cutDryRunText, type RegisterDryRun } from "./register-result.js";
@@ -17,12 +18,12 @@ const MAX_FINDINGS = 100;
  */
 export async function checkRegisterDryRun(
   deps: DeployDeps,
-  opts: { sha: string; signal: AbortSignal },
+  opts: { sha: string; approved: SkillManifest | null; signal: AbortSignal },
 ): Promise<RegisterDryRun> {
-  const { sha, signal } = opts;
+  const { sha, approved, signal } = opts;
   const repo = requireRepo(deps, "checkRegister");
   signal.throwIfAborted();
-  const prepared = await prepareRegister(deps, repo, sha, signal);
+  const prepared = await prepareRegister(deps, repo, { sha, approved }, signal);
   signal.throwIfAborted();
   if (prepared.isOk()) {
     return { kind: "passed", sha, riskTier: prepared.value.classifierLog.risk_tier };
@@ -69,7 +70,7 @@ function leftOut(finding: string): LeftOut {
  * `<id>:` (design/coding-delegation.md → Skills-repo pre-submit → Sizes). An
  * image tail past them adds its own count to a tail that keeps its file.
  */
-function boundFindings(findings: readonly string[]): readonly string[] {
+export function boundFindings(findings: readonly string[]): readonly string[] {
   const tails = R.groupBy(findings.slice(MAX_FINDINGS).map(leftOut), (left) => left.head);
   return [
     ...findings.slice(0, MAX_FINDINGS).map(cutDryRunText),
