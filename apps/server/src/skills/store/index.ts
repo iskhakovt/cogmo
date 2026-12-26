@@ -151,6 +151,8 @@ export interface SkillDeployRow {
   schemas: SkillSchemas | null;
   /** A rollback's target; set iff `status` is `rolled_back`. */
   restoresGitSha: string | null;
+  /** The commit whose files the deploy was judged on; null only on rows from before it was recorded. */
+  reviewedGitSha: string | null;
   createdAt: Date;
   resolvedAt: Date | null;
 }
@@ -1137,6 +1139,7 @@ export class DrizzleSkillStore implements SkillStore {
       .values({
         skillId: skillRow.id,
         gitSha: params.branchTipSha,
+        reviewedGitSha: params.branchTipSha,
         priorGitSha,
         riskTier: params.riskTier,
         status: deployStatus,
@@ -1331,6 +1334,7 @@ export class DrizzleSkillStore implements SkillStore {
       .values({
         skillId: existing.id,
         gitSha: params.restoringGitSha,
+        reviewedGitSha: params.restoringGitSha,
         restoresGitSha: params.restoresGitSha,
         priorGitSha: (await this.#versionWentLive(tx, {
           skillId: existing.id,
@@ -1361,6 +1365,7 @@ export class DrizzleSkillStore implements SkillStore {
         .values({
           skillId: params.skillId,
           gitSha: params.gitSha,
+          reviewedGitSha: params.gitSha,
           priorGitSha: params.priorGitSha,
           riskTier: params.riskTier,
           status: params.status,
