@@ -499,13 +499,13 @@ A skill or an MCP server may still read a provider's key under its old name, `<p
 
 ### Profiles
 
-A profile's tool set is a list of tool names and patterns; a tool is offered when any one of them matches it. A new list replaces the whole old one, from the next turn on:
+A profile's tool set is a list of tool names and patterns; a tool is offered when any one of them matches it. A new list replaces the whole old one; a tool added is offered from the next turn, and one removed stops at the next call. The profile setup makes is `assistant`:
 
 ```bash
 docker exec cogmo node dist/main.js profile list
-docker exec cogmo node dist/main.js profile tools default                                        # show
-docker exec cogmo node dist/main.js profile tools default web_search fetch_url 'mcp__github__*'  # replace
-docker exec cogmo node dist/main.js profile tools default --none                                 # no tools
+docker exec cogmo node dist/main.js profile tools assistant                                        # show
+docker exec cogmo node dist/main.js profile tools assistant web_search fetch_url 'mcp__github__*'  # replace
+docker exec cogmo node dist/main.js profile tools assistant --none                                 # no tools
 ```
 
 Quote patterns, or the shell may expand them. `*` allows every tool, those of tool servers and skills added later included. An exclusion takes nothing away from the entries beside it: `'*' '!mcp__github__*'` still allows every tool. To keep one out, list the ones you want.

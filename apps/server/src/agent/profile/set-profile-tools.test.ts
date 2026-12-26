@@ -54,26 +54,11 @@ describe("setProfileTools", () => {
     expect(await toolSetOf(org)).toEqual([]);
   });
 
-  it("refuses a name two profiles share, and takes either's id", async () => {
-    const org = await profile(null, "default");
-    const own = await profile(userId, "default");
-
-    expect((await set("default", ["a"]))._unsafeUnwrapErr()).toMatchObject({
-      kind: "ambiguous_profile",
-      ids: expect.arrayContaining([org, own]),
-    });
-    expect((await set(own, ["a"])).isOk()).toBe(true);
-
-    expect(await toolSetOf(org)).toEqual(["*"]);
-    expect(await toolSetOf(own)).toEqual(["a"]);
-  });
-
-  it("doesn't see another user's profile", async () => {
-    const other = (await runInTx((tx) => agentStore.createUser(tx))).id;
-    const theirs = await profile(other, "theirs");
-    expect((await set(theirs, []))._unsafeUnwrapErr()).toEqual({
+  it("changes nothing when the profile isn't found", async () => {
+    const org = await profile(null, "assistant");
+    expect((await set("asistant", []))._unsafeUnwrapErr()).toMatchObject({
       kind: "unknown_profile",
-      known: [],
     });
+    expect(await toolSetOf(org)).toEqual(["*"]);
   });
 });

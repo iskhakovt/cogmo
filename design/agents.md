@@ -228,6 +228,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
 | `[proposed]` Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The attachment store takes its prefixes from the list the file service hides |
 | `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
+| `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
 | `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new` starts a conversation there |
 | `[proposed]` Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
@@ -264,7 +265,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 | Case | State | Why safe, or the residual |
 |-|-|-|
-| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline or skill |
+| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline or skill. A coding task delegated before the mark runs on, one on the `skills` repo included |
 | Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: the turns the fire had planned, at most ten a phase and all from before the mark, may still be extracted |
 | `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
 | A turn is being prepared under a shared profile, its conversation is switched away, then the profile is marked | The turn runs on, and its result would land in the other profile's conversation | Its tool calls find the conversation under another profile and get no private tool |

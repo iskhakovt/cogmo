@@ -48,7 +48,7 @@ channels (
 
 profiles (
   id               UUID v7 PK,
-  user_id          UUID FK → users,            -- NULL = org profile (read-only via Transport, managed out-of-band via psql/wizard); set = user profile (owned by that user)
+  user_id          UUID FK → users,            -- NULL = org profile (read-only via Transport, managed out-of-band: the wizard, `cogmo profile`); set = user profile (owned by that user)
   name             TEXT NOT NULL,
   base_prompt      TEXT NOT NULL,
   model            TEXT NOT NULL,              -- LLM model identifier
