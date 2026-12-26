@@ -79,8 +79,9 @@ export class AllProvidersFailedError extends Error {
  * `code: "content_policy_violation"` (or Azure's
  * `responsible_ai_policy_violation`). The success-path equivalent surfaces as
  * `stopReason: "refusal"` on the response; this error class covers refusals
- * that arrive as 400-class HTTP errors instead. `chatTyped` also throws it
- * for a refusal reply.
+ * that arrive as 400-class HTTP errors instead, and a stream that fails after
+ * its `refusal` field was filled. `chatTyped` also throws it for a refusal
+ * reply.
  *
  * Class C in `design/agent-resilience.md` treats refusal as non-retriable:
  * fallback to the next provider is the wrong shape (policies differ
@@ -108,7 +109,8 @@ export class RefusalError extends Error {
  *   payload is unusable (tool-arg JSON fails to parse even after
  *   `jsonrepair`). Retrying the next provider has no reason to help.
  * - {@link RefusalError}: policy refusal (`stop_reason: "refusal"`,
- *   `finish_reason: "content_filter"`, or a content-policy 400). Silent
+ *   `finish_reason: "content_filter"`, a filled `refusal` field, or a
+ *   content-policy 400). Silent
  *   re-routing across providers on a policy refusal is the wrong shape —
  *   policies are deliberately different. See Class C in
  *   `design/agent-resilience.md`.

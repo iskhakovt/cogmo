@@ -6,7 +6,8 @@
  * numeric `status`) — {@link FallbackLlmProvider} duck-types on `status` to
  * classify them. The errors here cover cases where the upstream response
  * arrived structurally intact but its payload is unusable downstream:
- * truncated tool-arg JSON, malformed streamed deltas, etc.
+ * truncated tool-arg JSON, malformed streamed deltas, etc. — or where the
+ * provider never finished the reply.
  *
  * This file also hosts {@link parseProviderJson} — the shared JSON pre-pass
  * that adapters use to parse buffered tool-arg payloads, with a `jsonrepair`
@@ -98,6 +99,22 @@ export class SchemaEnforcementError extends ProviderProtocolError {
     super("the provider reported a reply that doesn't match its schema", undefined);
     this.name = "SchemaEnforcementError";
     this.usage = usage;
+  }
+}
+
+/**
+ * A reply the provider didn't finish: a stream whose body ended before the
+ * provider marked the reply complete, or a finish reason that isn't one of a
+ * finished reply (`error`, `aborted`, or a value the adapter doesn't know).
+ *
+ * A plain {@link Error} with no `status`, so it classifies as the dropped
+ * connection it stands for: the provider chain, the activity's attempts and
+ * the turn's pause retry it, and the retry takes back what was streamed.
+ */
+export class UnfinishedReplyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnfinishedReplyError";
   }
 }
 

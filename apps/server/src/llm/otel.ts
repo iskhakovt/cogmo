@@ -39,7 +39,9 @@ export function startChatSpan(provider: string, model: string): Span {
 /**
  * Stamp usage attributes on a chat span and increment the token counter.
  * Safe to call multiple times — counter increments would double, so only
- * call once per LLM call.
+ * call once per LLM call. A reply the provider didn't finish records what usage
+ * it reported as `unfinished`, and one that broke its schema as
+ * `schema_enforcement_failed`.
  *
  * `usage.inputTokens` is the whole prompt, cache reads and writes included.
  * The span's `gen_ai.usage.input_tokens` carries that total, as the GenAI
@@ -51,7 +53,7 @@ export function recordChatUsage(
   provider: string,
   responseModel: string,
   usage: Usage,
-  stopReason: StopReason | "schema_enforcement_failed",
+  stopReason: StopReason | "schema_enforcement_failed" | "unfinished",
 ): void {
   span.setAttributes({
     [ATTR_GEN_AI_RESPONSE_MODEL]: responseModel,

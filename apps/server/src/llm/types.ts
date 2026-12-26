@@ -156,7 +156,7 @@ export interface ToolDefinition {
  * Why the model stopped generating.
  *
  * `refusal` is an explicit policy refusal — Anthropic's `stop_reason: "refusal"`
- * or OpenAI's `finish_reason: "content_filter"`. Class C in
+ * or OpenAI's `finish_reason: "content_filter"` or `refusal` field. Class C in
  * `design/agent-resilience.md` treats this as a non-recoverable subtype:
  * the in-loop classifier immediately routes to a refusal-specific degraded
  * reply rather than retrying. The signal is best-effort and scoped to

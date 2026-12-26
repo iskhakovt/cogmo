@@ -16,7 +16,9 @@ import {
   ProviderProtocolError,
   SchemaEnforcementError,
   ToolArgsCutOffError,
+  UnfinishedReplyError,
 } from "./errors.js";
+import { isRetriableProviderError } from "./fallback.js";
 import { toObjectJsonSchema } from "./json-schema.js";
 import { CLEARED_PLACEHOLDER } from "./tool-result-clearing.js";
 import type {
@@ -437,6 +439,60 @@ describe("AnthropicProvider", () => {
 
     expect(result.stopReason).toBe("context_overflow");
     expect(result.content).toEqual([]);
+  });
+
+  describe("a stream's end", () => {
+    const params = {
+      model: "claude-sonnet-4-6",
+      system: "sys",
+      messages: [{ role: "user" as const, content: "hi" }],
+    };
+    const start = {
+      type: "message_start",
+      message: { model: "claude-sonnet-4-6", usage: { input_tokens: 5, output_tokens: 0 } },
+    };
+    const half = {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text: "Half a rep" },
+    };
+    const delta = (stop_reason: string | null) => ({
+      type: "message_delta",
+      delta: { stop_reason },
+      usage: { output_tokens: 3 },
+    });
+
+    it.each([
+      ["no closing event", [start, half]],
+      ["a message_delta without a stop reason", [start, half, delta(null)]],
+      [
+        "a message_delta that omits the stop reason",
+        [start, half, { type: "message_delta", delta: {}, usage: { output_tokens: 3 } }],
+      ],
+    ])("fails a stream that ends with %s as a dropped connection", async (_name, events) => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(mockStream(events));
+
+      const error: unknown = await drainFrames(provider.chatStream(params)).then(
+        () => null,
+        (err: unknown) => err,
+      );
+
+      expect(error).toBeInstanceOf(UnfinishedReplyError);
+      expect(isRetriableProviderError(error)).toBe(true);
+    });
+
+    it.each([
+      ["a stop reason and no message_stop", [start, half, delta("end_turn")]],
+      ["message_stop and no stop reason", [start, half, { type: "message_stop" }]],
+    ])("takes %s for a whole reply", async (_name, events) => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(mockStream(events));
+
+      const { meta } = await drainFrames(provider.chatStream(params));
+
+      expect(meta.stopReason).toBe("end_turn");
+    });
   });
 
   it("maps model_context_window_exceeded in stream", async () => {
@@ -1176,6 +1232,27 @@ describe("AnthropicProvider", () => {
       system: "sys",
       messages: [{ role: "user" as const, content: "hi" }],
     };
+
+    it("records the usage of a stream that ends part-way", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(
+        mockStream([
+          {
+            type: "message_start",
+            message: { model: "claude-sonnet-4-6", usage: { input_tokens: 5, output_tokens: 1 } },
+          },
+        ]),
+      );
+
+      await expect(drainFrames(provider.chatStream(params))).rejects.toBeInstanceOf(
+        UnfinishedReplyError,
+      );
+
+      expect(expectDefined(harness.getSpans()[0], "chat span").attributes).toMatchObject({
+        "gen_ai.usage.input_tokens": 5,
+        "gen_ai.response.finish_reasons": ["unfinished"],
+      });
+    });
 
     it("returns the SDK stream, which aborts the request, and fails the span", async () => {
       const provider = createProvider();

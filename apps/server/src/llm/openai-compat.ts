@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { Result } from "neverthrow";
+import { err, ok, Result } from "neverthrow";
 import OpenAI from "openai";
 import * as R from "remeda";
 import { logger } from "../logger.js";
@@ -8,7 +8,12 @@ import { type AttachmentLimits, openAICompatibleAttachmentLimits } from "./attac
 import type { CacheDialect } from "./cache-dialect.js";
 import { cacheMarker } from "./cache-marker.js";
 import { isTextLikeDocumentMediaType } from "./content.js";
-import { type ProviderProtocolError, parseToolArgs, ToolArgsCutOffError } from "./errors.js";
+import {
+  type ProviderProtocolError,
+  parseToolArgs,
+  ToolArgsCutOffError,
+  UnfinishedReplyError,
+} from "./errors.js";
 import type { ExtraBody } from "./extra-body.js";
 import { RefusalError } from "./fallback.js";
 import { estimateImageTokens } from "./image-tokens.js";
@@ -164,9 +169,15 @@ export class OpenAICompatibleProvider implements LlmProvider {
       const usage: Usage = response.usage
         ? fromOpenAIUsage(response.usage)
         : { inputTokens: 0, outputTokens: 0 };
-      const stopReason = fromOpenAIFinishReason(choice.finish_reason);
-      recordChatUsage(span, this.name, response.model, usage, stopReason);
+      const end = replyStopReason({
+        reason: choice.finish_reason ?? null,
+        usageChunk: false,
+        refused: Boolean(choice.message.refusal),
+      });
+      recordChatUsage(span, this.name, response.model, usage, end.unwrapOr("unfinished"));
       recordReasoningChars(span, reasoningText(choice.message)?.length ?? 0);
+      if (end.isErr()) throw end.error;
+      const stopReason = end.value;
 
       return {
         content: fromOpenAIMessage(choice.message, stopReason),
@@ -202,6 +213,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
       // forward. Stamped on the span however the stream ends, so a turn cut
       // off mid-thought still shows how long the model had been thinking.
       let reasoningChars = 0;
+      let refused = false;
       try {
         const messages = buildMessages(
           params.system,
@@ -233,7 +245,8 @@ export class OpenAICompatibleProvider implements LlmProvider {
 
         let model = params.model;
         let usage: Usage = { inputTokens: 0, outputTokens: 0 };
-        let finishReason: StopReason = "end_turn";
+        let reason: string | undefined;
+        let usageChunk = false;
 
         // Accumulate tool call arguments per index (streamed as deltas)
         const toolCalls = new Map<number, { id: string; name: string; argumentChunks: string[] }>();
@@ -245,13 +258,14 @@ export class OpenAICompatibleProvider implements LlmProvider {
           if (chunk.usage) {
             usage = fromOpenAIUsage(chunk.usage);
           }
+          // The extra chunk `include_usage` asks for, sent once the reply is
+          // over: a chunk with choices after it says it wasn't.
+          usageChunk = chunk.choices.length === 0 && (usageChunk || chunk.usage != null);
 
           const delta = chunk.choices[0]?.delta;
-          const reason = chunk.choices[0]?.finish_reason;
-
-          if (reason) {
-            finishReason = fromOpenAIFinishReason(reason);
-          }
+          reason = chunk.choices[0]?.finish_reason || reason;
+          // The refusal's own text isn't forwarded: the turn answers with its refusal reply.
+          if (delta?.refusal || reason === "content_filter") refused = true;
 
           if (!delta) continue;
 
@@ -286,25 +300,38 @@ export class OpenAICompatibleProvider implements LlmProvider {
         // The SDK ends its stream quietly when the signal fires.
         signal?.throwIfAborted();
 
-        // Yield accumulated tool calls as complete tool_start events.
-        const calls = [...toolCalls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
+        // Before the tool calls: a call the cut left short can still parse.
+        const end = replyStopReason({ reason, usageChunk, refused });
+        if (end.isErr()) {
+          recordChatUsage(span, providerName, model, usage, "unfinished");
+          throw end.error;
+        }
+        const stopReason = end.value;
+
+        // Yield accumulated tool calls as complete tool_start events. A refused reply's never run.
+        const calls =
+          stopReason === "refusal"
+            ? []
+            : [...toolCalls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
         for (const [position, call] of calls.entries()) {
           const input = parseCallArgs(
             call.argumentChunks.join(""),
             call.name,
             "OpenAI-compatible streamed tool_calls arguments",
-            finishReason === "max_tokens" && position === calls.length - 1,
+            stopReason === "max_tokens" && position === calls.length - 1,
           );
           if (input.isErr()) throw input.error;
           yield { type: "tool_start", id: call.id, name: call.name, input: input.value };
         }
 
-        recordChatUsage(span, providerName, model, usage, finishReason);
+        recordChatUsage(span, providerName, model, usage, stopReason);
         completed = true;
-        yield { type: "done", meta: { stopReason: finishReason, model, usage } };
+        yield { type: "done", meta: { stopReason, model, usage } };
       } catch (err) {
         completed = true;
-        const cause = abortReasonOr(err, signal);
+        // A refusal stands however the stream fails after it: nothing retries it.
+        const failure = refused ? new RefusalError("the model refused the request", err) : err;
+        const cause = abortReasonOr(failure, signal);
         failChatSpan(span, cause);
         throw cause;
       } finally {
@@ -806,8 +833,10 @@ function fromOpenAIMessage(
   message: OpenAI.ChatCompletionMessage,
   stopReason: StopReason,
 ): ContentBlock[] {
-  const text: ContentBlock[] = message.content ? [{ type: "text", text: message.content }] : [];
+  // A refused reply's text may be cut off, and its calls never run.
+  if (stopReason === "refusal") return [];
 
+  const text: ContentBlock[] = message.content ? [{ type: "text", text: message.content }] : [];
   const calls = (message.tool_calls ?? []).filter((tc) => tc.type === "function");
   const toolUses = Result.combine(
     calls.map((tc, position) =>
@@ -884,14 +913,40 @@ function toRefusalErrorIfMatches(err: unknown): RefusalError | undefined {
   return new RefusalError(err.message, err);
 }
 
-function fromOpenAIFinishReason(reason: string | null): StopReason {
+/** What a reply said about its end: `reason` undefined when a stream sent none. */
+interface ReplyEnd {
+  reason: string | null | undefined;
+  /** The stream's closing usage chunk arrived. */
+  usageChunk: boolean;
+  /** The reply filled its `refusal` field. */
+  refused: boolean;
+}
+
+/**
+ * The stop reason of a reply that reached its end. A stream with neither a
+ * finish reason nor the closing usage chunk was cut off
+ * (design/providers.md → A reply the provider didn't finish is a failure).
+ */
+function replyStopReason(end: ReplyEnd): Result<StopReason, UnfinishedReplyError> {
+  // First, so that a refusal cut short isn't retried or sent to another provider.
+  if (end.refused) return ok("refusal");
+  if (end.reason === undefined && !end.usageChunk) {
+    return err(new UnfinishedReplyError("the stream ended without a finish reason"));
+  }
+  return fromOpenAIFinishReason(end.reason ?? null);
+}
+
+/** The canonical stop reason; null is a whole reply whose server named none. */
+function fromOpenAIFinishReason(reason: string | null): Result<StopReason, UnfinishedReplyError> {
   switch (reason) {
     case "stop":
-      return "end_turn";
+    case "eos":
+    case null:
+      return ok("end_turn");
     case "tool_calls":
-      return "tool_use";
+      return ok("tool_use");
     case "length":
-      return "max_tokens";
+      return ok("max_tokens");
     case "content_filter":
       // OpenAI's explicit refusal signal on the success path. Surfaces the
       // Class C "model refusal" subtype (design/agent-resilience.md) for the
@@ -902,8 +957,12 @@ function fromOpenAIFinishReason(reason: string | null): StopReason {
       // URL alone. Compat providers ride along when they happen to emit an
       // OpenAI-shaped refusal — best-effort, false positives on a compat
       // shim are acceptable per the design.
-      return "refusal";
+      return ok("refusal");
     default:
-      return "end_turn";
+      logger.warn(
+        { finishReason: reason },
+        "the provider's finish reason isn't a finished reply's",
+      );
+      return err(new UnfinishedReplyError(`the reply ended with finish reason "${reason}"`));
   }
 }
