@@ -1,8 +1,14 @@
 import picomatch from "picomatch";
 import { match } from "ts-pattern";
 
-/** Names, `*`, `?` and alternatives in braces, all of it excluded by a leading `!`. The matcher throws on a very long one. */
-const PLAIN_PATTERN = /^(?=.{1,1000}$)!?(?:[\w*?-]|\{[\w*?-]+(?:,[\w*?-]+)+\})+$/;
+/** The matcher throws on a longer pattern, and on an empty one. */
+const MAX_PATTERN_LENGTH = 65_536;
+
+/**
+ * Names, `*`, `?` and alternatives in braces, all of it excluded by a leading
+ * `!`. A tool server's names may hold a dot; two in a row make a range.
+ */
+const PLAIN_PATTERN = /^(?!.*\.\.)!?(?:[\w.*?-]|\{[\w.*?-]+(?:,[\w.*?-]+)+\})+$/;
 
 /**
  * Whether a pattern is one the CLI takes. The matcher knows more syntax, and
@@ -11,7 +17,7 @@ const PLAIN_PATTERN = /^(?=.{1,1000}$)!?(?:[\w*?-]|\{[\w*?-]+(?:,[\w*?-]+)+\})+$
  * `!`, everything.
  */
 export function isPlainToolPattern(pattern: string): boolean {
-  return PLAIN_PATTERN.test(pattern);
+  return pattern.length <= MAX_PATTERN_LENGTH && PLAIN_PATTERN.test(pattern);
 }
 
 /**
@@ -25,14 +31,14 @@ export function isPlainToolPattern(pattern: string): boolean {
  * `"mcp__{github,linear}__*"`). picomatch is invoked with `dot: false` and
  * `nocase: false`; the matcher is case-sensitive. Empty patterns array
  * returns a matcher that rejects everything (chat-only profile), and an empty
- * pattern matches nothing.
+ * or overlong pattern matches nothing.
  *
  * Compiles each pattern once per call — safe to invoke once per resolveTools.
  */
 export function compileToolMatchers(patterns: readonly string[]): (name: string) => boolean {
-  // picomatch throws on an empty pattern, which a stored tool set can hold.
+  // A stored tool set can hold any string.
   const matchers = patterns
-    .filter((p) => p !== "")
+    .filter((p) => p !== "" && p.length <= MAX_PATTERN_LENGTH)
     .map((p) => picomatch(p, { dot: false, nocase: false }));
   return (name) => matchers.some((m) => m(name));
 }

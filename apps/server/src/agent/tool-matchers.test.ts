@@ -12,6 +12,7 @@ describe("isPlainToolPattern", () => {
   it.each([
     "web_search",
     "mcp__home-assistant__*",
+    "mcp__work__calendar.list",
     "mcp__{github,linear}__*",
     "!{web_search,fetch_url}",
     "sub?gent__*",
@@ -30,6 +31,7 @@ describe("isPlainToolPattern", () => {
     "!mcp__{github}__*",
     "!{mcp__{github,linear}__*}",
     "mcp__shard{10..13}__*",
+    "mcp__shard{1..3,5}__*",
     "!mcp__{shard[1,3]}__*",
     "mcp__[a",
     "!(web_search)",
@@ -40,8 +42,8 @@ describe("isPlainToolPattern", () => {
 });
 
 describe("compileToolMatchers", () => {
-  it("takes an empty entry as one that matches nothing", () => {
-    const match = compileToolMatchers(["", "recall"]);
+  it.each(["", "a".repeat(65_537)])("takes %.5s, which can't compile, as matching nothing", (p) => {
+    const match = compileToolMatchers([p, "recall"]);
     expect(match("recall")).toBe(true);
     expect(match("retain")).toBe(false);
   });

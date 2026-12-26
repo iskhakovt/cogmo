@@ -259,7 +259,7 @@ function schedulingRejection(error: SchedulingError): ToolRejection {
       { kind: "task_cap_exceeded" },
       (e) =>
         `you've hit the scheduled-task cap (${e.current}/${e.limit}). ` +
-        "Remove an unused task with `remove_task` before scheduling another.",
+        "It counts every profile's tasks. Remove an unused one with `remove_task`, or ask your user to with /schedules, before scheduling another.",
     )
     .with(
       { kind: "not_found" },
