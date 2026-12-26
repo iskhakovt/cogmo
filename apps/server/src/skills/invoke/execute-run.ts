@@ -3,6 +3,7 @@ import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { McpStore } from "../../mcp/store/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { truncate } from "../../util/string.js";
 import { DefaultCtxHandler } from "../ctx-handler.js";
 import { type DirectCtxHttpOptions, directCtxHttp } from "../ctx-http.js";
@@ -91,6 +92,7 @@ export async function executeRun(
         }),
       }),
     secretIssued: (value) => egress?.secretIssued(value),
+    placeholder: egress?.placeholder,
     egressMask: egress?.mask,
   });
 
@@ -136,7 +138,7 @@ export async function executeRun(
       const networked = cached.manifest.network !== undefined;
       return recordExecuted(deps, {
         ...write,
-        outcome: networked ? await blameEgress(deps.egress, outcome) : outcome,
+        outcome: networked ? await blameEgress(deps.egress, run.id, outcome) : outcome,
       });
     })
     .with({ kind: P.union("not_asked", "withhold") }, () =>
@@ -176,12 +178,14 @@ async function recordExecuted(
 }
 
 /**
- * `outcome`, or `egress_unavailable` in its place when it is an error of the
- * skill's own and the egress proxy is down: a skill sees that only as failed
+ * `outcome`, or in place of an error of the skill's own what its requests failed
+ * for: `credential_unavailable` when the proxy had no value for a bound secret,
+ * `egress_unavailable` when the proxy is down. A skill sees either only as failed
  * requests, whatever it raises for them (design/skills.md → Run failures).
  */
 async function blameEgress(
   egress: RunEgress | undefined,
+  runId: string,
   outcome: ExecutedOutcome,
 ): Promise<ExecutedOutcome> {
   if (egress === undefined || outcome.kind === "output") return outcome;
@@ -204,7 +208,24 @@ async function blameEgress(
       () => false,
     )
     .exhaustive();
-  if (!skillsOwn || (await egress.healthy())) return outcome;
+  if (!skillsOwn) return outcome;
+  const unavailable = await egress.unavailableSecrets(runId).catch((err: unknown) => {
+    // What the skill ended with is known, and is what the run records then.
+    log.warn({ err: loggableError(err), runId }, "could not read a run's refused secrets");
+    return [];
+  });
+  if (unavailable.length > 0) {
+    return {
+      kind: "error",
+      error: {
+        kind: "credential_unavailable",
+        message:
+          `the egress proxy had no usable value for ${unavailable.join(", ")}; ` +
+          `the skill ended with: ${message}`,
+      },
+    };
+  }
+  if (await egress.healthy()) return outcome;
   return {
     kind: "error",
     error: {

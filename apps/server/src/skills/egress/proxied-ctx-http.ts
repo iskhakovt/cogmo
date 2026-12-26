@@ -14,6 +14,7 @@ import {
   MAX_HTTP_RESPONSE_BYTES,
   responseTooLarge,
 } from "../ctx-http.js";
+import { CONNECTION_HEADERS } from "../secret-binding.js";
 import { proxyAuthorization } from "./credential.js";
 import {
   EGRESS_REASON_HEADER,
@@ -57,22 +58,12 @@ const REFUSALS: Readonly<Record<EgressRefusalReason, { kind: CtxErrorKind; why: 
   credential_revoked: { kind: "network_error", why: "the run is no longer in flight" },
   over_limit: { kind: "network_error", why: "the run has too many requests open" },
   upstream_error: { kind: "network_error", why: "the host could not be reached" },
+  credential_unavailable: {
+    kind: "network_error",
+    why: "a secret bound to it is not configured, or has a value its place in the request cannot hold",
+  },
   unavailable: { kind: "network_error", why: "the egress proxy could not check or record it" },
 };
-
-/** The connection's own headers, which this client and the proxy set between them. */
-const CONNECTION_HEADERS = [
-  "connection",
-  "content-length",
-  "expect",
-  "keep-alive",
-  "proxy-authorization",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-] as const;
 
 const DEFAULT_HEADERS = {
   accept: "*/*",

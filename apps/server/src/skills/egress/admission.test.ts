@@ -10,7 +10,13 @@ const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 const RUN_ID = subject.runId;
 const populate = { class: "populate", runId: RUN_ID } as const;
 const admitted: EgressRun = { kind: "admitted", skillName: "s", gitSha: "abc", shadow: true };
-const container = { allow: ["api.test"], tier: "container" } as const;
+const container = {
+  allow: ["api.test"],
+  tier: "container",
+  bound: [
+    { name: "key", binding: { destination: "https://api.test", location: "query", query: "k" } },
+  ],
+} as const;
 
 function admit(
   run: EgressRun,
@@ -38,6 +44,7 @@ describe("admitEgress", () => {
       allow: ["api.test"],
       limits: "container_run",
       shadow: true,
+      bound: container.bound,
     });
     expect(loadPolicy).toHaveBeenCalledWith("s", "abc");
   });
@@ -60,6 +67,7 @@ describe("admitEgress", () => {
       allow: ["pypi.org:443", "files.pythonhosted.org:443"],
       limits: "populate",
       shadow: false,
+      bound: [],
     });
     expect(getEgressRun).toHaveBeenCalledWith(expect.anything(), populate);
     expect(loadPolicy).not.toHaveBeenCalled();
@@ -104,6 +112,7 @@ describe("admitEgress, for a register's session", () => {
       allow: ["pypi.org:443", "files.pythonhosted.org:443"],
       limits: "populate",
       shadow: false,
+      bound: [],
     });
     expect(getEgressRegisterSession).toHaveBeenCalledWith(expect.anything(), {
       phase: "register_install",

@@ -93,6 +93,7 @@ function egressStub(healthy: boolean) {
   const session = {
     http: { send: vi.fn<CtxHttp["send"]>() },
     mask: egressMask(CREDENTIAL),
+    placeholder: (name: string) => `placeholder-${name}`,
     secretIssued: vi.fn(),
     close: vi.fn(),
   };
@@ -100,6 +101,7 @@ function egressStub(healthy: boolean) {
     session,
     open: vi.fn<RunEgress["open"]>(() => session),
     healthy: vi.fn(async () => healthy),
+    unavailableSecrets: vi.fn<RunEgress["unavailableSecrets"]>(async () => []),
     containers: mock<ContainerEgress>(),
     registerSessions: mock<SkillEgressStore>(),
     listenerId: async () => null,
@@ -306,6 +308,27 @@ describe("executeRun", () => {
       expect(egress.healthy).not.toHaveBeenCalled();
     });
 
+    it("gives a bound secret as the run's placeholder for it", async () => {
+      const egress = egressStub(true);
+      secretsStore.getSecret.mockResolvedValue("raw-value");
+      const given = vi.fn();
+      vi.mocked(dispatchToRuntime).mockImplementation(async (config, runtime, task) => {
+        given(await task.ctxHandler.handle({ method: "secrets.get", args: { name: "api_key" } }));
+        return sendingRuntime({ ok: true, output: 1 })(config, runtime, task);
+      });
+      const binding = {
+        destination: "https://api.example.com/*",
+        location: "query",
+        query: "key",
+      } as const;
+
+      await execute(egress, { ...NETWORK, secrets: [{ name: "api_key", binding }] });
+
+      const answer = JSON.stringify(given.mock.calls);
+      expect(answer).toContain("placeholder-api_key");
+      expect(answer).not.toContain("raw-value");
+    });
+
     it("tells it which raw secrets the run was given", async () => {
       const egress = egressStub(true);
       secretsStore.getSecret.mockResolvedValue("raw-value");
@@ -365,6 +388,37 @@ describe("executeRun", () => {
         );
       },
     );
+
+    it("keeps the skill's own error when the refused secrets cannot be read", async () => {
+      const egress = egressStub(true);
+      egress.unavailableSecrets.mockRejectedValue(new Error("database down"));
+      vi.mocked(dispatchToRuntime).mockImplementation(sendingRuntime(RAISED));
+
+      const executed = await execute(egress, NETWORK);
+
+      assertKind(executed, "executed");
+      expect(executed.outcome).toMatchObject({ kind: "error", error: { kind: "skill_raised" } });
+    });
+
+    it("records credential_unavailable, naming the secrets, whether or not the proxy is up", async () => {
+      vi.mocked(dispatchToRuntime).mockImplementation(sendingRuntime(RAISED));
+      for (const healthy of [true, false]) {
+        const egress = egressStub(healthy);
+        egress.unavailableSecrets.mockResolvedValue(["api_key", "token"]);
+
+        const executed = await execute(egress, NETWORK);
+
+        assertKind(executed, "executed");
+        expect(executed.outcome).toEqual({
+          kind: "error",
+          error: {
+            kind: "credential_unavailable",
+            message:
+              "the egress proxy had no usable value for api_key, token; the skill ended with: boom",
+          },
+        });
+      }
+    });
 
     it.each([
       ["the proxy is up", true, NETWORK, RAISED],

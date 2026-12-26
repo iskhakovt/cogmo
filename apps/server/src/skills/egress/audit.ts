@@ -1,6 +1,7 @@
 import type { EgressSubject } from "./credential.js";
 import type { EgressTarget } from "./policy.js";
 import type { RecordedRefusalReason } from "./reasons.js";
+import type { EgressBindings } from "./secret-placement.js";
 
 /** How a request whose row was `pending` ended; `status` is the upstream's. */
 export type EgressCompletion = { responseBytes: number } & (
@@ -26,12 +27,18 @@ export interface EgressAudit {
     subject: EgressSubject;
     target: EgressTarget;
     requestBytes: number;
+    bindings: EgressBindings;
   }): Promise<string>;
   complete(rowId: string, completion: EgressCompletion): Promise<void>;
   refused(args: {
     subject: EgressSubject;
     target: EgressTarget;
     reason: RecordedRefusalReason;
+    bindings: EgressBindings;
   }): Promise<void>;
-  shadowed(args: { subject: EgressSubject; target: EgressTarget }): Promise<void>;
+  shadowed(args: {
+    subject: EgressSubject;
+    target: EgressTarget;
+    bindings: EgressBindings;
+  }): Promise<void>;
 }

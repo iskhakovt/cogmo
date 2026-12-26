@@ -988,6 +988,13 @@
       "when": 1798268853075,
       "tag": "0140_private_tool_servers",
       "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1798298488920,
+      "tag": "0141_skill_egress_bindings",
+      "breakpoints": true
     }
   ]
 }

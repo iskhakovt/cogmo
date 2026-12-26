@@ -70,7 +70,7 @@ const deployedOutcomeFields = {
       detected: SkillEffectsSchema.readonly(),
     }),
     hosts: z.array(z.string()).readonly(),
-    secrets: z.array(z.object({ name: z.string(), bound: z.boolean() })).readonly(),
+    secrets: z.array(z.object({ name: z.string(), boundTo: z.string().nullable() })).readonly(),
     dependencies: z.array(z.string()).readonly(),
     schedule: z.string().nullable(),
     reasons: z.array(z.enum(SKILL_RISK_REASONS)).readonly(),

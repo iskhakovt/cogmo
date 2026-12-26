@@ -12,6 +12,7 @@ import {
   type EgressCall,
   type EgressStart,
   type FromEgressChild,
+  SecretsAnswerSchema,
   ToEgressChildSchema,
 } from "./child-protocol.js";
 import type { EgressSubject } from "./credential.js";
@@ -161,5 +162,10 @@ function proxyOptions(
       .with({ kind: "revoked" }, ({ kind }) => ({ kind, subject }))
       .with({ kind: P.union("admitted", "shadow_only") }, (admitted) => ({ ...admitted, subject }))
       .exhaustive();
-  return { ...options, credentialKey: Buffer.from(credentialKey, "base64"), audit, admit };
+  const secrets: EgressProxyOptions["secrets"] = async (subject, names) => {
+    const call: EgressCall = { method: "secrets", subject, names: [...names] };
+    const values = await ask(call, SecretsAnswerSchema, limits);
+    return values && new Map(values);
+  };
+  return { ...options, credentialKey: Buffer.from(credentialKey, "base64"), audit, admit, secrets };
 }

@@ -15,6 +15,7 @@ import {
 import { profiles, users } from "../../agent/store/schema.js";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
 import { userIdentities } from "../../transport/store/schema.js";
+import { EgressBindingsSchema } from "../egress/secret-placement.js";
 import {
   ClassifierLogSchema,
   SkillEffectsSchema,
@@ -513,6 +514,7 @@ export const skillEgressFailureReason = pgEnum("skill_egress_failure_reason", [
   "host_not_allowed",
   "blocked_address",
   "credential_revoked",
+  "credential_unavailable",
   "not_http",
   "too_large",
   "over_limit",
@@ -556,6 +558,8 @@ export const skillEgress = pgTable(
     status: integer("status"),
     outcome: skillEgressOutcome("outcome").notNull(),
     failureReason: skillEgressFailureReason("failure_reason"),
+    /** What became of the bound secrets the request named; null when it named none. */
+    bindings: jsonbZod("bindings", EgressBindingsSchema),
     createdAt: ts(),
   },
   (t) => [

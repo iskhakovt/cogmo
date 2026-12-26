@@ -22,6 +22,7 @@ import type { CtxFailure, CtxHandler } from "./dispatcher.js";
 import { type EgressMask, MASKED_CREDENTIAL } from "./egress/credential.js";
 import { parseHttpUrl } from "./http-destination.js";
 import type { SkillRunServices } from "./run-as.js";
+import { boundSecrets, secretName } from "./secret-binding.js";
 import type { SkillManifest } from "./types.js";
 import { wallClockSOf } from "./wall-clock.js";
 
@@ -63,6 +64,11 @@ export interface DefaultCtxHandlerOptions {
   http: CtxHttp;
   /** Told each raw value `ctx.secrets.get` is about to give the skill. */
   secretIssued: (value: string) => void;
+  /**
+   * What the skill gets for a bound secret, which the egress proxy fills in;
+   * undefined with the proxy off, where a bound secret is given as its value.
+   */
+  placeholder: ((name: string) => string) | undefined;
   /**
    * Hides the run's egress credential, which a container-tier skill holds, in
    * what it stores and logs and what is audited; undefined with the egress
@@ -150,7 +156,9 @@ export class DefaultCtxHandler implements CtxHandler {
   #now: () => string;
   #http: CtxHttp;
   #secretIssued: DefaultCtxHandlerOptions["secretIssued"];
+  #placeholder: DefaultCtxHandlerOptions["placeholder"];
   #egressMask: EgressMask | undefined;
+  #boundSecrets: ReadonlySet<string>;
   #declaredSecrets: ReadonlySet<string>;
 
   constructor(opts: DefaultCtxHandlerOptions) {
@@ -166,10 +174,10 @@ export class DefaultCtxHandler implements CtxHandler {
     this.#now = opts.now ?? (() => new Date().toISOString());
     this.#http = opts.http;
     this.#secretIssued = opts.secretIssued;
+    this.#placeholder = opts.placeholder;
     this.#egressMask = opts.egressMask;
-    this.#declaredSecrets = new Set(
-      opts.manifest.secrets.map((s) => (typeof s === "string" ? s : s.name)),
-    );
+    this.#declaredSecrets = new Set(opts.manifest.secrets.map(secretName));
+    this.#boundSecrets = new Set(boundSecrets(opts.manifest.secrets).map(({ name }) => name));
   }
 
   async handle(call: { method: string; args: unknown }): Promise<Result<unknown, CtxFailure>> {
@@ -270,14 +278,22 @@ export class DefaultCtxHandler implements CtxHandler {
     if (isEgressCaSecret(name)) {
       return refused("not_in_allowlist", `secret '${name}' is Cogmo's own`, name);
     }
-    const { reserved, value } = await this.#runInTx(async (tx) =>
-      (await isPrivateServerSecret(tx, this.#mcpStore, name))
-        ? { reserved: true, value: undefined }
-        : { reserved: false, value: await this.#secretsStore.getSecret(tx, name) },
-    );
+    const placeholder = this.#boundSecrets.has(name) ? this.#placeholder?.(name) : undefined;
+    const { reserved, value } = await this.#runInTx(async (tx) => {
+      if (await isPrivateServerSecret(tx, this.#mcpStore, name)) {
+        return { reserved: true, value: undefined };
+      }
+      return {
+        reserved: false,
+        value: placeholder === undefined ? await this.#secretsStore.getSecret(tx, name) : undefined,
+      };
+    });
     if (reserved) {
       return refused("not_in_allowlist", `secret '${name}' belongs to a private tool server`, name);
     }
+    // Its value is not looked up: the proxy refuses the request that needs one with
+    // no value, so that the run ends as that and not as the skill's own error.
+    if (placeholder !== undefined) return served("secrets.get", placeholder, name);
     if (value === undefined) {
       return refused("secret_not_found", `secret '${name}' is declared but not configured`, name);
     }
