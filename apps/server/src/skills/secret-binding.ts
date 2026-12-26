@@ -108,12 +108,12 @@ const UnplacedBindingSchema = z.object({
   destination: z.string().min(1),
   substitute: z.union([z.literal("url"), z.string().startsWith("header:")]).optional(),
   // A place without its `location` is a mistake, not a raw secret.
-  location: z.never().optional(),
-  header: z.never().optional(),
-  query: z.never().optional(),
-  path: z.never().optional(),
+  location: z.never("must come with the place's own field").optional(),
+  header: z.never("needs `location: header`").optional(),
+  query: z.never("needs `location: query`").optional(),
+  path: z.never("needs `location: path`").optional(),
   // Not built: raw, the skill would get the refresh token the exchange is to keep from it.
-  exchange: z.never().optional(),
+  exchange: z.never("is not supported").optional(),
 });
 
 /** Manifest-declared secret: its name, raw, or an object that may bind it. */

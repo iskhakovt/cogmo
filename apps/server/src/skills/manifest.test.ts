@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseManifest } from "./manifest.js";
+import { manifestErrorIssues, parseManifest } from "./manifest.js";
 
 const MIN_FIELDS = `
 name: my-skill
@@ -136,6 +136,30 @@ budget:
     const yaml = `${MIN_FIELDS}\nresources:\n  memory_mb: 4096`;
     const result = parseManifest(frontmatter(yaml));
     expect(result.isErr()).toBe(true);
+  });
+
+  it.each([
+    [
+      "a place without its field",
+      "{destination: 'https://api.test', location: header}",
+      "secrets.0.binding.header: Invalid input: expected string, received undefined",
+    ],
+    [
+      "an unknown place",
+      "{destination: 'https://api.test', location: body}",
+      "secrets.0.binding.location: Invalid discriminator value. Expected 'header' | 'query' | 'path'",
+    ],
+    [
+      "an exchange",
+      "{destination: 'https://api.test', exchange: oauth_refresh}",
+      "secrets.0.binding.exchange: is not supported",
+    ],
+  ])("says what is wrong with a binding that has %s", (_name, binding, issue) => {
+    const yaml = `${MIN_FIELDS}\nsecrets:\n  - name: key\n    binding: ${binding}`;
+    const error = parseManifest(frontmatter(yaml))._unsafeUnwrapErr();
+
+    expect(manifestErrorIssues(error)).toContain(issue);
+    expect(manifestErrorIssues(error)).not.toContain("secrets.0: Invalid input");
   });
 
   it("preserves a markdown body with --- thematic-break lines", () => {
