@@ -8,6 +8,7 @@ import { toolCallContext } from "../test/factories.js";
 import { mcpDescriptorToToolSpec } from "./adapter.js";
 import type { McpConnectionPool } from "./client/pool.js";
 import type { McpServer, McpToolDescriptor } from "./config.js";
+import type { McpPoolError } from "./errors.js";
 
 function makeServer(name = "github"): McpServer {
   return {
@@ -54,22 +55,33 @@ function makePool(callTool: (...args: unknown[]) => Promise<unknown>): McpConnec
 }
 
 describe("mcpDescriptorToToolSpec", () => {
-  it("rejects the call with the pool's reason when it has no connection", async () => {
-    const pool = {
-      getConnection: vi.fn(async () =>
-        err({ code: "server_unhealthy" as const, lastError: "spawn ENOENT" }),
-      ),
-    } as unknown as McpConnectionPool;
-    const spec = mcpDescriptorToToolSpec({
-      server: makeServer(),
-      descriptor: makeDescriptor(),
-      pool,
-      timeoutMs: 30_000,
-    });
-    expect((await spec.handler({ repo: "x" }, {} as never))._unsafeUnwrapErr().message).toBe(
-      `no MCP connection: ${externalContent("MCP server is unhealthy: spawn ENOENT")}`,
-    );
-  });
+  it.each<[McpPoolError, string]>([
+    [
+      { code: "server_unhealthy", lastError: "HTTP 500: go away" },
+      `MCP server is unhealthy: ${externalContent("HTTP 500: go away")}`,
+    ],
+    [
+      { code: "connect_failed", error: new Error("HTTP 403: go away") },
+      `could not connect to the MCP server: ${externalContent("HTTP 403: go away")}`,
+    ],
+    [{ code: "evicted" }, "MCP server was removed"],
+  ])(
+    "rejects the call with the pool's reason when it has no connection: %o",
+    async (error, message) => {
+      const pool = {
+        getConnection: vi.fn(async () => err(error)),
+      } as unknown as McpConnectionPool;
+      const spec = mcpDescriptorToToolSpec({
+        server: makeServer(),
+        descriptor: makeDescriptor(),
+        pool,
+        timeoutMs: 30_000,
+      });
+      expect((await spec.handler({ repo: "x" }, {} as never))._unsafeUnwrapErr().message).toBe(
+        message,
+      );
+    },
+  );
 
   it("composes the canonical tool name", () => {
     const spec = mcpDescriptorToToolSpec({
@@ -177,6 +189,19 @@ describe("mcpDescriptorToToolSpec", () => {
     });
     expect((await spec.handler({}, {} as never))._unsafeUnwrap()).toBe(
       externalContent('{"number":42,"opened":true}'),
+    );
+  });
+
+  it("envelopes non-text content as JSON", async () => {
+    const content = [{ type: "resource_link", uri: "https://example.com/doc", text: "Doc" }];
+    const spec = mcpDescriptorToToolSpec({
+      server: makeServer(),
+      descriptor: makeDescriptor(),
+      pool: makePool(async () => ({ content })),
+      timeoutMs: 30_000,
+    });
+    expect((await spec.handler({}, {} as never))._unsafeUnwrap()).toBe(
+      externalContent(JSON.stringify(content)),
     );
   });
 

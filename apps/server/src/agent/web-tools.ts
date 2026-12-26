@@ -173,7 +173,9 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
       );
       if (res.isErr()) return reject(`web_search failed: ${res.error}`);
 
-      const data = TavilySearchResponseSchema.parse(await res.value.json());
+      const reply = await readReply("web_search", res.value, TavilySearchResponseSchema, signal);
+      if (reply.isErr()) return reject(`web_search failed: ${reply.error}`);
+      const data = reply.value;
 
       if (data.results.length === 0) return ok("No results found.");
 
@@ -237,18 +239,21 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
       );
       if (res.isErr()) return reject(`web_answer failed: ${res.error}`);
 
-      const data = OpenRouterAnswerSchema.parse(await res.value.json());
+      const reply = await readReply("web_answer", res.value, OpenRouterAnswerSchema, signal);
+      if (reply.isErr()) return reject(`web_answer failed: ${reply.error}`);
+      const { choices, citations = [] } = reply.value;
 
-      const answer = data.choices[0]?.message.content;
-      if (answer === undefined || answer === null) return ok("No answer returned.");
-      const citations = data.citations;
-
-      if (citations && citations.length > 0) {
-        return ok(
-          externalContent(`${answer}\n\nSources:\n${citations.map((c) => `- ${c}`).join("\n")}`),
-        );
-      }
-      return ok(externalContent(answer));
+      const answer = choices[0]?.message.content ?? null;
+      const outside = [
+        ...(answer !== null ? [answer] : []),
+        ...(citations.length > 0 ? [`Sources:\n${citations.map((c) => `- ${c}`).join("\n")}`] : []),
+      ];
+      return ok(
+        [
+          ...(answer === null ? ["No answer returned."] : []),
+          ...(outside.length > 0 ? [externalContent(outside.join("\n\n"))] : []),
+        ].join("\n\n"),
+      );
     },
   });
 }
@@ -480,7 +485,9 @@ function retriesExhausted(failure: RetryableFailure): DirectFetchFailure {
 function transientFailure(e: unknown): DirectFetchFailure {
   return {
     kind: "transient",
-    message: messageOf(e),
+    // An `UpstreamError` here is `fetchFailed`'s; any other can quote the page or its server.
+    message:
+      e instanceof UpstreamError ? e.message : `Fetch failed: ${externalContent(messageOf(e))}`,
     cause: { reason: "threw", err: loggableError(e) },
   };
 }
@@ -659,7 +666,13 @@ async function tavilyExtract(
     );
   }
 
-  const data = TavilyExtractResponseSchema.parse(await res.value.json());
+  const reply = await readReply("fetch_url", res.value, TavilyExtractResponseSchema, signal);
+  if (reply.isErr()) {
+    return reject(
+      `Failed to fetch URL. Direct fetch: ${directError}. Tavily fallback: ${reply.error}`,
+    );
+  }
+  const data = reply.value;
   const result = data.results[0];
   if (result?.raw_content) return ok(result.raw_content);
 
@@ -690,6 +703,26 @@ function upstreamFailure(
   signal?.throwIfAborted();
   logger.warn({ err: loggableError(e), tool }, "web tool upstream request failed");
   return err(e instanceof Error ? e.message : String(e));
+}
+
+/**
+ * A successful response's body as `schema` reads it. A body that isn't what
+ * the API promises is an upstream failure named in our own words, since a
+ * parse error quotes the body. A cancelled call throws its abort instead.
+ */
+async function readReply<T>(
+  tool: string,
+  response: Response,
+  schema: z.ZodType<T>,
+  signal: AbortSignal | undefined,
+): Promise<Result<T, string>> {
+  try {
+    return ok(schema.parse(await response.json()));
+  } catch (e) {
+    signal?.throwIfAborted();
+    logger.warn({ err: loggableError(e), tool }, "web tool reply could not be read");
+    return err("the service's reply could not be read");
+  }
 }
 
 /** A failed response's error, quoting the head of its body for the model. */

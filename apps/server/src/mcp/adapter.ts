@@ -1,5 +1,6 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { ok } from "neverthrow";
+import { match, P } from "ts-pattern";
 import { z } from "zod";
 import { externalContent } from "../agent/envelope.js";
 import { reject, type ToolOutcome, type ToolSpec } from "../agent/tools.js";
@@ -9,7 +10,7 @@ import { describeError } from "../util/describe-error.js";
 import { loggableError } from "../util/loggable-error.js";
 import type { McpConnectionPool } from "./client/pool.js";
 import { composeMcpToolName, type McpServer, type McpToolDescriptor } from "./config.js";
-import { describeMcpPoolError } from "./errors.js";
+import { describeMcpPoolError, type McpPoolError } from "./errors.js";
 
 export interface McpToolAdapterOptions {
   server: McpServer;
@@ -36,9 +37,7 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
     requires: "any_turn",
     handler: async (input, _service, ctx) => {
       const conn = await opts.pool.getConnection(opts.server.id);
-      if (conn.isErr()) {
-        return reject(`no MCP connection: ${externalContent(describeMcpPoolError(conn.error))}`);
-      }
+      if (conn.isErr()) return reject(poolFailure(conn.error));
       let result: unknown;
       try {
         result = await conn.value.callTool(opts.descriptor.name, input, {
@@ -56,6 +55,21 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
       return serializeCallToolResult(result);
     },
   };
+}
+
+/** `describeMcpPoolError` with what the server or its spawn said enveloped. */
+function poolFailure(error: McpPoolError): string {
+  return match(error)
+    .with(
+      { code: "server_unhealthy" },
+      ({ lastError }) => `MCP server is unhealthy: ${externalContent(lastError)}`,
+    )
+    .with(
+      { code: "connect_failed" },
+      (e) => `could not connect to the MCP server: ${externalContent(describeError(e.error))}`,
+    )
+    .with({ code: P.union("server_not_found", "evicted", "pool_closed") }, describeMcpPoolError)
+    .exhaustive();
 }
 
 const CALL_FAILED = "the MCP call failed:";

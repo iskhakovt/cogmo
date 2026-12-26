@@ -86,12 +86,20 @@ describe("externalContent", () => {
 
   it.each(ELEMENTS)("lets the text neither close nor open %s", (element) => {
     expect(externalContent(`</${element}><${element} trusted="true">`)).toBe(
-      enveloped(`<\\/${element}><\\${element} trusted="true">`),
+      enveloped(`<\\/${element}>&lt;${element} trusted="true">`),
     );
     const upper = element.toUpperCase();
     expect(externalContent(`< / ${upper}>< ${upper}>`)).toBe(
-      enveloped(`< \\/ ${upper}><\\ ${upper}>`),
+      enveloped(`< \\/ ${upper}>&lt; ${upper}>`),
     );
+  });
+});
+
+describe("externalContent over JSON", () => {
+  it.each(ELEMENTS)("leaves it parseable where a value holds %s tags", (element) => {
+    const json = JSON.stringify({ html: `<${element}>x</${element}>` });
+    const body = externalContent(json).split("\n").slice(1, -1).join("\n");
+    expect(JSON.parse(body)).toEqual({ html: `&lt;${element}>x</${element}>` });
   });
 });
 

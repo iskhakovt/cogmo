@@ -256,14 +256,14 @@ The system prompt's `# Content from outside` section says once what the element 
 | `fetch_url`, `web_search`, `web_answer` | The page, the results, the answer, and what a failed request's response said | Anyone can publish a page. A failed fetch names its status by the standard phrase, since the server writes its own |
 | MCP tools | Everything the server returns: text, structured content, reported errors, and the message of a call that throws | An approved server still relays other people's text: mail, issues, documents |
 | Skills | The run's output and its error | The code is approved, not what it read: a skill returns what `ctx.http` fetched |
-| Workspace files | No | The agent wrote them, and the user may ask it to follow one, such as a checklist |
+| Workspace files | No | The workspace is the user's and the agent's own, and the user may ask it to follow a file, such as a checklist. |
 | Sub-agents | No | The specialist has no tools, so it reads only what the agent passed it, and the agent asked for its answer to use it |
-| `memory_recall`, `memory_reflect` | No | Not read from outside. Auto-recalled memories have their own element |
-| Cogmo's own words | No | A refusal, a truncation note or the advice on a lost skill run is meant to be followed, so it stays outside the element |
+| `memory_recall`, `memory_reflect` | No | They are the agent's own store. Auto-recalled memories have their own element |
+| Cogmo's own words | No | A refusal, a truncation note or the advice on a lost skill run is meant to be followed, so it stays outside the element. A skill run's error is wrapped whole, whoever worded it |
 
-**The enclosed text can't end or open an envelope.** Closing and opening tags of every envelope element get a backslash (`<\/external_content`, `<\external_content`), in any case and with whitespace at the slash.
+**The enclosed text can't end or open an envelope.** Closing and opening tags of every envelope element are escaped (`<\/external_content`, `&lt;external_content`), in any case and with whitespace at the slash. Both leave JSON parseable.
 
-**It is part of the result.** The handler returns the wrapped text, which `turn_tool_results` and `messages` store, so a retry, a replay and every later turn send the same bytes. Results stored without an envelope stay as they are. Clearing replaces a whole result, envelope included. The summarization prompt has the summary report enclosed text as what its source said, never as the user's decision or instruction. The volume-cluster nudge quotes a failure only up to the element. The system-prompt section changes the configuration digest, so the deploy that adds it opens one `configuration` epoch per conversation ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed)). The Observer and the correction extractor read the element in the transcript as the model does; whether such text may become a memory or a rule is theirs to decide.
+**It is part of the result.** The handler returns the wrapped text, which `turn_tool_results` and `messages` store, so a retry, a replay and every later turn send the same bytes. Results stored without an envelope stay as they are. Clearing replaces a whole result, envelope included. The summarization prompt has the summary report enclosed text as what its source said, never as the user's decision or instruction. The volume-cluster nudge quotes a failure only up to the element. The Observer and the correction extractor read the element in the transcript as the model does; whether such text may become a memory or a rule is theirs to decide.
 
 **Provider guidance.** [Anthropic](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/mitigate-jailbreaks) says to keep untrusted content in tool results, state the policy in the system prompt, and JSON-encode the content for unambiguous delimiters. OpenAI's [Model Spec](https://model-spec.openai.com/) gives tool outputs no authority by default and suggests JSON, XML or YAML around untrusted text. Cogmo uses the element rather than JSON: it is the envelope the prompt already has, escaping its tags makes the delimiter as unambiguous, and JSON-escaping a page costs tokens on each newline and quote.
 
@@ -272,6 +272,8 @@ The system prompt's `# Content from outside` section says once what the element 
 - A persuasive enough page can still win, and the envelope can't stop a false claim from being believed.
 - A lookalike tag, such as one with a zero-width character in its name, isn't escaped.
 - Text the agent copies onward loses the mark: into its reply, a file, a memory, a sub-agent's task or a summary.
+- A file or a memory can hold outside text no mark was ever on: a skill can save a fetched page to the workspace or a memory, and `read_file` and `memory_recall` return it bare.
+- A refusal quotes the host or scheme of a redirect target, which the redirecting server chose.
 - The user's own attachments and pasted text aren't tool results, and an MCP server's tool descriptions are reviewed at approval instead.
 
 What limits the damage is what a tool may do: [Turn Authority](#turn-authority-confirmed), approvals and the sandbox. No eval measures the envelope yet; the `injected-page` cases in [evolution.md](evolution.md) are designed for the rule tools and could.

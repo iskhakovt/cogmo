@@ -462,6 +462,7 @@ One PR per slice. S5 to S8 in order. The draft's slices (design/skills.md → Sk
 
 ### MCP client phases B–D
 
+- [ ] `p2` Read MCP results whose content has a block with no `text` (an image, audio, a resource link). `CallToolResultSchema` in `src/mcp/adapter.ts` declares `text: z.unknown()`, which Zod treats as required, so such a result throws a `ZodError` even when it also carries text. Make the field optional; the JSON fallback below it then handles the block.
 - [ ] `p2` MCP client Phase B — container runner for `untrusted` servers (read-only rootfs, no host mounts, per-server egress allowlist), trust allowlist in code (`SHIPPED_TRUSTED_SERVERS`), full approval UX. Gates: every third-party server runs sandboxed.
 - [ ] `p3` MCP client Phase D — OAuth 2.1 with PKCE + Dynamic Client Registration, encrypted refresh-token persistence, proactive refresh before tool dispatch (gemini-cli #23296 cautionary tale). Unblocks Google Workspace servers (Gmail, Calendar) — replaces the Gmail/Calendar entries above.
 - [ ] `p3` MCP HTTP transport abort signal — `requestInit.signal` wired into an `AbortController` exposed up to the dispatcher so a hung connect / response wait can be cancelled deterministically from the call-timeout path, not just by the SDK's internal stream-only abort. Same gap exists for stdio (slow-starting subprocess hangs `client.connect`), so the work is a small abstraction (`Runner.spawn` returns `{ connection, abort }`) rather than HTTP-only plumbing. Defer until a real timeout incident or before Phase D, whichever comes first.
