@@ -220,6 +220,14 @@ describe("a fire, for a user with one chat", () => {
     expect(await user.shownAt("telegram", "42")).toBe(landed);
     expect(await user.shownAt("telegram", "-100")).toBe(group);
   });
+
+  it("stays on an active Direct chat outside any client when there is nothing else", async () => {
+    const user = await openUser();
+    await user.say(user.first, 5);
+    await user.show("direct", "local", user.first, 600);
+
+    expect(await user.fire()).toBe(user.first);
+  });
 });
 
 describe("a fire, for a user with two chats on one conversation", () => {

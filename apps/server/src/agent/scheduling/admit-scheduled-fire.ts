@@ -167,9 +167,10 @@ async function readDestination(
     task.userId,
     task.profileId,
   );
+  const read = channels.filter(hasReader);
   // The newest session on each conversation: the chats sharing one share its last message.
   const opened = R.pipe(
-    channels.filter(hasReader),
+    read.length > 0 ? read : channels,
     R.map((channel) => channel.current),
     R.filter(R.isNonNullish),
     R.sortBy([(current) => current.openedAt.getTime(), "desc"]),

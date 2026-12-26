@@ -462,16 +462,17 @@ export interface TransportStore
   removeChannel(tx: Transaction, channelId: string): Promise<void>;
 
   /**
-   * Every reachable channel for `(userId, profileId)`, distinct on
-   * `(channelId, platformAddress)` with the newest row's `receive` mode.
-   * Closed sessions are included — a `/end`-ed Telegram chat is still
-   * reachable, the rotation just opens a fresh session against the same
-   * `(channelId, platformAddress)`. A revoked Direct client's addresses are
-   * not: nobody can read what is sent there. A Telegram group is not either, nor
-   * a chat whose newest session is on a group's conversation: these callers
-   * send private text no member asked for. Nor is an address another profile or user is active at. A `receive: "all"` address is a
-   * Web UI tab, which chooses the conversation it shows and may be closed for
-   * good, so tabs are returned only for a user no other channel reaches.
+   * Every reachable channel for `(userId, profileId)`, distinct on `(channelId,
+   * platformAddress)` with the newest row's `receive` mode. Closed sessions are
+   * included — a `/end`-ed Telegram chat is still reachable, the rotation just
+   * opens a fresh session against the same `(channelId, platformAddress)`. A
+   * revoked Direct client's addresses are not: nobody can read what is sent
+   * there. A Telegram group is not either, nor a chat whose newest session is
+   * on a group's conversation: these callers send private text no member asked
+   * for. Nor is an address another profile or user is active at. A `receive:
+   * "all"` address is a Web UI tab, which chooses the conversation it shows and
+   * may be closed for good, so tabs are returned only for a user no other
+   * channel reaches.
    */
   findReachableChannelsForUserProfile(
     tx: Transaction,
