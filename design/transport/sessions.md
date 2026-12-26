@@ -250,7 +250,7 @@ This is the canonical "where can we reach this user for this profile?" query, us
 Sessions are the delivery targets for response routing. See [response-routing.md](response-routing.md) for strategies.
 
 - **`reply` routing** traces the turn's inbound messages back to their `channelSessionId`, following a chat a system move has taken elsewhere
-- **`broadcast` routing** takes every active session on the conversation, for scheduled and pipeline turns
+- **`broadcast` routing** takes every active session on the conversation, for scheduled and pipeline turns; a Telegram group's is left out (`notAtTelegramGroup`), since the bot serves private chats only
 - **`receive: "all"` sessions** receive all responses for the conversation regardless of routing config (private conversations only)
 
 ## Aliases

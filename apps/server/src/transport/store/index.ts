@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, ne, notExists, notLike, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -41,6 +41,7 @@ import {
   inboundMessages,
   userIdentities,
 } from "./schema.js";
+import { notAtTelegramGroup } from "./telegram-groups.js";
 
 export * from "./direct-clients.js";
 export * from "./direct-replies.js";
@@ -337,7 +338,7 @@ export interface TransportStore
   /** The session while it may still get a reply owed to it (`mayGetOwedReply`), active or moved along. */
   getReplySession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
-  /** A conversation's active sessions, a revoked Direct client's left out. */
+  /** A conversation's active sessions, a revoked Direct client's and a Telegram group's left out. */
   getActiveSessionsForConversation(
     tx: Transaction,
     conversationId: string,
@@ -383,7 +384,7 @@ export interface TransportStore
     params: { conversationId: string; inboundIds: ReadonlyArray<string> },
   ): Promise<ReadonlyArray<{ channelId: string; platformAddress: string }>>;
 
-  /** Find active sessions with receive='all' for a conversation. */
+  /** Find active sessions with receive='all' for a conversation, a Telegram group's left out. */
   getReceiveAllSessions(tx: Transaction, conversationId: string): Promise<ReadonlyArray<Session>>;
 
   /** The user a platform handle maps to on a channel: the channel's wildcard identity if it has one, else the handle's own row. */
@@ -1128,6 +1129,7 @@ export class DrizzleTransportStore implements TransportStore {
           eq(channelSessions.conversationId, conversationId),
           eq(channelSessions.status, "active"),
           notAtRevokedClient(tx),
+          notAtTelegramGroup(tx),
         ),
       );
   }
@@ -1262,6 +1264,7 @@ export class DrizzleTransportStore implements TransportStore {
           eq(channelSessions.conversationId, conversationId),
           eq(channelSessions.status, "active"),
           eq(channelSessions.receive, "all"),
+          notAtTelegramGroup(tx),
         ),
       );
   }
@@ -1613,9 +1616,7 @@ export class DrizzleTransportStore implements TransportStore {
         and(
           eq(conversations.userId, userId),
           eq(conversations.profileId, profileId),
-          // Telegram gives a group a negative id. The bot answers in no group, but
-          // may have a session at one, recorded as private.
-          or(ne(channels.type, "telegram"), notLike(channelSessions.platformAddress, "-%")),
+          notAtTelegramGroup(tx),
           notExists(
             tx
               .select({ x: sql<number>`1` })

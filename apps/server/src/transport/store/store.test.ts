@@ -1394,6 +1394,10 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result.map((channel) => channel.platformAddress).sort()).toEqual(["-300", "42"]);
+
+      // What is sent on the conversation leaves the group out too.
+      const active = await tx((trx) => store.getActiveSessionsForConversation(trx, conversationId));
+      expect(active.map((session) => session.platformAddress).sort()).toEqual(["-300", "42"]);
     });
 
     it("leaves out a revoked Direct client's addresses and keeps an active one's", async () => {
