@@ -164,6 +164,8 @@ async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {
     agentStore,
     transportStore,
     owedEvents: owedEventStore,
+    // Tabs stream from the serve process, which this command can't ask.
+    isTabOpen: () => false,
     idleTimeoutMs: sessionTiming().idleTimeoutMs,
     clock: () => new Date(),
   };

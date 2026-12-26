@@ -41,6 +41,7 @@ import {
   inboundMessages,
   userIdentities,
 } from "./schema.js";
+import { notAtTelegramGroup } from "./telegram-groups.js";
 
 export * from "./direct-clients.js";
 export * from "./direct-replies.js";
@@ -107,13 +108,15 @@ export type PersistInboundParams =
       platformTs: Date;
     };
 
-/** `(channelId, channelType, platformAddress, receive)` tuple from `findReachableChannelsForUserProfile`. */
+/** A chat of the user's on the profile, from `findReachableChannelsForUserProfile`. */
 export interface ReachableChannel {
   channelId: string;
   /** `channels.type` — lets callers require a channel with a given capability. */
   channelType: string;
   platformAddress: string;
   receive: ChannelSessionReceive;
+  /** The conversation the chat is on and when its session opened; null with no active session. */
+  current: { conversationId: string; openedAt: Date } | null;
 }
 
 export type { BufferedInboundEntry };
@@ -335,7 +338,7 @@ export interface TransportStore
   /** The session while it may still get a reply owed to it (`mayGetOwedReply`), active or moved along. */
   getReplySession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
-  /** A conversation's active sessions, a revoked Direct client's left out. */
+  /** A conversation's active sessions, a revoked Direct client's and a Telegram group's left out. */
   getActiveSessionsForConversation(
     tx: Transaction,
     conversationId: string,
@@ -381,7 +384,7 @@ export interface TransportStore
     params: { conversationId: string; inboundIds: ReadonlyArray<string> },
   ): Promise<ReadonlyArray<{ channelId: string; platformAddress: string }>>;
 
-  /** Find active sessions with receive='all' for a conversation. */
+  /** Find active sessions with receive='all' for a conversation, a Telegram group's left out. */
   getReceiveAllSessions(tx: Transaction, conversationId: string): Promise<ReadonlyArray<Session>>;
 
   /** The user a platform handle maps to on a channel: the channel's wildcard identity if it has one, else the handle's own row. */
@@ -460,14 +463,17 @@ export interface TransportStore
   removeChannel(tx: Transaction, channelId: string): Promise<void>;
 
   /**
-   * Every reachable channel for `(userId, profileId)`, distinct on
-   * `(channelId, platformAddress)` with the newest row's `receive` mode.
-   * Closed sessions are included — a `/end`-ed Telegram chat is still
-   * reachable, the rotation just opens a fresh session against the same
-   * `(channelId, platformAddress)`. A revoked Direct client's addresses are
-   * not: nobody can read what is sent there. A `receive: "all"` address is a
-   * Web UI tab, which chooses the conversation it shows and may be closed for
-   * good, so tabs are returned only for a user no other channel reaches.
+   * Every reachable channel for `(userId, profileId)`, distinct on `(channelId,
+   * platformAddress)` with the newest row's `receive` mode. Closed sessions are
+   * included — a `/end`-ed Telegram chat is still reachable, the rotation just
+   * opens a fresh session against the same `(channelId, platformAddress)`. A
+   * revoked Direct client's addresses are not: nobody can read what is sent
+   * there. A Telegram group is not either, nor a chat whose newest session is
+   * on a group's conversation: these callers send private text no member asked
+   * for. Nor is an address another profile or user is active at. A `receive:
+   * "all"` address is a Web UI tab, which chooses the conversation it shows and
+   * may be closed for good, so tabs are returned only for a user no other
+   * channel reaches.
    */
   findReachableChannelsForUserProfile(
     tx: Transaction,
@@ -657,7 +663,11 @@ function finishedOriginal(row: {
     });
 }
 
-/** Whether someone can read what is sent to the address: a Direct address outside a client's has no feed. */
+/**
+ * Whether someone can read what is sent to the address: a Direct address
+ * outside a client's has no feed. A channel type this build has no adapter
+ * for counts: setup creates none, and its liveness check always warns.
+ */
 export function hasReader({ channelType, platformAddress }: ReachableChannel): boolean {
   return channelType !== "direct" || isClientAddress(platformAddress);
 }
@@ -1123,6 +1133,7 @@ export class DrizzleTransportStore implements TransportStore {
           eq(channelSessions.conversationId, conversationId),
           eq(channelSessions.status, "active"),
           notAtRevokedClient(tx),
+          notAtTelegramGroup(tx),
         ),
       );
   }
@@ -1148,6 +1159,7 @@ export class DrizzleTransportStore implements TransportStore {
           and(
             eq(channelSessions.conversationId, params.conversationId),
             eq(channelSessions.status, "active"),
+            notAtTelegramGroup(tx),
           ),
           inArray(
             channelSessions.id,
@@ -1257,6 +1269,7 @@ export class DrizzleTransportStore implements TransportStore {
           eq(channelSessions.conversationId, conversationId),
           eq(channelSessions.status, "active"),
           eq(channelSessions.receive, "all"),
+          notAtTelegramGroup(tx),
         ),
       );
   }
@@ -1584,19 +1597,22 @@ export class DrizzleTransportStore implements TransportStore {
     // `expires_at` (design/transport/sessions.md → Lifecycle).
     //
     // The notExists clause excludes addresses currently bound to an
-    // active session on a different profile for the same user. Without
-    // it, rotation would move a session over the user's in-flight
-    // conversation on another profile, silently hijacking their context
-    // to the scheduled fire's profile. Self-joining the same tables
+    // active session of another profile or another user. Without it,
+    // rotation would close that session and send this user's text over an
+    // in-flight conversation. Self-joining the same tables
     // requires aliases (`other_cs`, `other_conv`).
     const otherCs = alias(channelSessions, "other_cs");
     const otherConv = alias(conversations, "other_conv");
-    const reachable = await tx
+    const newest = await tx
       .selectDistinctOn([channelSessions.channelId, channelSessions.platformAddress], {
         channelId: channelSessions.channelId,
         channelType: channels.type,
         platformAddress: channelSessions.platformAddress,
         receive: channelSessions.receive,
+        status: channelSessions.status,
+        conversationId: channelSessions.conversationId,
+        openedAt: channelSessions.createdAt,
+        isPrivate: conversations.isPrivate,
       })
       .from(channelSessions)
       .innerJoin(conversations, eq(conversations.id, channelSessions.conversationId))
@@ -1605,6 +1621,7 @@ export class DrizzleTransportStore implements TransportStore {
         and(
           eq(conversations.userId, userId),
           eq(conversations.profileId, profileId),
+          notAtTelegramGroup(tx),
           notExists(
             tx
               .select({ x: sql<number>`1` })
@@ -1615,8 +1632,7 @@ export class DrizzleTransportStore implements TransportStore {
                   eq(otherCs.channelId, channelSessions.channelId),
                   eq(otherCs.platformAddress, channelSessions.platformAddress),
                   eq(otherCs.status, "active"),
-                  eq(otherConv.userId, userId),
-                  ne(otherConv.profileId, profileId),
+                  or(ne(otherConv.userId, userId), ne(otherConv.profileId, profileId)),
                 ),
               ),
           ),
@@ -1628,6 +1644,12 @@ export class DrizzleTransportStore implements TransportStore {
         channelSessions.platformAddress,
         desc(channelSessions.id),
       );
+    const reachable = newest
+      .filter((row) => row.isPrivate)
+      .map(({ status, conversationId, openedAt, isPrivate: _isPrivate, ...chat }) => ({
+        ...chat,
+        current: status === "active" ? { conversationId, openedAt } : null,
+      }));
     const notTabs = reachable.filter((channel) => channel.receive !== "all");
     return notTabs.some(hasReader) ? notTabs : reachable;
   }

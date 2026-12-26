@@ -42,7 +42,7 @@ If the system moves a chat to another conversation, a reply still owed to that c
 
 `continues_session_id` records which. A session `moveSession` opens names the first session of the unbroken run of system moves behind it: the closed session's own `continues_session_id`, or that session. Every other open leaves it null, so the run ends at `/new`, `/resume` (back to the same conversation too), an idle reset and a resolved hold. `/end` and a revoked Direct client leave no active session to continue one.
 
-A session **may still get a reply owed to it** (`mayGetOwedReply`, `src/transport/store/reply-sessions.ts`) when it is active, or when the active session at its channel and address continues it, or continues the session it continues itself. A closed session also needs both conversations private, with the same user and profile, and neither session `none`. A revoked client's never qualify.
+A session **may still get a reply owed to it** (`mayGetOwedReply`, `src/transport/store/reply-sessions.ts`) when it is active, or when the active session at its channel and address continues it, or continues the session it continues itself. A closed session also needs both conversations private, with the same user and profile, and neither session `none`. A revoked client's never qualify, nor a Telegram group's.
 
 One filter decides it for every read, so no two of a turn's sends can disagree:
 
@@ -231,15 +231,15 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 
 **A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so another conversation's text never streams into the tab's view, its next send still finds its conversation, and a closed tab gets no session back. `start_pipeline`'s answer names the run's page (`/chat/<conversation id>`); a fire's opens the next time `/chat` loads while it is the newest.
 
-The exception is a user no other channel reaches, whose tabs a rotation still takes, every tab the user has had included, so a fire or a pipeline start has somewhere to deliver. Such a tab shows the new conversation's stream in the old view (frames name no conversation), mixed with what is still owed to the old one when a move lands in mid-turn, since that reply [follows the tab](#replies-follow-a-move-confirmed). Its next send answers 409 until it reopens a conversation, and its disconnect closes only the session its stream opened, not the one the rotation did. Residual: telling an open tab about the new conversation needs a push to it (todo.md → Scheduling).
+The exception is a user no other channel reaches, whose tabs a rotation still takes, so a fire or a pipeline start has somewhere to deliver. A fire takes the open ones and leaves the closed ([scheduling.md](../scheduling.md#synthetic-conversation-turn)); a pipeline start takes every tab the user has had. Such a tab shows the new conversation's stream in the old view (frames name no conversation), mixed with what is still owed to the old one when a move lands in mid-turn, since that reply [follows the tab](#replies-follow-a-move-confirmed). Its next send answers 409 until it reopens a conversation, and its disconnect closes only the session its stream opened, not the one the rotation did. Residual: telling an open tab about the new conversation needs a push to it (todo.md → Scheduling).
 
 ## Reachability Lookups
 
-`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can move it onto a fresh conversation. A revoked Direct client's addresses are left out, as its sessions are from `getActiveSessionsForConversation` ([direct-ingress.md](direct-ingress.md#replies)).
+`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples, each with the conversation the chat is on now, for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can move it onto a fresh conversation. A Telegram group (a negative chat id) and a chat whose newest session is on a group's conversation are left out, since what these callers send is the user's own, and so is a chat that another profile or another user is active at. A revoked Direct client's addresses are left out, as its sessions are from `getActiveSessionsForConversation` ([direct-ingress.md](direct-ingress.md#replies)).
 
-Web UI tabs (`receive: 'all'`) are returned only when no other address has a reader: a tab's page load mints its address, so most are closed for good, and an open one shows the conversation its user chose ([Web UI Sessions](#web-ui-sessions)). A Direct address outside a client's has no feed, so it doesn't count as a reader.
+Web UI tabs (`receive: 'all'`) are returned only when no other address has a reader: a tab's page load mints its address, so most are closed for good (a fire tells them apart by their streams), and an open one shows the conversation its user chose ([Web UI Sessions](#web-ui-sessions)). A Direct address outside a client's has no feed, so it doesn't count as a reader.
 
-This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire` when it rotates onto a fresh conversation and by the pipeline start.
+This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire`, to choose the chat a fire goes to and to rotate, and by the pipeline start.
 
 ## Cleanup
 
@@ -250,7 +250,7 @@ This is the canonical "where can we reach this user for this profile?" query, us
 Sessions are the delivery targets for response routing. See [response-routing.md](response-routing.md) for strategies.
 
 - **`reply` routing** traces the turn's inbound messages back to their `channelSessionId`, following a chat a system move has taken elsewhere
-- **`broadcast` routing** takes every active session on the conversation, for scheduled and pipeline turns
+- **`broadcast` routing** takes every active session on the conversation, for scheduled and pipeline turns; a Telegram group's is left out (`notAtTelegramGroup`), since the bot serves private chats only
 - **`receive: "all"` sessions** receive all responses for the conversation regardless of routing config (private conversations only)
 
 ## Aliases

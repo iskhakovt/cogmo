@@ -6,8 +6,9 @@
  *   1. Lock the task `FOR UPDATE`, then read the fire. No task or no fire:
  *      `not_found`, nothing written.
  *   2. A fire past `owed` returns its committed verdict.
- *   3. Read the destination: the most recent private conversation, its
- *      active sessions, and every reachable channel.
+ *   3. Read the destination: every reachable chat, the conversation each is
+ *      on, and when each was last active. A Web UI tab counts while it is
+ *      open; with nothing but closed ones, the newest conversation does.
  *   4. Sample the clock, then decide, the first match winning: `expired`;
  *      `superseded` at or below the task's highest dispatched slot;
  *      `no_reachable_channel`; otherwise `dispatched`.
@@ -19,12 +20,17 @@
  * throws, for the caller's retry.
  */
 
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
-import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
+import {
+  hasReader,
+  type ReachableChannel,
+  type TransportStore,
+} from "../../transport/store/index.js";
 import {
   type AgentStore,
   type FireTransition,
@@ -43,18 +49,21 @@ export interface AdmitScheduledFireDeps {
     | "claimFire"
     | "skipFire"
     | "setLastDispatchedFor"
-    | "findMostRecentConversationForUserProfile"
+    | "getLastMessageTimes"
+    | "findNewestPrivateConversation"
+    | "claimConversation"
     | "createConversation"
   >;
   transportStore: Pick<
     TransportStore,
-    | "getActiveSessionsForConversation"
     | "findReachableChannelsForUserProfile"
     | "findInboundByIdempotencyKey"
     | "moveSession"
     | "persistInbound"
   >;
   owedEvents: Pick<OwedEventStore, "record">;
+  /** Whether the Web UI tab at the address holds a live stream to this process. */
+  isTabOpen: (platformAddress: string) => boolean;
   idleTimeoutMs: number;
   /** Wall clock: sampled after the lock wait and the reads, on every attempt. */
   clock: () => Date;
@@ -71,10 +80,15 @@ export type AdmissionVerdict =
   | { kind: "skipped"; reason: ScheduledTaskFireSkipReason }
   | { kind: "not_found" };
 
-/** Where a dispatch lands. */
+/**
+ * Where a dispatch lands. A `rotate` moves `channels`, none when every tab is
+ * closed. For a user with only the Web UI it is `after` their newest
+ * conversation, whose row it writes: a second fire that read the same one
+ * decides again, whichever tabs each saw open.
+ */
 type Destination =
   | { kind: "reuse"; conversationId: string }
-  | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel> }
+  | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel>; after: string | null }
   | { kind: "none" };
 
 /** What step 4 decides for an `owed` fire. */
@@ -146,38 +160,66 @@ function decide(
 }
 
 /**
- * Step 3's reads, returning the destination as of a clock sampled after
- * them: the most recent private conversation when it has an active session
- * and is engaged (last message inside the idle timeout) or empty; otherwise
- * every reachable channel, rotated onto a fresh conversation.
+ * Step 3's reads, returning the destination as of a clock sampled after them:
+ * the conversation of the chat active last, when that is inside the idle
+ * timeout or the conversation is empty, moving nothing; otherwise every
+ * chat in reach, rotated onto a fresh conversation. Active counts from the
+ * later of the session's opening and the conversation's last message, as the
+ * idle check on an inbound does (`transport/sessions/resolve-session.ts`).
  */
 async function readDestination(
   tx: Transaction,
   deps: AdmitScheduledFireDeps,
   task: ScheduledTask,
 ): Promise<(now: Date) => Destination> {
-  const conversation = await deps.agentStore.findMostRecentConversationForUserProfile(
+  const reachable = await deps.transportStore.findReachableChannelsForUserProfile(
     tx,
     task.userId,
     task.profileId,
   );
-  const sessions =
-    conversation === undefined
-      ? []
-      : await deps.transportStore.getActiveSessionsForConversation(tx, conversation.id);
-  const channels = await deps.transportStore.findReachableChannelsForUserProfile(
-    tx,
-    task.userId,
-    task.profileId,
+  if (reachable.length === 0) return () => ({ kind: "none" });
+  // A closed tab shows nothing, whatever session its address still has.
+  const channels = reachable.filter(
+    (channel) => channel.receive !== "all" || deps.isTabOpen(channel.platformAddress),
   );
+  const newest = reachable.some((channel) => channel.receive === "all")
+    ? await deps.agentStore.findNewestPrivateConversation(tx, task.userId)
+    : undefined;
+  // With every tab closed and no other reader, the user next sees their newest
+  // conversation, which `/chat` opens, unless that runs another profile.
+  const read = channels.filter(hasReader);
+  const shown =
+    read.length > 0 || newest === undefined
+      ? (read.length > 0 ? read : channels)
+          .map((channel) => channel.current)
+          .filter((current) => current !== null)
+      : newest.profileId === task.profileId
+        ? [{ conversationId: newest.id, openedAt: newest.createdAt }]
+        : [];
+  // The newest session on each conversation: the chats sharing one share its last message.
+  const opened = R.pipe(
+    shown,
+    R.sortBy([(current) => current.openedAt.getTime(), "desc"]),
+    R.uniqueBy((current) => current.conversationId),
+  );
+  const lastMessages = await deps.agentStore.getLastMessageTimes(
+    tx,
+    opened.map((current) => current.conversationId),
+  );
+  const candidates = opened.map(({ conversationId, openedAt }) => {
+    const lastMessageAt = lastMessages.get(conversationId);
+    return {
+      conversationId,
+      lastActiveMs: Math.max(openedAt.getTime(), lastMessageAt?.getTime() ?? 0),
+      empty: lastMessageAt === undefined,
+    };
+  });
+  const latest = R.firstBy(candidates, [R.prop("lastActiveMs"), "desc"]);
   return (now) => {
-    if (conversation !== undefined && sessions.length > 0) {
-      const { lastMessageAt } = conversation;
-      if (lastMessageAt === null || now.getTime() - lastMessageAt.getTime() < deps.idleTimeoutMs) {
-        return { kind: "reuse", conversationId: conversation.id };
-      }
+    if (latest && (latest.empty || now.getTime() - latest.lastActiveMs < deps.idleTimeoutMs)) {
+      return { kind: "reuse", conversationId: latest.conversationId };
     }
-    return channels.length === 0 ? { kind: "none" } : { kind: "rotate", channels };
+    return { kind: "rotate", channels, after: newest?.id ?? null };
   };
 }
 
@@ -200,7 +242,8 @@ async function writeDispatch(
 
   const conversationId = await match(args.destination)
     .with({ kind: "reuse" }, ({ conversationId }) => Promise.resolve(conversationId))
-    .with({ kind: "rotate" }, async ({ channels }) => {
+    .with({ kind: "rotate" }, async ({ channels, after }) => {
+      if (after !== null) await deps.agentStore.claimConversation(tx, after);
       const created = await deps.agentStore.createConversation(tx, {
         userId: task.userId,
         profileId: task.profileId,

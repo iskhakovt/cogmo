@@ -26,8 +26,8 @@ const CHANNEL = {
 interface World {
   task: ScheduledTask | undefined;
   fires: Map<string, ScheduledTaskFire>;
-  conversation: { id: string; lastMessageAt: Date | null } | undefined;
-  activeSessions: string[];
+  /** The conversation {@link CHANNEL} is on, by a session opened a day ago. */
+  conversation: { id: string; lastMessageAt: Date | undefined } | undefined;
   reachable: Array<typeof CHANNEL>;
   inbounds: Map<string, { id: string; conversationId: string; content: string }>;
   owed: OwedEvent[];
@@ -62,7 +62,6 @@ function world(): World {
     task: task(),
     fires: new Map(),
     conversation: undefined,
-    activeSessions: [],
     reachable: [CHANNEL],
     inbounds: new Map(),
     owed: [],
@@ -98,6 +97,7 @@ function deps(w: World): AdmitScheduledFireDeps {
   const log = (call: string) => w.calls.push(call);
   return {
     runInTx,
+    isTabOpen: () => false,
     idleTimeoutMs,
     clock: () => {
       log("clock");
@@ -130,9 +130,16 @@ function deps(w: World): AdmitScheduledFireDeps {
         w.fires.set(slot, { ...fire, status: "skipped", skipReason: reason, resolvedAt });
         return { kind: "transitioned" };
       },
-      findMostRecentConversationForUserProfile: async () => {
-        log("findMostRecentConversation");
-        return w.conversation;
+      getLastMessageTimes: async () => {
+        log("getLastMessageTimes");
+        const { id, lastMessageAt } = w.conversation ?? {};
+        return new Map(id !== undefined && lastMessageAt ? [[id, lastMessageAt]] : []);
+      },
+      claimConversation: async () => {
+        throw new Error("claimed a conversation for a user with a chat");
+      },
+      findNewestPrivateConversation: async () => {
+        throw new Error("asked for the newest conversation of a user with a chat");
       },
       createConversation: async () => {
         log("createConversation");
@@ -149,13 +156,16 @@ function deps(w: World): AdmitScheduledFireDeps {
       },
     },
     transportStore: {
-      getActiveSessionsForConversation: async () => {
-        log("getActiveSessions");
-        return w.activeSessions.map((id) => ({ id }) as never);
-      },
       findReachableChannelsForUserProfile: async () => {
         log("findReachableChannels");
-        return w.reachable;
+        const current =
+          w.conversation === undefined
+            ? null
+            : {
+                conversationId: w.conversation.id,
+                openedAt: new Date(NOW.getTime() - 24 * 60 * 60_000),
+              };
+        return w.reachable.map((channel) => ({ ...channel, current }));
       },
       findInboundByIdempotencyKey: async (_tx, key) => {
         log("findInboundByIdempotencyKey");
@@ -242,14 +252,6 @@ describe("admitScheduledFire: what the existing dispatch got wrong", () => {
     expect((await deliver(w, "2026-05-14T10:00:00.000Z")).kind).toBe("dispatched");
     expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "superseded" });
   });
-
-  it("an engaged conversation with no active session is not reused: the fire rotates", async () => {
-    const w = world();
-    w.conversation = { id: "conv-engaged", lastMessageAt: new Date(NOW.getTime() - 30_000) };
-    w.activeSessions = [];
-    const verdict = await deliver(w, SLOT);
-    expect(verdict).toMatchObject({ kind: "dispatched", conversationId: "conv-new-1" });
-  });
 });
 
 describe("admitScheduledFire", () => {
@@ -297,18 +299,17 @@ describe("admitScheduledFire", () => {
     expect(w.calls.slice(0, 7)).toEqual([
       "lockScheduledTask",
       "findFire",
-      "findMostRecentConversation",
       "findReachableChannels",
+      "getLastMessageTimes",
       "clock",
       "setLastDispatchedFor",
       "claimFire",
     ]);
   });
 
-  it("reuses an engaged conversation with an active session, rotating nothing", async () => {
+  it("reuses an engaged conversation a chat is on, rotating nothing", async () => {
     const w = world();
     w.conversation = { id: "conv-engaged", lastMessageAt: new Date(NOW.getTime() - 30_000) };
-    w.activeSessions = ["session-1"];
     expect(await deliver(w, SLOT)).toMatchObject({
       kind: "dispatched",
       conversationId: "conv-engaged",
@@ -317,10 +318,9 @@ describe("admitScheduledFire", () => {
     expect(w.calls).not.toContain("moveSession");
   });
 
-  it("reuses an empty conversation with an active session", async () => {
+  it("reuses an empty conversation a chat is on", async () => {
     const w = world();
-    w.conversation = { id: "conv-empty", lastMessageAt: null };
-    w.activeSessions = ["session-1"];
+    w.conversation = { id: "conv-empty", lastMessageAt: undefined };
     expect(await deliver(w, SLOT)).toMatchObject({
       kind: "dispatched",
       conversationId: "conv-empty",
@@ -330,7 +330,6 @@ describe("admitScheduledFire", () => {
   it("rotates off an idle conversation, judged by the clock sampled after the reads", async () => {
     const w = world();
     w.conversation = { id: "conv-idle", lastMessageAt: new Date(NOW.getTime() - idleTimeoutMs) };
-    w.activeSessions = ["session-1"];
     expect(await deliver(w, SLOT)).toMatchObject({
       kind: "dispatched",
       conversationId: "conv-new-1",

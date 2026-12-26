@@ -118,6 +118,8 @@ export interface AgentFunctionWiring {
   agentTools: AgentTools;
   timing: SessionTiming;
   deliveryRouter: DeliveryRouter;
+  /** Whether a Web UI tab streams from this process: `WebStreamRegistry.has`. */
+  isTabOpen: (platformAddress: string) => boolean;
   codingServiceFactory: (conversationId: string) => CodingService;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
@@ -139,6 +141,7 @@ export function createAgentFunctions(
     agentTools,
     timing,
     deliveryRouter,
+    isTabOpen,
     codingServiceFactory,
     skillRunner,
     mcpRegistry,
@@ -285,6 +288,7 @@ export function createAgentFunctions(
         agentStore: core.agentStore,
         transportStore: core.transportStore,
         owedEvents: core.owedEventStore,
+        isTabOpen,
         idleTimeoutMs: timing.idleTimeoutMs,
         clock: () => new Date(),
         relay: owedRelay,

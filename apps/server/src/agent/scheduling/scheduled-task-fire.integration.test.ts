@@ -59,8 +59,6 @@ beforeAll(async () => {
         runInTx,
         agentStore,
         transportStore: {
-          getActiveSessionsForConversation: (tx, conversationId) =>
-            transportStore.getActiveSessionsForConversation(tx, conversationId),
           findReachableChannelsForUserProfile: (tx, userId, profileId) =>
             transportStore.findReachableChannelsForUserProfile(tx, userId, profileId),
           findInboundByIdempotencyKey: (tx, key) =>
@@ -74,6 +72,7 @@ beforeAll(async () => {
           },
         },
         owedEvents: owedStore,
+        isTabOpen: () => false,
         idleTimeoutMs: 5 * 60_000,
         clock: () => NOW,
         relay,
