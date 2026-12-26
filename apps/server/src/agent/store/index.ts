@@ -124,6 +124,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getProfileOwner = this.#profiles.getProfileOwner.bind(this.#profiles);
   readonly updateProfile = this.#profiles.updateProfile.bind(this.#profiles);
   readonly holdProfileMark = this.#profiles.holdProfileMark.bind(this.#profiles);
+  readonly hasPrivateProfile = this.#profiles.hasPrivateProfile.bind(this.#profiles);
   readonly markProfilePrivate = this.#profiles.markProfilePrivate.bind(this.#profiles);
   readonly countProfileReferences = this.#profiles.countProfileReferences.bind(this.#profiles);
   readonly deleteProfile = this.#profiles.deleteProfile.bind(this.#profiles);

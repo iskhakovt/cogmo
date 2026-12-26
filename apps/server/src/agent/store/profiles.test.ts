@@ -223,6 +223,19 @@ describe("DrizzleProfileStore", () => {
     });
   });
 
+  it("hasPrivateProfile finds a private org profile among shared ones", async () => {
+    const userId = await seedUser(tx);
+    const base = { basePrompt: "p", model: "m", toolSet: [] };
+    await tx((trx) => store.createProfile(trx, { ...base, userId, name: "chat" }));
+    const org = await tx((trx) =>
+      store.createProfile(trx, { ...base, userId: null, name: "mail" }).then(expectOk),
+    );
+
+    expect(await tx((trx) => store.hasPrivateProfile(trx))).toBe(false);
+    await tx((trx) => store.markProfilePrivate(trx, org.id));
+    expect(await tx((trx) => store.hasPrivateProfile(trx))).toBe(true);
+  });
+
   describe("profile admin", () => {
     it("createProfile defaults memoryScope to null when not supplied", async () => {
       const userId = await seedUser(tx);

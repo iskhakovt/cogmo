@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import {
   GetObjectCommand,
   HeadObjectCommand,
@@ -11,6 +12,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../logger.js";
 import { decryptBuffer, encryptBuffer, isEncrypted } from "../secrets/blob-envelope.js";
+import { ATTACHMENT_PREFIXES } from "../transport/attachment-store.js";
 import type { FileError, Service } from "./service.js";
 
 /**
@@ -145,12 +147,17 @@ export interface FileWorkspace {
 export function createFileWorkspace(
   client: S3Client,
   bucket: string,
+  /**
+   * Whether the attachments in this bucket are hidden: any conversation's,
+   * a private profile's included, are under the same prefixes.
+   */
+  attachmentsHidden: () => Promise<boolean>,
   encryption?: FileServiceEncryption,
 ): FileWorkspace {
   const conversations = new Map<string, ReadEntry>();
   return {
     forConversation: (conversationId) =>
-      createFiles(client, bucket, encryption, {
+      createFiles(client, bucket, attachmentsHidden, encryption, {
         get: (path) => conversations.get(`${conversationId}:${path}`),
         set: (path, entry) => {
           conversations.set(`${conversationId}:${path}`, entry);
@@ -158,7 +165,7 @@ export function createFileWorkspace(
       }),
     forRun: () => {
       const own = new Map<string, ReadEntry>();
-      return createFiles(client, bucket, encryption, {
+      return createFiles(client, bucket, attachmentsHidden, encryption, {
         get: (path) => own.get(path),
         set: (path, entry) => {
           own.set(path, entry);
@@ -166,6 +173,16 @@ export function createFileWorkspace(
       });
     },
   };
+}
+
+/**
+ * Whether `path` is under one of the attachment store's prefixes. An
+ * S3-compatible server that maps keys to file names can resolve `./` and
+ * `//`, so the path is compared as it would.
+ */
+function isAttachmentPath(path: string): boolean {
+  const [first] = posix.normalize(`/${path}`).slice(1).split("/");
+  return ATTACHMENT_PREFIXES.some((prefix) => prefix === first);
 }
 
 /** The AWS SDK's per-request options for a caller's signal. */
@@ -176,6 +193,7 @@ function requestOptions(signal: AbortSignal | undefined): { abortSignal?: AbortS
 function createFiles(
   client: S3Client,
   bucket: string,
+  attachmentsHidden: () => Promise<boolean>,
   encryption: FileServiceEncryption | undefined,
   readState: ReadState,
 ): Service["files"] {
@@ -293,6 +311,9 @@ function createFiles(
 
   return {
     async read(path, opts) {
+      if (isAttachmentPath(path) && (await attachmentsHidden())) {
+        return err({ kind: "not_found", path });
+      }
       let fetched: FetchResult;
       try {
         fetched = await fetchObject(path, opts?.signal);
@@ -381,11 +402,14 @@ function createFiles(
       });
       const response = await client.send(command, requestOptions(opts?.signal));
 
-      return (response.Contents ?? []).map((obj) => ({
+      const files = (response.Contents ?? []).map((obj) => ({
         path: obj.Key ?? "",
         size: obj.Size ?? 0,
         lastModified: obj.LastModified ?? new Date(0),
       }));
+      const workspace = files.filter((file) => !isAttachmentPath(file.path));
+      if (workspace.length === files.length || !(await attachmentsHidden())) return files;
+      return workspace;
     },
   };
 }

@@ -226,11 +226,11 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
-| `[proposed]` Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The attachment store takes its prefixes from the list the file service hides |
+| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other |
 | `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
 | `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new` starts a conversation there |
-| `[proposed]` Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
+| Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
 
 `rule_set` and `draft_skill` will be closed the same way when they are built.
 
@@ -271,7 +271,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 | A switch away and the mark at once | The switch locks the outgoing profile's row `FOR SHARE`, and the mark updates that row | The one that commits second fails with `40001` or waits, so a switch either commits before the mark or is refused by it: no private turn runs in between |
 | Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Disable the private servers, and don't run the older release on this database |
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
-| `[proposed]` The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
+| The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 
 **Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own.
 

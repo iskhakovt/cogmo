@@ -518,7 +518,7 @@ docker exec cogmo node dist/main.js profile private mail         # says what wou
 docker exec cogmo node dist/main.js profile private mail --yes   # marks it
 ```
 
-Nothing from its conversations goes to long-term memory, learned rules, core memory or the file workspace, and they can't be switched to another profile. It is offered only the tools its set names in full, and one server's by a pattern that spells the server out: `*` offers nothing. The command warns about each named tool that may send what the profile reads somewhere else. The mark is permanent, and the profile new chats start with can't have it. A release without the mark ignores it, so don't run an older one on this database.
+Nothing from its conversations goes to long-term memory, learned rules, core memory or the file workspace, and they can't be switched to another profile. It is offered only the tools its set names in full, and one server's by a pattern that spells the server out: `*` offers nothing. Once one exists, two things change for every profile: `read_file`, `list_files` and skills no longer see the images, documents and voice clips stored beside the workspace, and the Telegram bot sends its messages without link previews. The command warns about each named tool that may send what the profile reads somewhere else. The mark is permanent, and the profile new chats start with can't have it. A release without the mark ignores it, so don't run an older one on this database.
 
 ## Web UI
 

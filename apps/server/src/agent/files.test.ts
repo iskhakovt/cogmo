@@ -119,7 +119,9 @@ function conversationFiles(
   bucket: string,
   encryption?: { key: Uint8Array },
 ): ReturnType<FileWorkspace["forConversation"]> {
-  return createFileWorkspace(client, bucket, encryption).forConversation("conv-1");
+  return createFileWorkspace(client, bucket, async () => false, encryption).forConversation(
+    "conv-1",
+  );
 }
 
 const T0 = new Date("2026-05-19T10:00:00Z");
@@ -504,7 +506,7 @@ describe("createFileWorkspace — read state is per conversation", () => {
 
   it("a read in one conversation gates a later turn's write in the same conversation", async () => {
     const { client, calls } = existingFile("contents");
-    const workspace = createFileWorkspace(client, "bucket");
+    const workspace = createFileWorkspace(client, "bucket", async () => false);
 
     await workspace.forConversation("conv-a").read("f.md");
 
@@ -514,7 +516,7 @@ describe("createFileWorkspace — read state is per conversation", () => {
 
   it("a read in one conversation does not open a write in another", async () => {
     const { client, calls } = existingFile("contents");
-    const workspace = createFileWorkspace(client, "bucket");
+    const workspace = createFileWorkspace(client, "bucket", async () => false);
 
     await workspace.forConversation("conv-a").read("f.md");
 
@@ -526,7 +528,7 @@ describe("createFileWorkspace — read state is per conversation", () => {
 
   it("a run's namespace sees neither a conversation's reads nor another run's", async () => {
     const { client } = existingFile("contents");
-    const workspace = createFileWorkspace(client, "bucket");
+    const workspace = createFileWorkspace(client, "bucket", async () => false);
     await workspace.forConversation("conv-a").read("f.md");
     const first = workspace.forRun();
     await first.read("f.md");
@@ -853,5 +855,67 @@ describe("createFileWorkspace — client-side encryption", () => {
     expect(await files.list("notes/")).toEqual([
       { path: "notes/sensitive_filename.md", size: 50, lastModified: new Date("2026-05-09") },
     ]);
+  });
+});
+
+describe("createFileWorkspace — attachments in the bucket", () => {
+  const KEYS = [
+    "direct-voice/m/a.ogg",
+    "generated/t/1/0/1.png",
+    "generated-notes.md",
+    "inbound/a.jpg",
+    "normalized/a.jpg",
+    "notes/inbound/a.md",
+  ];
+
+  function filesOver(attachmentsHidden: () => Promise<boolean>) {
+    const s3 = s3Mock({
+      get: () => ({ Body: body("bytes"), LastModified: T0 }),
+      list: () => ({ Contents: KEYS.map((Key) => ({ Key, Size: 1, LastModified: T0 })) }),
+    });
+    return {
+      ...s3,
+      files: createFileWorkspace(s3.client, "bucket", attachmentsHidden).forRun(),
+    };
+  }
+
+  it("lists and reads them while they aren't hidden", async () => {
+    const { files } = filesOver(async () => false);
+
+    expect((await files.list()).map((f) => f.path)).toEqual(KEYS);
+    expect(await files.read("inbound/a.jpg")).toEqual(ok("bytes"));
+  });
+
+  it("lists only the workspace's own files once they are hidden", async () => {
+    const { files } = filesOver(async () => true);
+
+    expect((await files.list()).map((f) => f.path)).toEqual([
+      "generated-notes.md",
+      "notes/inbound/a.md",
+    ]);
+  });
+
+  it.each([
+    "inbound/a.jpg",
+    "generated/t/1/0/1.png",
+    "normalized/a.jpg",
+    "direct-voice/m/a.ogg",
+    "/inbound/a.jpg",
+    "./inbound/a.jpg",
+    "notes/../inbound/a.jpg",
+    "//inbound//a.jpg",
+  ])("answers a read of %s as not found, without fetching it", async (path) => {
+    const { files, calls } = filesOver(async () => true);
+
+    expect(await files.read(path)).toEqual(err({ kind: "not_found", path }));
+    expect(calls).toEqual([]);
+  });
+
+  it("reads the workspace's own files without asking", async () => {
+    const hidden = vi.fn().mockResolvedValue(true);
+    const { files } = filesOver(hidden);
+
+    expect(await files.read("notes/inbound/a.md")).toEqual(ok("bytes"));
+    expect(hidden).not.toHaveBeenCalled();
   });
 });

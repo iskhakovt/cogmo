@@ -180,6 +180,7 @@ const WHAT_THE_MARK_DOES = [
   "Its conversations can't be switched to another profile.",
   "It can read the file workspace but not write to it, and can't define pipelines or register skills.",
   "Other profiles don't see its scheduled tasks.",
+  "In every profile, file tools and skills stop seeing stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
   "It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
   "Memories, rules, core memory, files, pipelines and skills made before stay where they are.",
 ];
