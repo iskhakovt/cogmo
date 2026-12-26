@@ -128,11 +128,16 @@ DST contract (verified empirically in `src/agent/scheduling/cron.test.ts`):
 
 When a fire event lands, the fire function's admission dispatches the synthetic inbound, then re-enters the standard inbound pipeline via `inbound/arrived`. The agent loop is the composer for every user-facing surface — scheduled fires use it for the same reason inbounds do.
 
-**Dispatch decision: engaged reuse, or fresh-conversation rotate.**
+**Dispatch decision: the conversation a chat is on, or a fresh one.** `[confirmed]`
 
-1. Resolve the most recent private conversation for `(userId, profileId)`. If its last message is within `idleTimeoutMs`, the conversation is *engaged* — the user is mid-conversation. Otherwise the conversation is *idle* (or absent entirely).
-2. **Engaged → reuse.** Persist a synthetic `inbound_messages` row on the existing conversation with `source='scheduled'` and `channel_session_id=NULL`. The agent composes the reminder; `DeliveryRouter` delivers to whatever channels are currently attached to the conversation. `[confirmed]` Reuse also requires an active session on the conversation ([Admission](#admission)).
-3. **Idle, or no prior conversation → rotate.** Find every reachable channel for `(userId, profileId)` via `findReachableChannelsForUserProfile`, which leaves Web UI tabs out unless nothing else reaches the user ([sessions.md → Web UI Sessions](transport/sessions.md#web-ui-sessions)). If none, skip with reason `no_reachable_channel`. Otherwise create a fresh conversation, `moveSession` each reachable channel onto it (preserving each channel's prior `receive` mode; a reply still owed to the chat [follows it](transport/sessions.md#replies-follow-a-move-confirmed)), and persist the synthetic inbound on the new conversation. Same shape as `/new` + first inbound, just triggered by a clock event instead of a user command.
+The user's reachable chats for `(userId, profileId)` come from `findReachableChannelsForUserProfile`, which leaves Web UI tabs out unless nothing else reaches the user ([sessions.md → Web UI Sessions](transport/sessions.md#web-ui-sessions)). With none, the fire is skipped as `no_reachable_channel`. Of those someone reads (`hasReader`) that are on a private conversation, one decides: the chat active last. Activity is the later of the session's opening and the conversation's last message, as `resolveSession` measures quiet, so a chat that has just resumed an old conversation is active on it.
+
+1. **Active within `idleTimeoutMs`, or on a conversation with no message yet → reuse.** Persist a synthetic `inbound_messages` row on that chat's conversation with `source='scheduled'` and `channel_session_id=NULL`. The agent composes the reminder; `DeliveryRouter` delivers to every chat on the conversation. No chat moves.
+2. **Idle, or no such chat → rotate.** Create a fresh conversation, `moveSession` each reachable chat onto it (preserving each one's prior `receive` mode; a reply still owed to the chat [follows it](transport/sessions.md#replies-follow-a-move-confirmed)), and persist the synthetic inbound there. Same shape as `/new` + first inbound, just triggered by a clock event instead of a user command.
+
+Judging the chats, not the newest conversation, gives both guarantees. The fire is posted only on a conversation a chat is on, and a rotation moves no chat in mid-dialogue, since the chat active last is itself idle.
+
+Two chats on different conversations: the fire goes to the one active last and leaves the other alone, even when both are active. The user sees it where they are, once, and neither dialogue is interrupted. When both are idle, both move onto the fresh conversation, so the fire reaches each.
 
 **Synthetic inbound shape.** `inbound_messages.source` is an enum (`'user' | 'scheduled' | 'pipeline'`) that records the origin. Scheduled rows carry `channel_session_id IS NULL` (no originating session) and an `idempotency_key TEXT NOT NULL` (`${taskId}:${scheduledFor}`); user rows are the reverse. A check constraint enforces the link for every non-user source and a partial unique index on `idempotency_key` rejects duplicate inserts. The content carries the stored prompt, the scheduled-for timestamp and, when the tick coalesced earlier slots into it, their count ("at least 1000" at the cap), so the model can render "this was meant for 09:00, it's now 10:30" without an extra system-prompt round-trip.
 
@@ -206,7 +211,7 @@ The column holds only what `LatenessSchema` parses: the migration writes two of 
 
 1. Lock the task row `FOR UPDATE`, the transaction's first statement, and read the fire. No task or no fire: `not_found`, nothing written (the task was removed, or the fire pruned). The inbound's idempotency key is the fire's own, `${taskId}:${scheduled_for}` from its row, however the event spelled the slot.
 2. The fire is not `owed`: return its committed verdict.
-3. Resolve the destination: the most recent private conversation when it is engaged or empty and has an active session; otherwise every reachable channel, rotated onto a fresh conversation.
+3. Resolve the destination ([Synthetic conversation turn](#synthetic-conversation-turn)): the conversation of the chat active last, when that chat is not idle; otherwise every reachable channel, rotated onto a fresh conversation.
 4. Sample `now` from the injected clock, after the lock wait and the reads and again on a `40001` retry, and decide; the first match wins: expired; `last_dispatched_for >= scheduled_for`, `superseded`, under every lateness; no destination, `no_reachable_channel`; otherwise `dispatched`.
 5. Write: for `dispatched`, the task's `last_dispatched_for` (the fire's slot, above every one dispatched before it), the fire's claim (`WHERE status = 'owed'`), the rotation, the inbound, and the `inbound/arrived` owed event (`inbound-arrived-<inboundId>`), in that order; for a skip, the fire alone.
 

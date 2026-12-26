@@ -6,8 +6,8 @@
  *   1. Lock the task `FOR UPDATE`, then read the fire. No task or no fire:
  *      `not_found`, nothing written.
  *   2. A fire past `owed` returns its committed verdict.
- *   3. Read the destination: the most recent private conversation, its
- *      active sessions, and every reachable channel.
+ *   3. Read the destination: every reachable channel, the conversation each
+ *      is on, and when each was last active.
  *   4. Sample the clock, then decide, the first match winning: `expired`;
  *      `superseded` at or below the task's highest dispatched slot;
  *      `no_reachable_channel`; otherwise `dispatched`.
@@ -19,12 +19,17 @@
  * throws, for the caller's retry.
  */
 
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
-import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
+import {
+  hasReader,
+  type ReachableChannel,
+  type TransportStore,
+} from "../../transport/store/index.js";
 import {
   type AgentStore,
   type FireTransition,
@@ -43,12 +48,13 @@ export interface AdmitScheduledFireDeps {
     | "claimFire"
     | "skipFire"
     | "setLastDispatchedFor"
-    | "findMostRecentConversationForUserProfile"
+    | "getConversation"
+    | "getLastMessageTime"
     | "createConversation"
   >;
   transportStore: Pick<
     TransportStore,
-    | "getActiveSessionsForConversation"
+    | "resolveSession"
     | "findReachableChannelsForUserProfile"
     | "findInboundByIdempotencyKey"
     | "moveSession"
@@ -145,39 +151,69 @@ function decide(
     .exhaustive();
 }
 
+/** A reachable chat on a private conversation, and when its user was last active there. */
+interface AttendedChat {
+  conversationId: string;
+  /** The later of the session's opening and the conversation's last message, as `resolveSession` measures quiet. */
+  lastActiveAt: Date;
+  /** No message yet. */
+  empty: boolean;
+}
+
 /**
- * Step 3's reads, returning the destination as of a clock sampled after
- * them: the most recent private conversation when it has an active session
- * and is engaged (last message inside the idle timeout) or empty; otherwise
- * every reachable channel, rotated onto a fresh conversation.
+ * Step 3's reads, returning the destination as of a clock sampled after them:
+ * the conversation of the chat active last, when that is inside the idle
+ * timeout or the conversation is empty, moving nothing; otherwise every
+ * reachable channel, rotated onto a fresh conversation.
  */
 async function readDestination(
   tx: Transaction,
   deps: AdmitScheduledFireDeps,
   task: ScheduledTask,
 ): Promise<(now: Date) => Destination> {
-  const conversation = await deps.agentStore.findMostRecentConversationForUserProfile(
-    tx,
-    task.userId,
-    task.profileId,
-  );
-  const sessions =
-    conversation === undefined
-      ? []
-      : await deps.transportStore.getActiveSessionsForConversation(tx, conversation.id);
   const channels = await deps.transportStore.findReachableChannelsForUserProfile(
     tx,
     task.userId,
     task.profileId,
   );
+  const chats: AttendedChat[] = [];
+  for (const channel of channels.filter(hasReader)) {
+    const chat = await readAttendedChat(tx, deps, channel);
+    if (chat !== null) chats.push(chat);
+  }
+  const latest = R.firstBy(chats, [(chat) => chat.lastActiveAt.getTime(), "desc"]);
   return (now) => {
-    if (conversation !== undefined && sessions.length > 0) {
-      const { lastMessageAt } = conversation;
-      if (lastMessageAt === null || now.getTime() - lastMessageAt.getTime() < deps.idleTimeoutMs) {
-        return { kind: "reuse", conversationId: conversation.id };
-      }
+    if (
+      latest !== undefined &&
+      (latest.empty || now.getTime() - latest.lastActiveAt.getTime() < deps.idleTimeoutMs)
+    ) {
+      return { kind: "reuse", conversationId: latest.conversationId };
     }
     return channels.length === 0 ? { kind: "none" } : { kind: "rotate", channels };
+  };
+}
+
+/** Null for a chat with no active session, and for one on a group's conversation, where a broadcast is refused. */
+async function readAttendedChat(
+  tx: Transaction,
+  deps: AdmitScheduledFireDeps,
+  channel: ReachableChannel,
+): Promise<AttendedChat | null> {
+  const session = await deps.transportStore.resolveSession(
+    tx,
+    channel.channelId,
+    channel.platformAddress,
+  );
+  if (!session) return null;
+  const { conversationId, openedAt } = session;
+  const conversation = await deps.agentStore.getConversation(tx, conversationId);
+  if (conversation?.isPrivate !== true) return null;
+  const lastMessageAt = await deps.agentStore.getLastMessageTime(tx, conversationId);
+  return {
+    conversationId,
+    lastActiveAt:
+      lastMessageAt !== undefined && lastMessageAt > openedAt ? lastMessageAt : openedAt,
+    empty: lastMessageAt === undefined,
   };
 }
 

@@ -69,10 +69,8 @@ export const conversations = pgTable(
   },
   (t) => [
     index("idx_conversations_profile_id").on(t.profileId),
-    // Covers `findMostRecentConversationForUserProfile`'s filter on
-    // (user_id, profile_id) restricted to private conversations,
-    // ordered by id DESC. UUIDv7 makes `id DESC` a proxy for
-    // created_at DESC, so the index can serve the order as well.
+    // A user's private conversations: `listConversationsForUser`'s filter,
+    // by its leading column.
     index("idx_conversations_user_profile_private_id")
       .on(t.userId, t.profileId, desc(t.id))
       .where(sql`is_private = true`),

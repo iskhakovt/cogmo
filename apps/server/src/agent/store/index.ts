@@ -160,8 +160,6 @@ export class DrizzleAgentStore implements AgentStore {
   readonly setConversationVoiceMode = this.#conversations.setConversationVoiceMode.bind(
     this.#conversations,
   );
-  readonly findMostRecentConversationForUserProfile =
-    this.#conversations.findMostRecentConversationForUserProfile.bind(this.#conversations);
   readonly listConversationsForUser = this.#conversations.listConversationsForUser.bind(
     this.#conversations,
   );

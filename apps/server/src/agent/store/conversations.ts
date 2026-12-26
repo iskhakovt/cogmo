@@ -87,17 +87,6 @@ export interface ConversationStore {
     mode: VoiceMode | null,
   ): Promise<void>;
 
-  /**
-   * Most recent private conversation for `(userId, profileId)` and the
-   * timestamp of its last message (`null` when the conversation has no
-   * messages yet, `undefined` when no such conversation exists).
-   */
-  findMostRecentConversationForUserProfile(
-    tx: Transaction,
-    userId: string,
-    profileId: string,
-  ): Promise<{ id: string; lastMessageAt: Date | null } | undefined>;
-
   // --- Conversation admin (Transport-facing) ---
 
   /** List private conversations owned by a user with last-message preview + alias + profile name. */
@@ -255,38 +244,6 @@ export class DrizzleConversationStore implements ConversationStore {
       .update(conversations)
       .set({ voiceMode: mode })
       .where(eq(conversations.id, conversationId));
-  }
-
-  async findMostRecentConversationForUserProfile(
-    tx: Transaction,
-    userId: string,
-    profileId: string,
-  ): Promise<{ id: string; lastMessageAt: Date | null } | undefined> {
-    // Two queries instead of a correlated subquery: under PGlite,
-    // Drizzle wraps the FROM in a sub-select for the trailing LIMIT and
-    // the inner reference to `conversations.id` loses correlation.
-    const convRows = await tx
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(
-        and(
-          eq(conversations.userId, userId),
-          eq(conversations.profileId, profileId),
-          eq(conversations.isPrivate, true),
-        ),
-      )
-      .orderBy(desc(conversations.id))
-      .limit(1);
-    const conv = convRows[0];
-    if (!conv) return undefined;
-
-    const msgRows = await tx
-      .select({ createdAt: messages.createdAt })
-      .from(messages)
-      .where(eq(messages.conversationId, conv.id))
-      .orderBy(desc(messages.id))
-      .limit(1);
-    return { id: conv.id, lastMessageAt: msgRows[0]?.createdAt ?? null };
   }
 
   // --- Conversation admin ---
