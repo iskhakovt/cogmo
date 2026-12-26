@@ -2213,6 +2213,7 @@ Staging is per task, never per container: a warm worker serves many tasks and sk
 2. At deploy time, every listed secret must exist in the `secrets` table.
 3. At runtime, `ctx.secrets.get(name)` checks the manifest, reads the encrypted `secrets` row, returns the value (a placeholder for a bound secret, once the proxy substitutes: [Egress proxy](#egress-proxy-proposed) → Substitution) and records the access, by name, in `skill_context_calls`.
 4. Rotation needs no change to skill code: the next `get` returns the new value.
+5. `[proposed]` A secret a [private tool server](integrations/mcp.md#private-servers-proposed) uses is refused, declared or not. A run under a [private profile](agents.md#private-profiles-proposed) is refused `ctx.memory.remember` and `ctx.files.write`.
 
 What the host guarantees: Cogmo puts no secret in a worker's or a task's environment; writes none, of its own accord, to `skill_runs.inputs` or `output` or to a log (ctx replies are not logged at the framing layer, and `skill_context_calls` holds names only); and hands a secret to the worker only as the reply to the skill's own `get`. None of this binds the skill's code. A skill holding a raw secret has the plaintext and can return it, log it through `ctx.log`, write it to memory or a file, or send it to any allowed host, and nothing checks the value ([Risk tiers](#risk-tiers-without-a-human), rule 5). Scrubbing the exact values issued to a run from those sinks is p3.
 
