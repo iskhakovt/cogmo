@@ -2708,6 +2708,8 @@ skill_deploys (
   schemas         JSONB,                   -- SkillSchemasSchema: the inputs and outputs register checked, which approve and rollback put live; nullable: null only on rows from before the column (Contracts)
   restores_git_sha TEXT,                   -- nullable: a rollback's target (git_sha is the commit it put live), never itself a restoring commit; set iff status = 'rolled_back';
                                            -- backfill: the row's own git_sha, which an update-ref rollback restored
+  reviewed_git_sha TEXT,                   -- the commit whose files the deploy was judged on: git_sha, as register and rollback write it; nothing reads it yet;
+                                           -- nullable: null only on rows written by a release without the column, so an older release still deploys
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   resolved_at     TIMESTAMPTZ,             -- nullable: set iff status is terminal (every status but pending_approval)
   CHECK ((status = 'pending_approval') = (resolved_at IS NULL)),          -- chk_skill_deploys_resolved_at_iff_terminal
@@ -3029,9 +3031,10 @@ egress_ca_generations (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 
+-- skill_deploys.reviewed_git_sha becomes NOT NULL, null rows backfilled from git_sha: the tip register classified and the draft verified and
+--   reviewed; git_sha is the deployed commit, which differs only on a live row an approve-time merge wrote: CHECK (reviewed_git_sha = git_sha OR status = 'live')
+
 -- skill_deploys gains:
-  reviewed_git_sha   TEXT NOT NULL,  -- the tip register classified and the draft verified and reviewed; git_sha is the deployed commit, which differs only
-                                     -- on a live row an approve-time merge wrote: CHECK (reviewed_git_sha = git_sha OR status = 'live'); backfill: git_sha
   refused_against_sha TEXT,          -- build step 4; nullable: the main sha the latest approve was refused against, which settleApproval reads;
                                      -- CHECK refused_against_sha IS NULL OR status IN ('pending_approval', 'superseded')
 
