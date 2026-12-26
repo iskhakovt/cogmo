@@ -63,7 +63,7 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 | `coding/task/plan-approved` | The execute orchestrator | Conditional claim `awaiting_approval → executing` (`:30`), stamping the run token `<workflowId>@<runId>`: a redelivery past retention is a new execution with a new run id, so it never reads a claim at the target as its own ([coding-delegation.md → Functions and units](coding-delegation.md#functions-and-units)). |
 | `coding/task/cli-done` | The verify orchestrator | Conditional claim `pending_verify → verifying` at the trigger's pass. |
 | `coding/task/presubmit-refused` | The execute orchestrator's fix function | Conditional claim `pending_fix → executing` at the trigger's pass. |
-| `skills/draft.wake` `[proposed]` | The draft's workflow | None needed: the event says only to read the row again, and every transition the read leads to is guarded on the row ([skills.md → The wake](skills.md#the-wake)) |
+| `skills/draft.wake` `[proposed]` | The draft's workflow | None needed: the event says only to read the row again, and every transition the read leads to is guarded on the row ([skill-drafts.md → The wake](skill-drafts.md#the-wake)) |
 | `skills/review.calibrate` `[proposed]` | `skill-review-calibration` | The run row's key, `(inputs_digest, trigger)`: a republish recovers the run, and a settled one returns its status |
 | `coding/task/pr-opened` | `coding-auto-register-skill` | Its run id is keyed on the task, within retention. A republish past it registers again; accepted, since a row stays `pending` that long only under an operator's hold. |
 | `coding/task/failed` | `coding-announce-task-failure` | Its run id is keyed on the task, within retention; a republish past it announces again, accepted as above. |
