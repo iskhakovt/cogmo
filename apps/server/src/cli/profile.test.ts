@@ -62,6 +62,15 @@ describe("profileCli", () => {
     expect(agentStore.updateProfile).not.toHaveBeenCalled();
   });
 
+  it("says so when the tool set shown is empty", async () => {
+    const { run, out, err } = setup({
+      listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, toolSet: [] }]),
+    });
+    expect(await run("tools", "research")).toBe(0);
+    expect(out).toEqual([]);
+    expect(err).toEqual(["(no tools)"]);
+  });
+
   it("empties the tool set only when told to", async () => {
     const { run, agentStore } = setup();
     expect(await run("tools", "research", "--none")).toBe(0);
@@ -76,10 +85,10 @@ describe("profileCli", () => {
     expect(loadDeps).not.toHaveBeenCalled();
   });
 
-  it("warns that an exclusion beside another entry allows everything else", async () => {
+  it("warns that an exclusion beside another entry takes nothing away", async () => {
     const { run, err } = setup();
     expect(await run("tools", "research", "*", "!mcp__github__*")).toBe(0);
-    expect(err.join("\n")).toContain("!mcp__github__* allows every other tool");
+    expect(err.join("\n")).toContain("!mcp__github__* takes nothing away");
   });
 
   it.each([
