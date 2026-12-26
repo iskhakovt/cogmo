@@ -297,30 +297,14 @@ describe("mcpDescriptorToToolSpec", () => {
       );
     });
 
-    it("leaves out the content where a link's description or the structured content repeats it", async () => {
-      const uri = `data:image/png;base64,${data}`;
-      const link = {
-        type: "resource_link",
-        name: "chart",
-        uri,
-        description: `Preview: ${uri} (small)`,
-      };
+    it("leaves out an image's bytes where the structured content repeats them", async () => {
       const image = { type: "image", data, mimeType: "image/png" };
       const out = (
-        await call({ content: [link, image], structuredContent: { preview: image, id: 7 } })
+        await call({ content: [image], structuredContent: { preview: image, id: 7 } })
       )._unsafeUnwrap();
       expect(out).not.toContain(data);
-      expect(out).toContain("Preview: data:image/png;base64,… (small)");
       expect(out).toContain('"id":7');
       expect(out).toContain('"data":"…"');
-    });
-
-    it("leaves out an image's bytes where the server's own text repeats them", async () => {
-      const image = { type: "image", data, mimeType: "image/png" };
-      const text = JSON.stringify({ preview: image, id: 7 });
-      const out = (await call({ content: [image, { type: "text", text }] }))._unsafeUnwrap();
-      expect(out).not.toContain(data);
-      expect(out).toContain('"id":7');
     });
 
     it("keeps empty strings beside an empty file", async () => {
@@ -337,13 +321,11 @@ describe("mcpDescriptorToToolSpec", () => {
       );
     });
 
-    it("keeps the text around a data URI, wherever it is", async () => {
-      const link = { type: "resource_link", name: "a", uri: "file:///a" };
-      const description = `data:image/png;base64,${data} (thumbnail), or data:;base64,${data} plain`;
-      expect((await call({ content: [{ ...link, description }] }))._unsafeUnwrap()).toBe(
-        externalContent(
-          "[link: a, file:///a]\ndata:image/png;base64,… (thumbnail), or data:;base64,… plain",
-        ),
+    it("keeps values that only look like bytes, and lines after a data URI", async () => {
+      const file = { type: "resource", resource: { uri: "file:///a", blob: "true" } };
+      const structuredContent = { success: true, note: "data:text/plain,a\nTotal: 123" };
+      expect((await call({ content: [file], structuredContent }))._unsafeUnwrap()).toContain(
+        JSON.stringify(structuredContent),
       );
     });
 

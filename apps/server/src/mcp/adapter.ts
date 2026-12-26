@@ -139,19 +139,18 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
   const { content, structuredContent, isError } = CallToolResultSchema.parse(result ?? {});
   const blocks = content.map(readBlock);
   const lines = blocks.map((block) => block.text);
-  // A server should repeat its structured output as text, so it is read only when there is none.
+  // A server should repeat its structured output as text, so it is read only
+  // when there is none. A text block passes as the server wrote it.
   if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
+    const bytes = new Set(content.map(bytesOf).filter((data) => data !== ""));
     lines.push(
-      JSON.stringify(structuredContent, (_key, value: unknown) =>
-        typeof value === "string" ? withoutInlineData(value) : value,
-      ),
+      JSON.stringify(structuredContent, (_key, value: unknown) => {
+        if (typeof value !== "string") return value;
+        return bytes.has(value) ? "…" : withoutInlineData(value);
+      }),
     );
   }
-  // The bytes of a block above may be repeated in the text or the structured output.
-  const text = content
-    .map(bytesOf)
-    .filter((bytes) => bytes !== "")
-    .reduce((rest, bytes) => rest.replaceAll(bytes, "…"), lines.join("\n"));
+  const text = lines.join("\n");
   const unseen = describeUnseen(blocks.map((block) => block.unseen).filter((k) => k !== null));
 
   if (isError) {
@@ -175,7 +174,7 @@ function readBlock(block: McpContentBlock): ReadBlock {
     .with({ type: "resource_link" }, ({ name, title, uri, mimeType, description }) => ({
       text: [
         label("link", [withoutInlineData(title ?? name), withoutInlineData(uri), mimeType]),
-        description === undefined ? undefined : withoutInlineData(description),
+        description,
       ]
         .filter((line) => line !== undefined)
         .join("\n"),
@@ -203,13 +202,9 @@ function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
   return `[${kind}: ${facts.filter((fact) => fact !== undefined).join(", ")}]`;
 }
 
-const DATA_URI_HEADER = String.raw`data:(?:[\w.+-]+/[\w.+-]+)?(?:;\s?[^,;\s]{1,100})*,`;
-const WHOLE_DATA_URI = new RegExp(`^(${DATA_URI_HEADER})[^ \\t]*$`, "i");
-const DATA_URI_IN_TEXT = new RegExp(`(${DATA_URI_HEADER})[^\\s"'<>)]+`, "gi");
-
-/** Text with each `data:` URI in it cut to its media type, since the rest is the content itself. */
+/** A `data:` URI holds the content itself, so only its media type is shown; other text is kept. */
 function withoutInlineData(text: string): string {
-  return text.replace(WHOLE_DATA_URI, "$1…").replace(DATA_URI_IN_TEXT, "$1…");
+  return text.replace(/^(data:(?!\s)[^,\n]*,)\S+$/i, "$1…");
 }
 
 /** The base64 a block carries, empty for one that carries none. */
