@@ -9,9 +9,10 @@ This is build step 1 of [skills.md → Skill lifecycle](skills.md#build-steps), 
 | Step | In the chat |
 |-|-|
 | Asks for a skill | The agent settles what is unclear in conversation, then calls `draft_skill`. A **spec card** arrives: what the skill does, its inputs, outputs and examples, and everything it may touch. Buttons: Approve, Abandon |
-| Wants it different | Says so. The agent calls `draft_skill` again and a new card replaces the old one, whose buttons stop working |
+| Wants it different | Says so. The agent calls `draft_skill` again and posts a new card; the old one's buttons stop working |
 | Taps Approve | The card says the skill is being written. Nothing more is posted until it is ready or stuck; `/skills` shows where it is |
 | It is ready | The **approval card**, the one every pending deploy has: declared and detected effects, hosts, secrets, dependencies, schedule. Buttons: Approve, Deny |
+| Wants the result different | Denies it. The draft stops with its code kept: say what to change and approve a new spec card, or Retry, or Abandon |
 | It is stuck | A **stuck card**: what went wrong, in the words the coding task or register used. Buttons: Retry, Abandon |
 | Changes their mind | Abandon on a card, or `/skills abandon <name>` while there is none |
 
@@ -26,7 +27,7 @@ Every coding task is bought by a tap: Approve buys the first, each Retry one mor
 - a conversation that isn't the installation owner's: `not_owner`;
 - a conversation that isn't private, or an inbound from a channel whose `identity_mode` is `fixed` (Direct, the web UI): `channel_identity_shared`, naming a private Telegram chat as the place to ask.
 
-The draft keeps the chat it was asked for in, `channel_id` and `platform_address`, and posts everything there. `/new` changes the conversation and not the chat, so nothing has to follow it. A button checks that the tapper resolves to the draft's owner.
+The draft keeps the chat it was asked for in, the channel's type and `platform_address`, and posts everything there. `/new` changes the conversation and not the chat, and a repeated setup replaces the `channels` row and not its type, so nothing has to follow either. The spec card's and the stuck card's buttons check that the tapper resolves to the draft's owner; the approval card's check what every deploy's do.
 
 **A private profile starts no draft.** Every profile sees a skill's name and description, so `draft_skill` is one of the tools a [private profile](agents.md#private-profiles-confirmed) never offers, and `Service` refuses it there, a revision included. A draft begun before the profile was marked goes on, as a coding task does: what it carries is the spec its owner approved.
 
@@ -39,7 +40,7 @@ The draft keeps the chat it was asked for in, `channel_id` and `platform_address
 - `inputs`, `outputs`: name, type, description, and whether it is required;
 - `examples`: one to five, each an input and what should come out.
 
-The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name with a live version, a pending deploy or another open draft; no `coding_repos` row for the skills repo; no coding sandbox.
+The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name with a live version (`hasLiveDeployForSkill`, so a name only ever denied is free), a pending deploy or another open draft; a schedule that doesn't parse or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, read from `readCapabilities` as a deploy's facts are, and marked when Cogmo doesn't store it yet.
 
@@ -57,7 +58,7 @@ A `skill_drafts` row, by its UUIDv7 `id`: one request for one skill, from the fi
 | `awaiting_approval` | Its deploy is pending | the owner |
 | `blocked` | It can't go on by itself; `blocked_reason` says why | the owner |
 | `live` | Terminal: the deploy went live | |
-| `abandoned` | Terminal; `end_reason` says who ended it | |
+| `abandoned` | Terminal: the owner ended it | |
 
 ```mermaid
 stateDiagram-v2
@@ -67,11 +68,12 @@ stateDiagram-v2
   authoring --> registering: PR open
   registering --> awaiting_approval: deploy pending
   awaiting_approval --> live: deploy approved
-  awaiting_approval --> abandoned: deploy denied
+  awaiting_approval --> blocked: deploy denied
   authoring --> blocked
   registering --> blocked
   blocked --> authoring: Retry
   blocked --> registering: Retry
+  blocked --> specifying: revise
   specifying --> abandoned: Abandon
   authoring --> abandoned: Abandon
   registering --> abandoned: Abandon
@@ -96,25 +98,26 @@ stateDiagram-v2
 
 ### Transitions
 
-Each is a use case in `src/skills/draft/` and one conditional UPDATE on `id`, `status` and `park_seq`, returning whether it happened. An **edge** transition is a person's and owes the [wake](#the-wake) in its transaction; an **activity** transition is the workflow's. `park_seq` grows by one on every entry to a parked state and is in every button, so a card from an earlier park matches no row, and neither does an activity from before a Retry.
+Each is a use case in `src/skills/draft/` and one conditional UPDATE on `id`, `status` and `park_seq`, returning whether it happened. An **edge** transition is a person's and owes the [wake](#the-wake) in its transaction; an **activity** transition is the workflow's. `park_seq` grows by one on every entry to a parked state and is in the spec and stuck cards' buttons, so a card from an earlier park matches no row, and neither does an activity from before a Retry. An activity's guard also holds the `attempt` it read, which admission changes: one whose result was lost after it admitted a task can't be followed by a park that forgets the task.
 
 | Transition | By | Guard, beyond status and `park_seq` | Writes |
 |-|-|-|-|
 | insert → `specifying` | edge: `draft_skill` | [Scope](#scope) and [The spec](#the-spec) | the row at `park_seq` 0, `attempt` 0 |
-| `specifying` → `specifying` | edge: `draft_skill` with the name of a draft in `specifying` | the same; the call's key isn't the row's | `spec`, `idempotency_key`, `park_seq + 1`, no card posted |
+| `specifying`, `blocked` → `specifying` | edge: `draft_skill` with the name of an open draft | the same; the call's key isn't the row's | `spec`, `idempotency_key`, `park_seq + 1`, no card posted |
 | `specifying` → `authoring` | edge: Approve | | `taskId` null, no findings |
-| `authoring` without a task → with one | activity: `startDraftTask` | admission has a slot | in one transaction: the `coding_tasks` row under `skill-draft:<draftId>:<attempt + 1>`, its owed start, `attempt + 1`, `taskId` |
-| `authoring` without a task → `blocked` | activity: `startDraftTask` | the repo or the sandbox is gone, or the seed's commit can't be fetched | `repo_unconfigured`, `sandbox_unavailable`, `commit_unavailable` |
+| `authoring` without a task → with one | activity: `startDraftTask` | the name has no live version; admission has a slot | in one transaction, the draft's row first, so a miss admits nothing: the `coding_tasks` row under `skill-draft:<draftId>:<attempt + 1>`, its owed start, `attempt + 1`, `taskId` |
+| `authoring` without a task → `blocked` | activity: `startDraftTask` | the repo or the sandbox is gone, the seed's commit can't be fetched, or the name went live | `repo_unconfigured`, `sandbox_unavailable`, `commit_unavailable`, `skill_exists` |
 | `authoring` → `registering` | activity: `settleDraftTask` | the task is `pr_open` | `taskId` |
 | `authoring` → `blocked` | activity: `settleDraftTask` | the task is `failed` or `cancelled` | [Why it stops](#why-it-stops) |
 | `registering` → `awaiting_approval` | activity: `registerDraft`, in register's transaction | register filed the deploy | `deployId`, `park_seq + 1` |
 | `registering` → `blocked` | activity: `registerDraft` | register refused, or could not run | [Why it stops](#why-it-stops) |
-| `awaiting_approval` → `live`, `abandoned` | activity: `settleDraftDeploy` | the deploy's row is `live` or `rolled_back`; or `denied` | `end_reason = denied` |
+| `awaiting_approval` → `live` | activity: `settleDraftDeploy` | the deploy's row is `live` | |
+| `awaiting_approval` → `blocked` | activity: `settleDraftDeploy` | the deploy's row is `denied` | `denied`, `park_seq + 1`; Retry restores `authoring` without a task |
 | `blocked` → `retry`'s status | edge: Retry | the reason has a Retry | `state.retry` |
-| `specifying`, `authoring`, `registering`, `blocked` → `abandoned` | edge: Abandon, on a card or `/skills abandon` | | `end_reason = user_abandoned`; the draft's task cancelled (`cancelTaskIfActive`), in the same transaction |
+| `specifying`, `authoring`, `registering`, `blocked` → `abandoned` | edge: Abandon, on a card or `/skills abandon` | | the draft's task cancelled (`cancelTaskIfActive`), in the same transaction |
 | `authoring`, `registering` → `blocked` | activity: `parkDraft` | the stage's activity ran out of attempts | `internal`; Retry restores the state as it was |
 
-No other transition is legal. Abandon in `awaiting_approval` answers that Deny is the way to refuse the deploy, which settles the draft.
+No other transition is legal. Abandon in `awaiting_approval` answers that the deploy is denied first, which parks the draft.
 
 ### Why it stops
 
@@ -126,19 +129,20 @@ No other transition is legal. Abandon in `awaiting_approval` answers that Deny i
 | `task_failed` | Any other failure of the task. The card uses the words a user's own task gets, a usage limit's reset time included | a new task |
 | `task_cancelled` | `cogmo coding cancel` | a new task |
 | `main_moved` | `main` left the task's base before register | a new task |
+| `denied` | The owner denied the deploy: the result wasn't right, or `main` moved and the approve was refused | a new task |
 | `repo_unconfigured`, `sandbox_unavailable` | Admission has nowhere to run a task | admission again |
 | `commit_unavailable` | The task's commit can't be fetched into the local repo | the same step again |
 | `register_unavailable` | A check could not run (an index that is down, the egress proxy), or another deploy of the skill is pending | register again |
 | `skill_exists` | The name went live by another way | none; Abandon |
 | `internal` | A bug or a timeout, logged | the same step again |
 
-A new task starts from local `main` with the skill's directory as the draft's latest task that published left it ([the seed](coding-delegation.md#the-seed-confirmed)), so a retry continues the work and costs less than the first.
+A new task starts from local `main` with the skill's directory as the draft's latest task that published left it ([the seed](coding-delegation.md#the-seed-confirmed)), so a retry, or a spec revised after a denial, continues the work and costs less than the first.
 
 ### The wake
 
 `skills/draft.wake { draftId }` says "read the row again" and nothing else. It is an [owed event](owed-events.md), and the function `skill-draft` takes it as an [entity](orchestration-temporal.md#entity-workflow) keyed by the draft. It is owed by every edge transition, by an approve or deny of a deploy an open draft waits on, in that transaction, and each hour by `skill-draft-sweep` for every open draft, so a draft whose workflow died goes on within the hour. A Temporal rebuild owes one per open draft, after the coding tasks' step ([temporal-rebuild.md](temporal-rebuild.md)).
 
-Ids: `skill-draft-wake-<draftId>-insert`; `-p<park_seq>` for a tap, by the park it leaves, and for a revision, by the one it makes; `-abandon`; `-deploy-<deployId>`; the sweep's and the rebuild's end in their run's id.
+Ids: `skill-draft-wake-<draftId>-insert`; `-tap-p<park_seq>`, by the park the tap leaves; `-revise-p<park_seq>`, by the park the revision makes; `-abandon`; `-deploy-<deployId>`; the sweep's and the rebuild's end in their run's id.
 
 ## The workflow
 
@@ -152,6 +156,7 @@ loop:
   authoring, a task   → settleDraftTask; running: wait for a wake or 2 min
   registering         → registerDraft
   terminal            → finishDraft; return
+  no row              → return               # only a reset database
   continue as new when the server suggests it, with the draft's id
 ```
 
@@ -161,34 +166,38 @@ loop:
 | `postDraftCard` | The channel action, then `cardPostedAt` | 1 min | 1 | the stamp; a crash between the two posts the card twice, with the same buttons |
 | `startDraftTask` | Fetches the seed's commit, then admits the task | 2 min / 30 s | 5 | the task's key; a repeat reads `stale` |
 | `settleDraftTask`, `settleDraftDeploy`, `parkDraft` | One transition | 30 s | 10 | the guard |
-| `registerDraft` | Fetches the commit (`fetchTaskTip`), registers it | 10 min / 1 min | 2 | the deploy and the draft's move are one transaction |
+| `registerDraft` | Fetches the commit (`fetchTaskTip`), registers it | 10 min / 1 min | 2 | the deploy and the draft's move are one transaction; a repeat reads the draft first and answers `stale` without running the checks |
 | `finishDraft` | Closes the PR of every task of the draft but the deployed one (`closeTaskPr`), and deletes their refs | 5 min / 1 min | 3 | closing a closed PR does nothing |
 | `oweDraftWakes` | The sweep | 30 s | 5 | the wakes' ids |
 
 - Arguments and results are ids, statuses and counts. The spec, the findings and the skill's name stay in Postgres.
 - A stage's activity that fails through its attempts is caught, and `parkDraft` parks the draft. When `readDraft`, `parkDraft` or `settleDraftDeploy` does, the loop waits five minutes and starts over. `finishDraft` failing is logged: `[residual]` a PR may stay open.
-- **`registerDraft`** runs register on the task's `published_commit`, never a branch, with the approved manifest and the draft's id and `park_seq`. A deploy of a draft is filed `approve` whatever the classifier said, with the reason `no_review_panel` added. Register's transaction moves the draft first, so a draft abandoned meanwhile makes it write nothing. For credentials it is a draftless register, with its own `skill_register_sessions` row.
+- **`registerDraft`** runs register on the task's `published_commit`, never a branch, with the approved manifest and the draft's id and `park_seq`. A deploy of a draft is filed `approve` whatever the classifier said, in the row and in its classifier log, with the reason `no_review_panel` if it isn't there. Register's transaction moves the draft first, so a draft abandoned meanwhile makes it write nothing. For credentials it is a draftless register, with its own `skill_register_sessions` row.
 - **One writer.** Any other register of a skill with an open draft is refused, `draft_open`.
-- The approval card is the existing `post_skill_deploy_outcome` action, sent to the draft's chat. The others are one new action, `post_skill_draft_card`.
+- Approve and deny find the draft that waits on a deploy by `state->>'deployId'`.
+- The approval card is the existing `post_skill_deploy_outcome` action, sent to the draft's chat alone. After a denial the card says that the draft kept its code. A card too long for its buttons names the CLI commands, as any deploy's. The others are one new action, `post_skill_draft_card`.
 
 ## Failure modes
 
 | Crash point or race | State left | Why it is safe, or the residual |
 |-|-|-|
 | `draft_skill` runs again after its commit | the same row | recovered by `idempotency_key`; the wake has the same id |
+| A replayed `draft_skill` call lands after a later revision | `specifying`, the older spec | `[residual]` a new card shows it, and nothing starts without its Approve |
+| A register of the name commits as the draft is inserted | a draft beside a live or pending version | the two transactions don't see each other. `startDraftTask` and register look again: `skill_exists`, or `register_unavailable` until the deploy is resolved. `[residual]` at most one task spent |
 | Two calls for one name at once | one row | the partial unique index on `skill_name`; the loser answers `draft_open` |
 | An edge transition commits, Temporal is down | moved, the workflow asleep | the wake is owed; the relay delivers it |
 | Two taps, or a tap on an old card | the first one's | `park_seq`; the second is told what the draft is now |
 | A card isn't posted | parked, `cardPostedAt` null | tried again every 10 minutes; `/skills` lists the draft |
 | An activity commits, its result is lost | moved | the repeat reads `stale`, and the next pass reads the row |
 | `startDraftTask` dies before its commit | `authoring`, no task | one transaction holds the task, its start and the draft's move |
-| Another task holds the skills repo's slot | `authoring`, no task | tried every 5 minutes. `[residual]` a user's own task waiting on its plan holds it until answered; `/skills` says the draft waits |
-| The process dies while the task runs | `authoring` | the task's own exit fails it `run_terminated`; the draft parks at `task_failed` |
-| Nothing ends the task (its lane terminated by hand) | `authoring` | `[residual]` it waits; `/skills` shows since when, and Abandon ends it |
+| Another task holds the skills repo's slot | `authoring`, no task | tried every 5 minutes. Two admissions at the same moment can both pass, as for any task; the later one ends at `main_moved` at worst. `[residual]` a user's own task waiting on its plan holds it until answered; `/skills` says the draft waits |
+| The process dies while the task runs | `authoring` | the task's run goes on, or its exit fails it `run_terminated` and the draft parks at `task_failed` |
+| Nothing ends the task (its lane terminated by hand, its owed start refused) | `authoring` | `[residual]` it waits; `/skills` shows since when, and Abandon ends it |
 | The process dies during `registerDraft` | `registering`, or moved | before the commit it runs again; after it the repeat reads `stale` |
 | Abandon while register runs | `abandoned` | register's transaction finds the draft moved and writes nothing |
-| The draft's deploy is approved or denied from the CLI | `live` or `abandoned` | the same use cases owe the wake |
-| Approve is refused because `main` moved (another deploy, or a release that changed the skills repo's toolchain) | `awaiting_approval` | the deploy stays pending; the owner denies it and asks again. `[residual]` until the [approve-time merge](skills.md#deploy-lifecycle-confirmed) |
+| The draft's deploy is approved or denied from the CLI | `live` or `blocked` | the same use cases owe the wake |
+| Approve is refused because `main` moved (another deploy, or a release that changed the skills repo's toolchain) | `awaiting_approval` | the deploy stays pending. Deny parks the draft, and Retry has the code written again on the new `main`. The [approve-time merge](skills.md#deploy-lifecycle-confirmed) will spare that task |
+| Setup replaces the channel while a draft is open | unchanged | the draft names the channel's type, and the next card finds the new row. Without a channel of that type a card stays unposted and is tried again |
 | The workflow is terminated or lost, or Temporal's databases are | the row | the sweep's next wake, or the rebuild's, starts one |
 | A release changes the workflow with runs open | the row | changed commands go behind `patched()`; a run starts from the row |
 | Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be approved or denied. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
@@ -198,22 +207,20 @@ loop:
 ```sql
 CREATE TYPE skill_draft_status AS ENUM ('specifying', 'authoring', 'registering', 'awaiting_approval', 'blocked', 'live', 'abandoned');
 CREATE TYPE skill_draft_blocked_reason AS ENUM ('checks_refused', 'task_failed', 'task_cancelled', 'main_moved', 'repo_unconfigured',
-  'sandbox_unavailable', 'commit_unavailable', 'register_unavailable', 'skill_exists', 'internal');
-CREATE TYPE skill_draft_end_reason AS ENUM ('user_abandoned', 'denied');
+  'denied', 'sandbox_unavailable', 'commit_unavailable', 'register_unavailable', 'skill_exists', 'internal');
 
 skill_drafts (
   id               UUID v7 PK,
   skill_name       TEXT NOT NULL,            -- UNIQUE WHERE status NOT IN ('live', 'abandoned')
   owner_user_id    UUID NOT NULL REFERENCES users(id),
-  channel_id       UUID NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-  platform_address TEXT NOT NULL,            -- with channel_id, the chat it was asked for in
+  channel_type     TEXT NOT NULL,            -- a channels.type; no FK, since setup replaces the row
+  platform_address TEXT NOT NULL,            -- with channel_type, the chat it was asked for in
   status           skill_draft_status NOT NULL,
   attempt          INT NOT NULL,             -- coding tasks started
   park_seq         INT NOT NULL,
   spec             JSONB NOT NULL,           -- SkillSpecSchema; written only in 'specifying'
   state            JSONB NOT NULL,           -- SkillDraftStateSchema; CHECK state->>'status' = status::text
   blocked_reason   skill_draft_blocked_reason,  -- nullable: set iff status = 'blocked' (CHECK)
-  end_reason       skill_draft_end_reason,      -- nullable: set iff status = 'abandoned' (CHECK)
   idempotency_key  TEXT NOT NULL UNIQUE,     -- the draft_skill call that wrote the spec
   transitioned_at  TIMESTAMPTZ NOT NULL,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -232,4 +239,4 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 | 2 | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
 | 3 | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
 | 4 | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
-| 5 | `draft_skill`, its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |
+| 5 | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |
