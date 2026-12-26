@@ -252,7 +252,10 @@ function answer(
     .returnType<Promise<AdmitAnswer | SecretsAnswer | string | null>>()
     .with({ method: "admit" }, async ({ subject }) => admit(subject))
     .with({ method: "begin" }, ({ method: _method, ...request }) => audit.begin(request))
-    .with({ method: "secrets" }, async ({ subject, names }) => [...(await secrets(subject, names))])
+    .with({ method: "secrets" }, async ({ subject, names }) => {
+      const values = await secrets(subject, names);
+      return values && [...values];
+    })
     .with({ method: "complete" }, async ({ rowId, completion }) => {
       await audit.complete(rowId, completion);
       return null;

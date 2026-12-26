@@ -128,6 +128,13 @@ describe("substitute", () => {
     expect(url).toBe("https://api.test/?a=%2f+b&key=x%26y%3Dz%20%23%C3%A9&c");
   });
 
+  it("takes a parameter's name as it is sent, a leading ? included", () => {
+    expect(place(QUERY, `https://api.test/?a=1&?key=${PH}`).sites).toEqual([]);
+
+    const { url } = sent(QUERY, `https://api.test/??a=1&key=${PH}`, "v")._unsafeUnwrap();
+    expect(url).toBe("https://api.test/??a=1&key=v");
+  });
+
   it("encodes a path's value as one segment, a bot token's colon as it is", () => {
     const at = `https://api.test/bot${PH}/send`;
 

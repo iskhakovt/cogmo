@@ -51,7 +51,7 @@ const seen: { requests: IncomingMessage[]; connections: number; bodies: string[]
 };
 const rows: AuditRow[] = [];
 /** What the run's manifest binds, and the values `cogmo serve` answers with. */
-const secrets: { bound: BoundSecret[]; values: Map<string, string>; asked: number } = {
+const secrets: { bound: BoundSecret[]; values: Map<string, string> | null; asked: number } = {
   bound: [],
   values: new Map(),
   asked: 0,
@@ -242,7 +242,9 @@ beforeAll(async () => {
     admit,
     secrets: async (_subject, names) => {
       secrets.asked += 1;
-      return new Map([...secrets.values].filter(([name]) => names.includes(name)));
+      return (
+        secrets.values && new Map([...secrets.values].filter(([name]) => names.includes(name)))
+      );
     },
     gate: { connections: 40, connectionsPerCredential: 8, unauthenticatedMs: 400 },
     tunnel: {
@@ -577,7 +579,7 @@ describe("a bound secret", () => {
     secrets.bound = [
       { name: "key", binding: PlacedBindingSchema.parse({ destination, ...place }) },
     ];
-    if (value !== undefined) secrets.values.set("key", value);
+    if (value !== undefined) secrets.values = new Map([["key", value]]);
   };
   const at = (path: string) => `https://upstream.test:${tlsPort}${path}`;
   const HEADER = { location: "header", header: "Authorization: Bearer {{value}}" } as const;
@@ -634,6 +636,21 @@ describe("a bound secret", () => {
     expect(rows.map(({ bindings }) => bindings)).toEqual([
       [{ name: "key", use: "misuse" }],
       [{ name: "key", use: "misuse" }],
+    ]);
+  });
+
+  it("goes nowhere once its run is over", async () => {
+    bind(HEADER);
+    secrets.values = null;
+
+    expect(await send(at("/a"), { headers: bearer })).toMatchObject({
+      status: 407,
+      reason: "credential_revoked",
+    });
+
+    expect(seen.connections).toBe(0);
+    expect(rows).toMatchObject([
+      { refused: "credential_revoked", bindings: [{ name: "key", use: "withheld" }] },
     ]);
   });
 
@@ -1204,7 +1221,9 @@ describe("failing closed", () => {
       admit,
       secrets: async (_subject, names) => {
         secrets.asked += 1;
-        return new Map([...secrets.values].filter(([name]) => names.includes(name)));
+        return (
+          secrets.values && new Map([...secrets.values].filter(([name]) => names.includes(name)))
+        );
       },
       gate: { connections: 4, connectionsPerCredential: 4, unauthenticatedMs: 400 },
       tunnel: {

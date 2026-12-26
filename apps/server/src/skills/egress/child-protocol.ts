@@ -109,8 +109,8 @@ export const AdmitAnswerSchema = z.discriminatedUnion("kind", [
 export type AdmitAnswer = z.infer<typeof AdmitAnswerSchema>;
 /** The answer to `begin`: the row's id. */
 export const BeginAnswerSchema = z.string().min(1);
-/** The answer to `secrets`: the names that have a value, each with it. */
-export const SecretsAnswerSchema = z.array(z.tuple([z.string(), z.string()]));
+/** The answer to `secrets`: the names that have a value, each with it; null for a run no longer admitted. */
+export const SecretsAnswerSchema = z.array(z.tuple([z.string(), z.string()])).nullable();
 export type SecretsAnswer = z.infer<typeof SecretsAnswerSchema>;
 /** The answer to every other call: that it was done. */
 export const DoneAnswerSchema = z.null();

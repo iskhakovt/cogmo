@@ -37,11 +37,19 @@ export const EgressBindingsSchema = z.array(
      * `substituted`: sent with the value. `misuse`: the placeholder stood
      * where its binding does not put it, and went no further than as itself.
      * `unavailable`: no value to put there, so the request was refused.
+     * `withheld`: in its place, on a request not sent for another reason.
      */
-    use: z.enum(["substituted", "misuse", "unavailable"]),
+    use: z.enum(["substituted", "misuse", "unavailable", "withheld"]),
   }),
 );
 export type EgressBindings = z.infer<typeof EgressBindingsSchema>;
+
+export function usesOf(
+  use: EgressBindings[number]["use"],
+  names: ReadonlyArray<string>,
+): EgressBindings {
+  return names.map((name) => ({ name, use }));
+}
 
 /** A bound secret with the run's placeholder for it. */
 export interface HeldSecret extends BoundSecret {
@@ -135,12 +143,9 @@ function countOf({ url, headers, body }: PlacementRequest, { placeholder }: Held
   );
 }
 
-/** `text` as the audit keeps it: each placeholder as its template's text. */
-export function withoutPlaceholders(text: string, secrets: ReadonlyArray<HeldSecret>): string {
-  return secrets.reduce(
-    (masked, { placeholder }) => masked.replaceAll(placeholder, VALUE_SLOT),
-    text,
-  );
+/** `text` as the audit keeps it: any run's placeholder as its template's text. */
+export function withoutPlaceholders(text: string): string {
+  return text.replaceAll(/cogmo-secret-[\w-]{43}/g, VALUE_SLOT);
 }
 
 /**
@@ -170,7 +175,7 @@ export function substitute(
         const parameters = parametersOf(target);
         const parameter = parameters[index] ?? "";
         const name = parameter.slice(0, parameter.indexOf("="));
-        target.search = parameters.with(index, `${name}=${text}`).join("&");
+        target.search = `?${parameters.with(index, `${name}=${text}`).join("&")}`;
       })
       .with({ kind: "path" }, ({ index }) => {
         target.pathname = `/${segmentsOf(target.pathname).with(index, text).join("/")}`;
@@ -232,7 +237,8 @@ function parametersOf(url: URL): string[] {
 
 /** As a server reads it, so that no other spelling of the name hides a second one. */
 function parameterName(parameter: string): string {
-  const [name] = new URLSearchParams(parameter).keys();
+  // Behind a `&`, since a leading `?` would be dropped.
+  const [name] = new URLSearchParams(`&${parameter}`).keys();
   return name ?? "";
 }
 

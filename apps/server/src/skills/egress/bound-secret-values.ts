@@ -17,15 +17,15 @@ export interface BoundSecretValuesDeps {
  * The values of `names` for the proxy's process to send (design/skills.md →
  * Egress proxy → Substitution). It holds no secret of its own, so this answers
  * only for a run still admitted, and only with what its manifest binds. A name
- * without a value is left out.
+ * without a value is left out; null is a run that no longer is.
  */
 export async function boundSecretValues(
   deps: BoundSecretValuesDeps,
   subject: EgressSubject,
   names: ReadonlyArray<string>,
-): Promise<ReadonlyMap<string, string>> {
+): Promise<ReadonlyMap<string, string> | null> {
   const admission = await deps.admit(subject);
-  if (admission.kind !== "admitted") return new Map();
+  if (admission.kind !== "admitted") return null;
   // Cogmo's own key is never one to send, whatever the manifest declares.
   const wanted = admission.bound
     .map(({ name }) => name)

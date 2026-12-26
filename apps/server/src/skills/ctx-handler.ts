@@ -272,12 +272,14 @@ export class DefaultCtxHandler implements CtxHandler {
     if (isEgressCaSecret(name)) {
       return refused("not_in_allowlist", `secret '${name}' is Cogmo's own`, name);
     }
+    // Not looked up: the proxy refuses the request that needs one with no value,
+    // so that the run ends as that and not as the skill's own error.
+    if (this.#placeholder !== undefined && this.#boundSecrets.has(name)) {
+      return served("secrets.get", this.#placeholder(name), name);
+    }
     const value = await this.#runInTx((tx) => this.#secretsStore.getSecret(tx, name));
     if (value === undefined) {
       return refused("secret_not_found", `secret '${name}' is declared but not configured`, name);
-    }
-    if (this.#placeholder !== undefined && this.#boundSecrets.has(name)) {
-      return served("secrets.get", this.#placeholder(name), name);
     }
     this.#secretIssued(value);
     return served("secrets.get", value, name);

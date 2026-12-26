@@ -1765,11 +1765,12 @@ describe("DefaultCtxHandler", () => {
       expect(await served(get(d, "raw"))).toBe("v");
     });
 
-    it("is refused while it is not configured", async () => {
+    it("is a placeholder while it is not configured, for the proxy to refuse", async () => {
       const d = deps({ placeholder: (name) => `placeholder-${name}` });
       d.secretsStore.getSecret.mockResolvedValue(undefined);
 
-      expect(await refusal(get(d, "bound"))).toMatchObject({ kind: "secret_not_found" });
+      expect(await served(get(d, "bound"))).toBe("placeholder-bound");
+      expect(await refusal(get(d, "raw"))).toMatchObject({ kind: "secret_not_found" });
     });
 
     it("is its value where there is no proxy", async () => {

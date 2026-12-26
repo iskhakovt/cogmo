@@ -41,7 +41,7 @@ describe("boundSecretValues", () => {
   it("answers nothing for a run no longer admitted", async () => {
     admit.mockResolvedValue({ kind: "revoked", subject });
 
-    expect(await values(["a"])).toEqual(new Map());
+    expect(await values(["a"])).toBeNull();
     expect(getSecret).not.toHaveBeenCalled();
   });
 });

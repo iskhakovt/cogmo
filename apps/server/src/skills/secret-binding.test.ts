@@ -21,6 +21,10 @@ describe("SkillSecretSchema", () => {
     ["any host", { destination: "https://*.test/*", location: "query", query: "k" }],
     ["userinfo", { destination: "https://a@api.test/*", location: "query", query: "k" }],
     ["part of a segment", { destination: "https://api.test/a*", location: "query", query: "k" }],
+    [
+      "a path a URL would encode",
+      { destination: "https://api.test/é", location: "query", query: "k" },
+    ],
     ["a query", { destination: "https://api.test/a?b", location: "query", query: "k" }],
     ["a header without the slot", { destination, location: "header", header: "X-Key: k" }],
     ["two slots", { destination, location: "header", header: "X: {{value}}{{value}}" }],
@@ -31,6 +35,7 @@ describe("SkillSecretSchema", () => {
     ["another place's field", { destination, location: "query", query: "k", path: "/{{value}}" }],
     ["a place without its location", { destination, header: "X-Key: {{value}}" }],
     ["an unknown place", { destination, location: "body" }],
+    ["an exchange, which is not built", { destination, exchange: "oauth_refresh" }],
     ["a place and a legacy one", { destination, location: "query", query: "k", substitute: "url" }],
   ])("refuses %s", (_name, binding) => {
     expect(accepts(binding)).toBe(false);

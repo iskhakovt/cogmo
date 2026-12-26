@@ -12,7 +12,13 @@ import type { BoundSecret } from "../secret-binding.js";
 import type { EgressSubject } from "./credential.js";
 import type { EgressLimitsKey } from "./pin-tunnel.js";
 import type { RecordedRefusalReason } from "./reasons.js";
-import { placeSecrets, type SecretSite, withoutPlaceholders } from "./secret-placement.js";
+import {
+  type EgressBindings,
+  placeSecrets,
+  type SecretSite,
+  usesOf,
+  withoutPlaceholders,
+} from "./secret-placement.js";
 
 /**
  * What the egress proxy does with one request: a pure function of the request
@@ -65,13 +71,15 @@ export type EgressDecision =
       reason: RecordedRefusalReason;
       subject: EgressSubject;
       target: EgressTarget;
-      misused: ReadonlyArray<string>;
+      /** What the audit says of the bound secrets it named. */
+      bindings: EgressBindings;
     }
   | {
       kind: "shadow";
       subject: EgressSubject;
       target: EgressTarget;
-      misused: ReadonlyArray<string>;
+      /** What the audit says of the bound secrets it named. */
+      bindings: EgressBindings;
     }
   | {
       kind: "forward";
@@ -119,7 +127,7 @@ export function decideEgress(
       reason: "credential_revoked",
       subject,
       target: egressTarget(request.method, request.url),
-      misused: [],
+      bindings: [],
     }))
     .with({ kind: P.union("admitted", "shadow_only") }, (known) => {
       const url = checkedUrl(request.url);
@@ -133,10 +141,16 @@ export function decideEgress(
       const { sites, misused } = url
         .map((checked) => placeSecrets({ ...request, url: checked }, held))
         .unwrapOr({ sites: [], misused: [] });
-      const sent = egressTarget(request.method, request.url);
-      const target = { ...sent, path: withoutPlaceholders(sent.path, held) };
+      const bindings = [
+        ...usesOf(
+          "withheld",
+          sites.map(({ name }) => name),
+        ),
+        ...usesOf("misuse", misused),
+      ];
+      const target = egressTarget(request.method, request.url);
       const refuse = (reason: RecordedRefusalReason) =>
-        ({ kind: "refuse", reason, subject: known.subject, target, misused }) as const;
+        ({ kind: "refuse", reason, subject: known.subject, target, bindings }) as const;
       if (url.isErr()) return refuse("not_http");
       if (overCap(request, requestCapBytes)) return refuse("too_large");
       const host = normalizeHost(url.value.hostname);
@@ -149,11 +163,11 @@ export function decideEgress(
         return refuse("host_not_allowed");
       }
       if (known.kind === "shadow_only") {
-        return { kind: "shadow", subject: known.subject, target, misused };
+        return { kind: "shadow", subject: known.subject, target, bindings };
       }
       const path = { kind: "literal", path: url.value.pathname } as const;
       if (known.shadow && isWriteRequest(request.method, host, path)) {
-        return { kind: "shadow", subject: known.subject, target, misused };
+        return { kind: "shadow", subject: known.subject, target, bindings };
       }
       return {
         kind: "forward",
@@ -184,7 +198,7 @@ function checkedUrl(url: string): Result<URL, "not_http"> {
 /** What the audit records of a request, whose url may be no absolute one. */
 export function egressTarget(method: string, url: string): EgressTarget {
   return checkedUrl(url).match(
-    ({ origin, pathname }) => ({ method, origin, path: pathname }),
+    ({ origin, pathname }) => ({ method, origin, path: withoutPlaceholders(pathname) }),
     () => ({ method, origin: "", path: "" }),
   );
 }

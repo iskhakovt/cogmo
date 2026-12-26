@@ -25,8 +25,8 @@ export const CONNECTION_HEADERS = [
 
 const UNBINDABLE_HEADERS: ReadonlySet<string> = new Set(["host", ...CONNECTION_HEADERS]);
 
-/** One segment's literal text: no separator, wildcard, slot, query or fragment. */
-const LITERAL = "[^\\s/*?#{}]*";
+/** One segment's literal text, in the characters a URL parser leaves as they are; `*` is the wildcard. */
+const LITERAL = "[A-Za-z0-9._~!$&'()+,;=:@%-]*";
 const SEGMENT = `/(?:\\*|${LITERAL})`;
 const LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
 
@@ -99,6 +99,8 @@ const UnplacedBindingSchema = z.object({
   header: z.never().optional(),
   query: z.never().optional(),
   path: z.never().optional(),
+  // Not built: raw, the skill would get the refresh token the exchange is to keep from it.
+  exchange: z.never().optional(),
 });
 
 /** Manifest-declared secret: its name, raw, or an object that may bind it. */

@@ -15,7 +15,7 @@ import {
 } from "./pin-tunnel.js";
 import { decideEgress, type EgressAdmission } from "./policy.js";
 import { type EgressRefusalReason, refusalReply, shadowReply } from "./reasons.js";
-import { type EgressBindings, secretPlaceholder, substitute } from "./secret-placement.js";
+import { secretPlaceholder, substitute, usesOf } from "./secret-placement.js";
 
 /**
  * The egress proxy: mockttp as the wire, behind the gate and in front of the
@@ -40,11 +40,14 @@ export interface EgressProxyOptions {
   credentialKey: Uint8Array;
   audit: EgressAudit;
   admit(subject: EgressSubject): Promise<EgressAdmission>;
-  /** The values of a run's bound secrets among `names`; one that has none is left out. */
+  /**
+   * The values of a run's bound secrets among `names`, one that has none left
+   * out; null for a run no longer admitted.
+   */
   secrets(
     subject: EgressSubject,
     names: ReadonlyArray<string>,
-  ): Promise<ReadonlyMap<string, string>>;
+  ): Promise<ReadonlyMap<string, string> | null>;
   gate: GateLimits;
   tunnel: PinTunnelOptions;
   /** Roots trusted upstream beside Node's; a test's own CA. */
@@ -207,32 +210,44 @@ async function judge(
       },
       subject === null ? { kind: "missing" } : await options.admit(subject),
       EGRESS_REQUEST_CAP_BYTES,
-      (known, secret) =>
-        "runId" in known ? secretPlaceholder(options.credentialKey, known.runId, secret) : "",
+      (known, secret) => {
+        if (!("runId" in known)) throw new Error("a bound secret of a subject without a run");
+        return secretPlaceholder(options.credentialKey, known.runId, secret);
+      },
     );
     return await match(decision)
       .with({ kind: "refuse", reason: "credential_missing" }, ({ reason }) => refuse(reason))
-      .with({ kind: "refuse" }, async ({ subject: known, target, reason, misused }) => {
-        const bindings = usesOf("misuse", misused);
+      .with({ kind: "refuse" }, async ({ subject: known, target, reason, bindings }) => {
         await options.audit.refused({ subject: known, target, reason, bindings });
         return refuse(reason);
       })
-      .with({ kind: "shadow" }, async ({ subject: known, target, misused }) => {
-        const bindings = usesOf("misuse", misused);
+      .with({ kind: "shadow" }, async ({ subject: known, target, bindings }) => {
         await options.audit.shadowed({ subject: known, target, bindings });
         return { response: shadowReply() };
       })
       .with({ kind: "forward" }, async ({ subject: known, target, url, limits, ...placed }) => {
         const names = placed.sites.map(({ name }) => name);
-        const sent = substitute(
-          url,
-          placed.sites,
-          names.length === 0 ? new Map() : await options.secrets(known, names),
-        );
         const misuses = usesOf("misuse", placed.misused);
+        const values =
+          names.length === 0 ? new Map<string, string>() : await options.secrets(known, names);
+        if (values === null) {
+          const reason = "credential_revoked";
+          const bindings = [...usesOf("withheld", names), ...misuses];
+          await options.audit.refused({ subject: known, target, reason, bindings });
+          return refuse(reason);
+        }
+        const sent = substitute(url, placed.sites, values);
         if (sent.isErr()) {
           const reason = "credential_unavailable";
-          const bindings = [...usesOf("unavailable", sent.error.unavailable), ...misuses];
+          const { unavailable } = sent.error;
+          const bindings = [
+            ...usesOf("unavailable", unavailable),
+            ...usesOf(
+              "withheld",
+              names.filter((name) => !unavailable.includes(name)),
+            ),
+            ...misuses,
+          ];
           await options.audit.refused({ subject: known, target, reason, bindings });
           return refuse(reason);
         }
@@ -266,10 +281,6 @@ async function judge(
     log.error({ err: loggableError(e) }, "egress request refused: it could not be judged");
     return refuse("unavailable");
   }
-}
-
-function usesOf(use: EgressBindings[number]["use"], names: ReadonlyArray<string>): EgressBindings {
-  return names.map((name) => ({ name, use }));
 }
 
 /** Throws rather than answer none, which mockttp reads as a direct connection. */

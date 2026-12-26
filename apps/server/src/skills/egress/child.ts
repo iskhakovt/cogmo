@@ -162,9 +162,10 @@ function proxyOptions(
       .with({ kind: "revoked" }, ({ kind }) => ({ kind, subject }))
       .with({ kind: P.union("admitted", "shadow_only") }, (admitted) => ({ ...admitted, subject }))
       .exhaustive();
-  const secrets: EgressProxyOptions["secrets"] = async (subject, names) =>
-    new Map(
-      await ask({ method: "secrets", subject, names: [...names] }, SecretsAnswerSchema, limits),
-    );
+  const secrets: EgressProxyOptions["secrets"] = async (subject, names) => {
+    const call: EgressCall = { method: "secrets", subject, names: [...names] };
+    const values = await ask(call, SecretsAnswerSchema, limits);
+    return values && new Map(values);
+  };
   return { ...options, credentialKey: Buffer.from(credentialKey, "base64"), audit, admit, secrets };
 }
