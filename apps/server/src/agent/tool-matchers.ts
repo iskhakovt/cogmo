@@ -1,10 +1,12 @@
 import picomatch from "picomatch";
 
 /**
- * Why a pattern can't be compiled, or null. The matcher itself takes one with
- * an unclosed bracket and then matches nothing.
+ * Why a pattern can't mean what it says, or null. The matcher itself takes an
+ * unbalanced one and reads the odd brace or bracket as part of a name, which
+ * no tool has: the pattern matches nothing, or, after `!`, everything.
  */
 export function toolPatternProblem(pattern: string): string | null {
+  if (pattern.split("{").length !== pattern.split("}").length) return "its braces don't pair up";
   try {
     picomatch.makeRe(pattern, { dot: false, nocase: false, debug: true, strictBrackets: true });
     return null;

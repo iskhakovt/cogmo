@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { compileToolMatchers } from "./tool-matchers.js";
+import { compileToolMatchers, toolPatternProblem } from "./tool-matchers.js";
+
+describe("toolPatternProblem", () => {
+  it.each(["web_search", "mcp__{github,linear}__*", "!mcp__github__*", "sub?gent__[a-c]*"])(
+    "finds none in %s",
+    (pattern) => {
+      expect(toolPatternProblem(pattern)).toBeNull();
+    },
+  );
+
+  it.each(["mcp__{github,linear__*", "!{web_search,fetch_url}}", "mcp__[a", "a".repeat(65_537)])(
+    "finds one in %.30s",
+    (pattern) => {
+      expect(toolPatternProblem(pattern)).not.toBeNull();
+    },
+  );
+});
 
 describe("compileToolMatchers", () => {
   it("returns false for everything when no patterns are given", () => {
