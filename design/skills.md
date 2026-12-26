@@ -2037,7 +2037,7 @@ A cron run's `ctx.memory.remember` waits in `pending_memories` until the Observe
 
 Each registered skill is its own entry in the model's tool list: the skill's `name` is the tool name, its `description` the tool description, its `inputs` schema the tool's JSON Schema. There is no generic `invoke_skill` wrapper, so the model sees `summarize_email` with its one-line description. The list is rebuilt each turn from `SkillRunner.listToolDefs()` (`listing.ts`), so a skill registered since the last turn appears, a disabled one disappears, and a rolled-back one shows its restored version. `buildSkillToolSpec` (`skill-tool-builder.ts`) gives each a handler that calls `runner.invoke` inside the call's `toolCall` activity, as the turn's user, through the turn's scoped `Service`.
 
-A run's output reaches the model as JSON in the tool result. Binary output waits on `ctx.attachments` ([Not in v1](#not-in-v1)), which uploads to `AttachmentStore` and returns paths the outbound path delivers, as [image-generation.md](image-generation.md) does.
+A run's output reaches the model as JSON in the tool result, enveloped as [content from outside](agents.md#security-content-from-outside-confirmed). Binary output waits on `ctx.attachments` ([Not in v1](#not-in-v1)), which uploads to `AttachmentStore` and returns paths the outbound path delivers, as [image-generation.md](image-generation.md) does.
 
 ### Skill discovery at LLM time
 

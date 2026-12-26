@@ -24,6 +24,15 @@ export function escapeClosingTags(text: string, names: ReadonlyArray<string>): s
   return text.replace(closing, "<$1\\/$2");
 }
 
+/**
+ * `escapeClosingTags` for opening tags as well: `<name` becomes `<\name`, so
+ * text placed inside a named element can't open one either.
+ */
+export function escapeTags(text: string, names: ReadonlyArray<string>): string {
+  const opening = new RegExp(`<(\\s*(?:${names.join("|")}))`, "gi");
+  return escapeClosingTags(text, names).replace(opening, "<\\$1");
+}
+
 /** `text` with the backslash `escapeClosingTags` puts before each named closing tag's slash removed. */
 export function unescapeClosingTags(text: string, names: ReadonlyArray<string>): string {
   const escaped = new RegExp(`<(\\s*)\\\\\\/(\\s*(?:${names.join("|")}))`, "gi");

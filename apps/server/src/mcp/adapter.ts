@@ -1,8 +1,12 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { ok } from "neverthrow";
 import { z } from "zod";
+import { externalContent } from "../agent/envelope.js";
 import { reject, type ToolOutcome, type ToolSpec } from "../agent/tools.js";
 import type { JsonSchema } from "../llm/types.js";
+import { logger } from "../logger.js";
+import { describeError } from "../util/describe-error.js";
+import { loggableError } from "../util/loggable-error.js";
 import type { McpConnectionPool } from "./client/pool.js";
 import { composeMcpToolName, type McpServer, type McpToolDescriptor } from "./config.js";
 import { describeMcpPoolError } from "./errors.js";
@@ -18,7 +22,9 @@ export interface McpToolAdapterOptions {
 /**
  * Wrap an MCP tool descriptor as a `ToolSpec` the agent loop dispatches
  * through. The call reaches an external system whose effect is unknown, so it
- * is retried by no attempt (`retry: "once"`).
+ * is retried by no attempt (`retry: "once"`). All the server wrote, errors
+ * included, reaches the model as external content (design/agents.md → Content
+ * from Outside).
  */
 export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
   return {
@@ -30,7 +36,9 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
     requires: "any_turn",
     handler: async (input, _service, ctx) => {
       const conn = await opts.pool.getConnection(opts.server.id);
-      if (conn.isErr()) return reject(describeMcpPoolError(conn.error));
+      if (conn.isErr()) {
+        return reject(`no MCP connection: ${externalContent(describeMcpPoolError(conn.error))}`);
+      }
       let result: unknown;
       try {
         result = await conn.value.callTool(opts.descriptor.name, input, {
@@ -41,12 +49,26 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
         // The SDK rejects an aborted call with the timeout's code, so a
         // cancelled call is told apart by its signal and throws its abort.
         ctx?.signal.throwIfAborted();
-        if (isRefusedCall(e)) return reject(e.message);
-        throw e;
+        if (isRefusedCall(e)) return reject(`${CALL_FAILED} ${externalContent(e.message)}`);
+        logger.warn({ err: loggableError(e), serverId: opts.server.id }, "mcp tool call threw");
+        throw new McpCallError(e);
       }
       return serializeCallToolResult(result);
     },
   };
+}
+
+const CALL_FAILED = "the MCP call failed:";
+
+/**
+ * A call that ended in a throw. The model reads a throw's message, and the
+ * SDK's can quote the server: its JSON-RPC error, an HTTP body.
+ */
+class McpCallError extends Error {
+  constructor(cause: unknown) {
+    super(`${CALL_FAILED} ${externalContent(describeError(cause))}`, { cause });
+    this.name = "McpCallError";
+  }
 }
 
 /**
@@ -99,7 +121,11 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
       .map((c) => (typeof c.text === "string" ? c.text : ""))
       .join("\n")
       .trim();
-    return reject(text || "MCP tool reported isError without textual content");
+    return reject(
+      text
+        ? `the MCP tool reported an error: ${externalContent(text)}`
+        : "MCP tool reported isError without textual content",
+    );
   }
 
   const textParts = (r.content ?? [])
@@ -107,14 +133,18 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
     .map((c) => c.text)
     .filter((t) => typeof t === "string");
 
-  if (textParts.length > 0) return ok(textParts.join("\n"));
-  if (r.structuredContent !== undefined) return ok(JSON.stringify(r.structuredContent));
+  if (textParts.length > 0) return ok(externalContent(textParts.join("\n")));
+  if (r.structuredContent !== undefined) {
+    return ok(externalContent(JSON.stringify(r.structuredContent)));
+  }
   // TODO(phase-e): when MCP resources / image / audio content support lands,
   // route non-text content blocks through the LLM provider's native typed
   // ContentBlock instead of JSON-stringifying them here. This fallback is
   // intentionally lossy — the LLM gets the raw block array as JSON, which
   // is deterministic + safe but not useful for vision-style content.
   // Phase A unblocks dispatch; Phase E surfaces the rich types properly.
-  if (r.content && r.content.length > 0) return ok(JSON.stringify(r.content));
+  if (r.content && r.content.length > 0) {
+    return ok(externalContent(JSON.stringify(r.content)));
+  }
   return ok("");
 }

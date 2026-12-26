@@ -1,4 +1,5 @@
 import type { LookupAddress } from "node:dns";
+import { STATUS_CODES } from "node:http";
 import { isIP } from "node:net";
 import { Readability } from "@mozilla/readability";
 import { JSDOM } from "jsdom";
@@ -13,6 +14,7 @@ import { ClassifiedError, type LoggableError, loggableError } from "../util/logg
 import { type CappedBody, readCapped } from "../util/read-capped.js";
 import { UpstreamError } from "../util/upstream-error.js";
 import { AbortError, withRetry } from "../util/with-retry.js";
+import { externalContent } from "./envelope.js";
 import { defineTool, reject, type ToolRejection, type ToolSpec } from "./tools.js";
 
 const MAX_CONTENT_LENGTH = 50_000;
@@ -175,7 +177,11 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
 
       if (data.results.length === 0) return ok("No results found.");
 
-      return ok(data.results.map((r) => `[${r.title}](${r.url})\n${r.content}`).join("\n\n"));
+      return ok(
+        externalContent(
+          data.results.map((r) => `[${r.title}](${r.url})\n${r.content}`).join("\n\n"),
+        ),
+      );
     },
   });
 }
@@ -233,13 +239,16 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
 
       const data = OpenRouterAnswerSchema.parse(await res.value.json());
 
-      const answer = data.choices[0]?.message.content ?? "No answer returned.";
+      const answer = data.choices[0]?.message.content;
+      if (answer === undefined || answer === null) return ok("No answer returned.");
       const citations = data.citations;
 
       if (citations && citations.length > 0) {
-        return ok(`${answer}\n\nSources:\n${citations.map((c) => `- ${c}`).join("\n")}`);
+        return ok(
+          externalContent(`${answer}\n\nSources:\n${citations.map((c) => `- ${c}`).join("\n")}`),
+        );
       }
-      return ok(answer);
+      return ok(externalContent(answer));
     },
   });
 }
@@ -282,13 +291,19 @@ interface Page {
   body: CappedBody["kind"];
 }
 
-/** The tool's answer: the text cut at `MAX_CONTENT_LENGTH`, each cut noted. */
+/** The tool's answer: the text cut at `MAX_CONTENT_LENGTH` and enveloped, each cut noted after it. */
 function formatPage(page: Page): string {
+  if (page.text === "")
+    return withBodyCut("No content could be extracted from this URL.", page.body);
   const text =
     page.text.length > MAX_CONTENT_LENGTH
-      ? `${page.text.slice(0, MAX_CONTENT_LENGTH)}\n\n[Content truncated at ${MAX_CONTENT_LENGTH} characters]`
-      : page.text || "No content could be extracted from this URL.";
-  return match(page.body)
+      ? `${externalContent(page.text.slice(0, MAX_CONTENT_LENGTH))}\n\n[Content truncated at ${MAX_CONTENT_LENGTH} characters]`
+      : externalContent(page.text);
+  return withBodyCut(text, page.body);
+}
+
+function withBodyCut(text: string, body: Page["body"]): string {
+  return match(body)
     .with("whole", () => text)
     .with(
       "truncated",
@@ -401,12 +416,12 @@ async function directFetch(
       // through. 5xx is the usual transient-server case. Other 4xx
       // (404, 401, etc.) are permanent.
       if (r.status >= 500 || r.status === 403 || r.status === 429) {
-        throw new UpstreamError(`Fetch failed: ${r.status} ${r.statusText}`, {
+        throw new UpstreamError(fetchFailed(r.status), {
           httpStatus: r.status,
         });
       }
       if (!r.ok) {
-        return err({ kind: "permanent", message: `Fetch failed: ${r.status} ${r.statusText}` });
+        return err({ kind: "permanent", message: fetchFailed(r.status) });
       }
       return ok(hops.value);
     },
@@ -438,6 +453,11 @@ async function directFetch(
     ? Result.fromThrowable(extractArticle, transientFailure)(body.value.text, finalUrl.href)
     : ok(body.value.text);
   return text.map((t): Page => ({ text: t, body: body.value.kind }));
+}
+
+/** The status with its standard phrase: the server's own is text it wrote. */
+function fetchFailed(status: number): string {
+  return `Fetch failed: ${status} ${STATUS_CODES[status] ?? ""}`.trimEnd();
 }
 
 /** A deadline `ms` from now, aborted earlier by the call's signal. */
@@ -643,7 +663,9 @@ async function tavilyExtract(
   const result = data.results[0];
   if (result?.raw_content) return ok(result.raw_content);
 
-  const tavilyError = data.failed_results?.[0]?.error ?? "Tavily returned no content";
+  const failure = data.failed_results?.[0]?.error;
+  const tavilyError =
+    failure === undefined ? "Tavily returned no content" : externalContent(failure);
   // Surface both errors so the agent knows the direct path
   // failed AND the fallback failed — useful for diagnosing whether to
   // tweak headers further or accept that this site needs a real
@@ -673,7 +695,8 @@ function upstreamFailure(
 /** A failed response's error, quoting the head of its body for the model. */
 async function responseError(what: string, response: Response): Promise<UpstreamError> {
   const body = (await response.text()).slice(0, 200);
-  return new UpstreamError(`${what}: ${response.status} ${body}`, { httpStatus: response.status });
+  const quoted = body === "" ? "" : ` ${externalContent(body)}`;
+  return new UpstreamError(`${what}: ${response.status}${quoted}`, { httpStatus: response.status });
 }
 
 function extractArticle(html: string, url: string): string {
