@@ -2,6 +2,7 @@ import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import { isEgressCaSecret } from "../../secrets/names.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { EgressSubject } from "./credential.js";
 import type { EgressAdmission } from "./policy.js";
 
@@ -31,7 +32,11 @@ export async function boundSecretValues(
     // Filled again from the start when the transaction is retried.
     values.clear();
     for (const name of readable) {
-      const value = await deps.secretsStore.getSecret(tx, name);
+      const value = await deps.secretsStore.getSecret(tx, name).catch((err: unknown) => {
+        // One that cannot be decrypted is no value to send, as a missing one is.
+        log.error({ err: loggableError(err), secret: name }, "a bound secret could not be read");
+        return undefined;
+      });
       if (value !== undefined) values.set(name, value);
     }
   });

@@ -32,6 +32,15 @@ describe("boundSecretValues", () => {
     expect(await values(["a", "unset", "raw"])).toEqual(new Map([["a", "v-a"]]));
   });
 
+  it("leaves out one that cannot be read", async () => {
+    getSecret.mockImplementation(async (_tx, name) => {
+      if (name === "a") throw new Error("cannot decrypt");
+      return "v";
+    });
+
+    expect(await values(["a", "b"])).toEqual(new Map([["b", "v"]]));
+  });
+
   it("never answers with Cogmo's own", async () => {
     expect(await values(["egress-ca/1"])).toEqual(new Map());
     expect(getSecret).not.toHaveBeenCalled();
