@@ -97,7 +97,7 @@ export function profileCli(io: CliIo, loadDeps: LoadDeps<ProfileCliDeps>) {
       private: command({
         name: "private",
         description:
-          "Mark a profile private, for good: nothing kept from its conversations reaches another profile, and only tools its tool set names are offered. Without --yes, says what would change and changes nothing.",
+          "Mark a profile private, for good: its conversations stay out of shared memory and learned rules, and only tools its tool set names are offered. Without --yes, says what that covers and what it doesn't, and changes nothing.",
         args: {
           profile: profileArg,
           yes: flag({ long: "yes", description: "Mark it. There is no way back." }),
@@ -210,6 +210,8 @@ const WHAT_THE_MARK_DOES = [
   "- It can read the file workspace but not write to it, and can't define or activate pipelines or register skills.",
   "- Other profiles don't see its scheduled tasks.",
   "- Other profiles can still read the images, documents and voice clips in its conversations with their file tools.",
+  "- Telegram still fetches the links in its replies to show previews.",
+  "- A tool server's tools still go to every other profile whose tool set matches them.",
   "- It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
   "- Memories, rules, core memory, files, pipelines and skills made before stay where they are.",
 ];
