@@ -53,7 +53,7 @@ profiles (
   base_prompt      TEXT NOT NULL,
   model            TEXT NOT NULL,              -- LLM model identifier
   tool_set         JSONB NOT NULL,             -- enabled tool names
-  private          BOOLEAN NOT NULL,           -- [proposed] permanent once set. See ../agents.md → Private Profiles
+  private          BOOLEAN NOT NULL DEFAULT false, -- permanent once set. See ../agents.md → Private Profiles
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (user_id, name) NULLS NOT DISTINCT    -- org profiles (user_id = NULL) treated as equal by name, so "default" can only exist once across all org profiles; a user can still pick "default" for themselves
 );

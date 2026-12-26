@@ -69,6 +69,10 @@ export function describeFileError(error: FileError): string {
       (e) =>
         `Cannot edit ${e.path}: old_string appears ${e.occurrences} times. Pass replace_all to replace every occurrence, or extend old_string with surrounding context to make it unique.`,
     )
+    .with(
+      { kind: "private_profile" },
+      () => "This profile is private: the file workspace is shared, so it can only be read here.",
+    )
     .exhaustive();
 }
 

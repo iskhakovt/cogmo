@@ -62,6 +62,7 @@ describe("DrizzleProfileStore", () => {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       });
     });
 

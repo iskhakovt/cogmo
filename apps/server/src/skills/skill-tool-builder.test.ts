@@ -313,7 +313,7 @@ describe("composeTurnTools", () => {
       builtIns: [stubSpec("get_current_time"), stubSpec("memory_recall")],
       skillTools: [],
       mcpTools: [],
-      toolSetGlobs: [],
+      profile: { toolSet: [], private: false },
     });
     expect(reg.snapshot()).toHaveLength(0);
   });
@@ -323,7 +323,7 @@ describe("composeTurnTools", () => {
       builtIns: [stubSpec("get_current_time")],
       skillTools: [stubSpec("summarize_email")],
       mcpTools: [stubSpec("mcp__github__create_pr")],
-      toolSetGlobs: ["*"],
+      profile: { toolSet: ["*"], private: false },
     });
     expect(
       reg
@@ -338,7 +338,7 @@ describe("composeTurnTools", () => {
       builtIns: [stubSpec("get_current_time"), stubSpec("memory_recall")],
       skillTools: [],
       mcpTools: [],
-      toolSetGlobs: ["memory_recall"],
+      profile: { toolSet: ["memory_recall"], private: false },
     });
     expect(reg.snapshot().map((s) => s.name)).toEqual(["memory_recall"]);
   });
@@ -352,7 +352,7 @@ describe("composeTurnTools", () => {
         stubSpec("mcp__github__list_issues"),
         stubSpec("mcp__linear__create_issue"),
       ],
-      toolSetGlobs: ["mcp__github__*"],
+      profile: { toolSet: ["mcp__github__*"], private: false },
     });
     expect(
       reg
@@ -371,7 +371,7 @@ describe("composeTurnTools", () => {
       ],
       skillTools: [stubSpec("summarize_email")],
       mcpTools: [stubSpec("mcp__github__create_pr"), stubSpec("mcp__linear__list_issues")],
-      toolSetGlobs: ["memory_*", "mcp__github__*"],
+      profile: { toolSet: ["memory_*", "mcp__github__*"], private: false },
     });
     expect(
       reg
@@ -386,7 +386,7 @@ describe("composeTurnTools", () => {
       builtIns: [stubSpec("web_search")],
       skillTools: [{ ...stubSpec("web_search"), handler: async () => ok("shadowed") }],
       mcpTools: [],
-      toolSetGlobs: ["*"],
+      profile: { toolSet: ["*"], private: false },
     });
     expect(reg.snapshot()).toHaveLength(1);
     expect((await reg.get("web_search")?.handler({}, {} as never))?._unsafeUnwrap()).toBe(
@@ -398,9 +398,27 @@ describe("composeTurnTools", () => {
     const builtIns = [stubSpec("a")];
     const skills = [stubSpec("b")];
     const mcp = [stubSpec("mcp__c__d")];
-    composeTurnTools({ builtIns, skillTools: skills, mcpTools: mcp, toolSetGlobs: ["*"] });
+    composeTurnTools({
+      builtIns,
+      skillTools: skills,
+      mcpTools: mcp,
+      profile: { toolSet: ["*"], private: false },
+    });
     expect(builtIns).toHaveLength(1);
     expect(skills).toHaveLength(1);
     expect(mcp).toHaveLength(1);
+  });
+
+  it("offers a private profile only the tools it names, a skill never by an MCP name", () => {
+    const reg = composeTurnTools({
+      builtIns: [stubSpec("web_search"), stubSpec("memory_recall"), stubSpec("memory_retain")],
+      skillTools: [stubSpec("digest"), stubSpec("mcp__mail__send"), stubSpec("memory_retain")],
+      mcpTools: [stubSpec("mcp__mail__read"), stubSpec("mcp__web__get")],
+      profile: {
+        toolSet: ["*", "memory_recall", "memory_retain", "mcp__mail__*"],
+        private: true,
+      },
+    });
+    expect(reg.snapshot().map((t) => t.name)).toEqual(["memory_recall", "mcp__mail__read"]);
   });
 });

@@ -67,6 +67,11 @@ export function errorMessage(err: TransportError): string {
       return "A profile with that name already exists.";
     case "model_unavailable":
       return `Model "${err.model}" isn't available. Use /model to see options.`;
+    case "private_profile_conversation":
+      return (
+        "This conversation's profile is private, so the conversation stays with it. " +
+        "Use /new to start one under another profile."
+      );
     case "alias_taken":
       return "That alias is already used by another conversation.";
     case "access_denied":

@@ -1,4 +1,5 @@
 import picomatch from "picomatch";
+import { match } from "ts-pattern";
 
 /**
  * Compile a list of tool-name patterns (exact names or picomatch globs) into a
@@ -18,4 +19,82 @@ export function compileToolMatchers(patterns: readonly string[]): (name: string)
   if (patterns.length === 0) return () => false;
   const matchers = patterns.map((p) => picomatch(p, { dot: false, nocase: false }));
   return (name) => matchers.some((m) => m(name));
+}
+
+/** Where an offered tool comes from: Cogmo itself (sub-agents included), the skill library or a tool server. */
+export type ToolSource = "cogmo" | "skill" | "mcp";
+
+/** What decides a profile's tools: its tool set, and whether the profile is private. */
+export interface ProfileToolSet {
+  readonly toolSet: readonly string[];
+  readonly private: boolean;
+}
+
+/** A profile that is gone, or that the conversation has left, offers no tool. */
+export const NO_PROFILE_TOOLS: ProfileToolSet = { toolSet: [], private: false };
+
+/**
+ * Tools a private profile never offers: each writes a store every profile
+ * reads (design/agents.md → Private Profiles).
+ */
+export const PRIVATE_PROFILE_CLOSED_TOOLS: ReadonlySet<string> = new Set([
+  "memory_retain",
+  "core_memory_update",
+  "write_file",
+  "edit_file",
+  "define_pipeline",
+  "register_skill",
+]);
+
+/** The server prefix an MCP entry spells out: a server's name holds no `__` and no glob character. */
+const LITERAL_SERVER_PREFIX = /^mcp__[a-z0-9]+(?:_[a-z0-9]+)*__/;
+
+/** A name with no glob character, so an entry that can only match itself. */
+const EXACT_NAME = /^[\w-]+$/;
+
+/** How a private profile reads one entry of its tool set. */
+export type PrivateToolEntry =
+  /** The tool of exactly this name. */
+  | { kind: "exact"; name: string }
+  /** Tools of the one server the entry spells out, `prefix` being `mcp__<server>__`. */
+  | { kind: "server"; prefix: string }
+  /** A pattern that names no server: it offers nothing. */
+  | { kind: "ignored" };
+
+export function readPrivateToolEntry(entry: string): PrivateToolEntry {
+  if (EXACT_NAME.test(entry)) return { kind: "exact", name: entry };
+  const prefix = LITERAL_SERVER_PREFIX.exec(entry)?.[0];
+  return prefix === undefined ? { kind: "ignored" } : { kind: "server", prefix };
+}
+
+/**
+ * Which tools a profile offers, for every source. A shared profile's entries
+ * are the patterns of {@link compileToolMatchers}. A private one's offer only
+ * what they name, so nothing added later is in it unasked, and a skill can't
+ * stand in for a tool server's tool or a sub-agent by taking its name.
+ */
+export function profileToolMatcher(
+  profile: ProfileToolSet,
+): (name: string, source: ToolSource) => boolean {
+  if (!profile.private) return compileToolMatchers(profile.toolSet);
+  const offers = profile.toolSet.map((entry) =>
+    match(readPrivateToolEntry(entry))
+      .returnType<(name: string, source: ToolSource) => boolean>()
+      .with(
+        { kind: "exact" },
+        ({ name: named }) =>
+          (name) =>
+            name === named,
+      )
+      .with({ kind: "server" }, ({ prefix }) => {
+        const matches = compileToolMatchers([entry]);
+        return (name, source) => source === "mcp" && name.startsWith(prefix) && matches(name);
+      })
+      .with({ kind: "ignored" }, () => () => false)
+      .exhaustive(),
+  );
+  return (name, source) =>
+    !PRIVATE_PROFILE_CLOSED_TOOLS.has(name) &&
+    !(source === "skill" && /^(?:mcp|subagent)__/.test(name)) &&
+    offers.some((offer) => offer(name, source));
 }

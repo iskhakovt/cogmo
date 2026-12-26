@@ -416,6 +416,14 @@ export function createConversations(
             reason: "profile not visible to caller",
           });
         }
+        // A private profile's history would go along, so its conversation
+        // stays with it. The hold keeps the mark from landing in between.
+        if (profileId !== conv.profileId) {
+          const outgoing = await agentStore.holdProfileMark(tx, conv.profileId);
+          if (outgoing?.private === true) {
+            return err({ code: "private_profile_conversation" as const });
+          }
+        }
         await agentStore.setConversationProfile(tx, conversationId, profileId);
         // Auto-repair clear trigger — `/profile` is a context switch
         // ("the new profile has its own provider/tools and may not

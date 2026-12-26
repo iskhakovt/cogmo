@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { compileToolMatchers } from "./tool-matchers.js";
+import {
+  compileToolMatchers,
+  PRIVATE_PROFILE_CLOSED_TOOLS,
+  profileToolMatcher,
+  type ToolSource,
+} from "./tool-matchers.js";
 
 describe("compileToolMatchers", () => {
   it("returns false for everything when no patterns are given", () => {
@@ -46,5 +51,57 @@ describe("compileToolMatchers", () => {
     const match = compileToolMatchers(["mcp__github__*"]);
     expect(match("mcp__github__list_issues")).toBe(true);
     expect(match("mcp__GitHub__list_issues")).toBe(false);
+  });
+});
+
+describe("profileToolMatcher", () => {
+  const offered = (toolSet: string[], isPrivate = true) =>
+    profileToolMatcher({ toolSet, private: isPrivate });
+
+  it("reads a shared profile's entries as patterns, whatever the source", () => {
+    const match = offered(["*"], false);
+    for (const source of ["cogmo", "skill", "mcp"] as const) {
+      expect(match("mcp__mail__send", source)).toBe(true);
+    }
+    expect(match("memory_retain", "cogmo")).toBe(true);
+  });
+
+  it.each(["*", "**", "web_*", "!mcp__github__send", "mcp__*", "mcp__{mail,web}__*", "mcp__m*__*"])(
+    "offers nothing in a private profile by the pattern %s",
+    (entry) => {
+      const match = offered([entry]);
+      expect(match("web_search", "cogmo")).toBe(false);
+      expect(match("mcp__mail__read", "mcp")).toBe(false);
+      expect(match("digest", "skill")).toBe(false);
+    },
+  );
+
+  it.each<[string, ToolSource]>([
+    ["web_search", "cogmo"],
+    ["subagent__writer", "cogmo"],
+    ["digest", "skill"],
+    ["mcp__mail__read", "mcp"],
+  ])("offers %s in a private profile by its exact name", (name, source) => {
+    expect(offered([name])(name, source)).toBe(true);
+    expect(offered([name])(`${name}2`, source)).toBe(false);
+  });
+
+  it("offers one server's tools by a pattern that spells the server out", () => {
+    const match = offered(["mcp__mail__read_*"]);
+    expect(match("mcp__mail__read_thread", "mcp")).toBe(true);
+    expect(match("mcp__mail__send", "mcp")).toBe(false);
+    expect(match("mcp__mail_two__read_thread", "mcp")).toBe(false);
+  });
+
+  it.each([...PRIVATE_PROFILE_CLOSED_TOOLS])("never offers %s in a private profile", (name) => {
+    for (const source of ["cogmo", "skill", "mcp"] as const) {
+      expect(offered([name])(name, source)).toBe(false);
+    }
+  });
+
+  it("doesn't let a skill take a server's tool or a sub-agent's name", () => {
+    const match = offered(["mcp__mail__read", "mcp__mail__*", "subagent__writer"]);
+    expect(match("mcp__mail__read", "skill")).toBe(false);
+    expect(match("subagent__writer", "skill")).toBe(false);
   });
 });

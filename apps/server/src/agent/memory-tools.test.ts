@@ -1,3 +1,4 @@
+import { ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { MemoryProvider } from "../memory/provider.js";
 import { mockFilesService, toolCallContext } from "../test/factories.js";
@@ -11,7 +12,7 @@ function mockService(overrides?: Partial<Service["memory"]>): Service {
       recall: vi.fn().mockResolvedValue({ memories: [] }),
       retain: vi.fn().mockResolvedValue(undefined),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),
-      stageRetain: vi.fn().mockResolvedValue(undefined),
+      stageRetain: vi.fn().mockResolvedValue(ok(undefined)),
       ...overrides,
     },
     files: mockFilesService(),

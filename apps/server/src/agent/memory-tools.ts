@@ -1,6 +1,6 @@
 import { ok } from "neverthrow";
 import { z } from "zod";
-import { defineTool } from "./tools.js";
+import { defineTool, reject } from "./tools.js";
 
 const tagsMatchSchema = z.enum(["any", "all", "any_strict", "all_strict"]);
 const reflectBudgetSchema = z.enum(["low", "mid", "high"]);
@@ -51,12 +51,15 @@ export const memoryRetain = defineTool({
     context: z.string().optional().describe("Optional context about when/why this was learned"),
   }),
   handler: async (input, service) => {
-    if (input.context !== undefined) {
-      await service.memory.stageRetain(input.content, { context: input.context });
-    } else {
-      await service.memory.stageRetain(input.content);
-    }
-    return ok("Remembered.");
+    const staged =
+      input.context !== undefined
+        ? await service.memory.stageRetain(input.content, { context: input.context })
+        : await service.memory.stageRetain(input.content);
+    return staged
+      .map(() => "Remembered.")
+      .orElse(() =>
+        reject("This profile is private, so nothing from it goes to long-term memory."),
+      );
   },
 });
 

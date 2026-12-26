@@ -314,12 +314,18 @@ export class DefaultCtxHandler implements CtxHandler {
     const skillName = this.#manifest.name;
     const tags = parsed.data.tags ?? [];
     const fromSkill = `from skill '${skillName}'`;
-    await this.#memory.stageRetain(parsed.data.content, {
+    const staged = await this.#memory.stageRetain(parsed.data.content, {
       context: tags.length > 0 ? `${fromSkill}, tagged ${tags.join(", ")}` : fromSkill,
       source: "skill",
       skillName,
     });
-    return served("memory.remember", null, null);
+    return staged.isErr()
+      ? refused(
+          "write_failed",
+          "the run's profile is private, so nothing from it goes to long-term memory",
+          null,
+        )
+      : served("memory.remember", null, null);
   }
 
   // A workspace operation's own failure (a missing file, a quota) is the

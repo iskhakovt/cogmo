@@ -21,9 +21,10 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import {
+  type AgentStore,
   type Lateness,
   LatenessSchema,
   MAX_GRACE_SECONDS,
@@ -116,21 +117,24 @@ export interface SchedulingService {
     idempotencyKey?: string,
   ): Promise<Result<{ id: string; nextRunAt: Date }, SchedulingError>>;
 
-  /** List all scheduled tasks for the scoped user, newest-first. Includes disabled rows. */
+  /**
+   * List the scoped user's scheduled tasks, newest-first, disabled rows
+   * included. Another profile's are left out when that profile is private.
+   */
   list(): Promise<ReadonlyArray<ScheduledTaskSummary>>;
 
   /**
    * Delete a scheduled task. Verifies the row belongs to the scoped
    * user before deleting (defence against tools that supply a spoofed
    * id from another user). Returns `not_found` if the id doesn't
-   * exist OR isn't owned by this user.
+   * exist, isn't owned by this user, or isn't one `list` shows.
    */
   remove(id: string): Promise<Result<void, SchedulingError>>;
 }
 
 export interface SchedulingServiceDeps {
   runInTx: Transactor;
-  agentStore: ScheduledTaskStore;
+  agentStore: ScheduledTaskStore & Pick<AgentStore, "getProfile">;
   userId: string;
   profileId: string;
   /** Fallback IANA tz when create() args omit `timezone`. Sourced from `env.USER_TIMEZONE`. */
@@ -156,6 +160,11 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
       );
     }
   };
+
+  /** Whether the scoped profile may see a task: its own, or one of a profile that isn't private. */
+  const visible = async (tx: Transaction, profileId: string): Promise<boolean> =>
+    profileId === deps.profileId ||
+    (await deps.agentStore.getProfile(tx, profileId))?.private === false;
 
   return {
     async create(args, idempotencyKey) {
@@ -312,8 +321,14 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
     },
 
     async list() {
-      const rows = await deps.runInTx((tx) => deps.agentStore.listScheduledTasks(tx, deps.userId));
-      return rows.map(toSummary);
+      return deps.runInTx(async (tx) => {
+        const rows = await deps.agentStore.listScheduledTasks(tx, deps.userId);
+        const shown = new Set<string>();
+        for (const profileId of new Set(rows.map((row) => row.profileId))) {
+          if (await visible(tx, profileId)) shown.add(profileId);
+        }
+        return rows.filter((row) => shown.has(row.profileId)).map(toSummary);
+      });
     },
 
     async remove(id) {
@@ -324,7 +339,7 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
       // multi-user).
       return await deps.runInTx(async (tx) => {
         const row = await deps.agentStore.getScheduledTask(tx, id);
-        if (!row || row.userId !== deps.userId) {
+        if (!row || row.userId !== deps.userId || !(await visible(tx, row.profileId))) {
           return err({ kind: "not_found" as const, id });
         }
         await deps.agentStore.deleteScheduledTask(tx, id);

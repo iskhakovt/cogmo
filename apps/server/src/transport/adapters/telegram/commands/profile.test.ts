@@ -73,6 +73,7 @@ describe("handleProfile", () => {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
     };
     const transport = transportWith({
       profiles: {
@@ -305,6 +306,7 @@ describe("handleProfile", () => {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       };
     }
 
@@ -419,6 +421,7 @@ describe("handleProfile", () => {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       };
     }
 
@@ -981,6 +984,7 @@ describe("handleProfile", () => {
                 streamChunkChars: 4000,
                 streamEdits: true,
                 codingAutoapproveMode: "off",
+                private: false,
               },
             ]),
           ),
@@ -1016,6 +1020,7 @@ describe("/profile class subcommand", () => {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
     };
   }
 
@@ -1175,6 +1180,7 @@ describe("/profile stream subcommand", () => {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
       ...overrides,
     };
   }
@@ -1313,6 +1319,7 @@ describe("/profile autoapprove subcommand", () => {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
       ...overrides,
     };
   }

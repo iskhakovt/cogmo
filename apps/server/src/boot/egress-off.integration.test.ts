@@ -1,3 +1,4 @@
+import { ok } from "neverthrow";
 /// <reference path="../../test/vitest.d.ts" />
 
 import { eq, sql } from "drizzle-orm";
@@ -92,7 +93,10 @@ describe("a boot without COGMO_SKILLS_EGRESS_DIR", () => {
         runAs: {
           userId: user.id,
           profileId: profile.id,
-          service: { memory: { recall: vi.fn(), stageRetain: vi.fn() }, files: mockFilesService() },
+          service: {
+            memory: { recall: vi.fn(), stageRetain: vi.fn().mockResolvedValue(ok(undefined)) },
+            files: mockFilesService(),
+          },
         },
       })
     )._unsafeUnwrap();

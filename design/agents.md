@@ -212,7 +212,7 @@ A refusal costs one tool-result row and one more iteration; no handler runs. Imp
 - **MCP servers and skills in non-user turns.** Their approval is the only gate today; a per-server or per-skill opt-out would let the user keep one with irreversible writes out of fires.
 - **The creation side.** A fire's task is created in a user turn, possibly after that turn read an injected page. The plan-then-execute refusal evolution.md gives the rule tools would apply to `schedule_task` as well; this section bounds what a fire can do, not whether it gets created.
 
-### Private Profiles `[proposed]`
+### Private Profiles `[confirmed]`
 
 A tool server can hold private data, a mailbox for instance, and that data can carry instructions. A **private profile** is where such a server is used: nothing Cogmo keeps from its conversations reaches another profile, and only tools the operator named can carry anything out. `profiles.private` is the mark; [private servers](integrations/mcp.md#private-servers-proposed) are the other half. It is unrelated to `conversations.is_private`, a one-to-one chat.
 
@@ -226,11 +226,11 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
-| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The attachment store takes its prefixes from the list the file service hides |
+| `[proposed]` Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The attachment store takes its prefixes from the list the file service hides |
 | `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
 | `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new` starts a conversation there |
-| Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
+| `[proposed]` Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
 
 `rule_set` and `draft_skill` will be closed the same way when they are built.
 
@@ -247,7 +247,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **Warned about, not refused.** A private profile with a tool that reaches outside is allowed. Refusing would forbid answering a mail or looking up a word in it, and Cogmo can't tell what a skill or a server reaches, so a refusal would promise more than it checks. The wildcard rule makes it a decision, and `cogmo profile tools` and `cogmo profile private` list every named tool that isn't known to stay inside.
 
-**Naming a private server doesn't make a profile private.** A mark that followed the tool set would come and go with it: taking the server out would release the profile's old conversations to the Observer. So the mark is its own act, and until it is made the server's tools are withheld and the command says so.
+**Naming a private server doesn't make a profile private.** A mark that followed the tool set would come and go with it: taking the server out would release the profile's old conversations to the Observer. So the mark is its own act, and until it is made the server's tools are withheld and the command says so `[proposed]`.
 
 **The mark is permanent.** What it holds back is still in the conversations, tasks and staged rows, and unmarking would release all of it at once. A profile marked by mistake is replaced by a new one. For the same reason the installation's default profile can't be marked: new chats and skill runs from the command line start there.
 
@@ -271,7 +271,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 | A switch away and the mark at once | The switch locks the outgoing profile's row `FOR SHARE`, and the mark updates that row | The one that commits second fails with `40001` or waits, so a switch either commits before the mark or is refused by it: no private turn runs in between |
 | Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Disable the private servers, and don't run the older release on this database |
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
-| The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
+| `[proposed]` The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 
 **Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own.
 

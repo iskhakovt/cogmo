@@ -109,6 +109,7 @@ describe("chats.getDefaultProfile", () => {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       }),
     });
     const { chats } = setup({ transportStore, agentStore });

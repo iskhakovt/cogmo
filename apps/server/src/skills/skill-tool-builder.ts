@@ -1,6 +1,6 @@
 import { ok } from "neverthrow";
 import { match, P } from "ts-pattern";
-import { compileToolMatchers } from "../agent/tool-matchers.js";
+import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import { reject, ToolRegistry, type ToolRejection, type ToolSpec } from "../agent/tools.js";
 import { logger } from "../logger.js";
 import { truncate } from "../util/string.js";
@@ -218,10 +218,10 @@ export function mergeBuiltInsAndSkillTools(
 
 /**
  * Compose the per-turn `ToolRegistry` from all three tool sources (built-ins,
- * skills, MCP) gated by the active profile's `toolSet` globs.
+ * skills, MCP) gated by the active profile's tool set.
  *
- * Filtering: each source is filtered through `compileToolMatchers(toolSetGlobs)`
- * before composition. An empty `toolSetGlobs` means **no tools** for the turn
+ * Filtering: each source is filtered through `profileToolMatcher(profile)`
+ * before composition. An empty `toolSet` means **no tools** for the turn
  * (matches the schema's "empty array = chat-only profile" semantic). The
  * default seeded org profile uses `["*"]` to opt every tool back in — that
  * preserves the historical "all tools surface" behaviour for users who haven't
@@ -238,13 +238,13 @@ export function composeTurnTools(opts: {
   builtIns: ReadonlyArray<ToolSpec>;
   skillTools: ReadonlyArray<ToolSpec>;
   mcpTools: ReadonlyArray<ToolSpec>;
-  toolSetGlobs: readonly string[];
+  profile: ProfileToolSet;
 }): ToolRegistry {
-  const matcher = compileToolMatchers(opts.toolSetGlobs);
+  const offered = profileToolMatcher(opts.profile);
 
-  const filteredBuiltIns = opts.builtIns.filter((t) => matcher(t.name));
-  const filteredSkills = opts.skillTools.filter((t) => matcher(t.name));
-  const filteredMcp = opts.mcpTools.filter((t) => matcher(t.name));
+  const filteredBuiltIns = opts.builtIns.filter((t) => offered(t.name, "cogmo"));
+  const filteredSkills = opts.skillTools.filter((t) => offered(t.name, "skill"));
+  const filteredMcp = opts.mcpTools.filter((t) => offered(t.name, "mcp"));
 
   const merged = mergeBuiltInsAndSkillTools(filteredBuiltIns, filteredSkills);
   for (const spec of filteredMcp) {

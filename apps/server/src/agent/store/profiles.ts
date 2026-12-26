@@ -1,4 +1,4 @@
-import { asc, count, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, isNull, or, sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -59,6 +59,8 @@ export interface Profile {
    * `/profile autoapprove`.
    */
   codingAutoapproveMode: CodingAutoapproveMode;
+  /** Nothing Cogmo keeps from the profile's conversations reaches another profile. Permanent. */
+  private: boolean;
 }
 
 export type CodingAutoapproveMode = "off" | "on";
@@ -135,6 +137,16 @@ export interface ProfileStore {
   ): Promise<Result<Profile, ProfileNameTaken>>;
 
   /**
+   * Whether the profile is private, holding its row `FOR SHARE` until the
+   * transaction ends: a mark committed since the snapshot raises `40001`, and
+   * one made meanwhile waits. Undefined when there is no such profile.
+   */
+  holdProfileMark(tx: Transaction, profileId: string): Promise<{ private: boolean } | undefined>;
+
+  /** Mark a profile private. Returns whether it wasn't before; the caller checks it exists. */
+  markProfilePrivate(tx: Transaction, profileId: string): Promise<boolean>;
+
+  /**
    * Count live references to a profile — active conversations + stamped message history.
    * Useful for UX (warn before delete). `deleteProfile` performs the authoritative check-in-tx.
    */
@@ -182,6 +194,7 @@ const PROFILE_COLUMNS = {
   streamChunkChars: profiles.streamChunkChars,
   streamEdits: profiles.streamEdits,
   codingAutoapproveMode: profiles.codingAutoapproveMode,
+  private: profiles.private,
 };
 
 export class DrizzleProfileStore implements ProfileStore {
@@ -283,6 +296,27 @@ export class DrizzleProfileStore implements ProfileStore {
           ),
       ),
     );
+  }
+
+  async holdProfileMark(
+    tx: Transaction,
+    profileId: string,
+  ): Promise<{ private: boolean } | undefined> {
+    const rows = await tx
+      .select({ private: profiles.private })
+      .from(profiles)
+      .where(eq(profiles.id, profileId))
+      .for("share");
+    return rows[0];
+  }
+
+  async markProfilePrivate(tx: Transaction, profileId: string): Promise<boolean> {
+    const marked = await tx
+      .update(profiles)
+      .set({ private: true })
+      .where(and(eq(profiles.id, profileId), eq(profiles.private, false)))
+      .returning({ id: profiles.id });
+    return marked.length > 0;
   }
 
   async countProfileReferences(

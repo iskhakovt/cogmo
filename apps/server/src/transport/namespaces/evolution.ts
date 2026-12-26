@@ -21,7 +21,10 @@ export type EvolutionEventEntry = Omit<EvolutionEventRow, "userId">;
  */
 export type TriggerReflectionOutcome =
   | { status: "no_session" }
-  | { status: "skipped"; reason: "conversation_not_found" | "profile_not_found" | "nothing_new" }
+  | {
+      status: "skipped";
+      reason: "conversation_not_found" | "profile_not_found" | "private_profile" | "nothing_new";
+    }
   | {
       status: "processed";
       eventId: string;
