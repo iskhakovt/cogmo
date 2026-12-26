@@ -139,7 +139,8 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
   const { content, structuredContent, isError } = CallToolResultSchema.parse(result ?? {});
   const blocks = content.map(readBlock);
   const lines = blocks.map((block) => block.text);
-  // A server should repeat its structured output as text, so it is read only when there is none.
+  // A server should repeat its structured output as text, so it is read only
+  // when there is none. A text block passes as the server wrote it.
   if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
     lines.push(
       JSON.stringify(structuredContent, (_key, value: unknown) =>
@@ -201,7 +202,9 @@ function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
 
 /** A `data:` URI holds the content itself, so only its media type is shown; other text is kept. */
 function withoutInlineData(text: string): string {
-  return /^data:[^\s,]*,/i.test(text) ? `${text.split(",", 1)[0]?.slice(0, 100)},…` : text;
+  return /^data:(?:[\w.+-]+\/[\w.+-]+)?\s*(?:;[^,;]*)*,/i.test(text)
+    ? `${text.split(",", 1)[0]?.slice(0, 100)},…`
+    : text;
 }
 
 function base64Size(data: string): string {

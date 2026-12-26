@@ -289,6 +289,14 @@ describe("mcpDescriptorToToolSpec", () => {
       );
     });
 
+    it("recognizes a data URI with spaces between its parameters, and leaves prose alone", async () => {
+      const uri = `data:text/plain; charset=UTF-8;base64,${data}`;
+      const link = { type: "resource_link", name: "data: notes, drafts", uri };
+      expect((await call({ content: [link] }))._unsafeUnwrap()).toBe(
+        externalContent("[link: data: notes, drafts, data:text/plain; charset=UTF-8;base64,…]"),
+      );
+    });
+
     it("measures line-wrapped base64 by the bytes it decodes to", async () => {
       const wrapped = "A".repeat(1320).replace(/.{76}/g, "$&\r\n");
       const content = [{ type: "image", data: wrapped, mimeType: "image/png" }];
