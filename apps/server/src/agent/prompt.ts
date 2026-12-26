@@ -6,7 +6,7 @@ import {
   formatBlocks,
 } from "./core-memory/groups.js";
 import type { CoreMemoryView } from "./core-memory/scope.js";
-import { NOT_INSTRUCTIONS } from "./envelope.js";
+import { EXTERNAL_CONTENT_GUIDANCE, NOT_INSTRUCTIONS } from "./envelope.js";
 import { RULE_SECTIONS, type RuleSection, type SectionedRule } from "./rule-sections.js";
 import type { Profile } from "./store/index.js";
 import { TURN_CONTEXT_GUIDANCE } from "./turn-context.js";
@@ -137,7 +137,8 @@ function formatRules(rules: ReadonlyArray<SectionedRule>): string {
 
 /**
  * Default prompt source: identity + user context + tools (auto-generated)
- * + service guidance + steering rules + how to read the turn context.
+ * + service guidance + steering rules + how to read content from outside and
+ * the turn context.
  *
  * Nothing per-turn renders here: the time, recalled memories and reply
  * modality lead each turn's user message (`turn-context.ts`), so the prompt
@@ -197,6 +198,8 @@ export class DefaultPromptSource implements PromptSource {
     if (rules.length > 0) {
       parts.push(`# Rules\n\n${formatRules(rules)}`);
     }
+
+    parts.push(EXTERNAL_CONTENT_GUIDANCE);
 
     // Last, so its voice guidance isn't drowned out by the identity and
     // tools sections.

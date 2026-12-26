@@ -318,6 +318,7 @@ Docker's research found 43% of public MCP servers have command-injection flaws (
 | Schema rug-pull | SHA256 pin per tool; mismatch → `needs_reapproval`; tool calls fail until re-approved |
 | Stdout pollution | Stdio strictly through SDK transport; server stderr → structured log |
 | Tool count explosion | Hard budget (default 25 MCP tools) + glob filter |
+| Prompt injection in what a tool returns | Results and errors reach the model as `<external_content>` ([agents.md](../agents.md#security-content-from-outside-confirmed)); lowers the odds, not a boundary |
 | Tool-description prompt injection | Show description to user at approval time; future: heuristic flag for high-risk strings |
 | Localhost binding | We don't host MCP servers — N/A |
 

@@ -90,7 +90,10 @@ export function withRetry<T>(fn: () => Promise<T>, opts?: RetryOptions): Promise
   // production config.
   if (process.env.RETRY_DISABLED === "true" && opts?.essential !== true) {
     if (opts?.signal?.aborted === true) return Promise.reject(opts.signal.reason);
-    return fn();
+    // As p-retry does, so a caller sees the same error either way.
+    return fn().catch((e: unknown) => {
+      throw e instanceof AbortError ? e.originalError : e;
+    });
   }
 
   const userShouldRetry = opts?.shouldRetry;
