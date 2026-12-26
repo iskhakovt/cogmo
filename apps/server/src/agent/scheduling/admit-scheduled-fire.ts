@@ -167,18 +167,24 @@ async function readDestination(
     task.userId,
     task.profileId,
   );
-  const chats: Array<{ conversationId: string; lastActiveMs: number; empty: boolean }> = [];
-  for (const channel of channels.filter(hasReader)) {
-    if (channel.current === null) continue;
-    const { conversationId, openedAt } = channel.current;
+  // The newest session on each conversation: the chats sharing one share its last message.
+  const opened = R.pipe(
+    channels.filter(hasReader),
+    R.map((channel) => channel.current),
+    R.filter(R.isNonNullish),
+    R.sortBy([(current) => current.openedAt.getTime(), "desc"]),
+    R.uniqueBy((current) => current.conversationId),
+  );
+  const candidates: Array<{ conversationId: string; lastActiveMs: number; empty: boolean }> = [];
+  for (const { conversationId, openedAt } of opened) {
     const lastMessageAt = await deps.agentStore.getLastMessageTime(tx, conversationId);
-    chats.push({
+    candidates.push({
       conversationId,
       lastActiveMs: Math.max(openedAt.getTime(), lastMessageAt?.getTime() ?? 0),
       empty: !lastMessageAt,
     });
   }
-  const latest = R.firstBy(chats, [R.prop("lastActiveMs"), "desc"]);
+  const latest = R.firstBy(candidates, [R.prop("lastActiveMs"), "desc"]);
   return (now) => {
     if (latest && (latest.empty || now.getTime() - latest.lastActiveMs < deps.idleTimeoutMs)) {
       return { kind: "reuse", conversationId: latest.conversationId };

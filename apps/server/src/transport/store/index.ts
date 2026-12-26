@@ -469,7 +469,7 @@ export interface TransportStore
    * `(channelId, platformAddress)`. A revoked Direct client's addresses are
    * not: nobody can read what is sent there. A chat whose newest session is on
    * a group's conversation is not either: these callers send private text no
-   * member asked for. A `receive: "all"` address is a
+   * member asked for. Nor is an address another profile or user is active at. A `receive: "all"` address is a
    * Web UI tab, which chooses the conversation it shows and may be closed for
    * good, so tabs are returned only for a user no other channel reaches.
    */
@@ -1588,10 +1588,9 @@ export class DrizzleTransportStore implements TransportStore {
     // `expires_at` (design/transport/sessions.md → Lifecycle).
     //
     // The notExists clause excludes addresses currently bound to an
-    // active session on a different profile for the same user. Without
-    // it, rotation would move a session over the user's in-flight
-    // conversation on another profile, silently hijacking their context
-    // to the scheduled fire's profile. Self-joining the same tables
+    // active session of another profile or another user. Without it,
+    // rotation would close that session and send this user's text over an
+    // in-flight conversation. Self-joining the same tables
     // requires aliases (`other_cs`, `other_conv`).
     const otherCs = alias(channelSessions, "other_cs");
     const otherConv = alias(conversations, "other_conv");
@@ -1623,8 +1622,7 @@ export class DrizzleTransportStore implements TransportStore {
                   eq(otherCs.channelId, channelSessions.channelId),
                   eq(otherCs.platformAddress, channelSessions.platformAddress),
                   eq(otherCs.status, "active"),
-                  eq(otherConv.userId, userId),
-                  ne(otherConv.profileId, profileId),
+                  or(ne(otherConv.userId, userId), ne(otherConv.profileId, profileId)),
                 ),
               ),
           ),

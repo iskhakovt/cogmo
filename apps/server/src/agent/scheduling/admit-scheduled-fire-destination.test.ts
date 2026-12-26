@@ -176,14 +176,16 @@ describe("a fire, for a user with one chat", () => {
     expect(await user.shownAt("telegram", "42")).toBe(landed);
   });
 
-  it("does not land on a conversation another user has taken the chat to", async () => {
+  it("leaves a chat another user has taken over, and lands on the tab", async () => {
     const user = await openUser();
     const theirs = await user.openConversation(true, await seedUser(tx));
     await user.say(user.first, 300);
     await user.show("telegram", "42", user.first, 600);
     await user.show("telegram", "42", theirs, 1);
+    await user.show("web", "tab-1", user.first, 5);
 
-    expect(await user.fire()).not.toBe(theirs);
+    expect(await user.fire()).toBe(user.first);
+    expect(await user.shownAt("telegram", "42")).toBe(theirs);
   });
 
   it("lands on the tab the user is talking in when nothing else reaches them", async () => {
@@ -217,6 +219,17 @@ describe("a fire, for a user with one chat", () => {
     const landed = await user.fire();
     expect(await user.shownAt("telegram", "42")).toBe(landed);
     expect(await user.shownAt("telegram", "-100")).toBe(group);
+  });
+});
+
+describe("a fire, for a user with two chats on one conversation", () => {
+  it("counts the later session's opening", async () => {
+    const user = await openUser();
+    await user.say(user.first, 6000);
+    await user.show("telegram", "42", user.first, 1);
+    await user.show("telegram", "43", user.first, 5000);
+
+    expect(await user.fire()).toBe(user.first);
   });
 });
 
