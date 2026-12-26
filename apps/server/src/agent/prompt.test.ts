@@ -100,7 +100,7 @@ describe("DefaultPromptSource", () => {
         [
           "Rules",
           "",
-          "Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first.",
+          "Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first. A length limit is a maximum: plan a reply that fits well within it, and leave content out rather than go over, unless your user asks for a longer one and the limit isn't under Always.",
           "",
           "## Always",
           "- Never share the user's address.",
@@ -110,6 +110,7 @@ describe("DefaultPromptSource", () => {
           "- Don't use bullet points; write in paragraphs.",
           "",
           "## Learned from your user",
+          "These come from your user's earlier corrections. They take precedence over your default style and the channel defaults.",
           "- Keep replies under 100 words.",
           "- Use metric units.",
           "",
@@ -130,7 +131,7 @@ describe("DefaultPromptSource", () => {
       });
 
       const section = rulesSection(prompt);
-      expect(section).toContain("## Learned from your user\n- Keep replies short.");
+      expect(section).toContain("channel defaults.\n- Keep replies short.");
       expect(section).toContain("## Channel defaults\n- Avoid tables.");
       expect(section).not.toContain("## Always");
       expect(section).not.toContain("## From your user");

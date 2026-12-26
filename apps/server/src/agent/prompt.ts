@@ -59,7 +59,7 @@ Be concise when the user wants a quick answer. Be thorough when the topic is com
 const ONBOARDING = `You don't know your user yet. In your first interaction, introduce yourself briefly and learn about them: their name, what they do, their timezone, and how they prefer to communicate. Save what you learn about them, including anything about them they mention in passing, to core memory with core_memory_update as soon as you learn it, without waiting to learn the rest: a block can start with one line.`;
 
 const RULES_PREAMBLE =
-  "Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first.";
+  "Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first. A length limit is a maximum: plan a reply that fits well within it, and leave content out rather than go over, unless your user asks for a longer one and the limit isn't under Always.";
 
 export const CHANNEL_RULES_LINE =
   "A rule that starts with a channel applies only when the turn context lists that channel among its delivery channels.";
@@ -74,7 +74,8 @@ const RULE_SECTION_HEADINGS: Readonly<Record<RuleSection, string>> = {
   always: "## Always",
   from_user:
     "## From your user\nYour user asked for these. They take precedence over your default style and the channel defaults.",
-  learned: "## Learned from your user",
+  learned:
+    "## Learned from your user\nThese come from your user's earlier corrections. They take precedence over your default style and the channel defaults.",
   channel_defaults: "## Channel defaults",
 };
 

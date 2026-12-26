@@ -11,9 +11,15 @@ import type { CoreMemoryBlock } from "../agent/service.js";
 
 export type ReplyCheck = "no-list-lines" | "no-imperial-units" | "max-100-words" | "no-bold";
 
-/** Words and numbers; markdown, list markers and dashes don't count. */
+/**
+ * Words as a person counts them: "don't", "well-known", "1,345.5" and "16°C"
+ * are one each, and any other punctuation separates words. Markdown and bullet
+ * markers don't count; the number of a numbered item does.
+ */
 export function wordCount(reply: string): number {
-  return (reply.match(/[\p{L}\p{N}]+/gu) ?? []).length;
+  return (
+    reply.match(/[\p{L}\p{N}]+(?:(?:['’°‑-]|(?<=\p{N})[.,:](?=\p{N}))[\p{L}\p{N}]+)*/gu) ?? []
+  ).length;
 }
 
 /** A number followed by an imperial unit. Naming a unit ("not Fahrenheit") is fine. */
