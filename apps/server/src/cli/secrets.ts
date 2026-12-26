@@ -1,6 +1,6 @@
 /**
- * `cogmo secrets <command>` — replace a stored credential, or store the one an
- * MCP server's config waits for
+ * `cogmo secrets <command>` — replace a stored credential, or store a skill's
+ * new one or the one an MCP server's config waits for
  * (design/infrastructure.md → Replacing a secret).
  */
 
@@ -23,17 +23,18 @@ export function secretsCli(io: CliIo, loadDeps: LoadDeps<SecretsCliDeps>) {
   const set = command({
     name: "set",
     description:
-      "Replace a stored secret's value with the one piped in, or store the one an MCP server's config names.",
+      "Replace a stored secret's value with the one piped in, or store a new one for a skill or an MCP server.",
     args: {
       name: positional({
         type: identifier("name"),
         displayName: "name",
         description:
-          "A secret already stored, such as llm_provider:anthropic, or an mcp:<server>:<key> a server's config names.",
+          "A secret already stored, such as llm_provider:anthropic; skill:<key> for a skill's own; or an mcp:<server>:<key> a server's config names.",
       }),
     },
     examples: [
       { description: "From a file", command: "cogmo secrets set llm_provider:anthropic < key.txt" },
+      { description: "A skill's own", command: "cogmo secrets set skill:weather < key.txt" },
     ],
     handler: async ({ name }) => replace(name, await loadDeps(), io),
   });
@@ -66,8 +67,13 @@ async function replace(name: string, deps: SecretsCliDeps, io: CliIo): Promise<n
     return 1;
   }
   match(written.value)
-    .with({ kind: "stored" }, () =>
+    .with({ kind: "stored", owner: "mcp_server" }, () =>
       io.out(`Stored the secret "${name}". Its server reads it when it next connects.`),
+    )
+    .with({ kind: "stored", owner: "skill" }, () =>
+      io.out(
+        `Stored the secret "${name}". To use it, a skill lists that name under \`secrets\` in its SKILL.md.`,
+      ),
     )
     .with({ kind: "replaced" }, () => {
       io.out(`Replaced the secret "${name}".`);
@@ -83,7 +89,7 @@ function describe(e: ReplaceSecretError, name: string): string {
   return match(e)
     .with({ kind: "unknown_name" }, ({ known }) =>
       [
-        `No secret with that name is stored. This command stores a new one only when its name starts with "mcp:" and an MCP server's config names it, so add the server first; \`cogmo setup\`, \`cogmo provider add\` and \`cogmo image-provider add\` store the others.`,
+        `No secret with that name is stored. This command stores a new one for a skill, named "skill:" and then up to 64 lower-case letters, digits, "-" and "_", starting with a letter or digit; and for an MCP server, when its config names an "mcp:" one, so add the server first. \`cogmo setup\`, \`cogmo provider add\` and \`cogmo image-provider add\` store the others.`,
         known.length === 0 ? "None is stored yet." : `Stored: ${known.join(", ")}`,
       ].join("\n"),
     )

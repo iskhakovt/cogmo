@@ -168,7 +168,7 @@ A worker has one task in flight and possibly several `ctx_call`s nested inside i
 {"type": "task_invoke", "id": "run-7f3", "run": {"id": "run-7f3", "key": "skill-tool:turn-…:i0:p0:5c1e…"}, "skill": "summarize-email", "inputs": {...}}
 
 // worker → host (mid-task)
-{"type": "ctx_call", "taskId": "run-7f3", "id": "ctx-9a2", "method": "secrets.get", "args": {"name": "slack_webhook"}}
+{"type": "ctx_call", "taskId": "run-7f3", "id": "ctx-9a2", "method": "secrets.get", "args": {"name": "skill:slack_webhook"}}
 
 // host → worker (answer to ctx-9a2)
 {"type": "ctx_result", "taskId": "run-7f3", "id": "ctx-9a2", "ok": true, "value": "..."}
@@ -493,7 +493,7 @@ secrets:
       destination: "https://api.telegram.org/*"
       location: path               # or header, or query
       path: "/bot{{value}}/*"
-  - name: github_token
+  - name: skill:github_token
     binding:
       destination: "https://api.github.com/*"
       location: header
@@ -2112,7 +2112,7 @@ Skills receive a host context object as the second argument to `run()`:
 ```python
 # skill.py
 async def run(inputs, ctx):
-    webhook = await ctx.secrets.get("slack_webhook")
+    webhook = await ctx.secrets.get("skill:slack_webhook")
     await ctx.memory.remember("posted the morning digest to Slack")
     return {"posted": True}
 ```
@@ -2211,11 +2211,11 @@ Staging is per task, never per container: a warm worker serves many tasks and sk
 
    ```yaml
    secrets:
-     - slack_webhook
-     - github_token
+     - skill:slack_webhook
+     - skill:github_token
    ```
 
-2. Deploying does not check that a listed secret is stored: a raw one that isn't is refused as `secret_not_found` when the skill asks for it, and a bound one when a request needs it ([Egress proxy](#egress-proxy-proposed) → Substitution).
+2. `cogmo secrets set skill:<key>` stores a skill's own secret ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)). Deploying does not check that a listed secret is stored: a raw one that isn't is refused as `secret_not_found` when the skill asks for it, and a bound one when a request needs it ([Egress proxy](#egress-proxy-proposed) → Substitution).
 3. At runtime, `ctx.secrets.get(name)` checks the manifest, reads the encrypted `secrets` row, returns the value (for a bound secret where the egress proxy is on, a placeholder: [Egress proxy](#egress-proxy-proposed) → Substitution) and records the access, by name, in `skill_context_calls`.
 4. Rotation needs no change to skill code: the next `get` returns the new value.
 5. A run under a [private profile](agents.md#private-profiles-confirmed) is refused `ctx.memory.remember` and `ctx.files.write`. A secret a [private tool server](integrations/mcp.md#private-servers-confirmed) uses is refused, declared or not.
@@ -2501,11 +2501,11 @@ The credential rides in mockttp's metadata channel: `Proxy-Authorization: Basic 
 - **The proxy replaces the placeholder** only in that place, on a request to that destination made with one of `ctx.http`'s methods. A header must be sent once, as its template with the placeholder in the slot; a parameter must be present once, with the placeholder as its whole value; a path must match its template. The value goes into a path or a query percent-encoded, but for `:` and `@`, which both take as they are.
 - **Matching reads what the skill sent**, placeholder and all, never the value: the destination pattern, the path template and `isWriteRequest`'s `WRITE_ENDPOINTS` ([Write requests](#write-requests-confirmed-except-the-shadow-rule)), for which a path the proxy fills in counts as templated: in a shadow run every request with one, to a host that has entries, is a write. The audit row's `path` holds `{{value}}` for a placeholder, so it records neither the value nor the placeholder. A raw secret value `ctx.secrets.get` issued to the run, which the host holds for the run's life, is recorded as `{{raw}}` wherever the path contains it. `cogmo skills run` issues raw values in the CLI process, which the proxy does not see, so the `path` of such a run's requests is recorded empty.
 - **A placeholder anywhere else**, at another host, in another place or in a body, is passed through unchanged, so the destination gets an opaque string, and audited as `misuse`. One the skill encoded or split is not recognised, and is as opaque.
-- **No value to send** (the secret is not configured or cannot be read, or its value has a line break, a space at an end of the header, or a character outside printable ASCII where a header takes it, or would make a path segment `.` or `..`) refuses the request `502` as `credential_unavailable`; `ctx.secrets.get` gives the placeholder all the same. A run that then ends in an error of the skill's own ends `credential_unavailable`, naming the secrets ([Run failures](#run-failures)).
+- **No value to send** (the secret is not configured, cannot be read or became one a private tool server uses after the placeholder was issued, or its value has a line break, a space at an end of the header, or a character outside printable ASCII where a header takes it, or would make a path segment `.` or `..`) refuses the request `502` as `credential_unavailable`; `ctx.secrets.get` gives the placeholder all the same. A run that then ends in an error of the skill's own ends `credential_unavailable`, naming the secrets ([Run failures](#run-failures)).
 - A secret bound to no place keeps the pull model and classifies as `raw_secret` ([Risk tiers](#risk-tiers-without-a-human)). It is the fallback for credentials no binding can place, such as a signing key the skill computes with, or a user and password an API takes as HTTP Basic, unless the secret is stored already encoded.
 - **Residual:** a destination's path is compared as sent, so on a server that decodes `%2F` and climbs `..`, a `*` reaches other paths of the same host. An upstream can reflect the substituted value back, a query parameter or path segment echoed in an error body or a `Location` header, and the response streams to the skill unmodified, since no rule sets a response hook. Redacting it would need one, which would end streaming, so it is p3 at most.
 
-**OAuth refresh** `[proposed]`. It waits for a way to store a skill's own secret: `cogmo secrets set` replaces a stored one and `cogmo setup` writes Cogmo's own, so nothing can put a refresh token there. `exchange: oauth_refresh`, on a `header` binding, makes the proxy trade the stored refresh token for an access token at substitution time, so no long-lived credential reaches the request.
+**OAuth refresh** `[proposed]`. `exchange: oauth_refresh`, on a `header` binding, makes the proxy trade the stored refresh token for an access token at substitution time, so no long-lived credential reaches the request.
 
 - The secret's value holds the refresh token and what the exchange needs: the token endpoint, the client id and secret, and how the client authenticates. It is never given to a skill raw, nor by a binding without `exchange`. The access token is cached in process, keyed by the secret's name and its row's nonce, so updating the secret invalidates it, and used until 60 s before its expiry.
 - A refresh locks the secret's row (`SELECT … FOR UPDATE`, its transaction's first statement) across the exchange and the write-back, so it neither reads a token another refresh has spent nor overwrites one the operator just stored; the exchange's timeout bounds how long the transaction stays open. The child waits longer for this call than for its others, and a write-back finishes though the request that asked for it is gone. A request that needs the same secret waits, then uses the token the holder cached. Only the proxy holder runs exchanges.

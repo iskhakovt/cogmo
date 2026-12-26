@@ -4,7 +4,7 @@ import type { Transaction, Transactor } from "../db/index.js";
 import { secretNamesOf } from "../mcp/config.js";
 import type { McpStore } from "../mcp/store/index.js";
 import { isGitHubIdentitySecret } from "./github.js";
-import { isEgressCaSecret, isMcpSecret } from "./names.js";
+import { isEgressCaSecret, isMcpSecret, isSkillSecret } from "./names.js";
 import type { SecretsStore } from "./store/index.js";
 
 export interface ReplaceSecretDeps {
@@ -35,16 +35,20 @@ export type ReplaceSecretError =
   | { kind: "stored_meanwhile" }
   | ReadValueError;
 
-export type SecretWritten = { kind: "replaced" } | { kind: "stored" };
+/** What a new secret is for: a name of either's own is the only one a row is made for. */
+export type NewSecretOwner = "mcp_server" | "skill";
+
+export type SecretWritten = { kind: "replaced" } | { kind: "stored"; owner: NewSecretOwner };
 
 /**
  * Replace the value of a stored secret in place, so whatever points at its row
  * keeps pointing there. The name is judged before the value is read, and
  * a replacement writes only that row: one deleted meanwhile stays deleted.
  *
- * A name with no row is stored only if it is an MCP server's own
- * (`isMcpSecret`) and a server's config refers to it, both checked again in
- * the transaction that writes it, since reading the value can take minutes.
+ * A name with no row is stored only if it is a skill's own (`isSkillSecret`),
+ * or an MCP server's own (`isMcpSecret`) that a server's config refers to. That
+ * is checked again in the transaction that writes it, since reading the value
+ * can take minutes.
  */
 export async function replaceSecret(
   deps: ReplaceSecretDeps,
@@ -52,17 +56,17 @@ export async function replaceSecret(
 ): Promise<Result<SecretWritten, ReplaceSecretError>> {
   if (isEgressCaSecret(name)) return err({ kind: "egress_ca" });
   if (isGitHubIdentitySecret(name)) return err({ kind: "github_identity" });
-  const { secret, awaited } = await deps.runInTx(async (tx) => ({
+  const { secret, owner } = await deps.runInTx(async (tx) => ({
     secret: await deps.secretsStore.getSecretMeta(tx, name),
-    awaited: await awaitedByServer(tx, deps, name),
+    owner: await newSecretOwner(tx, deps, name),
   }));
-  if (secret === undefined && !awaited) return err(await unknownName(deps));
+  if (secret === undefined && owner === null) return err(await unknownName(deps));
 
   const value = await deps.readValue();
   if (value.isErr()) return err(value.error);
   if (value.value.trim() === "") return err({ kind: "empty_value" });
 
-  if (secret === undefined) return storeAwaited(deps, name, value.value);
+  if (secret === undefined) return storeNew(deps, name, value.value);
   const replaced = await deps.runInTx((tx) =>
     deps.secretsStore.replaceSecretValue(tx, secret.id, value.value),
   );
@@ -70,12 +74,12 @@ export async function replaceSecret(
 }
 
 /**
- * Store a server's secret that has no row. A row another command commits
+ * Store a secret that has no row. A row another command commits
  * after this transaction's checks fails the write with `40001`, and the
  * transactor's retry finds it. A server removed as this commits leaves its
  * secret stored, as removing one always does.
  */
-async function storeAwaited(
+async function storeNew(
   deps: ReplaceSecretDeps,
   name: string,
   plaintext: string,
@@ -84,28 +88,34 @@ async function storeAwaited(
     if ((await deps.secretsStore.getSecretMeta(tx, name)) !== undefined) {
       return err({ kind: "stored_meanwhile" } as const);
     }
-    if (!(await awaitedByServer(tx, deps, name))) return err({ kind: "unawaited" } as const);
-    await deps.secretsStore.putSecret(tx, { name, plaintext, description: "MCP server" });
-    return ok({ kind: "stored" } as const);
+    const owner = await newSecretOwner(tx, deps, name);
+    if (owner === null) return err({ kind: "unowned" } as const);
+    const description = match(owner)
+      .with("skill", () => "Skill")
+      .with("mcp_server", () => "MCP server")
+      .exhaustive();
+    await deps.secretsStore.putSecret(tx, { name, plaintext, description });
+    return ok({ kind: "stored", owner } as const);
   });
   if (stored.isOk()) return ok(stored.value);
   return err(
     await match(stored.error)
-      .with({ kind: "unawaited" }, () => unknownName(deps))
+      .with({ kind: "unowned" }, () => unknownName(deps))
       .with({ kind: "stored_meanwhile" }, async (e) => e)
       .exhaustive(),
   );
 }
 
-/** Whether an MCP server's config refers to `name`, one of the servers' own secrets. */
-async function awaitedByServer(
+/** Whose secret a new row under `name` would be; null when none may be made. */
+async function newSecretOwner(
   tx: Transaction,
   { mcpStore }: Pick<ReplaceSecretDeps, "mcpStore">,
   name: string,
-): Promise<boolean> {
-  if (!isMcpSecret(name)) return false;
+): Promise<NewSecretOwner | null> {
+  if (isSkillSecret(name)) return "skill";
+  if (!isMcpSecret(name)) return null;
   const servers = await mcpStore.listServers(tx);
-  return servers.some(({ config }) => secretNamesOf(config).includes(name));
+  return servers.some(({ config }) => secretNamesOf(config).includes(name)) ? "mcp_server" : null;
 }
 
 async function unknownName({
