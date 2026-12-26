@@ -454,7 +454,7 @@ The image entrypoint dispatches based on the first arg:
 | `gen-key` | Print a fresh `COGMO_MASTER_KEY` to stdout. |
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
-| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store the one a tool server's config names. See [Replacing a secret](#replacing-a-secret). |
+| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store a new one for a skill or a tool server. See [Replacing a secret](#replacing-a-secret). |
 | `profile` | List the profiles with their tool sets (`list`), replace one's tool set (`tools <profile> <tool>...`) and mark one private (`private <profile> --yes`), org profiles included; see [Profiles](#profiles). |
 | `mcp private <server>` | Offer a tool server's tools only to private profiles that name it; see [A private tool server](#a-private-tool-server). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
@@ -482,7 +482,7 @@ docker exec -i cogmo node dist/main.js secrets set telegram_bot_token < token.tx
 docker run --rm -i --network cogmo … ghcr.io/iskhakovt/cogmo:<version> secrets set telegram_bot_token < token.txt
 ```
 
-An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
+An empty value is refused. So is a name that isn't stored, with the names that are, unless it is a new secret for [a tool server](#a-tool-servers-secret) or [a skill](#a-skills-own-secret). The value isn't checked with its provider.
 
 **Restart `serve` afterwards.** The Claude Code token, voice keys and the secrets skills read apply from their next use, but for anything else it may go on using the old value until then.
 
@@ -511,7 +511,28 @@ A tool server's password or token never has to go through chat. Name it in the c
 docker exec -i cogmo node dist/main.js secrets set mcp:mail:authorization < authorization.txt
 ```
 
-The command stores a new secret only under a name that starts with `mcp:` and that a server's config refers to.
+A new `mcp:` secret is stored only when a server's config refers to it.
+
+### A skill's own secret
+
+Store a key a skill needs as `skill:<key>`, where the key is up to 64 lower-case letters, digits, `-` and `_`, starting with a letter or digit:
+
+```bash
+docker exec -i cogmo node dist/main.js secrets set skill:weather < weather-key.txt
+```
+
+The skill lists that name under `secrets` in its `SKILL.md`. With the skills egress proxy on, add a `binding` and the skill's code never holds the key:
+
+```yaml
+secrets:
+  - name: skill:weather
+    binding:
+      destination: https://api.weather.example/*
+      location: header
+      header: "X-Api-Key: {{value}}"
+```
+
+Any skill that lists the name can use the secret, so check the secrets a deploy's message lists before you approve it. The exception is a name a [private tool server](#a-private-tool-server)'s config also uses: no skill gets that one. A mistyped name isn't caught here: the skill's run fails, naming the secret it lacks.
 
 ### Profiles
 

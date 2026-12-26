@@ -81,8 +81,23 @@ describe("secretsCli set", () => {
     expect([...out, ...err].join("\n")).not.toContain(VALUE);
   });
 
+  it("stores a skill's new secret, saying how the skill gets it and not the value (exit 0)", async () => {
+    const { run, secretsStore, out, err } = setup(ok(VALUE));
+
+    expect(await run(["set", "skill:weather"])).toBe(0);
+
+    expect(secretsStore.putSecret).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: "skill:weather", plaintext: VALUE }),
+    );
+    expect(out.join("\n")).toContain('Stored the secret "skill:weather".');
+    expect(out.join("\n")).toContain("`secrets` in its SKILL.md");
+    expect([...out, ...err].join("\n")).not.toContain(VALUE);
+  });
+
   it.each([
     ["mcp:mail:typo", ok(VALUE), /add the server first/],
+    ["skill:Weather", ok(VALUE), /"skill:" and then up to 64 lower-case letters/],
     ["tavily", ok(VALUE), /No secret with that name is stored[\s\S]*Stored: tavily_api_key/],
     ["egress-ca/1", ok(VALUE), /cogmo skills rotate-egress-ca/],
     ["github_identity:default", ok(VALUE), /cogmo setup/],

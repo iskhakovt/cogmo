@@ -135,7 +135,7 @@ describe("replaceSecret", () => {
 
       const set = await replace("mcp:mail:authorization", async () => ok("Bearer x"));
 
-      expect(set._unsafeUnwrap()).toEqual({ kind: "stored" });
+      expect(set._unsafeUnwrap()).toEqual({ kind: "stored", owner: "mcp_server" });
       expect(await stored("mcp:mail:authorization")).toBe("Bearer x");
     });
 
@@ -161,6 +161,55 @@ describe("replaceSecret", () => {
 
       expect(refused._unsafeUnwrapErr()).toMatchObject({ kind: "unknown_name" });
       expect(await stored("mcp:mail:authorization")).toBeUndefined();
+    });
+
+    it.each(["skill:weather", "skill:9_a-b", `skill:${"a".repeat(64)}`])(
+      "is stored when it is a skill's own: %s",
+      async (name) => {
+        const set = await replace(name, async () => ok("key"));
+
+        expect(set._unsafeUnwrap()).toEqual({ kind: "stored", owner: "skill" });
+        expect(await stored(name)).toBe("key");
+        expect(await runInTx((tx) => secretsStore.getSecretMeta(tx, name))).toMatchObject({
+          description: "Skill",
+        });
+      },
+    );
+
+    it("is replaced, once a skill's, like any other", async () => {
+      await replace("skill:weather", async () => ok("old"));
+
+      const set = await replace("skill:weather", async () => ok("new"));
+
+      expect(set._unsafeUnwrap()).toEqual({ kind: "replaced" });
+      expect(await stored("skill:weather")).toBe("new");
+    });
+
+    it("keeps a skill's value another command stored meanwhile", async () => {
+      const refused = await replace("skill:weather", async () => {
+        await store("skill:weather", "another's");
+        return ok("key");
+      });
+
+      expect(refused._unsafeUnwrapErr()).toEqual({ kind: "stored_meanwhile" });
+      expect(await stored("skill:weather")).toBe("another's");
+    });
+
+    it.each([
+      "skill:",
+      "skill:Weather",
+      "skill:a b",
+      "skill:-a",
+      "skill:a:b",
+      "skills:a",
+      `skill:${"a".repeat(65)}`,
+    ])("is refused, unread, when it isn't quite a skill's: %s", async (name) => {
+      const readValue = vi.fn(async () => ok("x"));
+
+      expect((await replace(name, readValue))._unsafeUnwrapErr()).toMatchObject({
+        kind: "unknown_name",
+      });
+      expect(readValue).not.toHaveBeenCalled();
     });
 
     it.each([

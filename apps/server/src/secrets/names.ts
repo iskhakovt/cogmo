@@ -1,8 +1,8 @@
 /**
- * Names of the `secrets` rows that hold provider, web-tool and tool server
- * keys and the egress proxy's CA (design/infrastructure.md → Secret names). A provider's row
- * carries its kind as a prefix, so no provider name an operator picks can reach
- * another row.
+ * Names of the `secrets` rows that hold provider, web-tool, tool server and
+ * skill keys and the egress proxy's CA (design/infrastructure.md → Secret
+ * names). A provider's row carries its kind as a prefix, so no provider name
+ * an operator picks can reach another row.
  */
 
 /** Web search. */
@@ -43,4 +43,13 @@ export function isEgressCaSecret(name: string): boolean {
  */
 export function isMcpSecret(name: string): boolean {
   return name.startsWith("mcp:");
+}
+
+/**
+ * Whether the name is one an operator may give a skill's own secret,
+ * `skill:<key>`. Nothing of Cogmo's has its key there. The key's form is
+ * narrow so that a slip is refused, since no manifest is at hand to check it.
+ */
+export function isSkillSecret(name: string): boolean {
+  return /^skill:[a-z0-9][a-z0-9_-]{0,63}$/.test(name);
 }
