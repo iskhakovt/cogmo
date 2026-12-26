@@ -714,13 +714,15 @@ describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
 });
 
 describe("isLockfileContentRefusal", () => {
-  // Each as uv 0.13.6 writes it from `uv pip sync --require-hashes --only-binary=:all:`;
+  // Each as uv 0.14.0 writes it from `uv pip sync --require-hashes --only-binary=:all:`;
   // deps.container.integration.test.ts reproduces them with the image's uv.
   it.each([
     "error: No solution found when resolving dependencies\n  cause: Because docopt==0.6.2 has no usable wheels and you require docopt==0.6.2, we can conclude that your requirements are unsatisfiable.",
     "error: No solution found when resolving dependencies\n  cause: Because pywin32==306 has no wheels with a matching Python ABI tag (e.g., `cp314`) and you require pywin32==306, we can conclude that your requirements are unsatisfiable.",
     "error: Failed to download `idna==3.10`\n  cause: Hash mismatch for `idna==3.10`\n\n         Expected:\n           sha256:00",
     "error: In `--require-hashes` mode, all requirements must have a hash, but none were provided for: idna==3.10",
+    "error: Failed to download `twice==1.0`\n  cause: Failed to extract archive: twice-1.0-py3-none-any.whl\n  cause: ZIP file contains multiple entries for the same output path: twice/__init__.py",
+    'error: Failed to install: badscript-1.0-py3-none-any.whl (badscript==1.0)\n  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "foo+bar"',
   ])("reads uv refusing the lockfile's content: %s", (message) => {
     expect(isLockfileContentRefusal(message)).toBe(true);
   });
