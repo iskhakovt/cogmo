@@ -192,17 +192,225 @@ describe("mcpDescriptorToToolSpec", () => {
     );
   });
 
-  it("envelopes non-text content as JSON", async () => {
-    const content = [{ type: "resource_link", text: "Doc", uri: "https://example.com/doc" }];
-    const spec = mcpDescriptorToToolSpec({
-      server: makeServer(),
-      descriptor: makeDescriptor(),
-      pool: makePool(async () => ({ content })),
-      timeoutMs: 30_000,
+  describe("content that isn't text", () => {
+    // 6 bytes.
+    const data = "aGVsbG8h";
+    const image = { type: "image", data, mimeType: "image/png" };
+    const link = {
+      type: "resource_link",
+      name: "report",
+      title: "Q3 report",
+      uri: "https://example.com/q3",
+      mimeType: "text/html",
+      description: "The quarter's numbers",
+    };
+
+    async function call(result: unknown) {
+      const spec = mcpDescriptorToToolSpec({
+        server: makeServer(),
+        descriptor: makeDescriptor(),
+        pool: makePool(async () => result),
+        timeoutMs: 30_000,
+      });
+      return spec.handler({}, mock<Service>());
+    }
+
+    it("says an image came back and that nobody has seen it", async () => {
+      expect((await call({ content: [image] }))._unsafeUnwrap()).toBe(
+        `${externalContent("[image: image/png, 1 kB]")}\nCogmo can't show you the image above, and hasn't sent it to your user.`,
+      );
     });
-    expect((await spec.handler({}, {} as never))._unsafeUnwrap()).toBe(
-      externalContent(JSON.stringify(content)),
-    );
+
+    it("keeps the text around an image, in order", async () => {
+      const content = [{ type: "text", text: "Before" }, image, { type: "text", text: "After" }];
+      expect((await call({ content }))._unsafeUnwrap()).toContain(
+        externalContent("Before\n[image: image/png, 1 kB]\nAfter"),
+      );
+    });
+
+    it("gives a resource link's address and what the server says of it", async () => {
+      expect((await call({ content: [link] }))._unsafeUnwrap()).toBe(
+        externalContent(
+          "[link: Q3 report, https://example.com/q3, text/html]\nThe quarter's numbers",
+        ),
+      );
+    });
+
+    it("gives a link that has only a name and an address", async () => {
+      const content = [{ type: "resource_link", name: "report", uri: "file:///q3.md" }];
+      expect((await call({ content }))._unsafeUnwrap()).toBe(
+        externalContent("[link: report, file:///q3.md]"),
+      );
+    });
+
+    it("gives an embedded resource's text", async () => {
+      const content = [{ type: "resource", resource: { uri: "file:///a.md", text: "# A" } }];
+      expect((await call({ content }))._unsafeUnwrap()).toBe(
+        externalContent("[resource: file:///a.md]\n# A"),
+      );
+    });
+
+    it("names audio and an embedded file, without their bytes", async () => {
+      const out = (
+        await call({
+          content: [
+            { type: "audio", data, mimeType: "audio/wav" },
+            { type: "resource", resource: { uri: "file:///a.pdf", blob: data } },
+          ],
+        })
+      )._unsafeUnwrap();
+      expect(out).toBe(
+        `${externalContent("[audio: audio/wav, 1 kB]\n[file: file:///a.pdf, 1 kB]")}\nCogmo can't show you the audio and file above, and hasn't sent them to your user.`,
+      );
+      expect(out).not.toContain(data);
+    });
+
+    it("shows a data URI's media type, not the content in it", async () => {
+      const uri = `data:application/pdf;base64,${data}`;
+      const out = (
+        await call({
+          content: [
+            { type: "resource_link", name: uri, uri },
+            { type: "resource", resource: { uri, text: "hello" } },
+          ],
+        })
+      )._unsafeUnwrap();
+      expect(out).toBe(
+        externalContent(
+          "[link: data:application/pdf;base64,…, data:application/pdf;base64,…]\n[resource: data:application/pdf;base64,…]\nhello",
+        ),
+      );
+    });
+
+    it("shows a data URI in structured content the same way", async () => {
+      const structuredContent = { preview: `data:image/png;base64,${data}`, note: "data: none" };
+      expect((await call({ content: [], structuredContent }))._unsafeUnwrap()).toBe(
+        externalContent('{"preview":"data:image/png;base64,…","note":"data: none"}'),
+      );
+    });
+
+    it("recognizes a data URI with spaces between its parameters, and leaves prose alone", async () => {
+      const uri = `data:text/plain; charset=UTF-8;base64,${data}`;
+      const link = { type: "resource_link", name: "data: notes, drafts", uri };
+      expect((await call({ content: [link] }))._unsafeUnwrap()).toBe(
+        externalContent("[link: data: notes, drafts, data:text/plain; charset=UTF-8;base64,…]"),
+      );
+    });
+
+    it("leaves out an image's bytes where the structured content repeats them", async () => {
+      const image = { type: "image", data, mimeType: "image/png" };
+      const out = (
+        await call({ content: [image], structuredContent: { preview: image, id: 7 } })
+      )._unsafeUnwrap();
+      expect(out).not.toContain(data);
+      expect(out).toContain('"id":7');
+      expect(out).toContain('"data":"…"');
+    });
+
+    it("leaves out bytes wrapped into lines, in an address or a repeat", async () => {
+      const wrapped = `${data.slice(0, 4)}\r\n${data.slice(4)}`;
+      const link = { type: "resource_link", name: "a", uri: `data:text/plain;base64,${wrapped}` };
+      const image = { type: "image", data: wrapped, mimeType: "image/png" };
+      const out = await call({ content: [link, image], structuredContent: { preview: data } });
+      expect(out._unsafeUnwrap()).toContain(
+        '[link: a, data:text/plain;base64,…]\n[image: image/png, 1 kB]\n{"preview":"…"}',
+      );
+    });
+
+    it("cuts a base64 data URI wrapped into lines, and keeps prose after one", async () => {
+      const structuredContent = {
+        preview: `data:image/png;base64,${data.slice(0, 4)}\r\n${data.slice(4)}\n`,
+        nextLine: `data:image/png;base64,\r\n${data}`,
+        note: "data:text/plain;base64,aGVsbG8=\nDecodes to a greeting.",
+        status: "data:text/plain;base64,aGVsbG8h\nERROR",
+      };
+      const shown = "data:image/png;base64,…";
+      expect((await call({ content: [], structuredContent }))._unsafeUnwrap()).toBe(
+        externalContent(JSON.stringify({ ...structuredContent, preview: shown, nextLine: shown })),
+      );
+    });
+
+    it("leaves out a copy of the bytes with other padding or the URL-safe alphabet", async () => {
+      const image = { type: "image", data: "+/+/aGVsbG8=", mimeType: "image/png" };
+      const structuredContent = { unpadded: "+/+/aGVsbG8", urlSafe: "-_-_aGVsbG8" };
+      expect((await call({ content: [image], structuredContent }))._unsafeUnwrap()).toContain(
+        '{"unpadded":"…","urlSafe":"…"}',
+      );
+    });
+
+    it("leaves out a copy of a data address, and of the bytes in one", async () => {
+      const svg = "data:image/svg+xml,<svg viewBox='0 0 20 20'></svg>";
+      const content = [
+        { type: "resource_link", name: svg, uri: svg },
+        { type: "resource_link", name: "a", uri: `data:application/pdf;base64,${data}` },
+      ];
+      expect((await call({ content, structuredContent: { svg, data } }))._unsafeUnwrap()).toBe(
+        externalContent(
+          [
+            "[link: data:image/svg+xml,…, data:image/svg+xml,…]",
+            "[link: a, data:application/pdf;base64,…]",
+            '{"svg":"data:image/svg+xml,…","data":"…"}',
+          ].join("\n"),
+        ),
+      );
+    });
+
+    it.each(["", "\r\n"])("keeps empty strings beside a file holding %j", async (blob) => {
+      const file = { type: "resource", resource: { uri: "file:///empty", blob } };
+      const out = await call({ content: [file], structuredContent: { result: "" } });
+      expect(out._unsafeUnwrap()).toContain('{"result":""}');
+    });
+
+    it("cuts a data URI whole, whatever characters it holds", async () => {
+      const uri = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'(1)";
+      const link = { type: "resource_link", name: "logo", uri };
+      expect((await call({ content: [link] }))._unsafeUnwrap()).toBe(
+        externalContent("[link: logo, data:image/svg+xml,…]"),
+      );
+    });
+
+    it("keeps values that only look like bytes, and lines after a data URI", async () => {
+      const file = { type: "resource", resource: { uri: "file:///a", blob: "true" } };
+      const structuredContent = {
+        success: true,
+        note: "data:text/plain,a\nTotal: 123",
+        event: 'data:{"count":1,"state":"done"}',
+      };
+      expect((await call({ content: [file], structuredContent }))._unsafeUnwrap()).toContain(
+        JSON.stringify(structuredContent),
+      );
+    });
+
+    it("keeps a long list of ids in structured content", async () => {
+      const ids = Array.from({ length: 120 }, (_, i) => `ticket-${i}`).join("\n");
+      expect((await call({ content: [], structuredContent: { ids } }))._unsafeUnwrap()).toBe(
+        externalContent(JSON.stringify({ ids })),
+      );
+    });
+
+    it("measures line-wrapped base64 by the bytes it decodes to", async () => {
+      const wrapped = "A".repeat(1320).replace(/.{76}/g, "$&\r\n");
+      const content = [{ type: "image", data: wrapped, mimeType: "image/png" }];
+      expect((await call({ content }))._unsafeUnwrap()).toContain("[image: image/png, 1 kB]");
+    });
+
+    it("names each kind once, however many came back", async () => {
+      expect((await call({ content: [image, image] }))._unsafeUnwrap()).toContain(
+        "Cogmo can't show you the images above, and hasn't sent them to your user.",
+      );
+    });
+
+    it("adds the structured content when there is no text", async () => {
+      expect(
+        (await call({ content: [image], structuredContent: { id: 7 } }))._unsafeUnwrap(),
+      ).toContain(externalContent('[image: image/png, 1 kB]\n{"id":7}'));
+    });
+
+    it("rejects an error that carries only an image, saying what it carried", async () => {
+      expect((await call({ isError: true, content: [image] }))._unsafeUnwrapErr().message).toBe(
+        `the MCP tool reported an error: ${externalContent("[image: image/png, 1 kB]")}\nCogmo can't show you the image above, and hasn't sent it to your user.`,
+      );
+    });
   });
 
   it("rejects on isError so the agent loop answers with an is_error tool_result", async () => {

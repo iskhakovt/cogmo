@@ -317,7 +317,7 @@ The system prompt's `# Content from outside` section says once what the element 
 | Source | Enveloped | Why |
 |-|-|-|
 | `fetch_url`, `web_search`, `web_answer` | The page, the results, the answer, and what a failed request's response said | Anyone can publish a page. A failed fetch names its status by the standard phrase, since the server writes its own |
-| MCP tools | Everything the server returns: text, structured content, reported errors, and the message of a call that throws | An approved server still relays other people's text: mail, issues, documents |
+| MCP tools | Everything the server returns: text, structured content, resource links and embedded text, reported errors, and the message of a call that throws. An image, audio or file is named with its type and size, and Cogmo says after the element that the model can't see it and the user hasn't been sent it | An approved server still relays other people's text: mail, issues, documents |
 | Skills | The run's output and its error | The code is approved, not what it read: a skill returns what `ctx.http` fetched |
 | Workspace files | No | The workspace is the user's and the agent's own, and the user may ask it to follow a file, such as a checklist. |
 | Sub-agents | No | The specialist has no tools, so it reads only what the agent passed it, and the agent asked for its answer to use it |
