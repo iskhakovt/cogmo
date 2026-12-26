@@ -226,7 +226,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
-| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other |
+| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
 | `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
 | `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
@@ -252,11 +252,13 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **The mark is permanent.** What it holds back is still in the conversations, tasks and staged rows, and unmarking would release all of it at once. A profile marked by mistake is replaced by a new one; it can be deleted like any other only if it was never used, and has no staged rows. For the same reason the installation's default profile can't be marked: new chats and skill runs from the command line start there.
 
-**From before the mark.** The profile's conversations are covered whole, earlier turns included, as is anything the Observer hadn't reached. Memories, rules, core memory blocks, files, pipelines and skills already made stay: Hindsight has merged their facts with others, so taking them out again can't be complete. The command says so. A conversation that left the profile before the mark isn't covered.
+**From before the mark.** The profile's conversations are covered whole, earlier turns included, as is anything the Observer hadn't reached. Memories, rules, core memory blocks, files, pipelines and skills already made stay: Hindsight has merged their facts with others, so taking them out again can't be complete. The command says so. A conversation that left the profile before the mark isn't covered, nor is a fact staged under another profile before the conversation came to this one.
 
 **Existing rows.** Every profile and server migrates as not private, and until one is marked nothing behaves differently.
 
 **Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. No tool or chat command sets the mark or a tool set.
+
+The mark is a boolean, not an enum: it has two values, one move between them and no data of its own.
 
 | Transition | Guard | Writes |
 |-|-|-|
@@ -265,7 +267,8 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 | Case | State | Why safe, or the residual |
 |-|-|-|
-| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline or skill. A coding task delegated before the mark runs on, one on the `skills` repo included |
+| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline, task list or skill. A coding task delegated before the mark runs on, one on the `skills` repo included, though a repeat of the call that lost its result says it was refused |
+| A shared profile's scheduled task fires into a conversation that is switched to the private one before the turn is prepared | The turn runs under the private profile, as any message in that conversation does | The task's prompt came from outside and may use the private tools, but what it reads stays in the private conversation |
 | Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: the turns the fire had planned, at most ten a phase and all from before the mark, may still be extracted |
 | `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
 | A turn is being prepared under a shared profile, its conversation is switched away, then the profile is marked | The turn runs on, and its result would land in the other profile's conversation | Its tool calls find the conversation under another profile and get no private tool |
