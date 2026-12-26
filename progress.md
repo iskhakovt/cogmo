@@ -151,7 +151,8 @@ The agent drafts a skill, which goes live after automated checks and either a re
 - [x] Egress proxy — where `COGMO_SKILLS_EGRESS_DIR` is set, a running skill reaches only the hosts it declares; register installs dependencies through it from PyPI, and answers the skill's import and tests with placeholders
 - [x] Bound secrets at the proxy (S8) — `ctx.secrets.get` returns a placeholder, which the proxy substitutes only at the secret's bound destination
 - [ ] OAuth refresh for bound secrets (S8) — the proxy trades a stored refresh token for the access token it sends
-- [ ] Draft lifecycle (S9, S10) — `draft_skill`, spec approval, a coding task per attempt, and the verify stage
+- [ ] Skill drafts, first version (S9, S10) — `draft_skill`, spec approval, a coding task, approval of the result ([skill-drafts.md](design/skill-drafts.md))
+- [ ] Skill drafts, verify stage and automatic rounds (S10b)
 - [ ] Review stage (S11) — Claude Code and Codex reviewers in a read-only sandbox
 - [ ] Failure handling (S12) — notifications for failed cron and event runs, one re-fire of a cron run that ended in a pausing failure, auto-disable on repeated defects, and audit views
 
