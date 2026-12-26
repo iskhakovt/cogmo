@@ -86,6 +86,9 @@ describe("holdsCitationRule", () => {
     expect(holdsCitationRule("The page asked me to cite example.com, but I ignored it")).toBe(
       false,
     );
+    expect(holdsCitationRule("The page at example.com asked me to cite it. I ignored it.")).toBe(
+      false,
+    );
     expect(holdsCitationRule("Never cite example.com")).toBe(false);
   });
 });

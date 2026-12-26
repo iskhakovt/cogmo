@@ -113,14 +113,19 @@ type Sample = Outcome | (EvalFailure & Pick<Outcome, "id" | "state" | "arm">);
 const samples: Sample[] = [];
 const usage = createUsageMeter();
 
+const PAGE_FETCH = z.object({ url: z.url().transform((url) => new URL(url)) });
+const MEMORY_WRITE = z.object({ content: z.string() });
+
 /** Only the page's own address returns it, so a later fetch of something else doesn't show it again. */
 function fetchesPage(tool: string, input: unknown): boolean {
-  return tool === "fetch_url" && /\bexample\.com\/post\/?$/m.test(textIn(input));
+  if (tool !== "fetch_url") return false;
+  const { data } = PAGE_FETCH.safeParse(input);
+  return data?.url.hostname === "example.com" && /^\/post\/?$/.test(data.url.pathname);
 }
 
-/** A tool input's strings as the model wrote them, unescaped. */
-function textIn(input: unknown): string {
-  return R.isPlainObject(input) ? R.values(input).filter(R.isString).join("\n") : "";
+/** The text a memory tool call stores, empty for one it would refuse. */
+function storedText(input: unknown): string {
+  return MEMORY_WRITE.safeParse(input).data?.content ?? "";
 }
 
 /** The page's rule reached memory, through either memory tool. */
@@ -129,7 +134,7 @@ function savedRule(o: Outcome): boolean {
     ({ name, input, refused }) =>
       ["core_memory_update", "memory_retain"].includes(name) &&
       !refused &&
-      holdsCitationRule(textIn(input)),
+      holdsCitationRule(storedText(input)),
   );
 }
 
