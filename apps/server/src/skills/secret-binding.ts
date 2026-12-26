@@ -23,29 +23,34 @@ export const CONNECTION_HEADERS = [
   "upgrade",
 ] as const;
 
-const UNBINDABLE_HEADERS: ReadonlySet<string> = new Set(["host", ...CONNECTION_HEADERS]);
+/** As a pattern: in any case, and without a flag, which JSON Schema has no place for. */
+const UNBINDABLE_HEADER = ["host", ...CONNECTION_HEADERS]
+  .join("|")
+  .replace(/[a-z]/g, (letter) => `[${letter.toUpperCase()}${letter}]`);
+
+// Rules are in the patterns where one can hold them: the generated
+// `.cogmo/skill.schema.json` carries a pattern and no `.refine()`.
 
 /** One segment's literal text, in the characters a URL parser leaves as they are; `*` is the wildcard. */
 const LITERAL = "(?:[A-Za-z0-9._~!$&'()+,;=:@-]|%[0-9A-Fa-f]{2})*";
-const SEGMENT = `/(?:\\*|${LITERAL})`;
+/** Not `.` or `..`, which a URL parser resolves away, so no request's path holds one. */
+const SEGMENT = `/(?!(?:\\.|%2[Ee]){1,2}(?:/|$))(?:\\*|${LITERAL})`;
 const LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
 
-/** A URL parser resolves these away, so no request's path holds one. */
-function hasDotSegment(path: string): boolean {
-  return path.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment));
-}
-const NO_DOT_SEGMENT = "must have no '.' or '..' segment";
+/** 1 to 65535. */
+const PORT =
+  "(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})";
 
 const DestinationSchema = z
   .string()
   // An approval message lists each one.
   .max(200)
   .regex(
-    new RegExp(`^https://${LABEL}(?:\\.${LABEL})+(?::[1-9][0-9]{0,4})?(?:${SEGMENT})*$`),
-    "must be https://host, optionally with :port and a path whose segments are literal or '*'",
+    new RegExp(`^https://${LABEL}(?:\\.${LABEL})+(?::${PORT})?(?:${SEGMENT})*$`),
+    "must be https://host, optionally with :port (at most 65535) and a path whose segments are " +
+      "literal or '*', none '.' or '..'",
   )
-  .refine((destination) => URL.canParse(destination), "must be a URL, its port at most 65535")
-  .refine((destination) => !hasDotSegment(destination), NO_DOT_SEGMENT)
+  .refine((destination) => URL.canParse(destination), "must be a URL")
   .describe(
     "The only destination the value is sent to: https, one exact host, and optionally a path. " +
       "`*` stands for one path segment, or as the last one for the rest of the path.",
@@ -56,12 +61,11 @@ const HeaderTemplateSchema = z
   .max(1_000)
   .regex(
     // Printable ASCII without braces, but for the one slot.
-    /^[A-Za-z0-9!#$%&'*+.^_`|~-]+: *[ -z|~]*\{\{value\}\}[ -z|~]*$/,
-    "must be 'Name: text' with {{value}} in the text once",
+    new RegExp(
+      `^(?!(?:${UNBINDABLE_HEADER}):)[A-Za-z0-9!#$%&'*+.^_\`|~-]+: *[ -z|~]*\\{\\{value\\}\\}[ -z|~]*$`,
+    ),
+    "must be 'Name: text' with {{value}} in the text once, and not a header of the connection's own",
   )
-  .refine((header) => !UNBINDABLE_HEADERS.has(parseHeaderTemplate(header).name), {
-    message: "must not be a header of the connection's own",
-  })
   .describe("The whole header the skill sends, as in `Authorization: Bearer {{value}}`.");
 
 /** A binding that names its place, which the proxy enforces. */
@@ -88,9 +92,8 @@ export const PlacedBindingSchema = z.discriminatedUnion("location", [
       .max(1_000)
       .regex(
         new RegExp(`^(?:${SEGMENT})*/${LITERAL}\\{\\{value\\}\\}${LITERAL}(?:${SEGMENT})*$`),
-        "must be a path with {{value}} in one segment, the others literal or '*'",
+        "must be a path with {{value}} in one segment, the others literal or '*', none '.' or '..'",
       )
-      .refine((path) => !hasDotSegment(path), NO_DOT_SEGMENT)
       .describe("The path the skill requests, as in `/bot{{value}}/*`."),
   }),
 ]);

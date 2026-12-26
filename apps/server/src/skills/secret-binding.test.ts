@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { boundSecrets, SkillSecretSchema } from "./secret-binding.js";
+import { z } from "zod";
+import { boundSecrets, PlacedBindingSchema, SkillSecretSchema } from "./secret-binding.js";
 
 const destination = "https://api.test/*";
 
@@ -53,6 +54,30 @@ describe("SkillSecretSchema", () => {
     ["a place and a legacy one", { destination, location: "query", query: "k", substitute: "url" }],
   ])("refuses %s", (_name, binding) => {
     expect(accepts(binding)).toBe(false);
+  });
+
+  // An author checks the manifest against this schema, which holds no `.refine()`.
+  it.each([
+    ["destination", "https://api.test:65535/a", true],
+    ["destination", "https://api.test:65536/a", false],
+    ["destination", "https://api.test/a/..", false],
+    ["destination", "https://api.test/%2e%2E/a", false],
+    ["destination", "https://api.test/..a/...", true],
+    ["path", "/./{{value}}", false],
+    ["path", "/..{{value}}", true],
+    ["header", "hOST: {{value}}", false],
+    ["header", "Transfer-Encoding: {{value}}", false],
+    ["header", "Host-Key: {{value}}", true],
+  ])("gives the JSON Schema a pattern for a %s like %s: %s", (field, text, taken) => {
+    const patterns = PlacedBindingSchema.options.flatMap((place) => {
+      const property = z.toJSONSchema(place).properties?.[field];
+      return typeof property === "object" && property.pattern !== undefined
+        ? [new RegExp(property.pattern)]
+        : [];
+    });
+
+    expect(patterns).not.toEqual([]);
+    expect(patterns.map((pattern) => pattern.test(text))).toEqual(patterns.map(() => taken));
   });
 });
 
