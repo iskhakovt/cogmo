@@ -95,6 +95,14 @@ describe("markServerPrivate", () => {
     expect(withheldFrom.map((p) => p.name)).toEqual(["post"]);
   });
 
+  it("marks the server whatever another profile's tool set holds", async () => {
+    await server("mail", ["read"]);
+    await profile("odd", [""], { private: false });
+
+    expect(expectOk(await mark("mail")).withheldFrom).toEqual([]);
+    expect(await isPrivate("mail")).toBe(true);
+  });
+
   it("refuses a name no server has, giving those there are", async () => {
     await server("mail", []);
     expect((await mark("male"))._unsafeUnwrapErr()).toEqual({
