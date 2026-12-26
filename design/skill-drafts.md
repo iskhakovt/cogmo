@@ -1,4 +1,4 @@
-# Skill drafts: the first version `[proposed]`
+# Skill drafts: the first version `[confirmed]`
 
 You ask for a skill in chat, approve what it may do, and later approve the result. In between Cogmo writes it with one coding task, whose own checks and fix passes do the correcting. When that isn't enough, the draft stops and asks.
 
@@ -42,7 +42,7 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 
 The whole takes 64 KB at most as JSON: the task's goal holds it, and the goal is the commit's message.
 
-The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
+The tool offers the model a plainer shape of the same fields, without the schema's patterns and without what few skills need (`isolation`, `triggers`, `cpu_shares`, the cost fields), and parses each call with `SkillSpecSchema`. The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
 
@@ -205,7 +205,7 @@ loop:
 | Setup replaces the channel while a draft is open | unchanged | the draft names the channel's type, and the next card finds the new row. Without a channel of that type a card stays unposted and is tried again. `[residual]` setup makes one channel of a type; with a second added by hand, cards go through the older |
 | The workflow is terminated or lost, or Temporal's databases are | the row | the sweep's next wake, or the rebuild's, starts one |
 | A release changes the workflow with runs open | the row | changed commands go behind `patched()`; a run starts from the row |
-| Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be approved or denied. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
+| Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be denied, but its approval is refused once that release has committed its own toolchain to `main`, as above. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
 
 ## Table
 
@@ -244,4 +244,4 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 | 2 `[confirmed]` | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
 | 3 `[confirmed]` | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
 | 4 `[confirmed]` | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
-| 5 | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |
+| 5 `[confirmed]` | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |

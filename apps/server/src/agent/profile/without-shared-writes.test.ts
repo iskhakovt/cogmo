@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { expectDefined } from "../../test/assertions.js";
+import { skillSpec } from "../../test/skill-drafts.js";
 import type { Service } from "../service.js";
 import { withoutSharedWrites } from "./without-shared-writes.js";
 
 type CodingService = NonNullable<Service["coding"]>;
 
-function setup({ coding }: { coding: CodingService | undefined }) {
+type SkillsService = NonNullable<Service["skills"]>;
+
+function setup({ coding, skills }: { coding: CodingService | undefined; skills?: SkillsService }) {
   // A mock's spread holds only the methods set on it.
   const memory = mock<Service["memory"]>({ recall: vi.fn() });
   const files = mock<Service["files"]>({ read: vi.fn() });
@@ -16,6 +19,7 @@ function setup({ coding }: { coding: CodingService | undefined }) {
     files,
     coreMemory,
     ...(coding !== undefined && { coding }),
+    ...(skills !== undefined && { skills }),
   });
   return { service, memory, files, coreMemory };
 }
@@ -52,6 +56,16 @@ describe("withoutSharedWrites", () => {
     expect(memory.recall).toHaveBeenCalledOnce();
     expect(files.read).toHaveBeenCalledOnce();
     expect(coreMemory.get).toHaveBeenCalledOnce();
+  });
+
+  it("refuses to draft a skill, and passes a register on", async () => {
+    const skills: SkillsService = { register: vi.fn(), draft: vi.fn() };
+    const scoped = expectDefined(setup({ coding: undefined, skills }).service.skills, "skills");
+    const request = { spec: skillSpec(), turnId: "t1", idempotencyKey: "k1" };
+
+    expect((await scoped.draft(request))._unsafeUnwrapErr()).toEqual({ kind: "private_profile" });
+    expect(skills.draft).not.toHaveBeenCalled();
+    expect(scoped.register).toBe(skills.register);
   });
 
   it("refuses a coding task on the skills repo, and passes on others", async () => {

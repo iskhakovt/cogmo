@@ -170,6 +170,13 @@ export interface KeyedInbound {
   platformAddress: string;
 }
 
+/** The chat a turn's message was sent in. */
+export interface TurnChat {
+  channelType: string;
+  platformAddress: string;
+  identityMode: ChannelIdentityMode;
+}
+
 export interface TransportStore
   extends DirectClientStore,
     DirectReplyStore,
@@ -186,6 +193,9 @@ export interface TransportStore
     tx: Transaction,
     channelId: string,
   ): Promise<ChannelIdentityMode | undefined>;
+
+  /** The chat each message a turn took came from, newest first; one with no session has none. */
+  listTurnChats(tx: Transaction, turnId: string): Promise<ReadonlyArray<TurnChat>>;
 
   /** Create a channel. */
   createChannel(
@@ -751,6 +761,20 @@ export class DrizzleTransportStore implements TransportStore {
       .from(channels)
       .where(eq(channels.id, channelId));
     return rows[0]?.identityMode;
+  }
+
+  async listTurnChats(tx: Transaction, turnId: string): Promise<ReadonlyArray<TurnChat>> {
+    return tx
+      .select({
+        channelType: channels.type,
+        platformAddress: channelSessions.platformAddress,
+        identityMode: channels.identityMode,
+      })
+      .from(inboundMessages)
+      .innerJoin(channelSessions, eq(channelSessions.id, inboundMessages.channelSessionId))
+      .innerJoin(channels, eq(channels.id, channelSessions.channelId))
+      .where(eq(inboundMessages.turnId, turnId))
+      .orderBy(desc(inboundMessages.id));
   }
 
   async createChannel(

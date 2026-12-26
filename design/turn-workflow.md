@@ -555,6 +555,7 @@ Every call is an activity, and the turn reads `ToolSpec.retry`: `"safe"` where a
 | `schedule_task` | Recurring fire | `safe` | Before the insert | `scheduled_tasks.idempotency_key` |
 | `start_pipeline` | Run, conversation | `safe` | Before the insert | `pipeline_runs.idempotency_key`; a call with no context opens an unkeyed run |
 | Skill tools | Arbitrary | `safe` | Passed to `runner.invoke` | `skill_runs` recovery point |
+| `draft_skill` | Skill draft | `safe` | Before the draft | `skill_drafts.idempotency_key` |
 | `register_skill` | Deploy | `safe` | Passed to `runner.register` | `no_op` on an unchanged tip |
 | `generate_image`, `send_document` | Billed generation, upload | `safe` | Passed to the provider and the upload | Each attempt writes `generated/<turn_id>/<iteration>/<position>/<lease>`; the `settled` row names the object the transcript uses; the retention sweep removes the [strays](#generated-objects). Residual: overlapping attempts both bill |
 | `write_file` | Object write | `safe` | Passed to S3 | Idempotent; a write whose current bytes equal its content succeeds without the freshness gate |

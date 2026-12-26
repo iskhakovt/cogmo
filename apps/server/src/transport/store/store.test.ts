@@ -8,7 +8,7 @@ import {
 import { DrizzleAgentStore } from "../../agent/store/index.js";
 import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation as seedStampedConversation } from "../../test/agent-store-fixtures.js";
-import { expectOk } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { NormalizedImageResult } from "../attachment-original.js";
 import { DrizzleTransportStore } from "./index.js";
@@ -660,6 +660,52 @@ describe("DrizzleTransportStore", () => {
           });
         }),
       ).rejects.toThrow();
+    });
+  });
+
+  describe("listTurnChats", () => {
+    it("lists the chat of each message the turn took, newest first", async () => {
+      const { conversationId } = await seedStampedConversation(tx);
+      const sent = async (
+        type: string,
+        identityMode: "fixed" | "mapped",
+        platformAddress: string,
+      ) =>
+        tx(async (trx) => {
+          const channel = await store.createChannel(trx, { type, credentials: {}, identityMode });
+          const { session } = await store.swapSession(trx, channel.id, platformAddress, {
+            conversationId,
+            receive: "routed",
+          });
+          const inbound = await store.persistInbound(trx, {
+            source: "user",
+            channelSessionId: session.id,
+            conversationId,
+            content: "hello",
+            platformTs: new Date(),
+          });
+          return inbound.id;
+        });
+      const inboundIds = [
+        await sent("telegram", "mapped", "42"),
+        await sent("web", "fixed", "browser"),
+      ];
+      const turn = await tx(async (trx) => {
+        const locked = await agentStore.lockConversationForTurn(trx, conversationId);
+        return agentStore.admitTurn(trx, expectDefined(locked, "conversation"), {
+          executionKey: "turn:1",
+          batchSource: "user",
+          inboundIds,
+          deferredIds: [],
+          probedCooldownEpoch: null,
+        });
+      });
+      await sent("telegram", "mapped", "43");
+
+      expect(await tx((trx) => store.listTurnChats(trx, turn.id))).toEqual([
+        { channelType: "web", platformAddress: "browser", identityMode: "fixed" },
+        { channelType: "telegram", platformAddress: "42", identityMode: "mapped" },
+      ]);
     });
   });
 

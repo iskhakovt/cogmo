@@ -13,7 +13,7 @@ import { ENTRYPOINT_RULE } from "./ast-rules.js";
 import type { SkillsService } from "./skills-service.js";
 import { registerSkillTool, SKILLS_PROMPT_GUIDANCE } from "./skills-tool.js";
 
-function makeService(skills: SkillsService | undefined): Service {
+function makeService(skills: Pick<SkillsService, "register"> | undefined): Service {
   // mock<Service>() returns a Proxy that auto-mocks every property including
   // the optional `skills` namespace. The "missing runtime" path needs
   // `skills` to genuinely be absent, so construct a plain object with only
@@ -22,7 +22,7 @@ function makeService(skills: SkillsService | undefined): Service {
     memory: mock<Service["memory"]>(),
     files: mock<Service["files"]>(),
     coreMemory: mock<Service["coreMemory"]>(),
-    ...(skills !== undefined && { skills }),
+    ...(skills !== undefined && { skills: { ...skills, draft: vi.fn() } }),
   };
 }
 
@@ -40,7 +40,7 @@ const RegisterAckSchema = z
 describe("registerSkillTool", () => {
   it("calls service.skills.register and reports a live deploy", async () => {
     const register = vi.fn().mockResolvedValue(liveRegisterResult({ gitSha: "abcdef0" }));
-    const skills: SkillsService = {
+    const skills = {
       register,
     };
     const result = (
@@ -65,7 +65,7 @@ describe("registerSkillTool", () => {
   });
 
   it("reports a pending deploy with its deploy id", async () => {
-    const skills: SkillsService = {
+    const skills = {
       register: vi.fn().mockResolvedValue(pendingRegisterResult()),
     };
     const result = (
@@ -78,7 +78,7 @@ describe("registerSkillTool", () => {
   });
 
   it("reports a no-op without a deploy id", async () => {
-    const skills: SkillsService = {
+    const skills = {
       register: vi
         .fn()
         .mockResolvedValue({ name: "echo", riskTier: "notify", status: "no_op", gitSha: "a" }),
@@ -92,7 +92,7 @@ describe("registerSkillTool", () => {
   });
 
   it("rejects with the error list verbatim on rejected", async () => {
-    const skills: SkillsService = {
+    const skills = {
       register: vi.fn().mockResolvedValue({
         name: "",
         riskTier: "notify",
@@ -150,6 +150,13 @@ describe("SKILLS_PROMPT_GUIDANCE", () => {
     expect(SKILLS_PROMPT_GUIDANCE).toMatch(/Disable button/);
     expect(SKILLS_PROMPT_GUIDANCE).toMatch(/waits until the user taps Approve/);
     expect(SKILLS_PROMPT_GUIDANCE).not.toMatch(/stub|one-line notification/);
+  });
+
+  it("sends a new skill to draft_skill, and a change to delegate_coding", () => {
+    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/A new skill: `draft_skill`/);
+    // A profile's tool set may leave draft_skill out; the guidance is every profile's.
+    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/only if you don't have `draft_skill`/);
+    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/Changing a skill .*\n\n1\. Use `delegate_coding`/);
   });
 
   it("states the Entrypoint gate's rule, with a signature the gates accept", async () => {
