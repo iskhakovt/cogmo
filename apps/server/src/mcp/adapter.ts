@@ -1,7 +1,12 @@
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import {
+  type CallToolResult,
+  CallToolResultSchema,
+  ErrorCode,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
 import { ok } from "neverthrow";
+import * as R from "remeda";
 import { match, P } from "ts-pattern";
-import { z } from "zod";
 import { externalContent } from "../agent/envelope.js";
 import { reject, type ToolOutcome, type ToolSpec } from "../agent/tools.js";
 import type { JsonSchema } from "../llm/types.js";
@@ -116,49 +121,80 @@ function descriptorToJsonSchema(descriptor: McpToolDescriptor): JsonSchema {
   return { ...schema, type: "object" } as JsonSchema;
 }
 
-/** The parts of an MCP `CallToolResult` the adapter reads; other fields pass through. */
-const CallToolResultSchema = z.object({
-  content: z.array(z.looseObject({ type: z.unknown(), text: z.unknown() })).optional(),
-  isError: z.boolean().optional(),
-  structuredContent: z.unknown().optional(),
-});
+type McpContentBlock = CallToolResult["content"][number];
+
+/** What a block says to the model and, for bytes the model can't be given, their kind. */
+interface ReadBlock {
+  text: string;
+  unseen: "image" | "audio" | "file" | null;
+}
 
 /**
  * Convert an MCP `CallToolResult` to the agent loop's tool outcome. A result
- * flagged `isError` is the server rejecting the call, and rejects it.
+ * flagged `isError` is the server rejecting the call, and rejects it. The
+ * bytes of an image, audio or file reach neither the model nor the user: the
+ * result names them, and says so after the envelope, in Cogmo's words.
  */
 function serializeCallToolResult(result: unknown): ToolOutcome {
-  const r = CallToolResultSchema.parse(result ?? {});
+  const { content, structuredContent, isError } = CallToolResultSchema.parse(result ?? {});
+  const blocks = content.map(readBlock);
+  const lines = blocks.map((block) => block.text);
+  // A server should repeat its structured output as text; one that did isn't repeated here.
+  if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
+    lines.push(JSON.stringify(structuredContent));
+  }
+  const text = lines.join("\n");
+  const unseen = describeUnseen(blocks.map((block) => block.unseen).filter((k) => k !== null));
 
-  if (r.isError) {
-    const text = (r.content ?? [])
-      .map((c) => (typeof c.text === "string" ? c.text : ""))
-      .join("\n")
-      .trim();
+  if (isError) {
     return reject(
-      text
-        ? `the MCP tool reported an error: ${externalContent(text)}`
+      text.trim()
+        ? `the MCP tool reported an error: ${externalContent(text.trim())}${unseen}`
         : "MCP tool reported isError without textual content",
     );
   }
+  return ok(lines.length === 0 ? "" : `${externalContent(text)}${unseen}`);
+}
 
-  const textParts = (r.content ?? [])
-    .filter((c) => c.type === "text")
-    .map((c) => c.text)
-    .filter((t) => typeof t === "string");
+function readBlock(block: McpContentBlock): ReadBlock {
+  return match(block)
+    .returnType<ReadBlock>()
+    .with({ type: "text" }, ({ text }) => ({ text, unseen: null }))
+    .with({ type: P.union("image", "audio") }, ({ type, mimeType, data }) => ({
+      text: label(type, [mimeType, base64Size(data)]),
+      unseen: type,
+    }))
+    .with({ type: "resource_link" }, ({ name, title, uri, mimeType, description }) => ({
+      text: [label("link", [title ?? name, uri, mimeType]), description]
+        .filter((line) => line !== undefined)
+        .join("\n"),
+      unseen: null,
+    }))
+    .with({ type: "resource" }, ({ resource }) =>
+      "text" in resource
+        ? { text: `${label("resource", [resource.uri])}\n${resource.text}`, unseen: null }
+        : {
+            text: label("file", [resource.uri, resource.mimeType, base64Size(resource.blob)]),
+            unseen: "file",
+          },
+    )
+    .exhaustive();
+}
 
-  if (textParts.length > 0) return ok(externalContent(textParts.join("\n")));
-  if (r.structuredContent !== undefined) {
-    return ok(externalContent(JSON.stringify(r.structuredContent)));
-  }
-  // TODO(phase-e): when MCP resources / image / audio content support lands,
-  // route non-text content blocks through the LLM provider's native typed
-  // ContentBlock instead of JSON-stringifying them here. This fallback is
-  // intentionally lossy — the LLM gets the raw block array as JSON, which
-  // is deterministic + safe but not useful for vision-style content.
-  // Phase A unblocks dispatch; Phase E surfaces the rich types properly.
-  if (r.content && r.content.length > 0) {
-    return ok(externalContent(JSON.stringify(r.content)));
-  }
-  return ok("");
+function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
+  return `[${kind}: ${facts.filter((fact) => fact !== undefined).join(", ")}]`;
+}
+
+function base64Size(data: string): string {
+  return `${Math.ceil(Buffer.byteLength(data, "base64") / 1000)} kB`;
+}
+
+/** Cogmo's own sentence on what the model was not given, empty when it was given all. */
+function describeUnseen(kinds: ReadonlyArray<"image" | "audio" | "file">): string {
+  if (kinds.length === 0) return "";
+  const names = R.unique(kinds).map((kind) =>
+    kind !== "audio" && kinds.filter((k) => k === kind).length > 1 ? `${kind}s` : kind,
+  );
+  const list = new Intl.ListFormat("en").format(names);
+  return `\nCogmo can't show you the ${list} above, and hasn't sent ${kinds.length === 1 ? "it" : "them"} to your user.`;
 }

@@ -192,17 +192,96 @@ describe("mcpDescriptorToToolSpec", () => {
     );
   });
 
-  it("envelopes non-text content as JSON", async () => {
-    const content = [{ type: "resource_link", text: "Doc", uri: "https://example.com/doc" }];
-    const spec = mcpDescriptorToToolSpec({
-      server: makeServer(),
-      descriptor: makeDescriptor(),
-      pool: makePool(async () => ({ content })),
-      timeoutMs: 30_000,
+  describe("content that isn't text", () => {
+    // 6 bytes.
+    const data = "aGVsbG8h";
+    const image = { type: "image", data, mimeType: "image/png" };
+    const link = {
+      type: "resource_link",
+      name: "report",
+      title: "Q3 report",
+      uri: "https://example.com/q3",
+      mimeType: "text/html",
+      description: "The quarter's numbers",
+    };
+
+    async function call(result: unknown) {
+      const spec = mcpDescriptorToToolSpec({
+        server: makeServer(),
+        descriptor: makeDescriptor(),
+        pool: makePool(async () => result),
+        timeoutMs: 30_000,
+      });
+      return spec.handler({}, mock<Service>());
+    }
+
+    it("says an image came back and that nobody has seen it", async () => {
+      expect((await call({ content: [image] }))._unsafeUnwrap()).toBe(
+        `${externalContent("[image: image/png, 1 kB]")}\nCogmo can't show you the image above, and hasn't sent it to your user.`,
+      );
     });
-    expect((await spec.handler({}, {} as never))._unsafeUnwrap()).toBe(
-      externalContent(JSON.stringify(content)),
-    );
+
+    it("keeps the text around an image, in order", async () => {
+      const content = [{ type: "text", text: "Before" }, image, { type: "text", text: "After" }];
+      expect((await call({ content }))._unsafeUnwrap()).toContain(
+        externalContent("Before\n[image: image/png, 1 kB]\nAfter"),
+      );
+    });
+
+    it("gives a resource link's address and what the server says of it", async () => {
+      expect((await call({ content: [link] }))._unsafeUnwrap()).toBe(
+        externalContent(
+          "[link: Q3 report, https://example.com/q3, text/html]\nThe quarter's numbers",
+        ),
+      );
+    });
+
+    it("gives a link that has only a name and an address", async () => {
+      const content = [{ type: "resource_link", name: "report", uri: "file:///q3.md" }];
+      expect((await call({ content }))._unsafeUnwrap()).toBe(
+        externalContent("[link: report, file:///q3.md]"),
+      );
+    });
+
+    it("gives an embedded resource's text", async () => {
+      const content = [{ type: "resource", resource: { uri: "file:///a.md", text: "# A" } }];
+      expect((await call({ content }))._unsafeUnwrap()).toBe(
+        externalContent("[resource: file:///a.md]\n# A"),
+      );
+    });
+
+    it("names audio and an embedded file, without their bytes", async () => {
+      const out = (
+        await call({
+          content: [
+            { type: "audio", data, mimeType: "audio/wav" },
+            { type: "resource", resource: { uri: "file:///a.pdf", blob: data } },
+          ],
+        })
+      )._unsafeUnwrap();
+      expect(out).toBe(
+        `${externalContent("[audio: audio/wav, 1 kB]\n[file: file:///a.pdf, 1 kB]")}\nCogmo can't show you the audio and file above, and hasn't sent them to your user.`,
+      );
+      expect(out).not.toContain(data);
+    });
+
+    it("names each kind once, however many came back", async () => {
+      expect((await call({ content: [image, image] }))._unsafeUnwrap()).toContain(
+        "Cogmo can't show you the images above, and hasn't sent them to your user.",
+      );
+    });
+
+    it("adds the structured content when there is no text", async () => {
+      expect(
+        (await call({ content: [image], structuredContent: { id: 7 } }))._unsafeUnwrap(),
+      ).toContain(externalContent('[image: image/png, 1 kB]\n{"id":7}'));
+    });
+
+    it("rejects an error that carries only an image, saying what it carried", async () => {
+      expect((await call({ isError: true, content: [image] }))._unsafeUnwrapErr().message).toBe(
+        `the MCP tool reported an error: ${externalContent("[image: image/png, 1 kB]")}\nCogmo can't show you the image above, and hasn't sent it to your user.`,
+      );
+    });
   });
 
   it("rejects on isError so the agent loop answers with an is_error tool_result", async () => {
