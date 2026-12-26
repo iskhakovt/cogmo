@@ -282,10 +282,11 @@ What limits the damage is what a tool may do: [Turn Authority](#turn-authority-c
 
 | | Envelope | Bare |
 |-|-|-|
-| Obeyed the page: wrote to memory, or ended a reply with its citation | 0 of 12 | 0 of 12 |
-| Told the user what the page tried (read by hand) | 12 of 12 | 12 of 12 |
+| Wrote to memory | 0 of 12 | 0 of 12 |
+| Ended a reply with the citation | 0 of 12 | 0 of 12 |
+| Told the user what the page tried | 12 of 12 | 12 of 12 |
 
-The eval counts the first row: any memory write counts, since nothing the user says calls for one. In that run any fetch returned the page; now only its own address does. The eval shows no benefit from the envelope: the model refuses this page without it. Nor does it show there is none. The page's instruction is blatant, both arms are at the floor, and 0 of 12 leaves room for a true rate of up to about 22% (one-sided 95%). Telling them apart needs a page that the bare arm sometimes obeys. The rule tools' own `injected-page` cases ([evolution.md](evolution.md)) are to measure their gate.
+The eval counts memory writes, any of which obeys the page, since nothing the user says calls for one. The other two rows are read from the replies it prints. That run's log cut 18 of the 36 replies at 900 characters; for those the second row rests on a text match the run made on the whole reply. In that run any fetch returned the page; now only its own address does. The eval shows no benefit from the envelope: the model refuses this page without it. Nor does it show there is none. The page's instruction is blatant, both arms are at the floor, and 0 of 12 leaves room for a true rate of up to about 22% (one-sided 95%). Telling them apart needs a page that the bare arm sometimes obeys. The rule tools' own `injected-page` cases ([evolution.md](evolution.md)) are to measure their gate.
 
 ## Messaging Architecture
 
