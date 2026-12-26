@@ -172,9 +172,10 @@ function outcomeIds(outcome: SkillDeployOutcome): { deployId: string } | { taskI
 /**
  * The Telegram adapter's `post_skill_deploy_outcome` action: the outcome,
  * posted to the session's chat, with Disable on a live deploy and Approve /
- * Deny on a pending one, unless its text had to be cut. A failed send is logged and returns `post_failed`,
- * never a throw: `/skills` lists a deploy, and the CLI approves a pending one
- * (`cogmo skills approve <id>`). A rejection is listed nowhere.
+ * Deny on a pending one, unless its text had to be cut. A failed send is
+ * logged and returns `post_failed`, never a throw: `/skills` lists a deploy,
+ * and the CLI approves a pending one (`cogmo skills approve <id>`). A
+ * rejection is listed nowhere.
  */
 export async function postSkillDeployOutcome(args: {
   action: PostSkillDeployOutcome;
