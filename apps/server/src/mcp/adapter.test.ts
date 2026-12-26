@@ -338,8 +338,25 @@ describe("mcpDescriptorToToolSpec", () => {
       );
     });
 
-    it("keeps empty strings beside an empty file", async () => {
-      const file = { type: "resource", resource: { uri: "file:///empty", blob: "" } };
+    it("leaves out a copy of a data address, and of the bytes in one", async () => {
+      const svg = "data:image/svg+xml,<svg viewBox='0 0 20 20'></svg>";
+      const content = [
+        { type: "resource_link", name: svg, uri: svg },
+        { type: "resource_link", name: "a", uri: `data:application/pdf;base64,${data}` },
+      ];
+      expect((await call({ content, structuredContent: { svg, data } }))._unsafeUnwrap()).toBe(
+        externalContent(
+          [
+            "[link: data:image/svg+xml,…, data:image/svg+xml,…]",
+            "[link: a, data:application/pdf;base64,…]",
+            '{"svg":"data:image/svg+xml,…","data":"…"}',
+          ].join("\n"),
+        ),
+      );
+    });
+
+    it.each(["", "\r\n"])("keeps empty strings beside a file holding %j", async (blob) => {
+      const file = { type: "resource", resource: { uri: "file:///empty", blob } };
       const out = await call({ content: [file], structuredContent: { result: "" } });
       expect(out._unsafeUnwrap()).toContain('{"result":""}');
     });

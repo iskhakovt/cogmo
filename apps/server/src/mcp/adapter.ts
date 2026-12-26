@@ -137,22 +137,16 @@ interface ReadBlock {
  */
 function serializeCallToolResult(result: unknown): ToolOutcome {
   const { content, structuredContent, isError } = CallToolResultSchema.parse(result ?? {});
-  const blocks = content.map(readBlock);
+  const inline = inlineContentOf(content);
+  const blocks = content.map((block) => readBlock(block, inline));
   const lines = blocks.map((block) => block.text);
   // A server should repeat its structured output as text, so it is read only
   // when there is none. A text block passes as the server wrote it.
   if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
-    const bytes = new Set(
-      content
-        .map(bytesOf)
-        .filter((data) => data !== "")
-        .map(bareBase64),
-    );
     lines.push(
-      JSON.stringify(structuredContent, (_key, value: unknown) => {
-        if (typeof value !== "string") return value;
-        return bytes.has(bareBase64(value)) ? "…" : withoutInlineData(value);
-      }),
+      JSON.stringify(structuredContent, (_key, value: unknown) =>
+        typeof value === "string" ? withoutInlineContent(value, inline) : value,
+      ),
     );
   }
   const text = lines.join("\n");
@@ -168,7 +162,7 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
   return ok(lines.length === 0 ? "" : `${externalContent(text)}${unseen}`);
 }
 
-function readBlock(block: McpContentBlock): ReadBlock {
+function readBlock(block: McpContentBlock, inline: InlineContent): ReadBlock {
   return match(block)
     .returnType<ReadBlock>()
     .with({ type: "text" }, ({ text }) => ({ text, unseen: null }))
@@ -178,7 +172,7 @@ function readBlock(block: McpContentBlock): ReadBlock {
     }))
     .with({ type: "resource_link" }, ({ name, title, uri, mimeType, description }) => ({
       text: [
-        label("link", [withoutInlineData(title ?? name), shownUri(uri), mimeType]),
+        label("link", [withoutInlineContent(title ?? name, inline), shownUri(uri), mimeType]),
         description,
       ]
         .filter((line) => line !== undefined)
@@ -215,12 +209,41 @@ function shownUri(uri: string): string {
 /** Text that starts with a `data:` URI: its header, and all that follows the comma. */
 const DATA_URI = /^data:((?:[\w.+-]+\/[\w.+-]+)?(?:;\s?[^,;\s]+)*),(.+)$/is;
 
-/** Text that is one `data:` URI, shown as {@link shownUri} does; other text is kept. */
-function withoutInlineData(text: string): string {
+/** What a result's blocks carry in themselves, for telling where its text repeats it. */
+interface InlineContent {
+  /** The `data:` addresses. */
+  uris: ReadonlySet<string>;
+  /** The base64 of blocks and addresses, as {@link bareBase64}. */
+  bytes: ReadonlySet<string>;
+}
+
+function inlineContentOf(content: ReadonlyArray<McpContentBlock>): InlineContent {
+  const uris = content.map(addressOf).filter((uri) => /^data:/i.test(uri));
+  const bytes = [...content.map(bytesOf), ...uris.map(base64In)].map(bareBase64);
+  return { uris: new Set(uris), bytes: new Set(bytes.filter((data) => data !== "")) };
+}
+
+/**
+ * Text that is a copy of what a block carries, or one `data:` URI, without
+ * that content. Other text is kept.
+ */
+function withoutInlineContent(text: string, inline: InlineContent): string {
+  if (inline.uris.has(text)) return shownUri(text);
+  if (inline.bytes.has(bareBase64(text))) return "…";
   const [, header, content] = DATA_URI.exec(text) ?? [];
   if (header === undefined || content === undefined) return text;
-  const whole = /^\S+$/.test(content) || (/;\s?base64$/i.test(header) && isWrappedBase64(content));
+  const whole = /^\S+$/.test(content) || (isBase64(header) && isWrappedBase64(content));
   return whole ? shownUri(text) : text;
+}
+
+function isBase64(header: string): boolean {
+  return /;\s?base64$/i.test(header);
+}
+
+/** The base64 in a `data:` URI, empty for one that holds none. */
+function base64In(uri: string): string {
+  const [, header, content] = DATA_URI.exec(uri) ?? [];
+  return header !== undefined && content !== undefined && isBase64(header) ? content : "";
 }
 
 /** Base64 an encoder may have broken into lines, with nothing else beside it. */
@@ -247,6 +270,12 @@ function bareBase64(text: string): string {
 function bytesOf(block: McpContentBlock): string {
   if (block.type === "image" || block.type === "audio") return block.data;
   return block.type === "resource" && "blob" in block.resource ? block.resource.blob : "";
+}
+
+/** The address of a link or an embedded resource, empty for another block. */
+function addressOf(block: McpContentBlock): string {
+  if (block.type === "resource_link") return block.uri;
+  return block.type === "resource" ? block.resource.uri : "";
 }
 
 function base64Size(data: string): string {
