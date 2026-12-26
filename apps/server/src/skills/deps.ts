@@ -425,15 +425,18 @@ export const INSTALL_TIMEOUT_MS = 180_000;
 /**
  * What the image's uv (`UV_VERSION`) writes when it refuses a `uv pip sync
  * --require-hashes --only-binary=:all:` for the lockfile's own content: a pin
- * with no wheel this interpreter and platform can install, or a hash the
- * lockfile does not carry or that does not match. Pinned against the image's
- * uv by `deps.container.integration.test.ts`.
+ * with no wheel this interpreter and platform can install, a hash the
+ * lockfile does not carry or that does not match, or a pinned wheel uv calls
+ * invalid. Pinned against the image's uv by
+ * `deps.container.integration.test.ts`.
  */
 const UV_LOCKFILE_REFUSALS: readonly RegExp[] = [
   /has no usable wheels/,
   /has no wheels with a matching/,
   /Hash mismatch for /,
   /In `--require-hashes` mode, all requirements must have a hash/,
+  /ZIP file contains multiple entries for the same output path/,
+  /The wheel is invalid: /,
 ];
 
 /**

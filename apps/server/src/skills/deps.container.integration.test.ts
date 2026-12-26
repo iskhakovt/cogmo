@@ -39,7 +39,7 @@ out = sys.argv[1]
 os.makedirs(out)
 def digest(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
-def wheel(name, tag, extra={}):
+def wheel(name, tag, extra={}, repeat=()):
     dist = f"{name}-1.0.dist-info"
     files = {f"{name}/__init__.py": b"", f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n".encode(),
              f"{dist}/WHEEL": f"Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: {tag}\n".encode(), **extra}
@@ -47,7 +47,7 @@ def wheel(name, tag, extra={}):
     files[f"{dist}/RECORD"] = (record + f"{dist}/RECORD,,\n").encode()
     path = os.path.join(out, f"{name}-1.0-{tag}.whl")
     with zipfile.ZipFile(path, "w") as z:
-        for p, c in files.items():
+        for p, c in [*files.items(), *((p, files[p]) for p in repeat)]:
             z.writestr(p, c)
     return path
 def sdist(name):
@@ -60,7 +60,10 @@ def marks(name):
     return f"import os; open('/tmp/ran-{name}', 'w').close()\n".encode()
 hooks = {"hooks.pth": marks("pth"), "sitecustomize.py": marks("sitecustomize"), "usercustomize.py": marks("usercustomize"),
          "hooks/broken.py": b"def (\n"}
-artefacts = {"hooks": wheel("hooks", "py3-none-any", hooks), "okpkg": wheel("okpkg", "py3-none-any"), "cponly": wheel("cponly", "cp312-cp312-manylinux_2_17_x86_64"), "sdistonly": sdist("sdistonly")}
+artefacts = {"hooks": wheel("hooks", "py3-none-any", hooks), "okpkg": wheel("okpkg", "py3-none-any"), "cponly": wheel("cponly", "cp312-cp312-manylinux_2_17_x86_64"), "sdistonly": sdist("sdistonly"),
+             "twice": wheel("twice", "py3-none-any", repeat=["twice/__init__.py"]),
+             "badscript": wheel("badscript", "py3-none-any", {"badscript-1.0.dist-info/entry_points.txt": b"[console_scripts]\nfoo+bar = badscript:main\n"}),
+             "flatdata": wheel("flatdata", "py3-none-any", {"flatdata-1.0.data/purelib": b""})}
 for name, path in artefacts.items():
     os.makedirs(os.path.join(out, "simple", name))
     with open(os.path.join(out, "simple", name, "index.html"), "w") as f:
@@ -138,9 +141,15 @@ describe.skipIf(!RUNS)("the skills image's uv", () => {
         await populateFailure(session, pin("sdistonly")),
         await populateFailure(session, pin("cponly")),
         await populateFailure(session, pin("okpkg", "0".repeat(64))),
+        await populateFailure(session, pin("twice")),
+        await populateFailure(session, pin("badscript")),
+        await populateFailure(session, pin("flatdata")),
       ];
 
       expect(refusals.map(isLockfileContentRefusal), refusals.join("\n---\n")).toEqual([
+        true,
+        true,
+        true,
         true,
         true,
         true,

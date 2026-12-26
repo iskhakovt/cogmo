@@ -1953,6 +1953,8 @@ A directory that becomes reachable after the reaper read its set (a lockfile re-
 
 `.uv-cache/` (the wheel cache, not the venvs) is swept by `uv cache prune` on a separate cadence. Wheels are shared across many venvs and reachability is harder to compute (track which wheels each `requirements.lock` references); growth is bounded by `(name, version, platform tag)` distinct combinations and stays manageable at personal scale without aggressive eviction.
 
+The cache and the venvs outlive a uv upgrade on purpose: emptying them would stop skills that run. uv checks a wheel when it unpacks it, not when it links it from the cache. **Residual:** a wheel an older uv unpacked and a newer one refuses, such as one with two entries for a path, keeps installing until the cache is lost. The next install of its lockfile is then refused as the lockfile's content, naming the wheel.
+
 ### Classifier inputs
 
 The classifier reads `dependencies` directly from the manifest — not the lockfile. Transitive graphs are too noisy for the risk decision; the direct deps are what authors saw and what humans audit. Three categories live in `src/skills/ast-rules.ts` next to the existing effect rules:
