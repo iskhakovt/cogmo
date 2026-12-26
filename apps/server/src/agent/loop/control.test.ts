@@ -203,6 +203,62 @@ describe("decideIteration", () => {
     expect(control.budgets.max_tokens).toBe(0);
   });
 
+  describe("a turn that keeps reaching the output cap", () => {
+    // Each response's calls are whole: the cap cut the text after them.
+    const capped = (n: number) =>
+      drained(
+        [use(`w${n}`, "write", { text: `${n}` }), { type: "text", text: "Next I" }],
+        "max_tokens",
+      );
+    const twice = () => {
+      const first = decideIteration(initialLoopControl(), capped(1), [], tools);
+      const second = decideIteration(first.control, capped(2), [], tools);
+      expect([first.verdict.kind, second.verdict.kind]).toEqual(["tools", "tools"]);
+      return second.control;
+    };
+
+    it("degrades on the third capped response, running none of its calls", () => {
+      const third = decideIteration(twice(), capped(3), [], tools);
+
+      expect(third.verdict).toMatchObject({ kind: "degrade", subtype: "max_tokens" });
+      expect(third.postStream.kind).toBe("degrade");
+    });
+
+    it("counts across responses that finished", () => {
+      const between = decideIteration(
+        twice(),
+        drained([use("w", "write", { text: "x" })], "tool_use"),
+        [],
+        tools,
+      );
+      expect(between.verdict.kind).toBe("tools");
+
+      const third = decideIteration(between.control, capped(3), [], tools);
+      expect(third.verdict).toMatchObject({ kind: "degrade", subtype: "max_tokens" });
+    });
+
+    it("degrades a cut-off call the repair budget would still answer", () => {
+      const { verdict, control } = decideIteration(
+        twice(),
+        drained([use("w3", "write", {})], "max_tokens"),
+        [],
+        tools,
+      );
+      expect(verdict).toMatchObject({ kind: "degrade", subtype: "max_tokens" });
+      expect(control.budgets.max_tokens).toBe(1);
+    });
+
+    it("keeps a third capped response that is a text reply", () => {
+      const { verdict } = decideIteration(
+        twice(),
+        drained([{ type: "text", text: "partial" }], "max_tokens"),
+        [],
+        tools,
+      );
+      expect(verdict.kind).toBe("truncated");
+    });
+  });
+
   it("runs a response's calls with none intercepted", () => {
     const { verdict } = decideIteration(
       initialLoopControl(),
