@@ -200,7 +200,7 @@ export const listTasks = defineTool({
     const tasks = await service.scheduling.list();
     return ok(
       tasks.length === 0
-        ? "No scheduled tasks this profile can see. /schedules shows the user all of theirs."
+        ? "No scheduled tasks this profile can see. Your user sees every profile's with /schedules or in the web UI."
         : formatTaskList(tasks),
     );
   },
