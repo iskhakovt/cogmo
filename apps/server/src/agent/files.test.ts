@@ -917,7 +917,7 @@ describe("createFileWorkspace — attachments in the bucket", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each(["inbound/a.jpg", "generated/new.md", "./normalized/a.jpg"])(
+  it.each(["inbound/a.jpg", "generated/new.md", "./normalized/a.jpg", "generated/../notes.md"])(
     "refuses a write and an edit of %s, without reaching the bucket",
     async (path) => {
       let hidden = false;

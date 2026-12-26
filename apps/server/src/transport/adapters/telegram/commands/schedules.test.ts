@@ -128,7 +128,7 @@ describe("handleSchedules", () => {
     // First 15 rendered (numbered 1..15). The 16th-onwards IDs are not in the body.
     expect(reply).toContain(tasks[14]!.id);
     expect(reply).not.toContain(tasks[15]!.id);
-    // Footer surfaces the hidden count + steers to the agent tool.
+    // Footer surfaces the hidden count + points to the web UI.
     expect(reply).toContain(`... and ${total - 15} more`);
     expect(reply).toContain("System page");
     // Stays comfortably under Telegram's 4096-char cap.

@@ -14,29 +14,41 @@ export interface PrivateProfileCheckDeps {
 
 /**
  * Whether the installation has a private profile, for what one closes in
- * every profile (design/agents.md → Private Profiles). It reads the database
- * each time, so a mark another process sets, or the last private profile's
- * deletion, shows at the next call. It never rejects: a read that fails, or
- * takes longer than {@link READ_DEADLINE_MS}, answers yes, and while one that
- * ran out of time is still open so does every call, without a read of its own:
- * reads stuck in the database would otherwise use up the pool.
+ * every profile (design/agents.md → Private Profiles). It answers from a read
+ * started after the call, so a mark another process sets, or the last private
+ * profile's deletion, shows at the next one. One read runs at a time, and
+ * calls that come meanwhile share the one after it: a batch of file calls
+ * takes one connection of the pool, a stuck database included. It never
+ * rejects: a read that fails, or isn't done within {@link READ_DEADLINE_MS}
+ * of the call, answers yes.
  */
 export function createPrivateProfileCheck(deps: PrivateProfileCheckDeps): () => Promise<boolean> {
-  let stuck = 0;
-  return async () => {
-    if (stuck > 0) return true;
-    const deadline = AbortSignal.timeout(READ_DEADLINE_MS);
+  let running: Promise<unknown> | null = null;
+  let next: Promise<boolean> | null = null;
+
+  const start = (): Promise<boolean> => {
     const read = deps.runInTx((tx) => deps.agentStore.hasPrivateProfile(tx));
+    const settled = () => {
+      running = null;
+    };
+    running = read.then(settled, settled);
+    return read;
+  };
+
+  const freshRead = (): Promise<boolean> => {
+    if (next !== null) return next;
+    if (running === null) return start();
+    next = running.then(() => {
+      next = null;
+      return start();
+    });
+    return next;
+  };
+
+  return async () => {
     try {
-      return await abortable(read, deadline);
+      return await abortable(freshRead(), AbortSignal.timeout(READ_DEADLINE_MS));
     } catch (error) {
-      if (deadline.aborted) {
-        stuck += 1;
-        const settled = () => {
-          stuck -= 1;
-        };
-        void read.then(settled, settled);
-      }
       logger.warn(
         { err: loggableError(error) },
         "could not read whether a private profile exists; acting as if one does",
