@@ -20,6 +20,7 @@ export interface MarkServerPrivateDeps {
 }
 
 export interface ServerMarked {
+  /** The server as it was before this call. */
   server: McpServer;
   /** False when it was private already. */
   marked: boolean;

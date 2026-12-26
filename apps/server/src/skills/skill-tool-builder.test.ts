@@ -1,6 +1,7 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { externalContent } from "../agent/envelope.js";
 import type { Service } from "../agent/service.js";
 import type { ToolSpec } from "../agent/tools.js";
 import { toolCallContext } from "../test/factories.js";
@@ -73,11 +74,7 @@ describe("buildSkillToolSpec", () => {
       trigger: "manual",
       runAs: { userId: "user-7", profileId: "profile-7", service: TURN_SERVICE },
     });
-    expect(JSON.parse(result)).toEqual({
-      ok: true,
-      runId: "run-1",
-      output: { echo: 8 },
-    });
+    expect(result).toBe(externalContent('{"ok":true,"runId":"run-1","output":{"echo":8}}'));
   });
 
   it("handler keys the run on the call and passes it the call's signal", async () => {
@@ -105,29 +102,31 @@ describe("buildSkillToolSpec", () => {
     const spec = buildSkillToolSpec(ECHO_DEF, runner, TURN);
 
     const rejection = (await spec.handler({ x: 1 }, TURN_SERVICE))._unsafeUnwrapErr();
-    expect(rejection.message).toBe("skill echo failed (run run-2, skill_raised): kaboom");
+    expect(rejection.message).toBe(
+      `skill echo failed (run run-2, skill_raised): ${externalContent("kaboom")}`,
+    );
   });
 
   it.each([
     [
       { errorKind: "result_lost", error: "no result by its deadline" },
-      "skill echo lost its result (run run-3, result_lost): no result by its deadline. It may have done everything, nothing, or stopped partway. Do not run it again on your own: tell the user what was attempted and ask them to check the result before deciding.",
+      `skill echo lost its result (run run-3, result_lost): ${externalContent("no result by its deadline")}. It may have done everything, nothing, or stopped partway. Do not run it again on your own: tell the user what was attempted and ask them to check the result before deciding.`,
     ],
     [
       { errorKind: "runtime_unavailable", error: "pool disposed" },
-      "skill echo hit a temporary failure (run run-3, runtime_unavailable): pool disposed. A later attempt may succeed.",
+      `skill echo hit a temporary failure (run run-3, runtime_unavailable): ${externalContent("pool disposed")}. A later attempt may succeed.`,
     ],
     [
       { errorKind: "output_invalid", error: "echo must be an integer", output: { echo: "8" } },
-      'skill echo ran, but its output failed validation (run run-3): echo must be an integer. Its effects happened. It returned: {"echo":"8"}',
+      `skill echo ran, but its output failed validation (run run-3): ${externalContent("echo must be an integer")}. Its effects happened. It returned: ${externalContent('{"echo":"8"}')}`,
     ],
     [
       { errorKind: "output_invalid", error: "output is not JSON" },
-      "skill echo ran, but its output failed validation (run run-3): output is not JSON. Its effects happened.",
+      `skill echo ran, but its output failed validation (run run-3): ${externalContent("output is not JSON")}. Its effects happened.`,
     ],
     [
       { errorKind: "output_invalid", error: "too long", output: "x".repeat(5000) },
-      `skill echo ran, but its output failed validation (run run-3): too long. Its effects happened. It returned: "${"x".repeat(1998)}…`,
+      `skill echo ran, but its output failed validation (run run-3): ${externalContent("too long")}. Its effects happened. It returned: ${externalContent(`"${"x".repeat(1998)}…`)}`,
     ],
   ])("handler tells the model what a failed run means: %o", async (failure, message) => {
     const invoke = vi.fn().mockResolvedValue(ok({ runId: "run-3", status: "error", ...failure }));
@@ -308,7 +307,7 @@ describe("composeTurnTools", () => {
     };
   }
 
-  it("returns no tools for an empty toolSetGlobs (chat-only profile)", () => {
+  it("returns no tools for an empty tool set (chat-only profile)", () => {
     const reg = composeTurnTools({
       builtIns: [stubSpec("get_current_time"), stubSpec("memory_recall")],
       skillTools: [],

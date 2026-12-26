@@ -18,7 +18,7 @@ const MAIL = mcpServer({
 });
 
 function setup(
-  profiles: ReadonlyArray<{ id?: string; name: string; toolSet: string[]; private: boolean }>,
+  profiles: ReadonlyArray<{ id: string; name: string; toolSet: string[]; private: boolean }>,
 ) {
   const mcpStore = mockMcpStore();
   mcpStore.listServers.mockResolvedValue([MAIL]);
@@ -36,8 +36,8 @@ function setup(
 describe("mcpCli private", () => {
   it("marks the server and says who gets its tools, who doesn't, and which secrets it keeps", async () => {
     const { run, mcpStore, out } = setup([
-      { name: "post", toolSet: ["mcp__mail__*"], private: true },
-      { name: "chat", toolSet: ["mcp__mail__read"], private: false },
+      { id: "p-1", name: "post", toolSet: ["mcp__mail__*"], private: true },
+      { id: "p-2", name: "chat", toolSet: ["mcp__mail__read"], private: false },
     ]);
 
     expect(await run("private", "mail")).toBe(0);
@@ -45,22 +45,10 @@ describe("mcpCli private", () => {
     expect(mcpStore.markServerPrivate).toHaveBeenCalledWith(expect.anything(), "mcp-1");
     expect(out).toEqual([
       'Tool server "mail" is private.',
-      "Offered to: post",
-      "Withheld from these, which aren't private: chat",
+      "Offered to: post (p-1)",
+      "Withheld from these, which aren't private: chat (p-2)",
       "Refused to skills: mcp:mail:authorization",
     ]);
-  });
-
-  it("tells two profiles of one name apart by their ids", async () => {
-    const { run, out } = setup([
-      { id: "p-1", name: "mail", toolSet: ["mcp__mail__*"], private: true },
-      { id: "p-2", name: "mail", toolSet: ["mcp__mail__*"], private: false },
-    ]);
-
-    expect(await run("private", "mail")).toBe(0);
-
-    expect(out).toContain("Offered to: mail (p-1)");
-    expect(out).toContain("Withheld from these, which aren't private: mail (p-2)");
   });
 
   it("warns of a server that isn't private and uses the same secret", async () => {
