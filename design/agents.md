@@ -227,7 +227,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
 | Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
-| `define_pipeline`, `activate_pipeline`, `register_skill` | Not offered: every profile sees the definitions and runs the active one, and the skills' names and descriptions |
+| `define_pipeline`, `activate_pipeline`, `register_skill` | Not offered: every profile sees the definitions and the skills' names and descriptions, and runs the active definition |
 | `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
 | `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new` starts a conversation there |
@@ -256,7 +256,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **Existing rows.** Every profile and server migrates as not private, and until one is marked nothing behaves differently.
 
-**Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. A profile is given by name or id; a name that an org profile and the user's own share is refused with both ids. No tool or chat command sets the mark or a tool set.
+**Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. A profile is given by name or id; a name that an org profile and the user's own share is refused with both ids. Chat commands take the user's own profile there, so a private profile needs a name of its own. No tool or chat command sets the mark or a tool set.
 
 The mark is a boolean, not an enum: it has two values, one move between them and no data of its own.
 
@@ -268,6 +268,7 @@ The mark is a boolean, not an enum: it has two values, one move between them and
 | Case | State | Why safe, or the residual |
 |-|-|-|
 | Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline, task list or skill. A coding task delegated before the mark runs on, one on the `skills` repo included, though a repeat of the call that lost its result says it was refused |
+| A shared profile's turn is running when its conversation is switched to the private one | The turn finishes on its snapshot, and its writes go where a shared profile's do | It holds only what was said before the switch: a message sent after it waits for the next turn, which is private |
 | A shared profile's scheduled task fires into a conversation that is switched to the private one before the turn is prepared | The turn runs under the private profile, as any message in that conversation does | The task's prompt came from outside and may use the private tools, but what it reads stays in the private conversation |
 | Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: the turns the fire had planned, at most ten a phase and all from before the mark, may still be extracted |
 | `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
