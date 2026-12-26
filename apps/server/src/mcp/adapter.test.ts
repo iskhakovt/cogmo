@@ -270,15 +270,22 @@ describe("mcpDescriptorToToolSpec", () => {
       const out = (
         await call({
           content: [
-            { type: "resource_link", name: "report", uri },
+            { type: "resource_link", name: uri, uri },
             { type: "resource", resource: { uri, text: "hello" } },
           ],
         })
       )._unsafeUnwrap();
       expect(out).toBe(
         externalContent(
-          "[link: report, data:application/pdf;base64,…]\n[resource: data:application/pdf;base64,…]\nhello",
+          "[link: data:application/pdf;base64,…, data:application/pdf;base64,…]\n[resource: data:application/pdf;base64,…]\nhello",
         ),
+      );
+    });
+
+    it("shows a data URI in structured content the same way", async () => {
+      const structuredContent = { preview: `data:image/png;base64,${data}`, note: "data: none" };
+      expect((await call({ content: [], structuredContent }))._unsafeUnwrap()).toBe(
+        externalContent('{"preview":"data:image/png;base64,…","note":"data: none"}'),
       );
     });
 

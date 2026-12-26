@@ -141,7 +141,11 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
   const lines = blocks.map((block) => block.text);
   // A server should repeat its structured output as text, so it is read only when there is none.
   if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
-    lines.push(JSON.stringify(structuredContent));
+    lines.push(
+      JSON.stringify(structuredContent, (_key, value: unknown) =>
+        typeof value === "string" ? withoutInlineData(value) : value,
+      ),
+    );
   }
   const text = lines.join("\n");
   const unseen = describeUnseen(blocks.map((block) => block.unseen).filter((k) => k !== null));
@@ -165,17 +169,23 @@ function readBlock(block: McpContentBlock): ReadBlock {
       unseen: type,
     }))
     .with({ type: "resource_link" }, ({ name, title, uri, mimeType, description }) => ({
-      text: [label("link", [title ?? name, shownUri(uri), mimeType]), description]
+      text: [
+        label("link", [withoutInlineData(title ?? name), withoutInlineData(uri), mimeType]),
+        description,
+      ]
         .filter((line) => line !== undefined)
         .join("\n"),
       unseen: null,
     }))
     .with({ type: "resource" }, ({ resource }) =>
       "text" in resource
-        ? { text: `${label("resource", [shownUri(resource.uri)])}\n${resource.text}`, unseen: null }
+        ? {
+            text: `${label("resource", [withoutInlineData(resource.uri)])}\n${resource.text}`,
+            unseen: null,
+          }
         : {
             text: label("file", [
-              shownUri(resource.uri),
+              withoutInlineData(resource.uri),
               resource.mimeType,
               base64Size(resource.blob),
             ]),
@@ -189,9 +199,9 @@ function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
   return `[${kind}: ${facts.filter((fact) => fact !== undefined).join(", ")}]`;
 }
 
-/** A `data:` URI holds the content itself, so only its media type is shown. */
-function shownUri(uri: string): string {
-  return /^data:/i.test(uri) ? `${uri.split(",", 1)[0]?.slice(0, 100)},…` : uri;
+/** A `data:` URI holds the content itself, so only its media type is shown; other text is kept. */
+function withoutInlineData(text: string): string {
+  return /^data:[^\s,]*,/i.test(text) ? `${text.split(",", 1)[0]?.slice(0, 100)},…` : text;
 }
 
 function base64Size(data: string): string {
