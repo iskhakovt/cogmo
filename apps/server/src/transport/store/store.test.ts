@@ -1393,7 +1393,7 @@ describe("DrizzleTransportStore", () => {
       const { userId, profileId, conversationId } = await seedConversation();
       const telegram = await seedChannel("telegram");
       const direct = await seedChannel();
-      await seedSession(telegram, conversationId, "42");
+      const dm = await seedSession(telegram, conversationId, "42");
       const group = await seedSession(telegram, conversationId, "-100");
       const closed = await seedSession(telegram, conversationId, "-200");
       await tx((trx) => store.closeSession(trx, closed));
@@ -1408,6 +1408,10 @@ describe("DrizzleTransportStore", () => {
       const active = await tx((trx) => store.getActiveSessionsForConversation(trx, conversationId));
       expect(active.map((session) => session.platformAddress).sort()).toEqual(["-300", "42"]);
       expect(await tx((trx) => store.getReplySession(trx, group))).toBeUndefined();
+      await tx((trx) => store.closeSession(trx, dm));
+      expect(await tx((trx) => store.getActiveChannelTypes(trx, conversationId))).toEqual([
+        "direct",
+      ]);
     });
 
     it("leaves out a revoked Direct client's addresses and keeps an active one's", async () => {

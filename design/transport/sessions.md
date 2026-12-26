@@ -42,7 +42,7 @@ If the system moves a chat to another conversation, a reply still owed to that c
 
 `continues_session_id` records which. A session `moveSession` opens names the first session of the unbroken run of system moves behind it: the closed session's own `continues_session_id`, or that session. Every other open leaves it null, so the run ends at `/new`, `/resume` (back to the same conversation too), an idle reset and a resolved hold. `/end` and a revoked Direct client leave no active session to continue one.
 
-A session **may still get a reply owed to it** (`mayGetOwedReply`, `src/transport/store/reply-sessions.ts`) when it is active, or when the active session at its channel and address continues it, or continues the session it continues itself. A closed session also needs both conversations private, with the same user and profile, and neither session `none`. A revoked client's never qualify.
+A session **may still get a reply owed to it** (`mayGetOwedReply`, `src/transport/store/reply-sessions.ts`) when it is active, or when the active session at its channel and address continues it, or continues the session it continues itself. A closed session also needs both conversations private, with the same user and profile, and neither session `none`. A revoked client's never qualify, nor a Telegram group's.
 
 One filter decides it for every read, so no two of a turn's sends can disagree:
 

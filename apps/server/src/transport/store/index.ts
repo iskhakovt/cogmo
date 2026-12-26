@@ -1155,6 +1155,7 @@ export class DrizzleTransportStore implements TransportStore {
           and(
             eq(channelSessions.conversationId, params.conversationId),
             eq(channelSessions.status, "active"),
+            notAtTelegramGroup(tx),
           ),
           inArray(
             channelSessions.id,
