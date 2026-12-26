@@ -363,6 +363,12 @@ export interface TranscriptStore {
   /** Get the timestamp of the most recent message in a conversation (any role). `undefined` when no messages. */
   getLastMessageTime(tx: Transaction, conversationId: string): Promise<Date | undefined>;
 
+  /** {@link getLastMessageTime} of each conversation, one with no messages left out. */
+  getLastMessageTimes(
+    tx: Transaction,
+    conversationIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, Date>>;
+
   /**
    * Get `{ inputTokens, outputTokens }` from the most recent assistant
    * message, for the fast-path budget estimator. Returns `undefined` if no
@@ -860,6 +866,21 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .orderBy(desc(messages.id))
       .limit(1);
     return rows[0]?.createdAt;
+  }
+
+  async getLastMessageTimes(
+    tx: Transaction,
+    conversationIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, Date>> {
+    const rows = await tx
+      .selectDistinctOn([messages.conversationId], {
+        conversationId: messages.conversationId,
+        createdAt: messages.createdAt,
+      })
+      .from(messages)
+      .where(inArray(messages.conversationId, [...conversationIds]))
+      .orderBy(messages.conversationId, desc(messages.id));
+    return new Map(rows.map((row) => [row.conversationId, row.createdAt]));
   }
 
   async getLastTokens(

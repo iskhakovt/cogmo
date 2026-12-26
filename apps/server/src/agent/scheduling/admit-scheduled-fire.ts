@@ -49,8 +49,9 @@ export interface AdmitScheduledFireDeps {
     | "claimFire"
     | "skipFire"
     | "setLastDispatchedFor"
-    | "getLastMessageTime"
+    | "getLastMessageTimes"
     | "findNewestPrivateConversation"
+    | "claimConversation"
     | "createConversation"
   >;
   transportStore: Pick<
@@ -79,10 +80,14 @@ export type AdmissionVerdict =
   | { kind: "skipped"; reason: ScheduledTaskFireSkipReason }
   | { kind: "not_found" };
 
-/** Where a dispatch lands. `rotate` with no channels opens a conversation and moves no chat. */
+/**
+ * Where a dispatch lands. A `rotate` moves `channels`, none when every tab is
+ * closed; it is then `after` the user's newest conversation, whose row
+ * it writes so that a second fire that read the same one decides again.
+ */
 type Destination =
   | { kind: "reuse"; conversationId: string }
-  | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel> }
+  | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel>; after: string | null }
   | { kind: "none" };
 
 /** What step 4 decides for an `owed` fire. */
@@ -176,55 +181,46 @@ async function readDestination(
   const channels = reachable.filter(
     (channel) => channel.receive !== "all" || deps.isTabOpen(channel.platformAddress),
   );
+  // With every tab closed and no other reader, the user next sees their newest
+  // conversation, which `/chat` opens, unless that runs another profile.
+  const read = channels.filter(hasReader);
+  const newest =
+    read.length === 0 && channels.length < reachable.length
+      ? await deps.agentStore.findNewestPrivateConversation(tx, task.userId)
+      : undefined;
+  const shown =
+    newest === undefined
+      ? (read.length > 0 ? read : channels)
+          .map((channel) => channel.current)
+          .filter((current) => current !== null)
+      : newest.profileId === task.profileId
+        ? [{ conversationId: newest.id, openedAt: newest.createdAt }]
+        : [];
   // The newest session on each conversation: the chats sharing one share its last message.
   const opened = R.pipe(
-    await readConversations(tx, deps, task, { reachable, channels }),
+    shown,
     R.sortBy([(current) => current.openedAt.getTime(), "desc"]),
     R.uniqueBy((current) => current.conversationId),
   );
-  const candidates: Array<{ conversationId: string; lastActiveMs: number; empty: boolean }> = [];
-  for (const { conversationId, openedAt } of opened) {
-    const lastMessageAt = await deps.agentStore.getLastMessageTime(tx, conversationId);
-    candidates.push({
+  const lastMessages = await deps.agentStore.getLastMessageTimes(
+    tx,
+    opened.map((current) => current.conversationId),
+  );
+  const candidates = opened.map(({ conversationId, openedAt }) => {
+    const lastMessageAt = lastMessages.get(conversationId);
+    return {
       conversationId,
       lastActiveMs: Math.max(openedAt.getTime(), lastMessageAt?.getTime() ?? 0),
-      empty: !lastMessageAt,
-    });
-  }
+      empty: lastMessageAt === undefined,
+    };
+  });
   const latest = R.firstBy(candidates, [R.prop("lastActiveMs"), "desc"]);
   return (now) => {
     if (latest && (latest.empty || now.getTime() - latest.lastActiveMs < deps.idleTimeoutMs)) {
       return { kind: "reuse", conversationId: latest.conversationId };
     }
-    return { kind: "rotate", channels };
+    return { kind: "rotate", channels, after: newest?.id ?? null };
   };
-}
-
-/**
- * The conversations the user would see the message on: those of the chats
- * someone reads. With every tab closed and no other reader, it is the user's
- * newest one, which `/chat` opens, unless that runs another profile. A user
- * with neither has only Direct addresses nobody reads, and those count.
- */
-async function readConversations(
-  tx: Transaction,
-  deps: AdmitScheduledFireDeps,
-  task: ScheduledTask,
-  chats: {
-    reachable: ReadonlyArray<ReachableChannel>;
-    channels: ReadonlyArray<ReachableChannel>;
-  },
-): Promise<ReadonlyArray<{ conversationId: string; openedAt: Date }>> {
-  const read = chats.channels.filter(hasReader);
-  if (read.length === 0 && chats.reachable.some((channel) => channel.receive === "all")) {
-    const newest = await deps.agentStore.findNewestPrivateConversation(tx, task.userId);
-    return newest?.profileId === task.profileId
-      ? [{ conversationId: newest.id, openedAt: newest.createdAt }]
-      : [];
-  }
-  return (read.length > 0 ? read : chats.channels)
-    .map((channel) => channel.current)
-    .filter((current) => current !== null);
 }
 
 /** Step 5 for a dispatch, in the design's order. */
@@ -246,7 +242,8 @@ async function writeDispatch(
 
   const conversationId = await match(args.destination)
     .with({ kind: "reuse" }, ({ conversationId }) => Promise.resolve(conversationId))
-    .with({ kind: "rotate" }, async ({ channels }) => {
+    .with({ kind: "rotate" }, async ({ channels, after }) => {
+      if (after !== null) await deps.agentStore.claimConversation(tx, after);
       const created = await deps.agentStore.createConversation(tx, {
         userId: task.userId,
         profileId: task.profileId,

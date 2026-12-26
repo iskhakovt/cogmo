@@ -166,6 +166,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly findNewestPrivateConversation = this.#conversations.findNewestPrivateConversation.bind(
     this.#conversations,
   );
+  readonly claimConversation = this.#conversations.claimConversation.bind(this.#conversations);
   readonly setConversationProfile = this.#conversations.setConversationProfile.bind(
     this.#conversations,
   );
@@ -220,6 +221,7 @@ export class DrizzleAgentStore implements AgentStore {
     this.#transcript,
   );
   readonly getHistoryAfter = this.#transcript.getHistoryAfter.bind(this.#transcript);
+  readonly getLastMessageTimes = this.#transcript.getLastMessageTimes.bind(this.#transcript);
   readonly getLastMessageTime = this.#transcript.getLastMessageTime.bind(this.#transcript);
   readonly getLastTokens = this.#transcript.getLastTokens.bind(this.#transcript);
 

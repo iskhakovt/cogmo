@@ -139,7 +139,7 @@ Judging the chats, not the newest conversation, gives both guarantees. The fire 
 
 Two chats on different conversations: the fire goes to the one active last and leaves the other alone, even when both are active. The user sees it where they are, once, and neither dialogue is interrupted. When both are idle, both move onto the fresh conversation, so the fire reaches each.
 
-Residual: a process that can't see a tab's stream takes it for closed. That is `cogmo schedules fires retry`, and a serve process whose tabs haven't reconnected yet. The message then lands on the newest conversation or a fresh one, which `/chat` opens on its next load, not in the open tab.
+Residual: a process that can't see a tab's stream takes it for closed. That is `cogmo schedules fires retry`, and a serve process whose tabs haven't reconnected yet. The message then lands on the newest conversation or a fresh one, which `/chat` opens on its next load, not in the open tab. And `/chat` opens one conversation, so of two fires on different profiles with every tab closed, the user sees the later one there.
 
 **Synthetic inbound shape.** `inbound_messages.source` is an enum (`'user' | 'scheduled' | 'pipeline'`) that records the origin. Scheduled rows carry `channel_session_id IS NULL` (no originating session) and an `idempotency_key TEXT NOT NULL` (`${taskId}:${scheduledFor}`); user rows are the reverse. A check constraint enforces the link for every non-user source and a partial unique index on `idempotency_key` rejects duplicate inserts. The content carries the stored prompt, the scheduled-for timestamp and, when the tick coalesced earlier slots into it, their count ("at least 1000" at the cap), so the model can render "this was meant for 09:00, it's now 10:30" without an extra system-prompt round-trip.
 
@@ -269,6 +269,7 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 | Crash after the claim statement, before the commit | `owed` | The transaction rolls back whole: no inbound, no arrival, no rotation, no `last_dispatched_for`. |
 | The admission commits and its result is lost | `dispatched`, the arrival owed | The retry returns the verdict; the relay publishes the arrival. |
 | Two admissions of one task at once, same fire or not | One decides after the other | The task lock, and `40001` for the one whose snapshot is stale. |
+| Two tasks' fires open a fresh conversation at once | One conversation, holding both | Each writes a row the other read: a session both move or, with every tab closed, the newest conversation (`claimConversation`). The second fails with `40001` and decides again. |
 | A discard or the sweep races an admission of one fire | One of the two | Each writes `WHERE status = 'owed'`. If the skip commits first, the admission's claim fails before any inbound or rotation; if the claim does, the skip returns `dispatched` and cancels nothing. |
 | The task removed while its fire is `owed` | No fire | Delete and admission take the task lock. Delete first: `not_found`. Admission first: the inbound and its owed arrival are committed, and the cascade removes only the fire. |
 | The clock steps back | A fire past `expires_at` reads live | It is `superseded` if a later slot dispatched; otherwise it runs once, late. |
@@ -297,7 +298,7 @@ The slices land on the train before the major is released. Slice 1 moves `schedu
 | `admitScheduledFire`, fake deps and clock | Red first, against the existing interface: a fire skipped `no_reachable_channel` is dispatched by a second delivery once a channel is reachable; a fire of a removed task dispatches; a fire delivered after a newer one dispatched runs; the reuse path dispatches onto a conversation with no session. Then: the verdict order, expiry at equality; the clock sampled after the reads; the write order; a resolved fire and a missing one write nothing; expiry across a clock stepped back and forward. |
 | Tick, fake deps | Fire and event roll back with the advance; the latest slot and `missed_slots` within `[next_run_at, now]`, checked against forward enumeration for fixed-time and interval expressions, across a DST gap and fold; `expires_at` per policy; a slot born expired owes nothing and still advances; a final slot fires and disables one task while the rest advance (red first: it rolls the batch back); an unparseable schedule; the sweep. |
 | Fire function and CLI | A failing activity leaves the fire `owed`; no event is sent; the publisher failing after the commit leaves the arrival owed; retry and discard against each fire state. The workflow's history joins `replay.test.ts`. |
-| Integration, real driver | Two concurrent admissions of one fire, and of two fires of one task; a discard racing an admission, and a delete racing one, both orders; each loser's `40001` or empty write as specified. |
+| Integration, real driver | Two concurrent admissions of one fire, of two fires of one task, and of two tasks' fires with every tab closed; a discard racing an admission, and a delete racing one, both orders; each loser's `40001` or empty write as specified. |
 
 #### Decisions
 

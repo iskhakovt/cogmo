@@ -101,6 +101,12 @@ export interface ConversationStore {
     userId: string,
   ): Promise<{ id: string; profileId: string; createdAt: Date } | undefined>;
 
+  /**
+   * Write the row unchanged. Of two transactions that decided on the same
+   * snapshot of it, the second fails with `40001` and decides again.
+   */
+  claimConversation(tx: Transaction, conversationId: string): Promise<void>;
+
   /** Update a conversation's active profile. Takes effect on the next turn (current in-flight turn keeps its snapshot). */
   setConversationProfile(tx: Transaction, conversationId: string, profileId: string): Promise<void>;
 
@@ -319,6 +325,13 @@ export class DrizzleConversationStore implements ConversationStore {
       .orderBy(desc(conversations.id))
       .limit(1);
     return newest;
+  }
+
+  async claimConversation(tx: Transaction, conversationId: string): Promise<void> {
+    await tx
+      .update(conversations)
+      .set({ isPrivate: conversations.isPrivate })
+      .where(eq(conversations.id, conversationId));
   }
 
   async setConversationProfile(

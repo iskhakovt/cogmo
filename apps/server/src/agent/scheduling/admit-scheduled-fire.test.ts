@@ -130,9 +130,13 @@ function deps(w: World): AdmitScheduledFireDeps {
         w.fires.set(slot, { ...fire, status: "skipped", skipReason: reason, resolvedAt });
         return { kind: "transitioned" };
       },
-      getLastMessageTime: async () => {
-        log("getLastMessageTime");
-        return w.conversation?.lastMessageAt;
+      getLastMessageTimes: async () => {
+        log("getLastMessageTimes");
+        const { id, lastMessageAt } = w.conversation ?? {};
+        return new Map(id !== undefined && lastMessageAt ? [[id, lastMessageAt]] : []);
+      },
+      claimConversation: async () => {
+        throw new Error("claimed a conversation for a user with a chat");
       },
       findNewestPrivateConversation: async () => {
         throw new Error("asked for the newest conversation of a user with a chat");
@@ -292,10 +296,11 @@ describe("admitScheduledFire", () => {
   it("locks the task first, then reads, then samples the clock, then writes", async () => {
     const w = world();
     await deliver(w, SLOT);
-    expect(w.calls.slice(0, 6)).toEqual([
+    expect(w.calls.slice(0, 7)).toEqual([
       "lockScheduledTask",
       "findFire",
       "findReachableChannels",
+      "getLastMessageTimes",
       "clock",
       "setLastDispatchedFor",
       "claimFire",
