@@ -222,6 +222,22 @@ describe("the buttons", () => {
     ]);
   });
 
+  it("pending, too long to show in full: none, and how to approve it", async () => {
+    const hosts = Array.from({ length: 30 }, (_, i) => `${"h".repeat(200)}${i}.test`);
+
+    const { text, opts } = await posted(deployed("pending_approval", { hosts }));
+
+    expect(opts).toEqual({});
+    expect(text.length).toBeLessThanOrEqual(4_096);
+    expect(text.split("\n")[0]).toContain(`cogmo skills approve ${DEPLOY_ID}`);
+  });
+
+  it("live, too long to show in full: Disable all the same", async () => {
+    const hosts = Array.from({ length: 30 }, (_, i) => `${"h".repeat(200)}${i}.test`);
+
+    expect(await buttonsOf(deployed("live", { hosts }))).toHaveLength(1);
+  });
+
   it("rejected: none", async () => {
     expect((await posted(rejected({}))).opts).toEqual({});
   });

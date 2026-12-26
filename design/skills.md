@@ -1761,7 +1761,7 @@ The emit follows the deploy's commit, and nothing replays it (`[proposed]`: a dr
 | Outcome | Message | Buttons |
 |-|-|-|
 | `live`, `notify` | `skill X is live` (new, or `abc1234 → def5678`; `[proposed]` after an approve-time merge, the reviewed sha beside the deployed one), the description, the reasons, effects (declared and detected), hosts, secrets (raw, or the one destination each is sent to), dependencies, schedule and run-as (the approver for an approved `approve` deploy, else the registrant); `[proposed]` verify and panel verdicts with the round | Disable; Roll back for an edit (a deploy that replaced another live version); `[proposed]` Details |
-| `pending_approval` | the same, and `[proposed]` the opted-in class that holds it | Approve, Deny |
+| `pending_approval` | the same, and `[proposed]` the opted-in class that holds it | Approve, Deny; none where the message had to be cut, which names `cogmo skills approve` instead |
 | `blocked` `[proposed]` | the same, and the reasons | Override and Abandon, the owner's |
 | `rejected` | the findings (`[proposed]`: and the round it starts) | — |
 

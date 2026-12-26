@@ -29,6 +29,9 @@ export function secretPlaceholder(key: Uint8Array, runId: string, name: string):
   return `cogmo-secret-${createHmac("sha256", key).update(claim).digest("base64url")}`;
 }
 
+/** A placeholder of any run. */
+const PLACEHOLDERS = /cogmo-secret-[\w-]{43}/g;
+
 /** What became of the bound secrets a request named, as `skill_egress.bindings` holds it. */
 export const EgressBindingsSchema = z.array(
   z.object({
@@ -87,9 +90,18 @@ export function placeSecrets(
   request: PlacementRequest,
   secrets: ReadonlyArray<HeldSecret>,
 ): Placement {
+  // Read once, whatever number of secrets the skill binds.
+  const { url, headers, body } = request;
+  const bytes = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  const text = [url.href, ...headers.flat(), bytes.toString("latin1")];
+  const found = R.countBy(
+    text.flatMap((part) => part.match(PLACEHOLDERS) ?? []),
+    R.identity(),
+  );
   const placed = secrets.map((secret) => {
     const site = siteOf(request, secret);
-    return { name: secret.name, site, stray: countOf(request, secret) - (site === null ? 0 : 1) };
+    const count = found[secret.placeholder] ?? 0;
+    return { name: secret.name, site, stray: count - (site === null ? 0 : 1) };
   });
   return {
     sites: placed.map(({ site }) => site).filter((site) => site !== null),
@@ -132,21 +144,9 @@ function siteOf(request: PlacementRequest, secret: HeldSecret): SecretSite | nul
   return at === null ? null : { name, at };
 }
 
-/** How often the request holds the placeholder, in its URL, a header's value or its body. */
-function countOf({ url, headers, body }: PlacementRequest, { placeholder }: HeldSecret): number {
-  const inText = [url.href, ...headers.map(([, value]) => value)].map(
-    (text) => text.split(placeholder).length - 1,
-  );
-  // One is misuse enough.
-  return (
-    R.sum(inText) +
-    (Buffer.from(body.buffer, body.byteOffset, body.byteLength).includes(placeholder) ? 1 : 0)
-  );
-}
-
 /** `text` as the audit keeps it: any run's placeholder as its template's text. */
 export function withoutPlaceholders(text: string): string {
-  return text.replaceAll(/cogmo-secret-[\w-]{43}/g, VALUE_SLOT);
+  return text.replaceAll(PLACEHOLDERS, VALUE_SLOT);
 }
 
 /**

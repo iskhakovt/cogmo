@@ -91,6 +91,7 @@ describe("placeSecrets", () => {
       "in a header sent twice",
       place(HEADER, "https://api.test/v1/a", [bearer, ["Authorization", "x"]]),
     ],
+    ["as a header's name", place(HEADER, "https://api.test/v1/a", [[PH, "x"]])],
     ["in another parameter", place(QUERY, `https://api.test/?q=${PH}`)],
     ["in part of its parameter", place(QUERY, `https://api.test/?key=a${PH}`)],
     ["in a parameter sent twice", place(QUERY, `https://api.test/?key=${PH}&%6bey=1`)],
