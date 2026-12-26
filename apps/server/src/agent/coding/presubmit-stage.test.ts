@@ -14,6 +14,7 @@ import type { RegisterDryRun } from "../../skills/runner.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { identitySecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { skillSpec } from "../../test/skill-drafts.js";
 import {
   type PresubmitDeps,
   presubmitFailure,
@@ -28,6 +29,7 @@ const execFileP = promisify(execFile);
 const git = async (...args: string[]) => (await execFileP("git", args)).stdout.trim();
 
 const BRANCH = "cogmo/abc12345";
+const DRAFT = "019e0df3-be2c-78b2-a392-c19ef36d1ff4";
 
 let db: Database;
 let tx: Transactor;
@@ -73,8 +75,8 @@ afterAll(async () => {
 });
 
 /** Pushes `BRANCH` upstream with one more commit; its tip. */
-async function pushBranch(): Promise<string> {
-  await git("-C", upstream, "checkout", "-q", "-B", BRANCH);
+async function pushBranch(branch = BRANCH): Promise<string> {
+  await git("-C", upstream, "checkout", "-q", "-B", branch);
   await git(
     "-C",
     upstream,
@@ -124,6 +126,17 @@ async function seed(status: CodingTaskStatus, name: string): Promise<{ taskId: s
   return { taskId: task.id };
 }
 
+/** A verifying task that `DRAFT` started, on the skills repo. */
+async function seedDraftTask(): Promise<{ taskId: string; branch: string }> {
+  const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+  const branch = `draft/${taskId}`;
+  await setBranch(taskId, branch);
+  await db.execute(
+    sql`UPDATE coding_tasks SET trigger_source = 'skill_draft', trigger_ref = ${DRAFT}, idempotency_key = 'k' WHERE id = ${taskId}`,
+  );
+  return { taskId, branch };
+}
+
 /** The task's worktree branch, which the stage fetches. */
 async function setBranch(taskId: string, branch: string): Promise<void> {
   const assignment = JSON.stringify({ type: "host-path", branch, worktreePath: "/worktrees/t" });
@@ -140,13 +153,14 @@ async function claimAs(taskId: string, token: string): Promise<void> {
 /** The verify run `token`'s pre-submit over the task, its watch's poll an hour unless given. */
 function harness(taskId: string, token: string) {
   const skillRunner = mock<PresubmitDeps["skillRunner"]>();
+  const draftStore = mock<PresubmitDeps["draftStore"]>();
   const deps = {
     runInTx: tx,
     store,
     owedEvents: { record: vi.fn(async () => []) },
     relay: { wake: vi.fn(async () => undefined) },
     secretsStore: identitySecrets(),
-    presubmit: { skillRunner, skillsRepoPath: bare, releaseVersion: "2.17.0" },
+    presubmit: { skillRunner, draftStore, skillsRepoPath: bare, releaseVersion: "2.17.0" },
   };
   const judge = async (
     args: Omit<RunPresubmitArgs, "taskId" | "token">,
@@ -163,7 +177,7 @@ function harness(taskId: string, token: string) {
       bounds.attempt ?? 1,
     );
   };
-  return { deps, skillRunner, judge };
+  return { deps, skillRunner, draftStore, judge };
 }
 
 const verdictOf = async (taskId: string) =>
@@ -196,6 +210,7 @@ describe("runPresubmit", () => {
 
     expect(h.skillRunner.checkRegister).toHaveBeenCalledWith({
       sha,
+      approved: null,
       signal: expect.any(AbortSignal),
     });
     expect(await verdictOf(taskId)).toEqual({
@@ -206,6 +221,33 @@ describe("runPresubmit", () => {
       releaseVersion: "2.17.0",
     });
     expect(await scratchRefs()).toBe("");
+  });
+
+  it("holds a skill draft's commit to the manifest its owner approved", async () => {
+    const { taskId, branch } = await seedDraftTask();
+    const sha = await pushBranch(branch);
+    const h = harness(taskId, "verify-run-1");
+    h.skillRunner.checkRegister.mockResolvedValue({ kind: "passed", sha, riskTier: "auto" });
+    const spec = skillSpec();
+    h.draftStore.getDraft.mockResolvedValue({ spec } as never);
+
+    expect(await h.judge({ branchSha: sha, fixPass: 0 })).toEqual(ok("proceed"));
+
+    expect(h.draftStore.getDraft).toHaveBeenCalledWith(expect.anything(), DRAFT);
+    expect(h.skillRunner.checkRegister).toHaveBeenCalledWith(
+      expect.objectContaining({ sha, approved: spec.manifest }),
+    );
+  });
+
+  it("judges no draft's commit without the draft", async () => {
+    const { taskId } = await seedDraftTask();
+    const h = harness(taskId, "verify-run-1");
+    h.draftStore.getDraft.mockResolvedValue(undefined);
+
+    await expect(h.judge({ branchSha: "a".repeat(40), fixPass: 0 })).rejects.toThrow(
+      /has no skill draft/,
+    );
+    expect(h.skillRunner.checkRegister).not.toHaveBeenCalled();
   });
 
   it("a re-run after its own write decides on the stored verdict with no second dry run; a later run judges afresh", async () => {

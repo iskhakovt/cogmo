@@ -24,3 +24,14 @@ export async function oweDraftWake(
   const refused = refusedOf(await deps.owedEvents.record(tx, [buildSkillDraftWakeEvent(event)]));
   if (refused.length > 0) logger.error({ draftId: event.draftId, refused }, "draft wake refused");
 }
+
+/** Owe the wake of the draft that waits on `deployId`, if one does, in the transaction that resolves it. */
+export async function oweAwaitingDraftWake(
+  tx: Transaction,
+  drafts: { store: SkillDraftStore; owedEvents: Pick<OwedEventStore, "record"> },
+  deployId: string,
+): Promise<void> {
+  const draft = await drafts.store.getDraftAwaiting(tx, deployId);
+  if (draft === undefined) return;
+  await oweDraftWake(tx, drafts, { draftId: draft.id, cause: { kind: "deploy", deployId } });
+}

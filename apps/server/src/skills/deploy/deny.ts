@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
+import { oweAwaitingDraftWake } from "../draft/owe-wake.js";
 import type { SkillDeployStatus } from "../store/index.js";
 import type { DeployDeps } from "./deploy-deps.js";
 
@@ -30,12 +31,16 @@ export function describeDenyDeployError(error: DenyDeployError): string {
  * column on the row, so the log line of the transition is its record.
  */
 export async function denyDeploy(
-  deps: Pick<DeployDeps, "store" | "runInTx">,
+  deps: Pick<DeployDeps, "store" | "runInTx" | "drafts">,
   opts: { pendingId: string; reason?: string },
 ): Promise<Result<void, DenyDeployError>> {
-  const transition = await deps.runInTx((tx) =>
-    deps.store.denyPendingDeploy(tx, { pendingId: opts.pendingId }),
-  );
+  const transition = await deps.runInTx(async (tx) => {
+    const denied = await deps.store.denyPendingDeploy(tx, { pendingId: opts.pendingId });
+    if (denied.kind === "transitioned") {
+      await oweAwaitingDraftWake(tx, deps.drafts, opts.pendingId);
+    }
+    return denied;
+  });
   return match(transition)
     .returnType<Result<void, DenyDeployError>>()
     .with({ kind: "transitioned" }, () => {

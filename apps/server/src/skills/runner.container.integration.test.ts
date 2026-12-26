@@ -40,6 +40,7 @@ import { everyLimits } from "../test/egress-limits.js";
 import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
+import { deployDrafts } from "../test/skill-drafts.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { type RegisterEgress, withRegisterEgress } from "./deploy/with-register-egress.js";
 import {
@@ -724,6 +725,7 @@ describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (runc on a rootless daem
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -760,6 +762,7 @@ describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (runc on a rootless daem
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -806,6 +809,7 @@ resources:
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -868,6 +872,7 @@ async def run(inputs, ctx):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -998,6 +1003,7 @@ class Input(BaseModel):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -1032,6 +1038,7 @@ class Input(BaseModel):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -1078,6 +1085,7 @@ class Input(BaseModel):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -1109,6 +1117,7 @@ class Input(BaseModel):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -1154,6 +1163,7 @@ class Input(BaseModel):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -1206,6 +1216,7 @@ class Input(BaseModel):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -1240,6 +1251,7 @@ class Input(BaseModel):
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
+      drafts: deployDrafts(),
       store: skillStore,
       secretsStore: stubSecrets(),
       mcpStore: mockMcpStore(),
@@ -1792,6 +1804,7 @@ class Input(BaseModel):
           const runner = await SkillRunnerImpl.create({
             releaseVersion: "dev",
             runInTx: tx,
+            drafts: deployDrafts(),
             store: skillStore,
             secretsStore: stubSecrets(),
             mcpStore: mockMcpStore(),

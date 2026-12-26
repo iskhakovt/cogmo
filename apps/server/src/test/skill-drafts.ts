@@ -1,5 +1,6 @@
 import { users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
+import type { DeployDrafts } from "../skills/deploy/deploy-deps.js";
 import type { SkillSpec } from "../skills/draft/spec.js";
 import { SkillSpecSchema } from "../skills/draft/spec.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "../skills/store/drafts.js";
 import { skillDeploys, skills } from "../skills/store/schema.js";
 import { ClassifierLogSchema } from "../skills/types.js";
+import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import { assertKind, expectDefined } from "./assertions.js";
 
 /** A spec that parses, with `manifest` over its frontmatter. */
@@ -25,6 +27,11 @@ export function skillSpec(manifest: Partial<SkillSpec["manifest"]> = {}): SkillS
     outputs: [{ name: "high_water", type: "time", description: "Next high water", required: true }],
     examples: [{ input: { port: "Dover" }, expected: "The time of the next high water at Dover." }],
   });
+}
+
+/** What a `SkillRunnerImpl` knows of drafts, over the real stores. */
+export function deployDrafts(): DeployDrafts {
+  return { store: new DrizzleSkillDraftStore(), owedEvents: new DrizzleOwedEventStore() };
 }
 
 export async function seedUser(db: Database): Promise<string> {

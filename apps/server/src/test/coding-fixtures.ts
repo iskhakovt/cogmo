@@ -312,6 +312,7 @@ export const PARKED_PR_METADATA: PrMetadata = {
 export function idlePresubmitDeps(): PresubmitDeps {
   return {
     skillRunner: mock<PresubmitDeps["skillRunner"]>(),
+    draftStore: mock<PresubmitDeps["draftStore"]>(),
     skillsRepoPath: "/nonexistent/skills.git",
     releaseVersion: "dev",
   };

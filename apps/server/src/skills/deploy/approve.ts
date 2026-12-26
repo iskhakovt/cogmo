@@ -1,6 +1,7 @@
 import { err, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { LockfileSnapshot } from "../deps.js";
+import { oweAwaitingDraftWake } from "../draft/owe-wake.js";
 import { describeEgressUnavailable, type EgressUnavailable } from "../egress/egress-unavailable.js";
 import { getMainSha, isAncestor } from "../git-ops.js";
 import type { SkillsRepo } from "../skill-files.js";
@@ -182,6 +183,7 @@ export async function approveDeploy(
       outputs: schemas.outputs,
       runAs: deployRunAs(deps.defaultRunAs, opts.origin),
       applyFilesystem: async () => {
+        await oweAwaitingDraftWake(tx, deps.drafts, opts.pendingId);
         await deps.store.markMainAdvanced(tx, deploy.gitSha);
         await advanceMain(repoPath, deploy.gitSha, { kind: "fast_forward" });
       },
