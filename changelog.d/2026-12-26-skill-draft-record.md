@@ -1,0 +1,1 @@
+**The record behind skill drafts.** A new table, `skill_drafts`, holds a request for a new skill from the card its owner approves to its end, with the transitions a person makes: ask, revise, approve, retry, abandon. Nothing creates one yet; `design/skill-drafts.md` lists what comes next.

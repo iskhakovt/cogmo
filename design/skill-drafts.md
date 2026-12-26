@@ -237,7 +237,7 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 
 | # | Contains | Migration |
 |-|-|-|
-| 1 | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
+| 1 `[confirmed]` | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
 | 2 | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
 | 3 | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
 | 4 | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |

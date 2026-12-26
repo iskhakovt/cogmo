@@ -787,3 +787,27 @@ export function buildPipelineGateSettledEvent(data: z.infer<typeof pipelineGateS
     id: `pipeline-gate-settled-${pipelineGateWaiterKey(data.gateKey, data.waiter)}`,
   };
 }
+
+/**
+ * A skill draft's wake: read the row again, and nothing else
+ * (design/skill-drafts.md → The wake). Every edge transition owes one.
+ */
+export const skillDraftWake = eventType("skills/draft.wake", {
+  schema: z.object({ draftId: z.string() }),
+});
+
+/** What owes a draft's wake: the edge, with the park it leaves (`tap`) or makes (`revise`). */
+type SkillDraftWakeCause =
+  { kind: "insert" } | { kind: "abandon" } | { kind: "tap" | "revise"; parkSeq: number };
+
+/** Build a `skills/draft.wake` under `skill-draft-wake-<draftId>-<cause>`: each edge happens once. */
+export function buildSkillDraftWakeEvent(data: { draftId: string; cause: SkillDraftWakeCause }) {
+  const suffix = match(data.cause)
+    .with({ kind: "insert" }, { kind: "abandon" }, ({ kind }) => kind)
+    .with({ kind: "tap" }, { kind: "revise" }, ({ kind, parkSeq }) => `${kind}-p${parkSeq}`)
+    .exhaustive();
+  return {
+    ...skillDraftWake.create({ draftId: data.draftId }),
+    id: `skill-draft-wake-${data.draftId}-${suffix}`,
+  };
+}

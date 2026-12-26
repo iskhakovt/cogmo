@@ -4,6 +4,7 @@ import { MAX_GATE_REMINDERS } from "../agent/pipeline/types.js";
 import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js";
 import {
   boundaryResolvedEvent,
+  buildSkillDraftWakeEvent,
   buildSkillsDeployOutcomeEvent,
   buildTurnResumeRequestedEvent,
   buildTurnWakeEvent,
@@ -228,5 +229,23 @@ describe("skills/deploy/outcome", () => {
   it("refuses anything more, such as the skill's name", () => {
     expect(skillsDeployOutcome.schema.safeParse(data).success).toBe(true);
     expect(skillsDeployOutcome.schema.safeParse({ ...data, skillName: "x" }).success).toBe(false);
+  });
+});
+
+describe("buildSkillDraftWakeEvent", () => {
+  it("names the edge, so a revision and the tap that leaves its park differ", () => {
+    const draftId = "d";
+    const ids = [
+      { kind: "insert" } as const,
+      { kind: "abandon" } as const,
+      { kind: "revise", parkSeq: 1 } as const,
+      { kind: "tap", parkSeq: 1 } as const,
+    ].map((cause) => buildSkillDraftWakeEvent({ draftId, cause }).id);
+    expect(ids).toEqual([
+      "skill-draft-wake-d-insert",
+      "skill-draft-wake-d-abandon",
+      "skill-draft-wake-d-revise-p1",
+      "skill-draft-wake-d-tap-p1",
+    ]);
   });
 });
