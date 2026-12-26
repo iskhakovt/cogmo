@@ -85,6 +85,15 @@ describe("draftSkillTool", () => {
     });
   });
 
+  it("promises no card here for a revision or a repeated call", async () => {
+    draft.mockResolvedValue(ok({ kind: "revised", draftId: "d1" }));
+    expect((await call(CALL))._unsafeUnwrap()).toMatch(/new card .* first asked for in/);
+    draft.mockResolvedValue(ok({ kind: "recovered", draftId: "d1" }));
+    const repeated = (await call(CALL))._unsafeUnwrap();
+    expect(repeated).toMatch(/already recorded/);
+    expect(repeated).not.toMatch(/card/);
+  });
+
   it("offers every effect a manifest can declare", () => {
     expect(JSON.stringify(draftSkillTool.inputSchema)).toContain(JSON.stringify(SKILL_EFFECTS));
   });
@@ -115,6 +124,20 @@ describe("draftSkillTool", () => {
   ])("tells the agent why it was refused: %j", async (refusal, says) => {
     draft.mockResolvedValue(err(refusal));
     expect((await call(CALL))._unsafeUnwrapErr().message).toMatch(says);
+  });
+
+  it("asks for nothing once the call is cancelled, or outside a turn", async () => {
+    const services = {
+      memory: mock<Service["memory"]>(),
+      files: mock<Service["files"]>(),
+      coreMemory: mock<Service["coreMemory"]>(),
+      skills: service(),
+    };
+    const cancelled = { ...toolCallContext("k"), signal: AbortSignal.abort() };
+    await expect(draftSkillTool.handler(CALL, services, cancelled)).rejects.toThrow(/abort/i);
+    const outside = await draftSkillTool.handler(CALL, services);
+    expect(outside._unsafeUnwrapErr().message).toMatch(/only within a turn/);
+    expect(draft).not.toHaveBeenCalled();
   });
 
   it("says when the deployment has no skills", async () => {

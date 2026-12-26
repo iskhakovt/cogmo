@@ -154,6 +154,8 @@ describe("SKILLS_PROMPT_GUIDANCE", () => {
 
   it("sends a new skill to draft_skill, and a change to delegate_coding", () => {
     expect(SKILLS_PROMPT_GUIDANCE).toMatch(/A new skill: `draft_skill`/);
+    // A profile's tool set may leave draft_skill out; the guidance is every profile's.
+    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/only if you don't have `draft_skill`/);
     expect(SKILLS_PROMPT_GUIDANCE).toMatch(/Changing a skill .*\n\n1\. Use `delegate_coding`/);
   });
 

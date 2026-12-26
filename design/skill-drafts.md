@@ -205,7 +205,7 @@ loop:
 | Setup replaces the channel while a draft is open | unchanged | the draft names the channel's type, and the next card finds the new row. Without a channel of that type a card stays unposted and is tried again. `[residual]` setup makes one channel of a type; with a second added by hand, cards go through the older |
 | The workflow is terminated or lost, or Temporal's databases are | the row | the sweep's next wake, or the rebuild's, starts one |
 | A release changes the workflow with runs open | the row | changed commands go behind `patched()`; a run starts from the row |
-| Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be approved or denied. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
+| Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be denied, but its approval is refused once that release has committed its own toolchain to `main`, as above. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
 
 ## Table
 

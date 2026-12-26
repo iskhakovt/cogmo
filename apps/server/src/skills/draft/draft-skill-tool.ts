@@ -5,6 +5,7 @@ import { formatCronValidationError } from "../../agent/scheduling/tools.js";
 import { defineTool, reject, type ToolSpec } from "../../agent/tools.js";
 import type { DraftSkillRefusal } from "../skills-service.js";
 import { SkillEffectsSchema } from "../types.js";
+import type { RequestDraftOutcome } from "./request-draft.js";
 import { SkillSpecSchema } from "./spec.js";
 
 const FieldsInput = z.array(
@@ -65,7 +66,7 @@ const DraftSkillInput = z.strictObject({
             })
             .optional()
             .describe(
-              "Give it whenever the value goes to one destination: the skill's code then never sees it.",
+              "Give it whenever the value goes to one destination: where the deployment runs the egress proxy, the skill's code then never sees it.",
             ),
         }),
       )
@@ -114,23 +115,46 @@ export const draftSkillTool: ToolSpec = defineTool({
     const spec = SkillSpecSchema.safeParse(input);
     if (!spec.success) return reject(spec.error.message);
     const { name } = spec.data.manifest;
+    ctx.signal.throwIfAborted();
     const requested = await service.skills.draft({
       spec: spec.data,
       turnId: ctx.turnId,
       idempotencyKey: `draft_skill:${ctx.idempotencyKey}`,
     });
     return requested.match(
-      () =>
-        ok(
-          `The user is about to receive a card with the plan for '${name}', to approve or abandon. ` +
-            "Nothing is written before they approve. Cogmo posts every later step in this chat by " +
-            "itself: don't start a coding task for it, and don't repeat the plan. If they want it " +
-            "different, call draft_skill again with the whole changed plan.",
-        ),
+      ({ kind }) => ok(describeOutcome(name, kind)),
       (refusal) => reject(describeRefusal(name, refusal)),
     );
   },
 });
+
+const AFTER_CARD =
+  "Nothing is written before they approve. Cogmo posts every later step there by itself: don't " +
+  "start a coding task for it, and don't repeat the plan. If they want it different, call " +
+  "draft_skill again with the whole changed plan.";
+
+function describeOutcome(name: string, kind: RequestDraftOutcome["kind"]): string {
+  return match(kind)
+    .with(
+      "opened",
+      () =>
+        `The user is about to receive a card here with the plan for '${name}', to approve or ` +
+        `abandon. ${AFTER_CARD}`,
+    )
+    .with(
+      "revised",
+      () =>
+        `The user is about to receive a new card with the changed plan for '${name}', in the chat ` +
+        `the skill was first asked for in. ${AFTER_CARD}`,
+    )
+    .with(
+      "recovered",
+      () =>
+        `This plan for '${name}' was already recorded, and may have moved on since. The user sees ` +
+        "where it is with `/skills`.",
+    )
+    .exhaustive();
+}
 
 function describeRefusal(name: string, refusal: DraftSkillRefusal): string {
   return match(refusal)

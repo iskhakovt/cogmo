@@ -264,7 +264,7 @@ The proxy's request log, `skill_egress`, keeps each request's host and path, nev
 
 #### Skill drafts
 
-The owner asks for a new skill in a private Telegram chat, approves its plan on a card, and approves the finished skill on another ([design](design/skill-drafts.md)). Each time it is written takes one coding task on the `skills` repo, so a draft needs what a coding task there does: the [sandbox](#sandbox-backend), Claude credentials, and a remote for the skills repo where Cogmo can open pull requests. `/skills` lists the open drafts, and `/skills abandon <name>` ends one.
+The owner asks for a new skill in a private Telegram chat, approves its plan on a card, and approves the finished skill on another ([design](design/skill-drafts.md)). Each attempt at writing it is one coding task on the `skills` repo, so a draft needs what a coding task there does: the [sandbox](#sandbox-backend), Claude credentials, and a remote for the skills repo where Cogmo can open pull requests. `/skills` lists the open drafts, and `/skills abandon <name>` ends one.
 
 #### MCP
 
@@ -806,7 +806,7 @@ A coding task's tests run without credentials from the release after 3.0.0 ([des
 
 ### Rolling back with a skill draft open
 
-To 3.1.0, nothing needs doing first: an open draft waits there, its cards' buttons do nothing, and the first hourly sweep after you upgrade again takes it on. An owed `skills/draft.wake` is listed as refused meanwhile. A finished skill that waits for approval can still be approved or denied there.
+To 3.1.0, nothing needs doing first: an open draft waits there, its cards' buttons do nothing, and the first hourly sweep after you upgrade again takes it on. An owed `skills/draft.wake` is listed as refused meanwhile. A finished skill that waits for approval can be denied there but usually not approved: 3.1.0 commits its own toolchain to the skills repo when it starts, and an approval needs the version it was written on. After upgrading again, deny it if you haven't, and tap Retry.
 
 To an older release, whose sandbox runs a skill's tests beside the credentials that push its code, stop `serve` first, so that no draft starts another task. Then list the drafts' unfinished tasks and cancel each with `cogmo coding cancel <task-id>` before you start the older release:
 
