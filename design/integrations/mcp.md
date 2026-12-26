@@ -83,7 +83,7 @@ Two new tables. Designs are intent — refine as Phase A reveals issues.
   //   { transport: "http",  url,    headers: { [k]: McpValueSource } }
   //   { transport: "sse",   url,    headers: { [k]: McpValueSource } }
   enabled: boolean("enabled").notNull(),
-  private: boolean("private").notNull().default(false), // [proposed] see Private servers; the default lets an older release still add one
+  private: boolean("private").notNull().default(false), // see Private servers; the default lets an older release still add one
   approvalStatus: pgEnum("pending" | "approved" | "needs_reapproval").notNull(),
   lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
   lastError: text("last_error"),
@@ -121,12 +121,12 @@ Pinning the hash defends against schema rug-pull (CyberArk-documented attack: Da
 
 **Extend `profiles.toolSet` semantics in place.** Today it's a flat string array. Make entries support globs (`"mcp__github__*"`, `"mcp__linear__list_*"`) for both native and MCP tools — exact names still work. One field, both worlds. No new column.
 
-### Private servers `[proposed]`
+### Private servers `[confirmed]`
 
 `mcp_servers.private` marks a server whose data must stay with the profiles meant to have it. A private server's tools are offered only to a [private profile](../agents.md#private-profiles-confirmed) whose `tool_set` names the server: an entry that starts with a literal `mcp__<server>__` and matches the tool. `*`, `mcp__*` and `!x` never offer them. `resolveTools({ profile, budget })` takes the profile's `toolSet` and `private`, and applies this where it applies the globs.
 
 - **Its secrets are its own.** `ctx.secrets.get` refuses a name any private server's config refers to, whatever the skill's manifest declares, as it refuses the egress CA's. Removing the server ends that; the secret's row stays.
-- **Setting it.** `cogmo mcp private <server>`. It names each profile that loses the tools, and why: not private, or not naming the server. `/mcp list` shows the mark. Nothing takes it off but removing the server; one added again starts without tools and without the mark.
+- **Setting it.** `cogmo mcp private <server>`. It lists the private profiles that name the server, the profiles its tools are withheld from because they aren't private, and the secrets skills are refused. `cogmo profile tools` warns when a profile that isn't private names a private server. `/mcp list` shows the mark. Nothing takes it off but removing the server; one added again starts without tools and without the mark.
 - **From before the mark.** A conversation under a profile that isn't private keeps what it read, and the Observer may still extract it. Mark a new server before `/mcp approve`, when it has no tools yet.
 
 A call that listed the tools before the mark finishes; the next finds none.

@@ -39,7 +39,8 @@ export interface McpRegistry {
    *   1. its server is `enabled` AND `approval_status = approved`,
    *   2. its pin's `approval_status = approved`,
    *   3. its composed name (`mcp__<server>__<tool>`) is one the profile offers,
-   *   4. it survives the alphabetical-cap at `budget` (or the registry default).
+   *   4. a private server's, only when the profile is private too,
+   *   5. it survives the alphabetical-cap at `budget` (or the registry default).
    */
   resolveTools(params: ResolveToolsParams): Promise<readonly ToolSpec[]>;
 
@@ -127,7 +128,12 @@ export class McpRegistryImpl implements McpRegistry {
 
     const pinned = await this.#runInTx((tx) => this.#store.listApprovedToolPins(tx));
     const tools = pinned
-      .filter(({ server, pin }) => offered(composeMcpToolName(server.name, pin.toolName), "mcp"))
+      .filter(
+        ({ server, pin }) =>
+          // A private profile's matcher offers a server's tool only by naming the server.
+          (!server.private || params.profile.private) &&
+          offered(composeMcpToolName(server.name, pin.toolName), "mcp"),
+      )
       .map(({ server, pin }) =>
         mcpDescriptorToToolSpec({
           server,

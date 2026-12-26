@@ -17,7 +17,7 @@ import { GitHubIdentitySchema } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertKind, assertStatus, expectDefined } from "../test/assertions.js";
 import { EGRESS_SESSION, stubContainerEgress } from "../test/container-egress.js";
-import { mockFilesService } from "../test/factories.js";
+import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { BRIDGE_LISTENS, type ExecScript, sessionHarness } from "../test/session-harness.js";
 import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
@@ -300,6 +300,7 @@ describe("SkillRunnerImpl.register (P3.3)", { timeout: 60_000 }, () => {
       store,
       runInTx: tx,
       secretsStore: makeMockSecrets(),
+      mcpStore: mockMcpStore(),
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       skillsRepoPath: repo.bare,
@@ -5849,6 +5850,7 @@ effects:
           store,
           runInTx: tx,
           secretsStore: makeMockSecrets(),
+          mcpStore: mockMcpStore(),
           userTimezone: "UTC",
           defaultRunAs: DEFAULT_RUN_AS,
           skillsRepoPath: repoWithRemote.bare,
@@ -5987,6 +5989,7 @@ effects:
           store,
           runInTx: tx,
           secretsStore,
+          mcpStore: mockMcpStore(),
           userTimezone: "UTC",
           defaultRunAs: DEFAULT_RUN_AS,
           skillsRepoPath: repoWithRemote.bare,
@@ -6305,6 +6308,7 @@ effects:
         store,
         runInTx: tx,
         secretsStore: makeMockSecrets(),
+        mcpStore: mockMcpStore(),
         userTimezone: "UTC",
         defaultRunAs: DEFAULT_RUN_AS,
         skillsRepoPath,

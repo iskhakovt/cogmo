@@ -74,6 +74,7 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
   model: async () => (await import("./cli/model.js")).modelCli(CONSOLE_IO, loadModelDeps),
   subagent: async () => (await import("./cli/subagent.js")).subAgentCli(CONSOLE_IO, loadCore),
   profile: async () => (await import("./cli/profile.js")).profileCli(CONSOLE_IO, loadCore),
+  mcp: async () => (await import("./cli/mcp.js")).mcpCli(CONSOLE_IO, loadCore),
   connector: async () => (await import("./cli/connector.js")).connectorCli(CONSOLE_IO, loadCore),
   "direct-client": async () =>
     (await import("./cli/direct-client.js")).directClientCli(CONSOLE_IO, loadCore),

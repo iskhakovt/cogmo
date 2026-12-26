@@ -1,7 +1,13 @@
 import { ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../agent/store/index.js";
-import { captureIo, fakeRunInTx, mockAgentStore } from "../test/factories.js";
+import {
+  captureIo,
+  fakeRunInTx,
+  mcpServer,
+  mockAgentStore,
+  mockMcpStore,
+} from "../test/factories.js";
 import { type ProfileCliDeps, profileCli } from "./profile.js";
 import { type LoadDeps, runCli } from "./run.js";
 
@@ -30,13 +36,15 @@ function setup(overrides?: Parameters<typeof mockAgentStore>[0]) {
     updateProfile: vi.fn(async (_tx, _id, changes) => ok({ ...RESEARCH, ...changes })),
     ...overrides,
   });
+  const mcpStore = mockMcpStore();
   const loadDeps = vi.fn<LoadDeps<ProfileCliDeps>>(async () => ({
     runInTx: fakeRunInTx,
     agentStore,
+    mcpStore,
   }));
   const { io, out, err } = captureIo();
   const run = (...argv: string[]) => runCli(profileCli(io, loadDeps), argv, io);
-  return { run, agentStore, loadDeps, out, err };
+  return { run, agentStore, mcpStore, loadDeps, out, err };
 }
 
 describe("profileCli", () => {
@@ -54,6 +62,18 @@ describe("profileCli", () => {
     });
     expect(out.join("\n")).toContain("web_search mcp__github__*");
     expect(err).toEqual([]);
+  });
+
+  it("warns that a private server named by a shared profile offers it nothing", async () => {
+    const { run, mcpStore, err } = setup();
+    mcpStore.listServers.mockResolvedValue([
+      mcpServer({ name: "mail", private: true }),
+      mcpServer({ name: "github" }),
+    ]);
+    expect(await run("tools", "research", "mcp__mail__*", "mcp__github__*")).toBe(0);
+    expect(err).toEqual([
+      "warning: private tool servers offer nothing to a profile that isn't private: mail. Mark it with `cogmo profile private`.",
+    ]);
   });
 
   it("shows the tools, changing nothing, when none is given", async () => {

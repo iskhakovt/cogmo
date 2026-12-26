@@ -271,6 +271,25 @@ describe("McpRegistryImpl.resolveTools", () => {
     await reg.stop();
   });
 
+  it("offers a private server's tools only to a private profile that names it", async () => {
+    const { server, reg } = await seedApprovedServer("mail", [
+      { name: "read", description: "d", inputSchema: { type: "object" } },
+    ]);
+    const offered = async (toolSet: string[], isPrivate: boolean) =>
+      (await reg.resolveTools({ profile: { toolSet, private: isPrivate } })).map((t) => t.name);
+    expect(await offered(["*"], false)).toEqual(["mcp__mail__read"]);
+
+    expect(await tx((trx) => store.markServerPrivate(trx, server.id))).toBe(true);
+
+    expect(await offered(["*"], false)).toEqual([]);
+    expect(await offered(["!mcp__github__*"], false)).toEqual([]);
+    expect(await offered(["mcp__mail__*", "mcp__mail__read"], false)).toEqual([]);
+    expect(await offered(["*"], true)).toEqual([]);
+    expect(await offered(["mcp__mail__*"], true)).toEqual(["mcp__mail__read"]);
+    expect(await offered(["mcp__mail__read"], true)).toEqual(["mcp__mail__read"]);
+    await reg.stop();
+  });
+
   it("excludes pending tools even when the server is approved", async () => {
     const server = await tx((trx) =>
       store.addServer(trx, { name: "github", config: stdioConfig, enabled: true }),

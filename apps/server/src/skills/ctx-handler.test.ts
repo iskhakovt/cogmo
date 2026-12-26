@@ -3,9 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Service } from "../agent/service.js";
 import type { Transactor } from "../db/index.js";
+import type { McpServerConfig } from "../mcp/config.js";
+import type { McpStore } from "../mcp/store/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { failedStatement } from "../test/database-error.js";
-import { mockFilesService } from "../test/factories.js";
+import { mcpServer, mockFilesService, mockMcpStore } from "../test/factories.js";
 import { captureLogLines } from "../test/log-lines.js";
 import type { ResolveHost } from "../util/blocked-address.js";
 import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
@@ -74,6 +76,7 @@ function httpManifest(overrides: string = ""): SkillManifest {
 
 interface Deps {
   secretsStore: MockProxy<SecretsStore>;
+  mcpStore: MockProxy<McpStore>;
   memory: MockProxy<SkillRunServices["memory"]>;
   files: Service["files"];
   recordContextCall: DefaultCtxHandlerOptions["recordContextCall"];
@@ -87,6 +90,7 @@ function deps(overrides?: Partial<Deps>): Deps {
   memory.stageRetain.mockResolvedValue(ok(undefined));
   return {
     secretsStore: mock<SecretsStore>(),
+    mcpStore: mockMcpStore(),
     memory,
     files: mockFilesService(),
     recordContextCall: vi.fn().mockResolvedValue(undefined),
@@ -122,6 +126,7 @@ function handlerOver(m: SkillManifest, d: Deps, http: CtxHttp): DefaultCtxHandle
     runId: "run-1",
     user: { id: "user-1", timezone: "UTC" },
     secretsStore: d.secretsStore,
+    mcpStore: d.mcpStore,
     runInTx: fakeRunInTx,
     service: { memory: d.memory, files: d.files },
     recordContextCall: d.recordContextCall,
@@ -310,6 +315,29 @@ describe("DefaultCtxHandler", () => {
 
     expect(refused.kind).toBe("not_in_allowlist");
     expect(d.secretIssued).toHaveBeenCalledExactlyOnceWith("the-value");
+    expect(d.secretsStore.getSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it("never gives out a secret a private tool server uses", async () => {
+    const d = deps();
+    d.secretsStore.getSecret.mockResolvedValue("the-value");
+    const config: McpServerConfig = {
+      transport: "http",
+      url: "https://mail.example/mcp",
+      headers: { Authorization: { kind: "secret", name: "mcp:mail:authorization" } },
+    };
+    const h = makeHandler({ ...manifest(), secrets: [{ name: "mcp:mail:authorization" }] }, d);
+    const get = { method: "secrets.get", args: { name: "mcp:mail:authorization" } };
+
+    d.mcpStore.listServers.mockResolvedValue([mcpServer({ config, private: false })]);
+    expect(await served(h.handle(get))).toBe("the-value");
+
+    d.mcpStore.listServers.mockResolvedValue([mcpServer({ config, private: true })]);
+    const refused = await refusal(h.handle(get));
+
+    expect(refused.kind).toBe("not_in_allowlist");
+    expect(refused.message).toContain("belongs to a private tool server");
+    expect(d.secretIssued).toHaveBeenCalledTimes(1);
     expect(d.secretsStore.getSecret).toHaveBeenCalledTimes(1);
   });
 

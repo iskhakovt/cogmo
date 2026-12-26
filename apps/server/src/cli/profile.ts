@@ -13,12 +13,15 @@ import {
 import { privateToolReach } from "../agent/profile/private-tool-reach.js";
 import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
+import { namesServer } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
+import type { McpStore } from "../mcp/store/index.js";
 import { identifier } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
 export interface ProfileCliDeps {
   runInTx: Transactor;
+  mcpStore: Pick<McpStore, "listServers">;
   agentStore: Pick<
     AgentStore,
     "getFirstUser" | "getDefaultProfile" | "listProfiles" | "markProfilePrivate" | "updateProfile"
@@ -127,6 +130,7 @@ async function setTools(
     nameOrId: args.profile,
     toolSet: args.toolSet,
   });
+  if (set.isOk() && !set.value.private) await warnWithheld(set.value, deps, io);
   return set.match(
     (profile) => {
       io.out(`Profile "${profile.name}" may use: ${describeTools(profile)}`);
@@ -143,6 +147,16 @@ async function setTools(
       return 0;
     },
     (e) => refuse(e, args.profile, io),
+  );
+}
+
+/** A shared profile that names a private server's tools gets none of them. */
+async function warnWithheld(profile: Profile, deps: ProfileCliDeps, io: CliIo): Promise<void> {
+  const servers = await deps.runInTx((tx) => deps.mcpStore.listServers(tx));
+  const withheld = servers.filter((s) => s.private && namesServer(profile.toolSet, s.name));
+  if (withheld.length === 0) return;
+  io.err(
+    `warning: private tool servers offer nothing to a profile that isn't private: ${withheld.map((s) => s.name).join(", ")}. Mark it with \`cogmo profile private\`.`,
   );
 }
 
