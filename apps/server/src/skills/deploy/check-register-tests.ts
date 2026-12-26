@@ -51,15 +51,13 @@ function planTests(
   if (tests === undefined) return notRun("no_sandbox");
   if (skill.files === null) return notRun("no_test_file");
   if (skill.atMain) return notRun("tip_is_main");
-  if (skill.manifest.tier === "wasm") return notRun("wasm_tier_held");
   if (skill.lockfile !== null && !tests.sharedVenv) return notRun("no_shared_venv");
   if (!testRunner) return notRun("image_lacks_runner");
   return { kind: "run", tests, files: skill.files };
 }
 
 /**
- * Register's run of a container-tier skill's tests, after its schemas and
- * last in step 5. Resolves to what the deploy's classifier log records: the
+ * Register's run of a skill's tests, after its schemas and last in step 5. Resolves to what the deploy's classifier log records: the
  * count that passed, or why the suite did not run. A suite that cannot run is
  * logged at error without its detail, which the rejection carries.
  */

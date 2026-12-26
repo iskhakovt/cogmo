@@ -4258,6 +4258,35 @@ async def run(inputs, ctx):
       expect(h.execs).toHaveLength(3);
     });
 
+    it("runs a wasm-tier skill's tests, and deploys only a tip that passes them", async () => {
+      const h = sessionHarness(
+        checked(true),
+        replying({
+          type: "test_findings",
+          findings: [{ line: 4, message: "test_echo: AssertionError" }],
+          count: 1,
+        }),
+        checked(true),
+        replying({ type: "test_findings", findings: [], count: 1 }),
+      );
+      const runner = await makeRunner({ registerSandbox: h.sandbox });
+      await pushEcho(ECHO_MANIFEST, TESTS);
+
+      const refused = await runner.register({ branch: "skill/echo", origin: OWNER });
+      const passed = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      assertStatus(refused, "rejected");
+      expect(refused.errors).toEqual([
+        "tests: skills/echo/test_skill.py:4: test_echo: AssertionError",
+      ]);
+      assertStatus(passed, "live");
+      expect(await testsRecord(passed.deployId)).toEqual({ kind: "passed", count: 1 });
+      expect(h.specs.map((spec) => spec.network)).toEqual(["none", "none", "none", "none"]);
+      expect(expectDefined(h.execs[3], "the test session's exec").cmd).toEqual(
+        asTaskUser(TEST_RUNNER),
+      );
+    });
+
     it("refuses a tip whose tests fail, as the dry run does, and pauses on a suite that could not run", async () => {
       const failing = replying({
         type: "test_findings",
@@ -4313,14 +4342,6 @@ async def run(inputs, ctx):
         tests: null,
         scripts: [checked(true), IMPORTED],
         reason: "no_test_file",
-      },
-      {
-        name: "a wasm-tier skill",
-        sandbox: true,
-        manifest: ECHO_MANIFEST,
-        tests: TESTS,
-        scripts: [checked(true)],
-        reason: "wasm_tier_held",
       },
       {
         name: "a skills image older than the test runner",
