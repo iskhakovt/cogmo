@@ -151,6 +151,8 @@ jobs:
               - 'apps/server/src/mcp/config.ts'
               - 'apps/server/src/sandbox/types.ts'
               - 'apps/server/src/skills/egress/secret-placement.ts'
+              - 'apps/server/src/skills/draft/spec.ts'
+              - 'apps/server/src/skills/draft/state.ts'
               - 'apps/server/src/skills/secret-binding.ts'
               - 'apps/server/src/skills/types.ts'
               - 'apps/server/src/transport/attachment-original.ts'
