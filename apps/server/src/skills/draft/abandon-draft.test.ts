@@ -80,7 +80,7 @@ describe("abandonDraft", () => {
   it("doesn't let the spec card's Abandon undo its Approve", async () => {
     const draft = await seedDraft(tx, owner);
     expectOk(await approveDraftSpec(deps(), tapOn(draft)));
-    const by = { kind: "card", status: "specifying", parkSeq: draft.parkSeq } as const;
+    const by = { kind: "card", parkSeq: draft.parkSeq } as const;
     expect(
       (await abandonDraft(deps(), { draftId: draft.id, userId: owner, by }))._unsafeUnwrapErr(),
     ).toEqual({ kind: "stale", status: "authoring" });
@@ -89,7 +89,7 @@ describe("abandonDraft", () => {
 
   it("takes the card's Abandon at its own park, with no task to cancel", async () => {
     const draft = await seedDraft(tx, owner);
-    const by = { kind: "card", status: "specifying", parkSeq: 0 } as const;
+    const by = { kind: "card", parkSeq: 0 } as const;
     expectOk(await abandonDraft(deps(), { draftId: draft.id, userId: owner, by }));
     expect(cancelTaskIfActive).not.toHaveBeenCalled();
   });
@@ -104,7 +104,7 @@ describe("abandonDraft", () => {
       abandonDraft(deps(), {
         draftId: draft.id,
         userId: owner,
-        by: { kind: "card", status: "blocked", parkSeq },
+        by: { kind: "card", parkSeq },
       });
     expect((await abandon(draft.parkSeq - 1))._unsafeUnwrapErr()).toEqual({
       kind: "stale",

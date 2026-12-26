@@ -49,7 +49,8 @@ export function fitTelegramToast(text: string): string {
   return fitTo(text, TELEGRAM_MAX_TOAST_LENGTH);
 }
 
-function fitTo(text: string, cap: number): string {
+/** `text` cut to `cap` characters with an ellipsis, never inside one character. */
+export function fitTo(text: string, cap: number): string {
   if (text.length <= cap) return text;
   let end = cap - ELLIPSIS.length;
   // Never cut between the two code units of one character (an emoji).

@@ -135,7 +135,10 @@ export async function publishCommandMenu(api: Bot["api"]): Promise<void> {
       { command: "repair", description: "Clear errored status on a conversation" },
       { command: "voice", description: "Set voice mode (auto / always / off)" },
       { command: "status", description: "Show conversation, profile, and context stats" },
-      { command: "skills", description: "List skills (enabled + disabled)" },
+      {
+        command: "skills",
+        description: "List skills and skill drafts; abandon <name> ends a draft",
+      },
       { command: "disable", description: "Soft-disable a skill by name" },
       { command: "enable", description: "Re-enable a previously-disabled skill" },
       { command: "schedules", description: "List/disable/enable/delete scheduled tasks" },

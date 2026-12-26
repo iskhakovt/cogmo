@@ -7,6 +7,7 @@ import type { Transactor } from "../db/index.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
+import type { SkillDraftStore } from "../skills/store/drafts.js";
 import type { SkillStore } from "../skills/store/index.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
@@ -34,6 +35,7 @@ import { createRepos, type ReposNamespace } from "./namespaces/repos.js";
 import { createScheduling, type SchedulingNamespace } from "./namespaces/scheduling.js";
 import { createSenders, type SendersNamespace } from "./namespaces/senders.js";
 import { createSessions, type TransportSessions } from "./namespaces/sessions.js";
+import { createSkillDrafts, type SkillDraftsNamespace } from "./namespaces/skill-drafts.js";
 import { createSkills, type SkillsNamespace } from "./namespaces/skills.js";
 import type { TransportStore } from "./store/index.js";
 
@@ -69,6 +71,7 @@ export interface Transport extends TransportSessions {
   coding: CodingNamespace;
   pipelines: PipelinesNamespace;
   skills: SkillsNamespace;
+  skillDrafts: SkillDraftsNamespace;
   scheduling: SchedulingNamespace;
   mcp: McpNamespace;
   evolution: EvolutionNamespace;
@@ -111,6 +114,8 @@ export interface TransportDeps {
    * Telegram callback identity check. Optional — see `skillRunner`.
    */
   skillStore?: SkillStore;
+  /** Skill drafts. Optional — when undefined, `skillDrafts.*` returns `skills_disabled`. */
+  skillDraftStore?: SkillDraftStore;
   /**
    * Run store for the pipeline gate callback. Optional — when undefined,
    * `pipelines.*` returns `pipelines_disabled`.
@@ -215,7 +220,22 @@ export function createTransport(deps: TransportDeps): Transport {
       relay: deps.owedRelay,
     }),
     pipelines: createPipelines({ ...ctx, publisher, pipelineRunStore: deps.pipelineRunStore }),
-    skills: createSkills({ ...ctx, skillRunner: deps.skillRunner, skillStore: deps.skillStore }),
+    skills: createSkills({
+      ...ctx,
+      skillRunner: deps.skillRunner,
+      skillStore: deps.skillStore,
+      draftStore: deps.skillDraftStore,
+      relay: deps.owedRelay,
+    }),
+    skillDrafts: createSkillDrafts({
+      channelId: deps.channelId,
+      runInTx: deps.runInTx,
+      transportStore: deps.transportStore,
+      draftStore: deps.skillDraftStore,
+      codingStore: deps.codingStore,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
+    }),
     scheduling: createScheduling(ctx),
     mcp: createMcp({ ...ctx, mcpRegistry: deps.mcpRegistry }),
     evolution: createEvolution({ ...ctx, triggerReflection: deps.triggerReflection }),

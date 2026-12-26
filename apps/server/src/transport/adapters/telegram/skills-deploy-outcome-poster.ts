@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
-import { replacedGitSha } from "../../../skills/deploy/deploy-facts.js";
+import { describeSecret, replacedGitSha } from "../../../skills/deploy/deploy-facts.js";
 import type { SkillRiskReason } from "../../../skills/risk-reasons.js";
 import {
   buildSkillsApprovalKeyboard,
@@ -82,7 +82,7 @@ function deployOutcomeText(outcome: SkillDeployOutcome): string {
         ...factLines(pending, "runs as whoever approves it"),
         commit,
         "",
-        "Approve puts it live. Deny resolves this deploy as denied; a changed version needs a new register.",
+        "Approve puts it live. Deny turns this version down.",
       ].join("\n");
     })
     .with({ status: "rejected" }, (rejected) => {
@@ -106,9 +106,7 @@ function factLines({ riskTier, facts }: DeployedOutcome, runsAs: string): string
     effects,
     ...(facts.hosts.length > 0 ? [`Hosts: ${facts.hosts.join(", ")}`] : []),
     ...(facts.secrets.length > 0
-      ? [
-          `Secrets: ${facts.secrets.map((s) => `${s.name} (${s.boundTo === null ? "raw" : `only to ${s.boundTo} while the egress proxy is on`})`).join(", ")}`,
-        ]
+      ? [`Secrets: ${facts.secrets.map(describeSecret).join(", ")}`]
       : []),
     ...(facts.dependencies.length > 0 ? [`Dependencies: ${facts.dependencies.join(", ")}`] : []),
     ...(facts.schedule !== null ? [`Schedule: ${facts.schedule} — ${runsAs}`] : []),

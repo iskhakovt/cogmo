@@ -9,6 +9,11 @@ export interface DraftTap {
   userId: string;
 }
 
+/** The draft a tap moved, as its answer names it. */
+export interface TappedDraft {
+  skillName: string;
+}
+
 export type DraftTapError =
   | { kind: "not_found" }
   | { kind: "not_owner" }
@@ -26,8 +31,8 @@ export async function tapDraft(
   tap: DraftTap,
   from: SkillDraftStatus,
   next: (draft: SkillDraftRow) => Result<SkillDraftTarget, DraftTapError>,
-): Promise<Result<void, DraftTapError>> {
-  const outcome = await deps.runInTx(async (tx): Promise<Result<void, DraftTapError>> => {
+): Promise<Result<TappedDraft, DraftTapError>> {
+  const outcome = await deps.runInTx(async (tx): Promise<Result<TappedDraft, DraftTapError>> => {
     const draft = await deps.draftStore.getDraft(tx, tap.draftId);
     if (draft === undefined) return err({ kind: "not_found" });
     if (draft.ownerUserId !== tap.userId) return err({ kind: "not_owner" });
@@ -42,7 +47,7 @@ export async function tapDraft(
       draftId: draft.id,
       cause: { kind: "tap", parkSeq: tap.parkSeq },
     });
-    return ok(undefined);
+    return ok({ skillName: draft.skillName });
   });
   if (outcome.isOk()) void deps.relay.wake();
   return outcome;

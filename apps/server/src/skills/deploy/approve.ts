@@ -72,6 +72,9 @@ function readLockfileByDeadline(
   return Promise.race([checked, timedOut]).finally(() => clearTimeout(timer));
 }
 
+/** Why an approve is refused once `main` has moved off the deploy's base. */
+export const NON_FAST_FORWARD_AT_APPROVE = "non_fast_forward_at_approve_time";
+
 /**
  * Put a pending deploy live: re-check it against main and its source, then
  * advance main onto it in one transaction and mirror main to the remote.
@@ -100,7 +103,7 @@ export async function approveDeploy(
   // Fast-forward check at approve time too — main may have moved since the
   // approve-tier deploy was created. Repeated under the lock by `advanceMain`.
   if (mainSha && !(await isAncestor(repoPath, mainSha, deploy.gitSha))) {
-    return rejectedResult(deploy.gitSha, "non_fast_forward_at_approve_time");
+    return rejectedResult(deploy.gitSha, NON_FAST_FORWARD_AT_APPROVE);
   }
 
   // Re-read the manifest at deploy.gitSha so executeApprove can write the
@@ -189,7 +192,7 @@ export async function approveDeploy(
       },
     }),
   );
-  if (executed.isErr()) return rejectedResult(deploy.gitSha, "non_fast_forward_at_approve_time");
+  if (executed.isErr()) return rejectedResult(deploy.gitSha, NON_FAST_FORWARD_AT_APPROVE);
   const result = executed.value;
 
   if (result.kind === "live") {

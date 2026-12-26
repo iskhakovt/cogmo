@@ -33,6 +33,7 @@ import type {
 } from "../agent/store/schema.js";
 import type { StreamEvent } from "../llm/types.js";
 import type { McpServerApprovalStatus, McpTransportKind } from "../mcp/config.js";
+import type { SkillDraftStatus } from "../skills/store/drafts.js";
 import type { SkillRiskTier, SkillTier } from "../skills/store/index.js";
 import type {
   ConversationStatusSummary,
@@ -62,6 +63,7 @@ assertParity<Mutual<TransportError, C.TransportError>>();
 // --- enums / closed value sets ---
 assertParity<Mutual<AutoRecallMode, C.AutoRecallMode>>();
 assertParity<Mutual<PipelineRunStatus, C.PipelineRunStatus>>();
+assertParity<Mutual<SkillDraftStatus, C.SkillDraftStatus>>();
 assertParity<Mutual<VoiceMode, C.VoiceMode>>();
 assertParity<Mutual<CodingAutoapproveMode, C.CodingAutoapproveMode>>();
 assertParity<Mutual<ScheduleKind, C.ScheduleKind>>();

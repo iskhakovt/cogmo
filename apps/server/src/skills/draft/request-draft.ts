@@ -7,6 +7,7 @@ import { SKILLS_CODING_REPO_NAME } from "../repo.js";
 import type { SkillDraftRow, SkillDraftStatus } from "../store/drafts.js";
 import { type DraftEdgeDeps, oweDraftWake } from "./owe-wake.js";
 import type { SkillSpec } from "./spec.js";
+import { SPEC_PERMISSIONS_MAX_CHARS, specPermissions } from "./spec-permissions.js";
 
 export interface RequestDraftDeps extends DraftEdgeDeps {
   codingStore: Pick<CodingStore, "getRepoByName">;
@@ -16,6 +17,8 @@ export interface RequestDraftDeps extends DraftEdgeDeps {
   sandboxConfigured: boolean;
   /** The timezone schedules are read in. */
   userTimezone: string;
+  /** Whether the egress proxy fills bound secrets in, as the spec card says. */
+  bindingsSubstituted: boolean;
 }
 
 export interface RequestDraftArgs {
@@ -32,6 +35,8 @@ export interface RequestDraftArgs {
 export type RequestDraftRefusal =
   | { kind: "name_reserved" }
   | { kind: "schedule_invalid"; reason: CronValidationError }
+  /** More permissions than a card can show whole. */
+  | { kind: "permissions_too_long"; length: number; max: number }
   | { kind: "sandbox_unconfigured" }
   | { kind: "skills_repo_unconfigured" }
   /** The name went live before: this version drafts new skills only. */
@@ -66,6 +71,10 @@ function unusableSpec(deps: RequestDraftDeps, spec: SkillSpec): RequestDraftRefu
   if (schedule !== undefined) {
     const valid = validateCron(schedule, deps.userTimezone);
     if (valid.isErr()) return { kind: "schedule_invalid", reason: valid.error };
+  }
+  const { length } = specPermissions(spec.manifest, deps.bindingsSubstituted).join("\n");
+  if (length > SPEC_PERMISSIONS_MAX_CHARS) {
+    return { kind: "permissions_too_long", length, max: SPEC_PERMISSIONS_MAX_CHARS };
   }
   return deps.sandboxConfigured ? null : { kind: "sandbox_unconfigured" };
 }

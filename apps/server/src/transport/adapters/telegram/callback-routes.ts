@@ -1,4 +1,4 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, and the plan, pipeline-gate and skill deploy keyboards. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, and the plan, pipeline-gate, skill deploy and skill draft keyboards. */
 
 import type { Bot, Context } from "grammy";
 import { PLAN_CALLBACK_REGEX, parsePlanCallback } from "../../../agent/coding/plan-keyboard.js";
@@ -8,12 +8,17 @@ import {
 } from "../../../agent/pipeline/gate-keyboard.js";
 import { logger } from "../../../logger.js";
 import {
+  DRAFT_CARD_CALLBACK_REGEX,
+  parseDraftCardTap,
+} from "../../../skills/draft/draft-keyboard.js";
+import {
   parseSkillsDeployCallback,
   SKILLS_DEPLOY_CALLBACK_REGEX,
 } from "../../../skills/skills-keyboard.js";
 import { loggableError } from "../../../util/loggable-error.js";
 import type { Transport } from "../../transport.js";
 import {
+  handleDraftCardTap,
   handlePipelineGateCallback,
   handlePlanCallback,
   handleSkillsDeployCallback,
@@ -174,6 +179,24 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
       await editTappedMessage(
         () => ctx.editMessageText(outcome.editText, { reply_markup: clearedKeyboard() }),
         "edit skill deploy message",
+      );
+    }
+    await answerTap(ctx, outcome.toast);
+  });
+
+  // A skill draft's cards — callback_data = "draft:<draftId>:<approve|retry|abandon>:<parkSeq>"
+  bot.callbackQuery(DRAFT_CARD_CALLBACK_REGEX, async (ctx) => {
+    const data = ctx.callbackQuery?.data;
+    const fromId = ctx.from?.id;
+    if (!data || fromId === undefined) return;
+    const tap = parseDraftCardTap(data);
+    if (!tap) return;
+
+    const outcome = await handleDraftCardTap(transport, tap, String(fromId));
+    if (outcome.clearKeyboard) {
+      await editTappedMessage(
+        () => ctx.editMessageText(outcome.editText, { reply_markup: clearedKeyboard() }),
+        "edit skill draft card",
       );
     }
     await answerTap(ctx, outcome.toast);

@@ -3,6 +3,7 @@
 import { match } from "ts-pattern";
 import { CORE_COMPARTMENTS } from "../../../../agent/evolution/memory-extraction-schema.js";
 import type { PipelineRunStatus } from "../../../../agent/pipeline/store/index.js";
+import { describeDraftStatus } from "../../../../skills/draft/describe-status.js";
 import type { TransportError } from "../../../transport.js";
 import type { InlineButton } from "../sessions-ux.js";
 
@@ -130,6 +131,16 @@ export function errorMessage(err: TransportError): string {
       return "A later deploy or rollback replaced this version; roll back with `cogmo skills rollback`, or from the newer deploy's message.";
     case "skill_rollback_failed":
       return `Roll back failed: ${err.reason}`;
+    case "skill_draft_not_found":
+      return "This draft no longer exists.";
+    case "skill_draft_none_open":
+      return `No open draft named "${err.name}". Use /skills to list.`;
+    case "skill_draft_moved_on":
+      return `This card is out of date: the draft is ${describeDraftStatus(err.status)}.`;
+    case "skill_draft_no_retry":
+      return "Trying again can't help this draft. Abandon it.";
+    case "skill_draft_deploy_pending":
+      return "The finished skill waits for your approval. Deny it first, then abandon the draft.";
     case "mcp_disabled":
       return "MCP integrations are unavailable in this deployment.";
     case "mcp_server_not_found":
