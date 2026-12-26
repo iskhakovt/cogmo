@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import type { Transactor } from "../db/index.js";
+import type { Transaction, Transactor } from "../db/index.js";
 import { secretNamesOf } from "../mcp/config.js";
 import type { McpStore } from "../mcp/store/index.js";
 import { isGitHubIdentitySecret } from "./github.js";
@@ -30,50 +30,74 @@ export type ReplaceSecretError =
   /** A GitHub token bundled with its account and signing key, which setup builds. */
   | { kind: "github_identity" }
   | { kind: "empty_value" }
+  /** Another command stored the name while the value was read. */
+  | { kind: "stored_meanwhile" }
   | ReadValueError;
+
+export type SecretWritten = { kind: "replaced" } | { kind: "stored" };
 
 /**
  * Replace the value of a stored secret in place, so whatever points at its row
  * keeps pointing there. The name is judged before the value is read, and
- * only that row is written: one deleted meanwhile stays deleted.
+ * a replacement writes only that row: one deleted meanwhile stays deleted.
  *
  * A name with no row is stored only if it is an MCP server's own
- * (`isMcpSecret`) and a server's config refers to it.
+ * (`isMcpSecret`) and a server's config refers to it, both checked again in
+ * the transaction that writes it, since reading the value can take minutes.
  */
 export async function replaceSecret(
   deps: ReplaceSecretDeps,
   { name }: { name: string },
-): Promise<Result<"replaced" | "stored", ReplaceSecretError>> {
+): Promise<Result<SecretWritten, ReplaceSecretError>> {
   if (isEgressCaSecret(name)) return err({ kind: "egress_ca" });
   if (isGitHubIdentitySecret(name)) return err({ kind: "github_identity" });
-  const secret = await deps.runInTx((tx) => deps.secretsStore.getSecretMeta(tx, name));
-  if (secret === undefined && !(await awaitedByServer(deps, name))) {
-    return err(await unknownName(deps));
-  }
+  const { secret, awaited } = await deps.runInTx(async (tx) => ({
+    secret: await deps.secretsStore.getSecretMeta(tx, name),
+    awaited: await awaitedByServer(tx, deps, name),
+  }));
+  if (secret === undefined && !awaited) return err(await unknownName(deps));
 
   const value = await deps.readValue();
   if (value.isErr()) return err(value.error);
   if (value.value.trim() === "") return err({ kind: "empty_value" });
 
-  if (secret === undefined) {
-    await deps.runInTx((tx) =>
-      deps.secretsStore.putSecret(tx, { name, plaintext: value.value, description: "MCP server" }),
-    );
-    return ok("stored");
-  }
+  if (secret === undefined) return storeAwaited(deps, name, value.value);
   const replaced = await deps.runInTx((tx) =>
     deps.secretsStore.replaceSecretValue(tx, secret.id, value.value),
   );
-  return replaced ? ok("replaced") : err(await unknownName(deps));
+  return replaced ? ok({ kind: "replaced" }) : err(await unknownName(deps));
+}
+
+/**
+ * Store a server's secret that has no row. A row another command commits
+ * after this transaction's checks fails the write with `40001`, and the
+ * transactor's retry finds it.
+ */
+async function storeAwaited(
+  deps: ReplaceSecretDeps,
+  name: string,
+  plaintext: string,
+): Promise<Result<SecretWritten, ReplaceSecretError>> {
+  const stored = await deps.runInTx(async (tx) => {
+    if ((await deps.secretsStore.getSecretMeta(tx, name)) !== undefined) {
+      return err({ kind: "stored_meanwhile" } as const);
+    }
+    if (!(await awaitedByServer(tx, deps, name))) return err({ kind: "unawaited" } as const);
+    await deps.secretsStore.putSecret(tx, { name, plaintext, description: "MCP server" });
+    return ok({ kind: "stored" } as const);
+  });
+  if (stored.isOk()) return ok(stored.value);
+  return err(stored.error.kind === "unawaited" ? await unknownName(deps) : stored.error);
 }
 
 /** Whether an MCP server's config refers to `name`, one of the servers' own secrets. */
 async function awaitedByServer(
-  { runInTx, mcpStore }: ReplaceSecretDeps,
+  tx: Transaction,
+  { mcpStore }: Pick<ReplaceSecretDeps, "mcpStore">,
   name: string,
 ): Promise<boolean> {
   if (!isMcpSecret(name)) return false;
-  const servers = await runInTx((tx) => mcpStore.listServers(tx));
+  const servers = await mcpStore.listServers(tx);
   return servers.some(({ config }) => secretNamesOf(config).includes(name));
 }
 

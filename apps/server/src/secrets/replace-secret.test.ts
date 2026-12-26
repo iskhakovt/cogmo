@@ -135,8 +135,32 @@ describe("replaceSecret", () => {
 
       const set = await replace("mcp:mail:authorization", async () => ok("Bearer x"));
 
-      expect(set._unsafeUnwrap()).toBe("stored");
+      expect(set._unsafeUnwrap()).toEqual({ kind: "stored" });
       expect(await stored("mcp:mail:authorization")).toBe("Bearer x");
+    });
+
+    it("keeps the value another command stored under it meanwhile", async () => {
+      await addServer("mcp:mail:authorization");
+
+      const refused = await replace("mcp:mail:authorization", async () => {
+        await store("mcp:mail:authorization", "another's");
+        return ok("Bearer x");
+      });
+
+      expect(refused._unsafeUnwrapErr()).toEqual({ kind: "stored_meanwhile" });
+      expect(await stored("mcp:mail:authorization")).toBe("another's");
+    });
+
+    it("is not stored once its server is removed meanwhile", async () => {
+      const server = await addServer("mcp:mail:authorization");
+
+      const refused = await replace("mcp:mail:authorization", async () => {
+        await runInTx((tx) => mcpStore.removeServer(tx, server.id));
+        return ok("Bearer x");
+      });
+
+      expect(refused._unsafeUnwrapErr()).toMatchObject({ kind: "unknown_name" });
+      expect(await stored("mcp:mail:authorization")).toBeUndefined();
     });
 
     it.each([

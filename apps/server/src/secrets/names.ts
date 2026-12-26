@@ -38,7 +38,8 @@ export function isEgressCaSecret(name: string): boolean {
 
 /**
  * Whether the name is in the namespace of MCP servers' own secrets,
- * `mcp:<server>:<key>`, which no other part of Cogmo reads.
+ * `mcp:<server>:<key>`. No provider or web tool has its key there; a skill
+ * whose manifest names one can read it.
  */
 export function isMcpSecret(name: string): boolean {
   return name.startsWith("mcp:");

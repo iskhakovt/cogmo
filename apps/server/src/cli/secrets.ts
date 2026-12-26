@@ -60,17 +60,22 @@ function withoutArgumentsShown(cmd: CommandTree): CommandTree {
 }
 
 async function replace(name: string, deps: SecretsCliDeps, io: CliIo): Promise<number> {
-  const replaced = await replaceSecret(deps, { name });
-  if (replaced.isErr()) {
-    io.err(describe(replaced.error, name));
+  const written = await replaceSecret(deps, { name });
+  if (written.isErr()) {
+    io.err(describe(written.error, name));
     return 1;
   }
-  if (replaced.value === "stored") {
-    io.out(`Stored the secret "${name}". Its server reads it when it next connects.`);
-    return 0;
-  }
-  io.out(`Replaced the secret "${name}".`);
-  io.out("Restart `cogmo serve` if it is running: until then it may go on using the old value.");
+  match(written.value)
+    .with({ kind: "stored" }, () =>
+      io.out(`Stored the secret "${name}". Its server reads it when it next connects.`),
+    )
+    .with({ kind: "replaced" }, () => {
+      io.out(`Replaced the secret "${name}".`);
+      io.out(
+        "Restart `cogmo serve` if it is running: until then it may go on using the old value.",
+      );
+    })
+    .exhaustive();
   return 0;
 }
 
@@ -90,6 +95,11 @@ function describe(e: ReplaceSecretError, name: string): string {
       { kind: "github_identity" },
       () =>
         `"${name}" holds a GitHub token together with its account and signing key: replace it with \`cogmo setup\`.`,
+    )
+    .with(
+      { kind: "stored_meanwhile" },
+      () =>
+        `Another command stored "${name}" meanwhile. Nothing changed; run this again to replace it.`,
     )
     .with({ kind: "empty_value" }, () => "The value is empty. Nothing changed.")
     .with(
