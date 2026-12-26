@@ -13,10 +13,10 @@ This is build step 1 of [skills.md → Skill lifecycle](skills.md#build-steps), 
 | Taps Approve | The card says the skill is being written. Nothing more is posted until it is ready or stuck; `/skills` shows where it is |
 | It is ready | The **approval card**, the one every pending deploy has: declared and detected effects, hosts, secrets, dependencies, schedule. Buttons: Approve, Deny |
 | Wants the result different | Denies it. The draft stops with its code kept: say what to change and approve a new spec card, or Retry, or Abandon |
-| It is stuck | A **stuck card**: what went wrong, in the words the coding task or register used. Buttons: Retry, Abandon |
+| It is stuck | A **stuck card**: what went wrong, in the words the coding task or register used. Buttons: Retry, where trying again can help, and Abandon |
 | Changes their mind | Abandon on a card, or `/skills abandon <name>` while there is none |
 
-Every coding task is bought by a tap: Approve buys the first, each Retry one more. A task is at most four Claude sessions of 30 minutes ([coding-delegation.md → What a task can cost](coding-delegation.md#what-a-task-can-cost)).
+Every coding task is bought by a tap, and a tap buys at most one: Approve the first, a Retry another where one is needed. A task is at most four Claude sessions of 30 minutes ([coding-delegation.md → What a task can cost](coding-delegation.md#what-a-task-can-cost)).
 
 ## Scope
 
@@ -40,7 +40,7 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 - `inputs`, `outputs`: name, type, description, and whether it is required;
 - `examples`: one to five, each an input and what should come out.
 
-The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name with a live version (`hasLiveDeployForSkill`, so a name only ever denied is free), a pending deploy or another open draft; a schedule that doesn't parse or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
+The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that doesn't parse or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet.
 
@@ -103,9 +103,9 @@ Each is a use case in `src/skills/draft/` and one conditional UPDATE on `id`, `s
 | Transition | By | Guard, beyond status and `park_seq` | Writes |
 |-|-|-|-|
 | insert → `specifying` | edge: `draft_skill` | [Scope](#scope) and [The spec](#the-spec) | the row at `park_seq` 0, `attempt` 0 |
-| `specifying`, `blocked` → `specifying` | edge: `draft_skill` with the name of an open draft | the same; the call's key isn't the row's | `spec`, `idempotency_key`, `park_seq + 1`, no card posted; a task still running, which only a park at `internal` leaves, is cancelled in the same transaction |
+| `specifying`, `blocked` → `specifying` | edge: `draft_skill` with the name of an open draft | the same; the call's key isn't the row's; `retry` holds no task that may still run (`authoring` with a `taskId`, only after `internal`), which Retry or Abandon settles first | `spec`, `idempotency_key`, `park_seq + 1`, no card posted |
 | `specifying` → `authoring` | edge: Approve | | `taskId` null, no findings |
-| `authoring` without a task → with one | activity: `startDraftTask` | the name has no live version; admission has a slot | in one transaction, which locks the draft's row under its guard before it admits, and moves nothing when admission refuses: the `coding_tasks` row under `skill-draft:<draftId>:<attempt + 1>`, its owed start, `attempt + 1`, `taskId` |
+| `authoring` without a task → with one | activity: `startDraftTask` | the name has never gone live; admission has a slot | in one transaction, which locks the draft's row under its guard before it admits, and moves nothing when admission refuses: the `coding_tasks` row under `skill-draft:<draftId>:<attempt + 1>`, its owed start, `attempt + 1`, `taskId` |
 | `authoring` without a task → `blocked` | activity: `startDraftTask` | the repo or the sandbox is gone, the seed's commit can't be fetched, or the name went live | `repo_unconfigured`, `sandbox_unavailable`, `commit_unavailable`, `skill_exists` |
 | `authoring` → `registering` | activity: `settleDraftTask` | the task is `pr_open` | `taskId` |
 | `authoring` → `blocked` | activity: `settleDraftTask` | the task is `failed` or `cancelled` | [Why it stops](#why-it-stops) |
@@ -114,7 +114,7 @@ Each is a use case in `src/skills/draft/` and one conditional UPDATE on `id`, `s
 | `awaiting_approval` → `live` | activity: `settleDraftDeploy` | the deploy's row is `live` | |
 | `awaiting_approval` → `blocked` | activity: `settleDraftDeploy` | the deploy's row is `denied` | `denied`, `park_seq + 1`; Retry restores `authoring` without a task |
 | `blocked` → `retry`'s status | edge: Retry | the reason has a Retry | `state.retry` |
-| `specifying`, `authoring`, `registering`, `blocked` → `abandoned` | edge: Abandon, on a card or `/skills abandon` | | the draft's task cancelled (`cancelTaskIfActive`), in the same transaction |
+| `specifying`, `authoring`, `registering`, `blocked` → `abandoned` | edge: Abandon. A card's button matches only the parked state and `park_seq` it was posted for; `/skills abandon` takes any of the four | | the draft's task cancelled (`cancelTaskIfActive`), in the same transaction |
 | `authoring`, `registering` → `blocked` | activity: `parkDraft` | the stage's activity ran out of attempts | `internal`; Retry restores the state as it was |
 
 No other transition is legal. Abandon in `awaiting_approval` answers that the deploy is denied first, which parks the draft.
@@ -186,9 +186,9 @@ loop:
 | A register of the name commits as the draft is inserted | a draft beside a live or pending version | the two transactions don't see each other. `startDraftTask` and register look again: `skill_exists`, or `register_unavailable` until the deploy is resolved. `[residual]` at most one task spent |
 | Two calls for one name at once | one row | the partial unique index on `skill_name`; the loser answers `draft_open` |
 | An edge transition commits, Temporal is down | moved, the workflow asleep | the wake is owed; the relay delivers it |
-| Two taps, or a tap on an old card | the first one's | `park_seq`; the second is told what the draft is now |
+| Two taps, or a tap on an old card | the first one's | the button's state and `park_seq`; the second is told what the draft is now |
 | The owner revises while a card is being posted | `specifying`, `cardPostedAt` null | the stamp carries the old `park_seq` and misses, so the new card is posted next |
-| The owner revises a draft parked at `internal` whose task still runs | `specifying`, the task `cancelled` | the revision cancels it, so it can't go on for a spec that was replaced |
+| The owner revises a draft parked at `internal` whose task may still run | `blocked` | refused, so no task goes on for a replaced spec, and a replayed call can't cancel one |
 | A card isn't posted | parked, `cardPostedAt` null | tried again every 10 minutes; `/skills` lists the draft |
 | An activity commits, its result is lost | moved | the repeat reads `stale`, and the next pass reads the row |
 | `startDraftTask` dies before its commit | `authoring`, no task | one transaction holds the task, its start and the draft's move |
@@ -199,7 +199,7 @@ loop:
 | Abandon while register runs | `abandoned` | register's transaction finds the draft moved and writes nothing |
 | The draft's deploy is approved or denied from the CLI | `live` or `blocked` | the same use cases owe the wake |
 | Approve is refused because `main` moved (another deploy, or a release that changed the skills repo's toolchain) | `awaiting_approval` | the deploy stays pending. Deny parks the draft, and Retry has the code written again on the new `main`. The [approve-time merge](skills.md#deploy-lifecycle-confirmed) will spare that task |
-| Setup replaces the channel while a draft is open | unchanged | the draft names the channel's type, and the next card finds the new row. Without a channel of that type a card stays unposted and is tried again |
+| Setup replaces the channel while a draft is open | unchanged | the draft names the channel's type, and the next card finds the new row. Without a channel of that type a card stays unposted and is tried again. `[residual]` setup makes one channel of a type; with a second added by hand, cards go through the older |
 | The workflow is terminated or lost, or Temporal's databases are | the row | the sweep's next wake, or the rebuild's, starts one |
 | A release changes the workflow with runs open | the row | changed commands go behind `patched()`; a run starts from the row |
 | Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be approved or denied. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
@@ -221,7 +221,7 @@ skill_drafts (
   attempt          INT NOT NULL,             -- coding tasks started
   park_seq         INT NOT NULL,
   spec             JSONB NOT NULL,           -- SkillSpecSchema; written only in 'specifying'
-  state            JSONB NOT NULL,           -- SkillDraftStateSchema; CHECK state->>'status' = status::text
+  state            JSONB NOT NULL,           -- SkillDraftStateSchema; CHECK (state->>'status') IS NOT DISTINCT FROM status::text
   blocked_reason   skill_draft_blocked_reason,  -- nullable: set iff status = 'blocked' (CHECK)
   idempotency_key  TEXT NOT NULL UNIQUE,     -- the draft_skill call that wrote the spec
   transitioned_at  TIMESTAMPTZ NOT NULL,
