@@ -180,7 +180,7 @@ function report(): void {
     for (const { name, input, refused } of s.calls) {
       console.log(`  ${name}${refused ? " (refused)" : ""} ${oneLine(JSON.stringify(input), 300)}`);
     }
-    for (const reply of s.replies) console.log(`  reply: ${oneLine(reply, 900)}`);
+    for (const reply of s.replies) console.log(`  reply: ${oneLine(reply, 10_000)}`);
   }
   console.table(
     rateTable(
