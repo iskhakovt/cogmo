@@ -326,7 +326,7 @@ describe("ClaudeCodeBackend.plan", () => {
     expect(events.at(-1)).toMatchObject({ kind: "complete", exitCode: 1, errorText: text });
   });
 
-  // The fields as Claude Code 2.1.355 writes them; claude-cli.integration.test.ts holds the pinned CLI to them.
+  // The fields as Claude Code 2.1.358 writes them; claude-cli.integration.test.ts holds the pinned CLI to them.
   const RESET = 1_798_232_727;
   const rateLimit = (status: string, resetsAt?: unknown) => ({
     type: "rate_limit_event",
