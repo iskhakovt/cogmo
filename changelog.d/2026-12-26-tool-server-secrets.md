@@ -1,0 +1,3 @@
+`cogmo secrets set` can store the password or token of an MCP server, so it never goes through chat or sits in the database unencrypted. Name the secret in the config given to `/mcp add` (`{"kind":"secret","name":"mcp:mail:authorization"}`), then pipe the value in: `cogmo secrets set mcp:mail:authorization < authorization.txt`. A new secret is stored only under a name that starts with `mcp:` and that a server's config refers to; every other name still has to exist.
+
+A header or environment value a server can't be given, such as a token with a line break in it, is reported by the header's name, without quoting the value in chat or in `mcp_servers.last_error`.

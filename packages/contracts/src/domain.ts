@@ -54,6 +54,7 @@ export interface Profile {
   streamChunkChars: number;
   streamEdits: boolean;
   codingAutoapproveMode: CodingAutoapproveMode;
+  private: boolean;
 }
 
 export interface ProfileClass {

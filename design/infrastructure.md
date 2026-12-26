@@ -63,6 +63,7 @@ Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention)
 | `image_provider:<name>` | `cogmo image-provider add`, the wizard | By `image_providers.secret_id` |
 | `fal_api_key` | Setup, `FAL_API_KEY` at boot, `cogmo image-provider add fal fal` | By name in the fal seed, then by the `fal` provider's `secret_id` |
 | `tavily_api_key` | Setup | By name at boot |
+| `mcp:<server>:<key>` | `cogmo secrets set`, once the server's config names it | By name when the server connects |
 | `openrouter_api_key`, other `<name>_api_key` | Nothing. Rows from before migration 0121 stay | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
 
 ### Replacing a secret `[confirmed]`
@@ -70,9 +71,9 @@ Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention)
 `cogmo secrets set <name>` (`src/secrets/replace-secret.ts`) updates the value of a stored row and clears `validated_at`. The row keeps its id, so a provider, voice config or channel that points at it needs no change.
 
 - **The value** comes from standard input, never from an argument or an environment variable. It refuses a terminal: a prompt that hides pastes of any shape would be a terminal reader of its own. It is neither printed nor logged, nor checked with its provider. A blank one is refused, as are bytes that aren't UTF-8.
-- **An unknown name is refused**, with the names stored: a mistyped one would leave a row nothing reads and the old key in use. The write updates the row the name was checked against, so it never creates one.
+- **An unknown name is refused**, with the names stored: a mistyped one would leave a row nothing reads and the old key in use. The write updates the row the name was checked against. It creates one only for a name that starts with `mcp:` and that an MCP server's config refers to: something reads it, and no other part of Cogmo uses such a name.
 - **Two kinds are refused:** `github_identity:<name>`, a JSON bundle setup builds, and `egress-ca/<n>`, which only a rotation may replace, since a running proxy signs with it.
-- **A running `serve` isn't told.** An LLM or image provider is kept once loaded, tool keys and channel tokens are read at boot, and an MCP server's when it connects. The Claude Code token, voice keys and `ctx.secrets.get` read the row at each use. The command says to restart, which covers them all.
+- **A running `serve` isn't told.** An LLM or image provider is kept once loaded, tool keys and channel tokens are read at boot, and an MCP server's when it connects. The Claude Code token, voice keys and `ctx.secrets.get` read the row at each use. After a replacement the command says to restart, which covers them all.
 
 ### Encryption scheme
 

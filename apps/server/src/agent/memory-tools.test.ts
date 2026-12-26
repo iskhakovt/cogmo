@@ -1,3 +1,4 @@
+import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { MemoryProvider } from "../memory/provider.js";
 import { mockFilesService, toolCallContext } from "../test/factories.js";
@@ -11,7 +12,7 @@ function mockService(overrides?: Partial<Service["memory"]>): Service {
       recall: vi.fn().mockResolvedValue({ memories: [] }),
       retain: vi.fn().mockResolvedValue(undefined),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),
-      stageRetain: vi.fn().mockResolvedValue(undefined),
+      stageRetain: vi.fn().mockResolvedValue(ok(undefined)),
       ...overrides,
     },
     files: mockFilesService(),
@@ -106,6 +107,17 @@ describe("memory_retain", () => {
     const result = (await memoryRetain.handler({ content: "a fact" }, caps))._unsafeUnwrap();
 
     expect(result).toBe("Remembered.");
+  });
+
+  it("rejects the call when the service refuses it for a private profile", async () => {
+    const caps = mockService();
+    vi.mocked(caps.memory.stageRetain).mockResolvedValue(err({ kind: "private_profile" }));
+
+    const result = await memoryRetain.handler({ content: "a fact" }, caps);
+
+    expect(result._unsafeUnwrapErr().message).toBe(
+      "This profile is private, so nothing from it goes to long-term memory.",
+    );
   });
 
   it("rejects invalid input (missing content)", async () => {

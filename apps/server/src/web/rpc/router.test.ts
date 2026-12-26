@@ -63,6 +63,7 @@ describe("webRouter", () => {
       },
       enabled: true,
       approvalStatus: "approved",
+      private: false,
       lastConnectedAt: new Date("2026-01-01T00:00:00Z"),
       lastError: null,
       createdAt: new Date("2026-01-01T00:00:00Z"),

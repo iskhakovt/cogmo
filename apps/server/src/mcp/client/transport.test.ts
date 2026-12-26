@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transaction, Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import type { McpServerConfig } from "../config.js";
 import { createTransport } from "./transport.js";
 
 /**
@@ -21,6 +22,18 @@ import { createTransport } from "./transport.js";
 
 const FAKE_TX = { __mockTx: true } as unknown as Transaction;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
+
+/** What a server's transport fails with, by the time it has sent its first message. */
+async function connectError(config: McpServerConfig, secrets: SecretsStore): Promise<string> {
+  try {
+    const transport = await createTransport(config, secrets, fakeRunInTx);
+    await transport.start();
+    await transport.send({ jsonrpc: "2.0", id: 1, method: "ping" });
+  } catch (error) {
+    return String(error);
+  }
+  throw new Error("the transport took the value");
+}
 
 describe("createTransport", () => {
   it("builds a stdio transport with resolved env vars", async () => {
@@ -119,6 +132,39 @@ describe("createTransport", () => {
       ),
     ).rejects.toThrow(/mcp:missing/);
   });
+
+  it.each([
+    {
+      where: "an http header",
+      value: "Bearer first-half\nsecond-half",
+      config: {
+        transport: "http",
+        url: "https://mcp.example/mcp",
+        headers: { Authorization: { kind: "secret", name: "mcp:test:token" } },
+      },
+    },
+    {
+      where: "an env var",
+      value: "first-half\0second-half",
+      config: {
+        transport: "stdio",
+        command: "node",
+        args: ["-v"],
+        env: { Authorization: { kind: "secret", name: "mcp:test:token" } },
+      },
+    },
+  ] satisfies { where: string; value: string; config: McpServerConfig }[])(
+    "refuses a secret $where can't hold, without quoting it",
+    async ({ value, config }) => {
+      const secrets = mock<SecretsStore>();
+      secrets.getSecret.mockResolvedValue(value);
+
+      const error = await connectError(config, secrets);
+
+      expect(error).toContain('"Authorization"');
+      expect(error).not.toContain("half");
+    },
+  );
 
   it("rejects sse transport with guidance pointing at the http transport", async () => {
     const secrets = mock<SecretsStore>();

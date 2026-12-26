@@ -454,7 +454,9 @@ The image entrypoint dispatches based on the first arg:
 | `gen-key` | Print a fresh `COGMO_MASTER_KEY` to stdout. |
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
-| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`. See [Replacing a secret](#replacing-a-secret). |
+| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store the one a tool server's config names. See [Replacing a secret](#replacing-a-secret). |
+| `profile` | List the profiles with their tool sets (`list`), replace one's tool set (`tools <profile> <tool>...`) and mark one private (`private <profile> --yes`), org profiles included; see [Profiles](#profiles). |
+| `mcp private <server>` | Offer a tool server's tools only to private profiles that name it; see [A private tool server](#a-private-tool-server). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
@@ -495,6 +497,77 @@ SELECT 'image', p.name, s.name FROM image_providers p JOIN secrets s ON s.id = p
 ```
 
 A skill or an MCP server may still read a provider's key under its old name, `<provider>_api_key`. Point it at the provider's own row instead of replacing the old one: `tavily_api_key` and `fal_api_key` are also web search's and the built-in fal's.
+
+### A tool server's secret
+
+A tool server's password or token never has to go through chat. Name it in the config you give `/mcp add`, as `mcp:<server>:<key>`, and store it with `cogmo secrets set` before you approve the server:
+
+```
+/mcp add mail {"transport":"http","url":"https://mail.example/mcp","headers":{"Authorization":{"kind":"secret","name":"mcp:mail:authorization"}}}
+```
+
+```bash
+# The file holds the header's whole value, such as: Bearer <token>
+docker exec -i cogmo node dist/main.js secrets set mcp:mail:authorization < authorization.txt
+```
+
+The command stores a new secret only under a name that starts with `mcp:` and that a server's config refers to.
+
+### Profiles
+
+A profile's tool set is a list of tool names and patterns; a tool is offered when any one of them matches it. A new list replaces the whole old one; a tool added is offered from the next turn, and one removed stops at the next call. The profile setup makes is `assistant`:
+
+```bash
+docker exec cogmo node dist/main.js profile list
+docker exec cogmo node dist/main.js profile tools assistant                                        # show
+docker exec cogmo node dist/main.js profile tools assistant web_search fetch_url 'mcp__github__*'  # replace
+docker exec cogmo node dist/main.js profile tools assistant --none                                 # no tools
+```
+
+Quote patterns, or the shell may expand them. `*` allows every tool, those of tool servers and skills added later included. An exclusion takes nothing away from the entries beside it: `'*' '!mcp__github__*'` still allows every tool. To keep one out, list the ones you want.
+
+**A private profile** is for data that must not reach your other profiles, such as a mailbox behind a tool server ([`design/agents.md` → Private Profiles](design/agents.md#private-profiles-confirmed)). Create it in chat with `/profile new mail`, name its tools, then mark it:
+
+```bash
+docker exec cogmo node dist/main.js profile tools mail memory_recall 'mcp__mail__*'
+docker exec cogmo node dist/main.js profile private mail         # says what would change
+docker exec cogmo node dist/main.js profile private mail --yes   # marks it
+```
+
+Nothing from its conversations goes to long-term memory, learned rules, core memory or the file workspace, and they can't be switched to another profile. It is offered only the tools its set names in full, and one server's by a pattern that spells the server out: `*` offers nothing. Once one exists, two things change for every profile: the file tools and skills no longer reach the images, documents and voice clips stored beside the workspace, and the Telegram bot sends its messages without link previews. The command warns about each named tool that may send what the profile reads somewhere else. The mark is permanent, and the profile new chats start with can't have it. A release without the mark ignores it, so don't run an older one on this database.
+
+The mark is on the profile, not on its tool servers: mark those [too](#a-private-tool-server).
+
+### A private tool server
+
+A mailbox, or any other data you want in one profile only, takes a private server and a private profile. Set them up in this order, so that no other profile is ever offered the server's tools:
+
+1. In chat, add the server, naming its credential rather than giving it:
+
+   ```
+   /mcp add mail {"transport":"http","url":"https://mail.example/mcp","headers":{"Authorization":{"kind":"secret","name":"mcp:mail:authorization"}}}
+   ```
+
+2. Mark the server, then store the credential. From the mark on, no `*` offers its tools and no skill can read its secrets:
+
+   ```bash
+   docker exec cogmo node dist/main.js mcp private mail
+   # The file holds the header's whole value on one line, such as: Bearer <token>
+   docker exec -i cogmo node dist/main.js secrets set mcp:mail:authorization < authorization.txt
+   ```
+
+3. In chat, create the profile with `/profile new mail`, answer the bot's questions about its prompt and model, and reply `save`. Then give it its tools and mark it:
+
+   ```bash
+   docker exec cogmo node dist/main.js profile tools mail memory_recall 'mcp__mail__*'
+   docker exec cogmo node dist/main.js profile private mail --yes
+   ```
+
+4. In chat, connect with `/mcp approve mail`, then approve each tool you want with `/mcp approve mail <tool>`. Leave out one that sends unless you mean to allow it: text in a mail can try to talk the model into using it.
+
+5. In chat, start a conversation under the profile with `/new mail`.
+
+Only removing the server takes its mark off. One added again under the name starts without the mark. For a server already in use, issue a new credential after marking it: a skill could have read the old one.
 
 ## Web UI
 

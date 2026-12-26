@@ -4,7 +4,7 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
-import { mockFilesService } from "../../test/factories.js";
+import { mockFilesService, mockMcpStore } from "../../test/factories.js";
 import type { CtxHttp } from "../ctx-http.js";
 import { frontmatterSchemas } from "../deploy/schemas.js";
 import { hashLockfileContents } from "../deps.js";
@@ -129,6 +129,7 @@ describe("executeRun", () => {
         store,
         runInTx: fakeRunInTx,
         secretsStore,
+        mcpStore: mockMcpStore(),
         userTimezone: "UTC",
         runtime: runtimeConfig(resolve),
         ctxHttp: undefined,

@@ -1,6 +1,8 @@
 import { err as failure, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import type { McpServer } from "../mcp/config.js";
+import type { McpStore } from "../mcp/store/index.js";
 import type { ReadValueError } from "../secrets/replace-secret.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { captureIo, fakeRunInTx } from "../test/factories.js";
@@ -8,6 +10,22 @@ import { type LoadDeps, runCli } from "./run.js";
 import { type SecretsCliDeps, secretsCli } from "./secrets.js";
 
 const VALUE = "sk-new-value";
+
+const MAIL_SERVER: McpServer = {
+  id: "mcp-1",
+  name: "mail",
+  config: {
+    transport: "http",
+    url: "https://mail.example/mcp",
+    headers: { Authorization: { kind: "secret", name: "mcp:mail:authorization" } },
+  },
+  enabled: true,
+  approvalStatus: "pending",
+  private: false,
+  lastConnectedAt: null,
+  lastError: null,
+  createdAt: new Date(0),
+};
 
 function setup(value: Result<string, ReadValueError>) {
   const secretsStore = mock<SecretsStore>();
@@ -20,9 +38,12 @@ function setup(value: Result<string, ReadValueError>) {
   secretsStore.listSecrets.mockResolvedValue([
     { id: "s1", name: "tavily_api_key", description: null, validatedAt: null },
   ]);
+  const mcpStore = mock<McpStore>();
+  mcpStore.listServers.mockResolvedValue([MAIL_SERVER]);
   const loadDeps = vi.fn<LoadDeps<SecretsCliDeps>>(async () => ({
     runInTx: fakeRunInTx,
     secretsStore,
+    mcpStore,
     readValue: async () => value,
   }));
   const { io, out, err } = captureIo();
@@ -47,7 +68,21 @@ describe("secretsCli set", () => {
     expect([...out, ...err].join("\n")).not.toContain(VALUE);
   });
 
+  it("stores the secret an MCP server's config names, never showing the value (exit 0)", async () => {
+    const { run, secretsStore, out, err } = setup(ok(VALUE));
+
+    expect(await run(["set", "mcp:mail:authorization"])).toBe(0);
+
+    expect(secretsStore.putSecret).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: "mcp:mail:authorization", plaintext: VALUE }),
+    );
+    expect(out.join("\n")).toContain('Stored the secret "mcp:mail:authorization".');
+    expect([...out, ...err].join("\n")).not.toContain(VALUE);
+  });
+
   it.each([
+    ["mcp:mail:typo", ok(VALUE), /add the server first/],
     ["tavily", ok(VALUE), /No secret with that name is stored[\s\S]*Stored: tavily_api_key/],
     ["egress-ca/1", ok(VALUE), /cogmo skills rotate-egress-ca/],
     ["github_identity:default", ok(VALUE), /cogmo setup/],
@@ -65,8 +100,25 @@ describe("secretsCli set", () => {
       expect(err.join("\n")).not.toContain(VALUE);
       expect(out).toEqual([]);
       expect(secretsStore.replaceSecretValue).not.toHaveBeenCalled();
+      expect(secretsStore.putSecret).not.toHaveBeenCalled();
     },
   );
+
+  it("reports a secret another command stored meanwhile, leaving it (exit 1)", async () => {
+    const { run, secretsStore, out, err } = setup(ok(VALUE));
+    secretsStore.getSecretMeta.mockResolvedValueOnce(undefined).mockResolvedValue({
+      id: "s2",
+      name: "mcp:mail:authorization",
+      description: null,
+      validatedAt: null,
+    });
+
+    expect(await run(["set", "mcp:mail:authorization"])).toBe(1);
+
+    expect(err.join("\n")).toContain("run this again to replace it");
+    expect(out).toEqual([]);
+    expect(secretsStore.putSecret).not.toHaveBeenCalled();
+  });
 
   it.each([
     [["set", "tavily_api_key", VALUE]],

@@ -170,14 +170,14 @@ describe("buildSubAgentTools", () => {
       builtIns: [spec],
       skillTools: [],
       mcpTools: [],
-      toolSetGlobs: ["subagent__*"],
+      profile: { toolSet: ["subagent__*"], private: false },
     });
     expect(present.get("subagent__writer")).toBeDefined();
     const absent = composeTurnTools({
       builtIns: [spec],
       skillTools: [],
       mcpTools: [],
-      toolSetGlobs: [],
+      profile: { toolSet: [], private: false },
     });
     expect(absent.get("subagent__writer")).toBeUndefined();
   });

@@ -1,5 +1,7 @@
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
+import { isPrivateServerSecret } from "../../mcp/private-server-secret.js";
+import type { McpStore } from "../../mcp/store/index.js";
 import { isEgressCaSecret } from "../../secrets/names.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { loggableError } from "../../util/loggable-error.js";
@@ -11,6 +13,8 @@ const log = logger.child({ component: "skills.egress" });
 export interface BoundSecretValuesDeps {
   runInTx: Transactor;
   secretsStore: Pick<SecretsStore, "getSecret">;
+  /** Says which secrets are a private tool server's, which no skill uses. */
+  mcpStore: Pick<McpStore, "listServers">;
   admit(subject: EgressSubject): Promise<EgressAdmission>;
 }
 
@@ -32,6 +36,7 @@ export async function boundSecretValues(
     // Filled again from the start when the transaction is retried.
     values.clear();
     for (const name of readable) {
+      if (await isPrivateServerSecret(tx, deps.mcpStore, name)) continue;
       const value = await deps.secretsStore.getSecret(tx, name).catch((err: unknown) => {
         // One that cannot be decrypted is no value to send, as a missing one is.
         log.error({ err: loggableError(err), secret: name }, "a bound secret could not be read");

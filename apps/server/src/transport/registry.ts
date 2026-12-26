@@ -4,6 +4,7 @@ import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflection.js";
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
+import { createPrivateProfileCheck } from "../agent/profile/private-profile-check.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
@@ -122,6 +123,7 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
   const adapters: ChannelAdapter[] = [];
   const unsupported: UnsupportedChannel[] = [];
   const adapterMap = new Map<string, AdapterEntry>();
+  const privateProfileExists = createPrivateProfileCheck(deps);
 
   const channels = await deps.runInTx((tx) => transportStore.getAllChannels(tx));
 
@@ -175,6 +177,7 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       transport,
       attachments: deps.attachments,
       boundary: deps.boundary,
+      linkPreviewsOff: privateProfileExists,
       ...(deps.codingStore &&
         deps.codingStreamingRegistry && {
           codingProgress: {

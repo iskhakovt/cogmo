@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNull, or, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, notExists, or, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
@@ -57,10 +57,24 @@ export interface PendingMemoryFilter {
   ids?: ReadonlyArray<string>;
 }
 
-/** A user's pending rows, narrowed by `filter`. */
-function pendingRowsOf(userId: string, filter: PendingMemoryFilter | undefined): SQL | undefined {
+/**
+ * A user's pending rows, narrowed by `filter`, without those a private profile
+ * staged: they never leave the table for the shared memory bank.
+ */
+function pendingRowsOf(
+  tx: Transaction,
+  userId: string,
+  filter: PendingMemoryFilter | undefined,
+): SQL | undefined {
+  const stagers = alias(profiles, "stagers");
   return and(
     eq(pendingMemories.userId, userId),
+    notExists(
+      tx
+        .select({ id: stagers.id })
+        .from(stagers)
+        .where(and(eq(stagers.id, pendingMemories.profileId), eq(stagers.private, true))),
+    ),
     filter?.stagedBy === undefined ? undefined : eq(pendingMemories.profileId, filter.stagedBy),
     filter?.sources === undefined
       ? undefined
@@ -107,7 +121,8 @@ export interface PendingMemoryStore {
   ): Promise<void>;
 
   /**
-   * Read pending rows for a user, oldest first (FIFO drain order).
+   * Read pending rows for a user, oldest first (FIFO drain order). A row a
+   * private profile staged is never returned, by id either.
    *
    * `limit` caps the result size — the drain passes a bounded value
    * so one pass stays small. Omit to read every pending row (tests, ad-hoc tooling).
@@ -120,7 +135,7 @@ export interface PendingMemoryStore {
     filter?: PendingMemoryFilter,
   ): Promise<ReadonlyArray<PendingMemory>>;
 
-  /** Count a user's pending rows, `filter` narrowing them as `getPendingMemories` does. */
+  /** Count the user's pending rows `getPendingMemories` would read, before its limit. */
   countPendingMemories(
     tx: Transaction,
     userId: string,
@@ -192,7 +207,7 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
     const rows = await tx
       .select({ value: count() })
       .from(pendingMemories)
-      .where(pendingRowsOf(userId, filter));
+      .where(pendingRowsOf(tx, userId, filter));
     return rows[0]?.value ?? 0;
   }
 
@@ -249,7 +264,7 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
           eq(profiles.userId, pendingMemories.userId),
         ),
       )
-      .where(pendingRowsOf(userId, filter))
+      .where(pendingRowsOf(tx, userId, filter))
       // Secondary sort by id breaks createdAt ties — bulk inserts share a
       // timestamp, but UUIDv7 ids are time-ordered, so the tiebreak preserves
       // insertion order for callers that care (drain FIFO, tests).

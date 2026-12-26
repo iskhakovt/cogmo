@@ -61,7 +61,7 @@ const TURNS_PER_PHASE: Readonly<Record<EvolutionTrigger, number>> = { idle: 10, 
 
 /** The fire's conversation as its steps need it, or why there is no fire. */
 export type LoadedFire =
-  | { kind: "skipped"; reason: "conversation_not_found" | "profile_not_found" }
+  | { kind: "skipped"; reason: "conversation_not_found" | "profile_not_found" | "private_profile" }
   | {
       kind: "fire";
       fire: ObserverFire;
@@ -190,7 +190,7 @@ export type ObserverResult =
   | {
       status: "skipped";
       /** `nothing_new`: no turn to observe, no held turn released, no staged row, no phase failed. */
-      reason: "conversation_not_found" | "profile_not_found" | "nothing_new";
+      reason: "conversation_not_found" | "profile_not_found" | "private_profile" | "nothing_new";
     }
   | ({ status: "processed"; conversationId: string; eventId: string } & ObserverOutcome);
 
@@ -438,13 +438,15 @@ export async function runObserver(
 
   const loaded = settledValue(await steps.calls.loadObserverFire({ conversationId }));
   if (loaded.kind === "skipped") {
-    log.warn(
-      match(loaded.reason)
-        .with("conversation_not_found", () => "observer: conversation not found")
-        .with("profile_not_found", () => "observer: profile not found")
-        .exhaustive(),
-      { conversationId },
-    );
+    match(loaded.reason)
+      .with("conversation_not_found", () =>
+        log.warn("observer: conversation not found", { conversationId }),
+      )
+      .with("profile_not_found", () => log.warn("observer: profile not found", { conversationId }))
+      .with("private_profile", () =>
+        log.debug("observer: a private profile's conversation isn't observed", { conversationId }),
+      )
+      .exhaustive();
     return { status: "skipped", reason: loaded.reason };
   }
   const { fire, model, activeChannelTypes } = loaded;

@@ -495,5 +495,34 @@ describe("DrizzlePendingMemoryStore", () => {
         ),
       ).rejects.toThrow();
     });
+
+    it("leaves out rows a private profile staged, by id and in the count, before the limit", async () => {
+      const userId = await seedUser(tx);
+      const profileOf = (name: string) =>
+        tx((trx) =>
+          new DrizzleProfileStore()
+            .createProfile(trx, { userId, name, basePrompt: "p", model: "m", toolSet: [] })
+            .then((r) => r._unsafeUnwrap().id),
+        );
+      const [closed, shared] = [await profileOf("mail"), await profileOf("work")];
+      const stage = (profileId: string | null, content: string) =>
+        tx((trx) =>
+          store.stagePendingMemory(trx, { userId, profileId, content, source: "live_retain" }),
+        );
+      const held = await stage(closed, "from the mailbox");
+      const kept = [await stage(shared, "from work"), await stage(null, "from nowhere")];
+      const ids = [held, ...kept].map((r) => r.id);
+
+      await tx((trx) => new DrizzleProfileStore().markProfilePrivate(trx, closed));
+
+      const read = (limit?: number, filter?: Parameters<typeof store.getPendingMemories>[3]) =>
+        tx((trx) => store.getPendingMemories(trx, userId, limit, filter));
+      expect((await read()).map((r) => r.id)).toEqual(kept.map((r) => r.id));
+      expect((await read(1)).map((r) => r.id)).toEqual([kept[0]?.id]);
+      expect(await read(undefined, { ids: [held.id] })).toEqual([]);
+      expect(await read(undefined, { stagedBy: closed })).toEqual([]);
+      expect((await read(undefined, { ids })).map((r) => r.id)).toEqual(kept.map((r) => r.id));
+      expect(await tx((trx) => store.countPendingMemories(trx, userId))).toBe(2);
+    });
   });
 });

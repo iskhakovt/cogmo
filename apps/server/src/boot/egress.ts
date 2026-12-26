@@ -86,6 +86,7 @@ export interface SkillEgress {
 type EgressCore = Pick<
   CoreDeps,
   | "bootstrapLock"
+  | "mcpStore"
   | "runInTx"
   | "secretsStore"
   | "serveStore"
@@ -168,7 +169,7 @@ export async function createSkillEgress(
             admit,
             secrets: (subject, names) =>
               boundSecretValues(
-                { runInTx, secretsStore: core.secretsStore, admit },
+                { runInTx, secretsStore: core.secretsStore, mcpStore: core.mcpStore, admit },
                 subject,
                 names,
               ),

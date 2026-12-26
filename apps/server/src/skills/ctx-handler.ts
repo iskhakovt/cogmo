@@ -3,6 +3,8 @@ import { match } from "ts-pattern";
 import { describeFileError } from "../agent/files.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { isPrivateServerSecret } from "../mcp/private-server-secret.js";
+import type { McpStore } from "../mcp/store/index.js";
 import { isEgressCaSecret } from "../secrets/names.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
@@ -33,6 +35,8 @@ export interface DefaultCtxHandlerOptions {
   /** The user the run acts for — what `ctx.user()` returns. */
   user: CtxUser;
   secretsStore: SecretsStore;
+  /** Says which secrets are a private tool server's, which no skill gets. */
+  mcpStore: Pick<McpStore, "listServers">;
   runInTx: Transactor;
   /**
    * The run's scoped services. `ctx.memory` gets the scoping the agent's own
@@ -144,6 +148,7 @@ export class DefaultCtxHandler implements CtxHandler {
   #runId: string;
   #user: CtxUser;
   #secretsStore: SecretsStore;
+  #mcpStore: DefaultCtxHandlerOptions["mcpStore"];
   #runInTx: Transactor;
   #memory: SkillRunServices["memory"];
   #files: SkillRunServices["files"];
@@ -161,6 +166,7 @@ export class DefaultCtxHandler implements CtxHandler {
     this.#runId = opts.runId;
     this.#user = opts.user;
     this.#secretsStore = opts.secretsStore;
+    this.#mcpStore = opts.mcpStore;
     this.#runInTx = opts.runInTx;
     this.#memory = opts.service.memory;
     this.#files = opts.service.files;
@@ -272,12 +278,22 @@ export class DefaultCtxHandler implements CtxHandler {
     if (isEgressCaSecret(name)) {
       return refused("not_in_allowlist", `secret '${name}' is Cogmo's own`, name);
     }
-    // Not looked up: the proxy refuses the request that needs one with no value,
-    // so that the run ends as that and not as the skill's own error.
-    if (this.#placeholder !== undefined && this.#boundSecrets.has(name)) {
-      return served("secrets.get", this.#placeholder(name), name);
+    const placeholder = this.#boundSecrets.has(name) ? this.#placeholder?.(name) : undefined;
+    const { reserved, value } = await this.#runInTx(async (tx) => {
+      if (await isPrivateServerSecret(tx, this.#mcpStore, name)) {
+        return { reserved: true, value: undefined };
+      }
+      return {
+        reserved: false,
+        value: placeholder === undefined ? await this.#secretsStore.getSecret(tx, name) : undefined,
+      };
+    });
+    if (reserved) {
+      return refused("not_in_allowlist", `secret '${name}' belongs to a private tool server`, name);
     }
-    const value = await this.#runInTx((tx) => this.#secretsStore.getSecret(tx, name));
+    // Its value is not looked up: the proxy refuses the request that needs one with
+    // no value, so that the run ends as that and not as the skill's own error.
+    if (placeholder !== undefined) return served("secrets.get", placeholder, name);
     if (value === undefined) {
       return refused("secret_not_found", `secret '${name}' is declared but not configured`, name);
     }
@@ -327,12 +343,18 @@ export class DefaultCtxHandler implements CtxHandler {
     const skillName = this.#manifest.name;
     const tags = parsed.data.tags ?? [];
     const fromSkill = `from skill '${skillName}'`;
-    await this.#memory.stageRetain(parsed.data.content, {
+    const staged = await this.#memory.stageRetain(parsed.data.content, {
       context: tags.length > 0 ? `${fromSkill}, tagged ${tags.join(", ")}` : fromSkill,
       source: "skill",
       skillName,
     });
-    return served("memory.remember", null, null);
+    return staged.isErr()
+      ? refused(
+          "write_failed",
+          "the run's profile is private, so nothing from it goes to long-term memory",
+          null,
+        )
+      : served("memory.remember", null, null);
   }
 
   // A workspace operation's own failure (a missing file, a quota) is the

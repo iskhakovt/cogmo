@@ -54,6 +54,14 @@ export const McpServerConfigSchema = z.discriminatedUnion("transport", [
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
 export type McpTransportKind = McpServerConfig["transport"];
 
+/** The names of the `secrets` rows a server's config reads when it connects. */
+export function secretNamesOf(config: McpServerConfig): ReadonlyArray<string> {
+  const sources = config.transport === "stdio" ? config.env : config.headers;
+  return Object.values(sources)
+    .filter((source) => source.kind === "secret")
+    .map((source) => source.name);
+}
+
 // --- Tool schema pinning ---
 
 /**
@@ -102,6 +110,8 @@ export interface McpServer {
   config: McpServerConfig;
   enabled: boolean;
   approvalStatus: McpServerApprovalStatus;
+  /** Its tools go only to a private profile that names it, and its secrets to no skill. */
+  private: boolean;
   lastConnectedAt: Date | null;
   lastError: string | null;
   createdAt: Date;
