@@ -679,7 +679,7 @@ Recommendation: a later spike behind a flag, measured on the memory routing eval
 
 ## Private Profiles `[proposed]`
 
-A conversation under a [private profile](agents.md#private-profiles-proposed) is not observed. `loadObserverFire` returns `skipped: private_profile`, which `/reflect` shows, and `discoverTurns` returns an empty plan in the transaction that would insert the rows, for a conversation switched to the profile while a fire runs. No row is written for its turns: the conversation's profile says why, for all of them, and it can't change.
+A conversation under a [private profile](agents.md#private-profiles-proposed) is not observed. `loadObserverFire` returns `skipped: private_profile`, which `/reflect` shows, and `discoverTurns` returns an empty plan in the transaction that would insert the rows, for a conversation switched to the profile while a fire runs. No row is written for its turns: the conversation's profile says why, for all of them, and it can't change. The drain of the user's [staged memories](memory.md) is part of the fire, so it waits too, for the next idle of a conversation whose profile isn't private: a user who chats only in private ones leaves a scheduled skill's writes staged.
 
 <a id="slice-1a"></a>
 
