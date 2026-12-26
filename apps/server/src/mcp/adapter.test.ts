@@ -297,6 +297,19 @@ describe("mcpDescriptorToToolSpec", () => {
       );
     });
 
+    it("leaves out the content where a link's description or the structured content repeats it", async () => {
+      const bytes = data.repeat(200);
+      const uri = `data:image/png;base64,${bytes}`;
+      const link = { type: "resource_link", name: "chart", uri, description: uri };
+      const image = { type: "image", data: bytes, mimeType: "image/png" };
+      const out = (
+        await call({ content: [link, image], structuredContent: { preview: image, id: 7 } })
+      )._unsafeUnwrap();
+      expect(out).not.toContain(data);
+      expect(out).toContain('"id":7');
+      expect(out).toContain('"data":"[base64: 2 kB]"');
+    });
+
     it("measures line-wrapped base64 by the bytes it decodes to", async () => {
       const wrapped = "A".repeat(1320).replace(/.{76}/g, "$&\r\n");
       const content = [{ type: "image", data: wrapped, mimeType: "image/png" }];

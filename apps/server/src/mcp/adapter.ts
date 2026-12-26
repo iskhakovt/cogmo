@@ -172,7 +172,7 @@ function readBlock(block: McpContentBlock): ReadBlock {
     .with({ type: "resource_link" }, ({ name, title, uri, mimeType, description }) => ({
       text: [
         label("link", [withoutInlineData(title ?? name), withoutInlineData(uri), mimeType]),
-        description,
+        description === undefined ? undefined : withoutInlineData(description),
       ]
         .filter((line) => line !== undefined)
         .join("\n"),
@@ -200,11 +200,15 @@ function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
   return `[${kind}: ${facts.filter((fact) => fact !== undefined).join(", ")}]`;
 }
 
-/** A `data:` URI holds the content itself, so only its media type is shown; other text is kept. */
+/**
+ * Text with the bytes it is made of left out: a `data:` URI keeps its media
+ * type, and a long run of bare base64 its size. Other text is kept.
+ */
 function withoutInlineData(text: string): string {
-  return /^data:(?:[\w.+-]+\/[\w.+-]+)?\s*(?:;[^,;]*)*,/i.test(text)
-    ? `${text.split(",", 1)[0]?.slice(0, 100)},…`
-    : text;
+  if (/^data:(?:[\w.+-]+\/[\w.+-]+)?\s*(?:;[^,;]*)*,/i.test(text)) {
+    return `${text.split(",", 1)[0]?.slice(0, 100)},…`;
+  }
+  return /^[A-Za-z0-9+/_=\r\n-]{1000,}$/.test(text) ? label("base64", [base64Size(text)]) : text;
 }
 
 function base64Size(data: string): string {
