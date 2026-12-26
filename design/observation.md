@@ -677,11 +677,11 @@ What is missing or costly:
 
 Recommendation: a later spike behind a flag, measured on the memory routing eval ([memory.md](memory.md#evaluation)) against per-turn cogmo extraction. The turn state machine is unchanged by it: the memories phase's extraction becomes `{ phase: "memories"; mode: "raw" }`, and apply is the one retain.
 
-<a id="slice-1a"></a>
-
 ## Private Profiles `[proposed]`
 
-A conversation under a [private profile](agents.md#private-profiles-proposed) is not observed. `loadObserverFire` returns `skipped: private_profile`, which `/reflect` shows, and `discoverTurns` returns an empty plan in the transaction that would insert the rows, for a conversation switched to the profile while a fire runs. No row is written for its turns.
+A conversation under a [private profile](agents.md#private-profiles-proposed) is not observed. `loadObserverFire` returns `skipped: private_profile`, which `/reflect` shows, and `discoverTurns` returns an empty plan in the transaction that would insert the rows, for a conversation switched to the profile while a fire runs. No row is written for its turns: the conversation's profile says why, for all of them, and it can't change.
+
+<a id="slice-1a"></a>
 
 ## Slice 1a: Corrections by Turn `[confirmed]`
 

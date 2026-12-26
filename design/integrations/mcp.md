@@ -123,11 +123,16 @@ Pinning the hash defends against schema rug-pull (CyberArk-documented attack: Da
 
 ### Private servers `[proposed]`
 
-`mcp_servers.private` marks a server whose data must stay with the profiles meant to have it. A private server's tools are offered only to a [private profile](../agents.md#private-profiles-proposed) whose `tool_set` names the server: an entry that starts with `mcp__<server>__`. `*`, `mcp__*` and an exclusion of something else never offer them. `resolveTools` takes the profile, and applies this where it applies the globs.
+`mcp_servers.private` marks a server whose data must stay with the profiles meant to have it. A private server's tools are offered only to a [private profile](../agents.md#private-profiles-proposed) whose `tool_set` names the server: an entry that starts with a literal `mcp__<server>__` and matches the tool. `*`, `mcp__*` and `!x` never offer them. `resolveTools({ profile, budget })` takes the profile's `toolSet` and `private`, and applies this where it applies the globs.
 
 - **Its secrets are its own.** `ctx.secrets.get` refuses a name any private server's config refers to, whatever the skill's manifest declares, as it refuses the egress CA's. Removing the server ends that; the secret's row stays.
-- **Setting it.** `cogmo mcp private <server>`, and `cogmo mcp public <server>` to undo it: conversations that read the server are held by their profile's mark, not by this one. The command names each profile that loses the tools, and why: not private, or not naming the server. `/mcp list` shows the mark.
+- **Setting it.** `cogmo mcp private <server>`, and `cogmo mcp public <server>` to undo it: conversations that read the server are held by their profile's mark, not by this one. `private` names each profile that loses the tools, and why: not private, or not naming the server. `public` names each that gains them. `/mcp list` shows the mark.
 - **From before the mark.** A conversation under a profile that isn't private keeps what it read, and the Observer may still extract it. Mark a new server before `/mcp approve`, when it has no tools yet.
+
+| Transition | Writes | A call in progress |
+|-|-|-|
+| public → private | `private = true` | One that listed the tools before the mark finishes; the next finds none |
+| private → public | `private = false`; every profile whose `tool_set` matches is offered the approved tools, and skills may read the secrets their manifests name | Unaffected |
 
 ### Secrets
 
@@ -166,7 +171,7 @@ export interface McpRegistry {
 
   // per conversation turn — returns ToolSpecs to merge with native registry
   resolveTools(params: {
-    toolGlobs: readonly string[];            // from profile.toolSet; empty = no MCP tools
+    toolGlobs: readonly string[];            // from profile.toolSet; empty = no MCP tools. [proposed] profile: { toolSet, private }
     budget?: number;                         // overrides the registry's cap for this call
   }): Promise<readonly ToolSpec[]>;
 

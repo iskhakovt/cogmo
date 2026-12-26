@@ -223,20 +223,27 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | Way out | Closed by |
 |-|-|
 | Memories and learned rules the Observer extracts | The fire is skipped as `private_profile`; discovery checks again in its own transaction, so a fire already running when the chat switches to the profile finds none of its turns |
-| `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. The drain leaves out rows a private profile staged, those from before the mark included |
+| `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
-| Documents, images and uploads in the same bucket (`generated/`, `inbound/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists |
+| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The attachment store takes its prefixes from the list the file service hides |
 | `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
-| `/profile switch` to a profile that isn't private | Refused, since the history would go along. `/new` starts a conversation there |
+| `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new` starts a conversation there |
 | Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
 
 `rule_set` and `draft_skill` will be closed the same way when they are built.
 
-**What it leaves to the tool set, by name only.** In a private profile a wildcard matches nothing: a tool is offered only if a `tool_set` entry is its exact name, or starts with `mcp__<server>__`. `*`, `sub*` and `!x` offer nothing, so a skill or server added next month is never in it unasked. What can then carry text out is a list the operator wrote: `web_search`, `web_answer`, `fetch_url`, `generate_image`, `subagent__<name>`, `delegate_coding`, a skill (as far as its manifest's hosts), another server, and the private server's own tools: a mailbox that can send is a way out by itself. A run `start_pipeline` starts stays under the profile, and its stages only narrow these tools.
+**What it leaves to the tool set, by name only.** In a private profile an entry offers a tool in one of two ways, and any other entry (`*`, `sub*`, `!x`) offers nothing:
 
-One function decides, `profileToolMatcher({ toolSet, private })`, for the built-in, image, sub-agent, skill and MCP tools alike. The frozen table doesn't: a tool the mark removes has no live handler from the turn's next call.
+- it is the tool's exact name; or
+- it starts with a literal `mcp__<server>__`, and the tool, one of that server's, matches the whole entry. `mcp__mail__read_*` offers `mcp__mail__read_thread` and not `mcp__mail__send`. A tool the server adds later is still offered only once the user approves it.
+
+So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`) isn't offered there at all, so it can't stand in for the one the operator named.
+
+What can then carry text out is a list the operator wrote: `web_search`, `web_answer`, `fetch_url`, `generate_image`, `subagent__<name>`, `delegate_coding`, a skill (to its manifest's hosts where the [egress proxy](skills.md#egress-proxy-proposed) runs; without it a container skill reaches any host), another server, and the private server's own tools: a mailbox that can send is a way out by itself. A run `start_pipeline` starts stays under the profile, and its stages only narrow these tools.
+
+One function decides, `profileToolMatcher({ toolSet, private })`, for the built-in, image, sub-agent, skill and MCP tools alike. The frozen table doesn't: each tool call builds the live handlers from the profile's row, so a tool the mark removes has none from the turn's next call. A call whose conversation has left the turn's profile gets no tool of a private one.
 
 **Warned about, not refused.** A private profile with a tool that reaches outside is allowed. Refusing would forbid answering a mail or looking up a word in it, and Cogmo can't tell what a skill or a server reaches, so a refusal would promise more than it checks. The wildcard rule makes it a decision, and `cogmo profile tools` and `cogmo profile private` list every named tool that isn't known to stay inside.
 
@@ -244,9 +251,11 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **The mark is permanent.** What it holds back is still in the conversations, tasks and staged rows, and unmarking would release all of it at once. A profile marked by mistake is replaced by a new one. For the same reason the installation's default profile can't be marked: new chats and skill runs from the command line start there.
 
-**From before the mark.** The profile's conversations are covered whole, earlier turns included, as is anything the Observer hadn't reached. Memories, rules, core memory blocks, files, pipelines and skills already made stay: nothing records which of a memory's facts came from which conversation. The command says so. A conversation that left the profile before the mark isn't covered.
+**From before the mark.** The profile's conversations are covered whole, earlier turns included, as is anything the Observer hadn't reached. Memories, rules, core memory blocks, files, pipelines and skills already made stay: Hindsight has merged their facts with others, so taking them out again can't be complete. The command says so. A conversation that left the profile before the mark isn't covered.
 
-**Operating it.** `cogmo profile list`, `cogmo profile tools <profile> <tool>...` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. No tool or chat command sets the mark or a tool set.
+**Existing rows.** Every profile and server migrates as not private, and until one is marked nothing behaves differently.
+
+**Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. No tool or chat command sets the mark or a tool set.
 
 | Transition | Guard | Writes |
 |-|-|-|
@@ -255,13 +264,16 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 | Case | State | Why safe, or the residual |
 |-|-|-|
-| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call already past its fence finishes: one file, block, pipeline or skill may still be written |
-| Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: a turn discovered before it may still be extracted |
-| `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out |
+| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline or skill |
+| Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: the turns the fire had planned, at most ten a phase and all from before the mark, may still be extracted |
+| `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
+| A turn is being prepared under a shared profile, its conversation is switched away, then the profile is marked | The turn runs on, and its result would land in the other profile's conversation | Its tool calls find the conversation under another profile and get no private tool |
+| Two switches, or a switch and the mark, at once | Both read the conversation's profile and write its row | A switch away that read the shared profile commits as one from before the mark |
+| Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Disable the private servers, and don't run the older release on this database |
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
 | The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 
-**Residuals.** The user can click a link in a reply, forward it, or use the profile in a group chat, where members read the replies. A reply's text is shown to the user, so instructions in it can still try to persuade them. What a named tool does with its input is its own.
+**Residuals.** The user can click a link in a reply, forward it, or act on what it says: injected text can try to persuade them. Telegram answers in private chats only. What a named tool does with its input is its own.
 
 ## Routing: Agents-as-Tools `[confirmed]`
 
