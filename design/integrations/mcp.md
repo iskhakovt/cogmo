@@ -83,7 +83,7 @@ Two new tables. Designs are intent — refine as Phase A reveals issues.
   //   { transport: "http",  url,    headers: { [k]: McpValueSource } }
   //   { transport: "sse",   url,    headers: { [k]: McpValueSource } }
   enabled: boolean("enabled").notNull(),
-  private: boolean("private").notNull(),     // [proposed] see Private servers
+  private: boolean("private").notNull().default(false), // [proposed] see Private servers; the default lets an older release still add one
   approvalStatus: pgEnum("pending" | "approved" | "needs_reapproval").notNull(),
   lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
   lastError: text("last_error"),
