@@ -75,7 +75,9 @@ describe("profileCli", () => {
 
   it.each([
     ["a list in one pair of quotes", "web_search fetch_url", /quote each by itself/],
-    ["a pattern the matcher can't compile", "a".repeat(65_537), /exceeds maximum/],
+    ["a pattern too long to compile", "a".repeat(65_537), /exceeds maximum/],
+    ["a pattern with an unclosed brace", "mcp__{github,linear__*", /not a valid pattern/],
+    ["a pattern with an unclosed bracket", "mcp__[a", /not a valid pattern/],
     ["an option it doesn't have", "--nothing", /--nothing/],
   ])("refuses %s (exit 2)", async (_case, tool, message) => {
     const { run, loadDeps, err } = setup();

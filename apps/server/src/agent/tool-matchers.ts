@@ -1,6 +1,19 @@
 import picomatch from "picomatch";
 
 /**
+ * Why a pattern can't be compiled, or null. The matcher itself takes one with
+ * an unclosed bracket and then matches nothing.
+ */
+export function toolPatternProblem(pattern: string): string | null {
+  try {
+    picomatch.makeRe(pattern, { dot: false, nocase: false, debug: true, strictBrackets: true });
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/**
  * Compile a list of tool-name patterns (exact names or picomatch globs) into a
  * single matcher predicate. Used by the per-turn tool composer in
  * `composeTurnTools` to gate every tool source — built-ins, skills, MCP —

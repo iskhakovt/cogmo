@@ -16,7 +16,7 @@ import { match } from "ts-pattern";
 import { type FindProfileError, findProfile } from "../agent/profile/find-profile.js";
 import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
-import { compileToolMatchers } from "../agent/tool-matchers.js";
+import { toolPatternProblem } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
 import { identifier, text } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
@@ -39,8 +39,8 @@ const toolEntry: Type<string, string> = extendType(identifier("tool"), {
     if (/\s/.test(value)) {
       throw new Error(`expected one tool or pattern, got "${value}": quote each by itself`);
     }
-    // A pattern the matcher can't compile would fail every turn of the profile.
-    compileToolMatchers([value]);
+    const problem = toolPatternProblem(value);
+    if (problem !== null) throw new Error(`not a valid pattern: ${problem}`);
     return value;
   },
 });
