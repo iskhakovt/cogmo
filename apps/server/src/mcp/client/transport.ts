@@ -49,14 +49,14 @@ export async function createTransport(
       return new StdioClientTransport({
         command: config.command,
         args: config.args,
-        env: await resolveVarMap(config.env, secrets, runInTx),
+        env: await resolveVarMap(config.env, isEnvValue, secrets, runInTx),
         // Pipe stderr so we can forward it to the structured log instead of
         // letting MCP server diagnostics leak into the parent process's stderr.
         stderr: "pipe",
         maxBufferSize: STDIO_MAX_BUFFER_BYTES,
       });
     case "http": {
-      const headers = await resolveVarMap(config.headers, secrets, runInTx);
+      const headers = await resolveVarMap(config.headers, isHeaderValue, secrets, runInTx);
       // The endpoint must answer a POST carrying requests with a `Content-Type`
       // whose media type is exactly `application/json` or `text/event-stream`
       // (parameters such as `charset=utf-8` are fine, the comparison ignores
@@ -97,14 +97,40 @@ function fetchWithSessionDeadline(url: string | URL, init?: RequestInit): Promis
   });
 }
 
+/** Whether `fetch` takes the value in a header, a line break inside it being the usual reason not to. */
+function isHeaderValue(value: string): boolean {
+  try {
+    new Headers([["x-value", value]]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvValue(value: string): boolean {
+  return !value.includes("\0");
+}
+
+/**
+ * The values by key, each one `accepts` takes. A refused one is named by its
+ * key: the runtime's own error quotes the value, and the pool stores an
+ * error's text and shows it in chat.
+ */
 async function resolveVarMap(
   vars: Record<string, McpValueSource>,
+  accepts: (value: string) => boolean,
   secrets: SecretsStore,
   runInTx: Transactor,
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const [key, source] of Object.entries(vars)) {
-    out[key] = await resolveValue(key, source, secrets, runInTx);
+    const value = await resolveValue(key, source, secrets, runInTx);
+    if (!accepts(value)) {
+      throw new Error(
+        `MCP env/header ${JSON.stringify(key)} has a value with a line break or another character not allowed there`,
+      );
+    }
+    out[key] = value;
   }
   return out;
 }
