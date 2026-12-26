@@ -7,7 +7,8 @@
  *      `not_found`, nothing written.
  *   2. A fire past `owed` returns its committed verdict.
  *   3. Read the destination: every reachable chat, the conversation each is
- *      on, and when each was last active.
+ *      on, and when each was last active. A Web UI tab counts while it is
+ *      open; with nothing but closed ones, the newest conversation does.
  *   4. Sample the clock, then decide, the first match winning: `expired`;
  *      `superseded` at or below the task's highest dispatched slot;
  *      `no_reachable_channel`; otherwise `dispatched`.
@@ -49,6 +50,7 @@ export interface AdmitScheduledFireDeps {
     | "skipFire"
     | "setLastDispatchedFor"
     | "getLastMessageTime"
+    | "findNewestPrivateConversation"
     | "createConversation"
   >;
   transportStore: Pick<
@@ -59,6 +61,8 @@ export interface AdmitScheduledFireDeps {
     | "persistInbound"
   >;
   owedEvents: Pick<OwedEventStore, "record">;
+  /** Whether the Web UI tab at the address holds a live stream to this process. */
+  isTabOpen: (platformAddress: string) => boolean;
   idleTimeoutMs: number;
   /** Wall clock: sampled after the lock wait and the reads, on every attempt. */
   clock: () => Date;
@@ -75,7 +79,7 @@ export type AdmissionVerdict =
   | { kind: "skipped"; reason: ScheduledTaskFireSkipReason }
   | { kind: "not_found" };
 
-/** Where a dispatch lands. */
+/** Where a dispatch lands. `rotate` with no channels opens a conversation and moves no chat. */
 type Destination =
   | { kind: "reuse"; conversationId: string }
   | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel> }
@@ -153,7 +157,7 @@ function decide(
  * Step 3's reads, returning the destination as of a clock sampled after them:
  * the conversation of the chat active last, when that is inside the idle
  * timeout or the conversation is empty, moving nothing; otherwise every
- * reachable chat, rotated onto a fresh conversation. Active counts from the
+ * chat in reach, rotated onto a fresh conversation. Active counts from the
  * later of the session's opening and the conversation's last message, as the
  * idle check on an inbound does (`transport/sessions/resolve-session.ts`).
  */
@@ -162,17 +166,19 @@ async function readDestination(
   deps: AdmitScheduledFireDeps,
   task: ScheduledTask,
 ): Promise<(now: Date) => Destination> {
-  const channels = await deps.transportStore.findReachableChannelsForUserProfile(
+  const reachable = await deps.transportStore.findReachableChannelsForUserProfile(
     tx,
     task.userId,
     task.profileId,
   );
-  const read = channels.filter(hasReader);
+  if (reachable.length === 0) return () => ({ kind: "none" });
+  // A closed tab shows nothing, whatever session its address still has.
+  const channels = reachable.filter(
+    (channel) => channel.receive !== "all" || deps.isTabOpen(channel.platformAddress),
+  );
   // The newest session on each conversation: the chats sharing one share its last message.
   const opened = R.pipe(
-    read.length > 0 ? read : channels,
-    R.map((channel) => channel.current),
-    R.filter(R.isNonNullish),
+    await readConversations(tx, deps, task, { reachable, channels }),
     R.sortBy([(current) => current.openedAt.getTime(), "desc"]),
     R.uniqueBy((current) => current.conversationId),
   );
@@ -190,8 +196,35 @@ async function readDestination(
     if (latest && (latest.empty || now.getTime() - latest.lastActiveMs < deps.idleTimeoutMs)) {
       return { kind: "reuse", conversationId: latest.conversationId };
     }
-    return channels.length === 0 ? { kind: "none" } : { kind: "rotate", channels };
+    return { kind: "rotate", channels };
   };
+}
+
+/**
+ * The conversations the user would see the message on: those of the chats
+ * someone reads. With every tab closed and no other reader, it is the user's
+ * newest one, which `/chat` opens, unless that runs another profile. A user
+ * with neither has only Direct addresses nobody reads, and those count.
+ */
+async function readConversations(
+  tx: Transaction,
+  deps: AdmitScheduledFireDeps,
+  task: ScheduledTask,
+  chats: {
+    reachable: ReadonlyArray<ReachableChannel>;
+    channels: ReadonlyArray<ReachableChannel>;
+  },
+): Promise<ReadonlyArray<{ conversationId: string; openedAt: Date }>> {
+  const read = chats.channels.filter(hasReader);
+  if (read.length === 0 && chats.reachable.some((channel) => channel.receive === "all")) {
+    const newest = await deps.agentStore.findNewestPrivateConversation(tx, task.userId);
+    return newest?.profileId === task.profileId
+      ? [{ conversationId: newest.id, openedAt: newest.createdAt }]
+      : [];
+  }
+  return (read.length > 0 ? read : chats.channels)
+    .map((channel) => channel.current)
+    .filter((current) => current !== null);
 }
 
 /** Step 5 for a dispatch, in the design's order. */

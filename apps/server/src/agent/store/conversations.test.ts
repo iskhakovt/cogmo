@@ -196,6 +196,26 @@ describe("DrizzleConversationStore", () => {
       expect(conversation?.lastMessagePreview).toBe("Fwd from Alice: see you at 8");
     });
 
+    it("findNewestPrivateConversation returns the user's newest private one, empty or not", async () => {
+      const userId = await seedUser(tx);
+      const other = await seedUser(tx);
+      const profileId = await seedProfile(tx);
+      const open = (owner: string, isPrivate: boolean) =>
+        tx((trx) => store.createConversation(trx, { userId: owner, profileId, isPrivate }));
+      expect(await tx((trx) => store.findNewestPrivateConversation(trx, userId))).toBeUndefined();
+
+      await open(userId, true);
+      const newest = await open(userId, true);
+      await open(userId, false);
+      await open(other, true);
+
+      expect(await tx((trx) => store.findNewestPrivateConversation(trx, userId))).toEqual({
+        id: newest.id,
+        profileId,
+        createdAt: expect.any(Date),
+      });
+    });
+
     it("listConversationsForUser excludes conversations from other users", async () => {
       const u1 = await seedUser(tx);
       const u2 = await seedUser(tx);

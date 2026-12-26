@@ -72,6 +72,7 @@ beforeAll(async () => {
           },
         },
         owedEvents: owedStore,
+        isTabOpen: () => false,
         idleTimeoutMs: 5 * 60_000,
         clock: () => NOW,
         relay,

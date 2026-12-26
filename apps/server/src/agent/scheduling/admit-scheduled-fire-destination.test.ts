@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedConversation, seedUser, TEST_MODEL } from "../../test/agent-store-fixtures.js";
-import { assertKind } from "../../test/assertions.js";
+import { assertKind, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -36,6 +36,7 @@ beforeEach(async () => {
 async function openUser() {
   const { userId, profileId, conversationId: first } = await seedConversation(tx);
   const channels = new Map<string, string>();
+  const openTabs = new Set<string>();
 
   async function channelId(type: string): Promise<string> {
     const known = channels.get(type);
@@ -50,12 +51,38 @@ async function openUser() {
   return {
     userId,
     first,
+    /** `show` opens a tab; this ends its stream and leaves its session. */
+    closeTab: (address: string) => openTabs.delete(address),
     openConversation: async (isPrivate: boolean, owner: string) =>
       (
         await tx((trx) =>
           agentStore.createConversation(trx, { userId: owner, profileId, isPrivate }),
         )
       ).id,
+    async openConversationOnAnotherProfile() {
+      const { id: other } = await tx((trx) =>
+        agentStore
+          .createProfile(trx, {
+            userId: null,
+            name: "another",
+            basePrompt: "You are another assistant.",
+            model: TEST_MODEL,
+            toolSet: [],
+          })
+          .then(expectOk),
+      );
+      return (
+        await tx((trx) =>
+          agentStore.createConversation(trx, { userId, profileId: other, isPrivate: true }),
+        )
+      ).id;
+    },
+    /** Opens the conversation `minutesAgo`. */
+    async setAge(conversationId: string, minutesAgo: number) {
+      await db.execute(
+        sql`UPDATE conversations SET created_at = now() - make_interval(mins => ${minutesAgo}) WHERE id = ${conversationId}`,
+      );
+    },
     /** A message on the conversation, `minutesAgo`. */
     async say(conversationId: string, minutesAgo: number) {
       const { id } = await tx((trx) =>
@@ -76,6 +103,7 @@ async function openUser() {
     /** The chat at `address` takes up the conversation, `minutesAgo`. */
     async show(type: string, address: string, conversationId: string, minutesAgo: number) {
       const channel = await channelId(type);
+      if (type === "web") openTabs.add(address);
       const { session } = await tx((trx) =>
         transportStore.swapSession(trx, channel, address, {
           conversationId,
@@ -123,6 +151,7 @@ async function openUser() {
           agentStore,
           transportStore,
           owedEvents: new DrizzleOwedEventStore(),
+          isTabOpen: (address) => openTabs.has(address),
           idleTimeoutMs: IDLE_MINUTES * 60_000,
           clock: () => new Date(),
         },
@@ -194,6 +223,68 @@ describe("a fire, for a user with one chat", () => {
     await user.show("web", "tab-1", user.first, 5);
 
     expect(await user.fire()).toBe(user.first);
+  });
+
+  it("lands on the open tab, not on a closed one an earlier fire was active at later", async () => {
+    const user = await openUser();
+    const earlierFire = await user.openConversation(true, user.userId);
+    await user.say(user.first, 5);
+    await user.show("web", "tab-2", user.first, 10);
+    await user.say(earlierFire, 1);
+    await user.show("web", "tab-1", earlierFire, 20);
+    user.closeTab("tab-1");
+
+    expect(await user.fire()).toBe(user.first);
+  });
+
+  it("moves an idle open tab and leaves a closed one", async () => {
+    const user = await openUser();
+    await user.say(user.first, 300);
+    await user.show("web", "tab-1", user.first, 600);
+    await user.show("web", "tab-2", user.first, 600);
+    user.closeTab("tab-1");
+
+    const landed = await user.fire();
+    expect(landed).not.toBe(user.first);
+    expect(await user.shownAt("web", "tab-2")).toBe(landed);
+    expect(await user.shownAt("web", "tab-1")).toBe(user.first);
+  });
+
+  it("lands on the newest conversation when every tab is closed", async () => {
+    const user = await openUser();
+    const newest = await user.openConversation(true, user.userId);
+    await user.say(newest, 10);
+    await user.say(user.first, 1);
+    await user.show("web", "tab-1", user.first, 20);
+    user.closeTab("tab-1");
+
+    expect(await user.fire()).toBe(newest);
+  });
+
+  it("opens a fresh conversation, moving no tab, when every tab is closed and the newest is idle", async () => {
+    const user = await openUser();
+    const newest = await user.openConversation(true, user.userId);
+    await user.setAge(newest, 600);
+    await user.say(newest, 300);
+    await user.say(user.first, 1);
+    await user.show("web", "tab-1", user.first, 20);
+    user.closeTab("tab-1");
+
+    const landed = await user.fire();
+    expect([user.first, newest]).not.toContain(landed);
+    expect(await user.shownAt("web", "tab-1")).toBe(user.first);
+  });
+
+  it("opens a fresh conversation when the newest runs another profile", async () => {
+    const user = await openUser();
+    await user.say(user.first, 1);
+    await user.show("web", "tab-1", user.first, 20);
+    user.closeTab("tab-1");
+    const other = await user.openConversationOnAnotherProfile();
+    await user.say(other, 1);
+
+    const landed = await user.fire();
+    expect([user.first, other]).not.toContain(landed);
   });
 
   it("stays out of a group: it lands on the tab and the group keeps its conversation", async () => {

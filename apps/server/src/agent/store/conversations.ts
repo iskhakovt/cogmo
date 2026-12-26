@@ -95,6 +95,12 @@ export interface ConversationStore {
     userId: string,
   ): Promise<ReadonlyArray<ConversationSummary>>;
 
+  /** The user's newest private conversation, one with no message yet included. */
+  findNewestPrivateConversation(
+    tx: Transaction,
+    userId: string,
+  ): Promise<{ id: string; profileId: string; createdAt: Date } | undefined>;
+
   /** Update a conversation's active profile. Takes effect on the next turn (current in-flight turn keeps its snapshot). */
   setConversationProfile(tx: Transaction, conversationId: string, profileId: string): Promise<void>;
 
@@ -296,6 +302,23 @@ export class DrizzleConversationStore implements ConversationStore {
           lastMessageAt,
         };
       });
+  }
+
+  async findNewestPrivateConversation(
+    tx: Transaction,
+    userId: string,
+  ): Promise<{ id: string; profileId: string; createdAt: Date } | undefined> {
+    const [newest] = await tx
+      .select({
+        id: conversations.id,
+        profileId: conversations.profileId,
+        createdAt: conversations.createdAt,
+      })
+      .from(conversations)
+      .where(and(eq(conversations.userId, userId), eq(conversations.isPrivate, true)))
+      .orderBy(desc(conversations.id))
+      .limit(1);
+    return newest;
   }
 
   async setConversationProfile(

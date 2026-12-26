@@ -56,6 +56,7 @@ function deps(runInTx: Transactor): AdmitScheduledFireDeps {
     agentStore,
     transportStore,
     owedEvents: owedStore,
+    isTabOpen: () => false,
     idleTimeoutMs: 5 * 60_000,
     clock: () => NOW,
   };

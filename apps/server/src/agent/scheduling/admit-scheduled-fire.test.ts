@@ -97,6 +97,7 @@ function deps(w: World): AdmitScheduledFireDeps {
   const log = (call: string) => w.calls.push(call);
   return {
     runInTx,
+    isTabOpen: () => false,
     idleTimeoutMs,
     clock: () => {
       log("clock");
@@ -132,6 +133,9 @@ function deps(w: World): AdmitScheduledFireDeps {
       getLastMessageTime: async () => {
         log("getLastMessageTime");
         return w.conversation?.lastMessageAt;
+      },
+      findNewestPrivateConversation: async () => {
+        throw new Error("asked for the newest conversation of a user with a chat");
       },
       createConversation: async () => {
         log("createConversation");

@@ -103,6 +103,7 @@ function activities(over: { transport?: Parameters<typeof mockTransportStore>[0]
       ...over.transport,
     }),
     owedEvents: owedStore,
+    isTabOpen: () => false,
     idleTimeoutMs: 5 * 60_000,
     clock: () => new Date("2026-05-14T09:01:00.000Z"),
     relay,

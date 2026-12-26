@@ -50,6 +50,7 @@ function deps(over: Partial<SchedulesCliDeps> = {}): SchedulesCliDeps {
       }),
     }),
     owedEvents: new DrizzleOwedEventStore(),
+    isTabOpen: () => false,
     idleTimeoutMs: 5 * 60_000,
     clock: () => NOW,
     ...over,

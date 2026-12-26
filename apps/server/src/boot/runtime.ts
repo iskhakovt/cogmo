@@ -262,6 +262,7 @@ export async function bootstrapRuntime(
       agentTools,
       timing,
       deliveryRouter: transport.deliveryRouter,
+      isTabOpen: (platformAddress) => transport.webStreamRegistry.has(platformAddress),
       codingServiceFactory: coding.codingServiceFactory,
       skillRunner,
       mcpRegistry,
