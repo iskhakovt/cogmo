@@ -5,6 +5,9 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
+import { HARDENED_CONFIG_FLAGS, NO_AMBIENT_ENV, NO_USER_ATTRIBUTES } from "./container-git.js";
+import { NO_BACKGROUND_MAINTENANCE_FLAGS } from "./git-maintenance.js";
+import type { TaskSeed } from "./types.js";
 
 const execFileP = promisify(execFile);
 const log = logger.child({ component: "coding.worktree" });
@@ -25,6 +28,8 @@ export interface AllocateWorktreeParams {
   remoteUrl: string;
   /** The assignment's `baseSha` to cut `branch` at; null cuts at the parent's HEAD. */
   baseSha: string | null;
+  /** The task's seed: any keeps the host's git config out of the tree, and its `from` is laid over the base. */
+  seed: Pick<TaskSeed, "from"> | null;
   /** Kills the clone and checkout in flight. */
   signal?: AbortSignal;
 }
@@ -73,7 +78,7 @@ export interface AllocateWorktreeResult {
 export async function allocateWorktree(
   params: AllocateWorktreeParams,
 ): Promise<AllocateWorktreeResult> {
-  const { repoPath, branch, worktreePath, remoteUrl, baseSha, signal } = params;
+  const { repoPath, branch, worktreePath, remoteUrl, baseSha, seed, signal } = params;
   await mkdir(dirname(worktreePath), { recursive: true });
 
   const existing = await classifyPath(worktreePath);
@@ -102,14 +107,92 @@ export async function allocateWorktree(
   const staging = stagingPathFor(worktreePath);
   await rm(staging, { recursive: true, force: true });
   log.info({ worktreePath, branch }, "materializing standalone clone");
-  await execFileP("git", ["clone", "--no-hardlinks", repoPath, staging], { signal });
+  // A seeded tree is checked out below, by a git that reads no config or
+  // attributes of the host's. Its template would make them the clone's own.
+  const [clone, checkoutGit] =
+    seed === null
+      ? [["clone"], git]
+      : [[...FROM_PARENT_FLAGS, "clone", "--no-checkout", "--template="], isolatedGit];
+  await execFileP("git", [...clone, "--no-hardlinks", repoPath, staging], { signal });
   // `-B` rather than `-b`: the parent repo may carry this branch from a
   // crashed prior attempt (it gets copied into the clone's refs), and the
   // task always starts from its base, or the parent's HEAD tip without one.
-  await git(staging, ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])], signal);
+  await checkoutGit(
+    staging,
+    ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])],
+    signal,
+  );
+  if (seed !== null && seed.from !== null) await layOver(staging, repoPath, seed.from, signal);
   await git(staging, ["remote", "set-url", "origin", remoteUrl], signal);
   await rename(staging, worktreePath);
   return { adopted: false };
+}
+
+/**
+ * A seeded tree's clone and fetch read the host's config, whose
+ * `safe.directory` may name the parent repo. They write no files, and run none
+ * of its hooks: `core.hooksPath` turns off a directory's, the last flag those
+ * config names for the one event the two commands have. Git reads that flag from
+ * 2.55. The image's git, 2.47, has no hooks in config; only 2.54 would run them.
+ */
+const FROM_PARENT_FLAGS: ReadonlyArray<string> = [
+  ...HARDENED_CONFIG_FLAGS,
+  "-c",
+  "hook.reference-transaction.enabled=false",
+];
+
+/**
+ * Holds the seed commit, so teardown's `rev-list HEAD --not --remotes` reads
+ * an untouched seeded tree as clean: an earlier attempt pushed its content. It
+ * is outside `origin/`, where a branch of the repo's could take the name.
+ */
+const SEED_REF = "refs/remotes/cogmo/seed";
+
+/**
+ * Makes `from.path` in the staging clone what it is at `from.commitSha`, its
+ * deletions included, and commits that on the checked-out branch
+ * (design/coding-delegation.md → The seed). A commit without the directory
+ * lays nothing over, and a directory that is already the same commits nothing.
+ * The commit is never published: `publishTree` takes the tree alone.
+ */
+async function layOver(
+  staging: string,
+  repoPath: string,
+  from: NonNullable<TaskSeed["from"]>,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const { commitSha, path } = from;
+  await git(
+    staging,
+    [
+      ...FROM_PARENT_FLAGS,
+      ...NO_BACKGROUND_MAINTENANCE_FLAGS,
+      ...["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoPath, commitSha],
+    ],
+    signal,
+  );
+  const run = (args: readonly string[]) => isolatedGit(staging, args, signal);
+  const entry = await run(["ls-tree", commitSha, "--", path]);
+  if (!/^\d+ tree /.test(entry)) return;
+  // Removed first: `restore` keeps a file whose blob the base shares, though the
+  // seed's own `.gitattributes` may check it out differently.
+  await run(["rm", "-r", "--force", "--quiet", "--ignore-unmatch", "--", path]);
+  await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
+  if ((await run(["write-tree"])) === (await run(["rev-parse", "HEAD^{tree}"]))) return;
+  await run([
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "user.email=cogmo-bot@noreply.local",
+    "-c",
+    "user.name=Cogmo (seed)",
+    "commit",
+    "--quiet",
+    "--no-verify",
+    "-m",
+    `seed: ${path} at ${commitSha}`,
+  ]);
+  await run(["update-ref", SEED_REF, "HEAD"]);
 }
 
 /**
@@ -236,6 +319,36 @@ async function headBranch(path: string): Promise<string | null> {
   }
 }
 
-async function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
-  await execFileP("git", ["-C", cwd, ...args], { signal });
+async function git(
+  cwd: string,
+  args: readonly string[],
+  signal?: AbortSignal,
+  env: Readonly<Record<string, string>> = {},
+): Promise<string> {
+  const { stdout } = await execFileP("git", ["-C", cwd, ...args], {
+    signal,
+    env: { ...process.env, ...env },
+  });
+  return stdout;
+}
+
+/**
+ * {@link git} under none of the host's config, attributes or hooks. A filter or
+ * hook of the host's would make a seeded tree differ from its commits, which
+ * teardown would salvage as the session's work.
+ */
+function isolatedGit(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
+  return git(
+    cwd,
+    [
+      ...HARDENED_CONFIG_FLAGS,
+      ...NO_USER_ATTRIBUTES,
+      ...NO_BACKGROUND_MAINTENANCE_FLAGS,
+      "--literal-pathspecs",
+      ...args,
+    ],
+    signal,
+    // The process's environment can hold git config too.
+    { ...NO_AMBIENT_ENV, GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "" },
+  );
 }

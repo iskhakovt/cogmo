@@ -21,6 +21,7 @@ import {
   PrMetadataSchema,
   PublishedCommitSchema,
   ResourceUsageSchema,
+  TaskSeedSchema,
   VerifyFindingsSchema,
   WorktreeAssignmentSchema,
 } from "../types.js";
@@ -189,6 +190,8 @@ export const codingTasks = pgTable(
     // pass; null until the first. The fix session reads it, and the next
     // failed suite overwrites it.
     verifyFindings: jsonbZod("verify_findings", VerifyFindingsSchema),
+    // What a skill draft's attempt continues and answers; null when nothing.
+    seed: jsonbZod("seed", TaskSeedSchema),
     // When the verify run repeats an install command that could not reach what
     // it downloads, written by `stageTree` under the run's claim. It means a
     // wait only at `verifying` and while the time is ahead, so nothing clears it.
@@ -214,6 +217,10 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_draft_shape",
       sql`${t.triggerSource} IN ('user', 'evolution', 'signal_pipeline') OR (${t.triggerRef} IS NOT NULL AND ${t.idempotencyKey} IS NOT NULL AND ${t.conversationId} IS NULL AND (${t.worktreeAssignment} IS NULL OR ${t.worktreeAssignment}->>'branch' IS NOT DISTINCT FROM 'draft/' || ${t.id}::text))`,
+    ),
+    check(
+      "chk_coding_tasks_seed_from_draft",
+      sql`${t.seed} IS NULL OR ${t.triggerSource} = 'skill_draft'`,
     ),
     // `IS NOT DISTINCT FROM`, since a bare `=` is NULL on a null reason, which a CHECK accepts.
     check(

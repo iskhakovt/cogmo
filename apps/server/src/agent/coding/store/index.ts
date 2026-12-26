@@ -34,6 +34,7 @@ import {
   type SessionUsage,
   SessionUsageSchema,
   type TaskFailure,
+  type TaskSeed,
   type VerifyFindings,
   type WorktreeAssignment,
 } from "../types.js";
@@ -158,6 +159,7 @@ export interface InsertTaskParams {
   triggerSource: CodingTriggerSource;
   triggerRef?: string | null;
   backend: CodingBackend;
+  seed?: TaskSeed | null;
 }
 
 /**
@@ -211,6 +213,8 @@ export interface CodingTaskRow {
   presubmitVerdict: PresubmitVerdict | null;
   /** Why the latest failed suite handed the task back; null until the first. */
   verifyFindings: VerifyFindings | null;
+  /** What a skill draft's attempt continues and answers; null when nothing. */
+  seed: TaskSeed | null;
   /** When the verify run repeats its install command; a wait only at `verifying` and while ahead. */
   installRetryAt: Date | null;
   /** Fix passes granted after failed suites and pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
@@ -723,6 +727,7 @@ function taskValues(params: InsertTaskParams) {
     triggerSource: params.triggerSource,
     triggerRef: params.triggerRef ?? null,
     backend: params.backend,
+    seed: params.seed ?? null,
     status: "queued" as const,
   };
 }

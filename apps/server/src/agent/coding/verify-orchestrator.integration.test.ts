@@ -11,14 +11,15 @@
  *
  * Pins: a passing suite pushes, opens the PR and parks at `pr_open` with its
  * events owed; a failing one fails the task, pushes nothing and salvages the
- * tree; a Cancel during the suite stops it within the watch's poll.
+ * tree; a Cancel during the suite stops it within the watch's poll; a skill
+ * draft's seeded task goes from `queued` to `pr_open`, over scripted sessions.
  */
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { Octokit } from "@octokit/rest";
@@ -39,6 +40,7 @@ import type {
   SandboxSessionState,
   SessionSpec,
 } from "../../sandbox/index.js";
+import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import {
   type GitHubIdentity,
   gitHubIdentitySecretName,
@@ -46,12 +48,16 @@ import {
 } from "../../secrets/github.js";
 import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import { buildCodingTaskCliDoneEvent } from "../../temporal/events.js";
+import {
+  buildCodingTaskCliDoneEvent,
+  buildCodingTaskPlanApprovedEvent,
+  buildCodingTaskStartEvent,
+} from "../../temporal/events.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { type FlowHarness, startFlowHarness, until } from "../../temporal/test/harness.js";
-import { expectDefined, expectOk } from "../../test/assertions.js";
+import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { idlePresubmitDeps, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import {
   createGiteaRepo,
@@ -63,7 +69,9 @@ import {
   startGiteaContainer,
 } from "../../test/gitea.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
-import type { CodingBackend } from "./backend.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
+import { admitCodingTask } from "./admit-coding-task.js";
+import type { CodingBackend, CodingEvent } from "./backend.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import type { PublishTreeDeps } from "./publish-tree.js";
@@ -89,6 +97,15 @@ let runInTx: Transactor;
 const store = new DrizzleCodingStore();
 const HOST_ASKPASS_BASE = mkdtempSync(join(tmpdir(), "cogmo-int-askpass-"));
 const SCRATCH_ROOT = mkdtempSync(join(tmpdir(), "cogmo-int-scratch-"));
+
+const WORKTREES_DIR = mkdtempSync(join(tmpdir(), "cogmo-int-worktrees-"));
+
+/** The author's sessions, for the one test that plans and executes. */
+const backend = mock<CodingBackend>();
+
+async function* session(...events: CodingEvent[]): AsyncIterable<CodingEvent> {
+  yield* events;
+}
 
 /** The test's worktree and scratch root; the sandbox and the deps read them per call. */
 let worktreePath: string;
@@ -152,6 +169,8 @@ function fakeOctokit(): Octokit {
 const aborts = new Map<string, number>();
 /** The tasks whose suite command an exec has started. */
 const suites = new Set<string>();
+/** Each task's `containers` row, for a run that stores its container's id. */
+const containerRows = new Map<string, string>();
 
 function hostSandbox(): SandboxClient {
   const live = new Map<string, SessionSpec>();
@@ -166,7 +185,7 @@ function hostSandbox(): SandboxClient {
   const handle = (spec: SessionSpec): SandboxSession => ({
     state: {
       taskId: spec.taskId,
-      containerRowId: `row-${spec.taskId}`,
+      containerRowId: containerRows.get(spec.taskId) ?? `row-${spec.taskId}`,
       dockerId: `docker-${spec.taskId}`,
     },
     exec: async () => ({
@@ -293,13 +312,12 @@ beforeAll(async () => {
     planStream: () => NULL_PLAN_STREAM,
     executeStream: () => NULL_EXECUTE_STREAM,
     sandbox: hostSandbox(),
-    // The verify run starts no session.
-    backend: mock<CodingBackend>(),
+    backend,
     secretsStore,
     devbaseImage: "ignored",
     defaultResourceLimits: { cpus: 1, memory_bytes: 1 << 30, pids: 64 },
     taskTtlMs: 60_000,
-    worktreesDir: tmpdir(),
+    worktreesDir: WORKTREES_DIR,
     askpassBaseDir: HOST_ASKPASS_BASE,
     presubmit: idlePresubmitDeps(),
     octokitFactory: fakeOctokit,
@@ -320,6 +338,7 @@ afterAll(async () => {
   if (giteaContainer) await giteaContainer.stop();
   rmSync(HOST_ASKPASS_BASE, { recursive: true, force: true });
   rmSync(SCRATCH_ROOT, { recursive: true, force: true });
+  rmSync(WORKTREES_DIR, { recursive: true, force: true });
 });
 
 const remoteUrl = () => `${gitea.url}/${GITEA_USER}/${GITEA_REPO}.git`;
@@ -545,6 +564,127 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
     ]);
     expect(files).toContain("IN-PROGRESS.md");
     expect(existsSync(worktreePath)).toBe(false);
+  }, 120_000);
+
+  it("a draft's seeded task publishes the earlier attempt's skill on a main the remote lacks", async () => {
+    const local = join(workspaceRoot, "local.git");
+    const git = async (cwd: string, ...args: string[]) =>
+      (await execFileP("git", ["-C", cwd, ...args])).stdout.trim();
+    const commit = async (path: string, text: string) => {
+      mkdirSync(dirname(join(worktreePath, path)), { recursive: true });
+      writeFileSync(join(worktreePath, path), text);
+      await git(worktreePath, "add", ".");
+      await git(worktreePath, "-c", "commit.gpgsign=false", "commit", "-q", "-m", path);
+      return git(worktreePath, "rev-parse", "HEAD");
+    };
+    // An earlier attempt's commit, then a deploy only the local `main` has.
+    await git(worktreePath, "checkout", "-q", "-b", "attempt");
+    const seedSha = await commit("skills/echo/skill.py", "attempt 1\n");
+    await git(worktreePath, "checkout", "-q", "main");
+    const localMain = await commit("skills/other/skill.py", "deployed\n");
+    await execFileP("git", ["clone", "-q", "--bare", "--single-branch", worktreePath, local]);
+    await git(local, "fetch", "-q", worktreePath, "attempt:refs/cogmo-draft/t1");
+
+    const draftId = "019e0df3-be2c-78b2-a392-c19ef36d1ff4";
+    const admitted = await runInTx(async (tx) => {
+      const repo = await store
+        .insertRepo(tx, {
+          name: `seeded-${randomBytes(4).toString("hex")}`,
+          localPath: local,
+          defaultBranch: GITEA_DEFAULT_BRANCH,
+          remoteUrl: remoteUrl(),
+          devcontainer: null,
+          allowedBackends: ["claude"],
+          verifyCommand: "grep -q 'attempt 1' skills/echo/skill.py && test -f skills/echo/fix.py",
+          authorRunsCode: false,
+          verifyInstallCommand: null,
+          taskTokenBudget: 200_000,
+          taskWallTimeSeconds: 1800,
+          maxConcurrentTasks: 1,
+          verifyTimeoutSeconds: 120,
+        })
+        .then(expectOk);
+      return admitCodingTask(
+        tx,
+        { store, owedEvents: new DrizzleOwedEventStore() },
+        {
+          repo,
+          goal: "write the echo skill",
+          source: {
+            kind: "skill_draft",
+            draftId,
+            seed: {
+              from: { commitSha: seedSha, path: "skills/echo" },
+              findings: ["ruff: E501"],
+            },
+          },
+          idempotencyKey: `skill-draft:${draftId}:1:0`,
+        },
+      );
+    });
+    assertKind(admitted, "admitted");
+    const taskId = admitted.task.id;
+    const container = await runInTx(async (tx) =>
+      new DrizzleSandboxStore().insertContainer(tx, {
+        dockerId: `docker-${taskId}`,
+        parentId: null,
+        rootTaskId: taskId,
+        depth: 0,
+        image: "ignored",
+        runtime: "runc",
+        labels: {
+          "cogmo.managed": "true",
+          "cogmo.instance": "test",
+          "cogmo.root_task": taskId,
+          "cogmo.parent": "",
+          "cogmo.depth": "0",
+        },
+        resourceLimits: { cpus: 1, memory_bytes: 1 << 30, pids: 64 },
+        ttlExpiresAt: new Date(Date.now() + 3_600_000),
+        instanceId: (await insertSandboxInstance(tx, { host: "test", pid: 1 })).id,
+      }),
+    );
+    containerRows.set(taskId, container.id);
+    const row = async () =>
+      expectDefined(await runInTx((tx) => store.getTask(tx, taskId)), "the task");
+    const complete = { kind: "complete", exitCode: 0, isError: false } as const;
+    backend.plan.mockImplementation(({ task }) => {
+      expect(task.seed?.findings).toBe("ruff: E501");
+      return session(
+        { kind: "session_started", sessionId: "s1" },
+        { kind: "plan_ready", plan: "1. fix it" },
+        complete,
+      );
+    });
+    backend.execute.mockImplementation(({ task }) => {
+      const assignment = expectDefined(task.worktreeAssignment, "the assignment");
+      if (assignment.type !== "host-path") throw new Error("expected a host path");
+      writeFileSync(join(assignment.worktreePath, "skills/echo/fix.py"), "fix\n");
+      return session(complete);
+    });
+
+    // The relay is a stub, so the test sends what each run owes.
+    const send = async (event: Parameters<typeof flow.dispatcher.emit>[0][number]) => {
+      (await flow.dispatcher.emit([event]))._unsafeUnwrap();
+    };
+    await send(buildCodingTaskStartEvent({ taskId }));
+    await until(async () => (await row()).planApprovedAt !== null, 30_000);
+    const approvedAt = expectDefined((await row()).planApprovedAt, "the approval").toISOString();
+    await send(buildCodingTaskPlanApprovedEvent({ taskId, approvedAt }));
+    await until(async () => (await row()).status === "pending_verify", 30_000);
+    expect(await flow.temporal.client.workflow.getHandle(await startVerify(taskId)).result()).toBe(
+      "pr_open",
+    );
+
+    const branch = `draft/${taskId}`;
+    const published = expectDefined((await row()).publishedCommit, "the published commit");
+    expect(await giteaBranchSha(gitea, GITEA_REPO, branch)).toBe(published.commitSha);
+    await git(worktreePath, "fetch", "-q", authedUrl(), branch);
+    // One commit on the local `main`: the seed's own is in nobody's history.
+    expect(await git(worktreePath, "rev-parse", "FETCH_HEAD^@")).toBe(localMain);
+    expect(await git(worktreePath, "diff", "--name-only", localMain, "FETCH_HEAD")).toBe(
+      "skills/echo/fix.py\nskills/echo/skill.py",
+    );
   }, 120_000);
 
   it("a Cancel during the suite stops it within the watch's poll", async () => {

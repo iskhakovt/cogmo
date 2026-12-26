@@ -1706,6 +1706,15 @@ describe("DrizzleCodingStore", () => {
         }
       });
 
+      it("alone carries a seed", async () => {
+        const seed = JSON.stringify({ from: null, findings: "ruff: E501" });
+        const set = (id: string) =>
+          db.execute(sql`UPDATE coding_tasks SET seed = ${seed}::jsonb WHERE id = ${id}`);
+
+        await set(await seedDraftTask());
+        expect(await violatedCheck(set(await seedTask()))).toBe("chk_coding_tasks_seed_from_draft");
+      });
+
       it("takes only its own draft/ branch", async () => {
         const id = await seedDraftTask();
         await parkCodingTaskAt(tx, store, id, "planning");

@@ -14,10 +14,22 @@ import {
   type OwedEventStore,
   refusedOf,
 } from "../../temporal/store/index.js";
+import { redactSecretsInText } from "../../util/redact-secrets.js";
+import { fitFindings } from "./presubmit-findings.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow, InsertTaskParams } from "./store/index.js";
+import type { TaskSeed } from "./types.js";
 
 /** What an admission that left a task queued refused to owe; empty when the start is owed. */
 type Refused = ReadonlyArray<{ eventId: string; reason: OwedEventRefusal }>;
+
+/** The most a seed's findings hold, masked. */
+const SEED_FINDINGS_MAX_BYTES = 32 * 1024;
+
+/** A draft's seed as it hands it over: its findings one by one, neither masked nor cut. */
+interface SeedRequest {
+  from: TaskSeed["from"];
+  findings: readonly string[];
+}
 
 /** Who asks for the task, with the idempotency key a skill draft must bring. */
 type AdmitSource =
@@ -25,7 +37,10 @@ type AdmitSource =
       source: { kind: "user"; conversationId: string };
       idempotencyKey: string | undefined;
     }
-  | { source: { kind: "skill_draft"; draftId: string }; idempotencyKey: string };
+  | {
+      source: { kind: "skill_draft"; draftId: string; seed: SeedRequest | null };
+      idempotencyKey: string;
+    };
 
 type AdmitOutcome =
   | { kind: "admitted"; task: CodingTaskRow; refused: Refused }
@@ -99,18 +114,34 @@ export async function admitCodingTask(
     : { kind: "recovered", task: insert.row, refused };
 }
 
+type SourceValues = Pick<
+  InsertTaskParams,
+  "triggerSource" | "triggerRef" | "conversationId" | "seed"
+>;
+
 /** The columns that say where a task came from. A draft's task has no conversation: the draft posts for it. */
-function sourceValues(
-  source: AdmitSource["source"],
-): Pick<InsertTaskParams, "triggerSource" | "triggerRef" | "conversationId"> {
+function sourceValues(source: AdmitSource["source"]): SourceValues {
   return match(source)
-    .returnType<Pick<InsertTaskParams, "triggerSource" | "triggerRef" | "conversationId">>()
+    .returnType<SourceValues>()
     .with({ kind: "user" }, ({ conversationId }) => ({ triggerSource: "user", conversationId }))
-    .with({ kind: "skill_draft" }, ({ draftId }) => ({
+    .with({ kind: "skill_draft" }, ({ draftId, seed }) => ({
       triggerSource: "skill_draft",
       triggerRef: draftId,
+      seed: seed === null ? null : { from: seed.from, findings: seedFindings(seed.findings) },
     }))
     .exhaustive();
+}
+
+/**
+ * The findings as the row holds them: masked, then cut at a finding boundary.
+ * NUL bytes go first, since a NUL inside a secret would hide it from the
+ * masker, and Postgres refuses them in JSON, as it does half a surrogate pair.
+ */
+function seedFindings(findings: readonly string[]): string {
+  return fitFindings(
+    findings.map((finding) => redactSecretsInText(finding.replaceAll("\u0000", "")).toWellFormed()),
+    (text) => Buffer.byteLength(text) <= SEED_FINDINGS_MAX_BYTES,
+  );
 }
 
 function assertSameRepo(task: CodingTaskRow, repo: CodingRepoRow, idempotencyKey: string): void {

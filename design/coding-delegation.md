@@ -245,7 +245,7 @@ coding_tasks (
   published_commit        JSONB,                                  -- [confirmed] PublishedCommitSchema = { commitSha, treeSha }: the commit the task's last verify pushed and its tree; null until the first. See Tests without credentials → State machine
   verify_findings         JSONB,                                  -- [confirmed] VerifyFindingsSchema = { runId, fixPass, reason, output }: why the latest failed install command or suite handed the task back; null until the first. See Tests without credentials → State machine
   install_retry_at        TIMESTAMPTZ,                            -- [confirmed] when the verify run repeats an install command that exited 75; null until the first. A wait only at verifying and while ahead. See Draft tasks → A fault that is not the author's
-  seed                    JSONB,                                  -- [proposed] TaskSeedSchema = { from: { commitSha, path } | null, findings }: what a skill draft's later attempt starts from; null for a first attempt and every other source. See Draft tasks → The seed
+  seed                    JSONB,                                  -- [confirmed] TaskSeedSchema = { from: { commitSha, path } | null, findings }: what a skill draft's attempt starts from; null when there is nothing to continue or answer, and for every other source. See Draft tasks → The seed
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- Per-state data tied to the status that writes it; see Task lifecycle → Per-state data.
   CONSTRAINT chk_coding_tasks_reason_with_end CHECK ((failure_reason IS NOT NULL) = (status IN ('failed', 'cancelled'))),
@@ -257,7 +257,7 @@ coding_tasks (
   CONSTRAINT chk_coding_tasks_pr_metadata_after_push CHECK ((pr_metadata IS NULL OR status IN ('pushed', 'pr_open', 'failed', 'cancelled')) AND (status <> 'pr_open' OR pr_metadata IS NOT NULL)),
   CONSTRAINT chk_coding_tasks_verify_output_with_verify CHECK (verify_output IS NULL OR status IN ('verifying', 'pushed', 'pr_open', 'failed', 'cancelled')),  -- [confirmed]
   CONSTRAINT chk_coding_tasks_published_after_gate CHECK ((published_commit IS NULL AND verify_findings IS NULL) OR status NOT IN ('planning', 'awaiting_approval'))  -- [confirmed]
-  -- chk_coding_tasks_fix_passes_bound, and pending_fix in the gate CHECKs: Skills-repo pre-submit → State machine; chk_coding_tasks_fix_owed: Tests without credentials → State machine; chk_coding_tasks_draft_shape and [proposed] chk_coding_tasks_seed_from_draft: Draft tasks → The source
+  -- chk_coding_tasks_fix_passes_bound, and pending_fix in the gate CHECKs: Skills-repo pre-submit → State machine; chk_coding_tasks_fix_owed: Tests without credentials → State machine; chk_coding_tasks_draft_shape and chk_coding_tasks_seed_from_draft: Draft tasks → The source
 )
 
 coding_repos (
@@ -1222,7 +1222,7 @@ A skill draft authors each attempt through a coding task of its own ([skills.md 
 |-|-|
 | [`skill_draft`](#the-source-confirmed-except-where-marked) as a trigger source | The plan run clears its own gate; the auto-register and the failure announcer leave the task to its draft |
 | [Admission](#admission-for-a-draft-confirmed) for a second kind of caller | The task, its owed start and the draft's attempt row commit together |
-| [A seed](#the-seed) on the task: an earlier version of the skill, and findings | An attempt continues the work on today's `main`, in a fresh session |
+| [A seed](#the-seed-confirmed) on the task: an earlier version of the skill, and findings | An attempt continues the work on today's `main`, in a fresh session |
 | [`fetchTaskTip`](#the-attempts-commit-confirmed) | The commit a draft verifies, reviews and registers is kept in the local skills repo |
 | [`closeTaskPr`](#closing-a-pr-confirmed) | The draft closes the PR of an attempt it superseded |
 | [Names](#names-confirmed) from the task's full id, a draft's under `draft/` | Two tasks never share a branch or a directory, and no release without drafts registers a draft's branch |
@@ -1254,7 +1254,7 @@ Every place that reads the source, or acts on a finished skills-repo task:
 Two CHECKs hold the shape. The first lists the sources that exist without naming the new one, so it shares the `ADD VALUE`'s migration file, and a later source joins the list in its own; the second comes with its column, in a later file.
 
 - `chk_coding_tasks_draft_shape`: `trigger_source IN ('user', 'evolution', 'signal_pipeline') OR (trigger_ref IS NOT NULL AND idempotency_key IS NOT NULL AND conversation_id IS NULL AND (worktree_assignment IS NULL OR worktree_assignment->>'branch' IS NOT DISTINCT FROM 'draft/' || id::text))`
-- `[proposed]` `chk_coding_tasks_seed_from_draft`: `seed IS NULL OR trigger_source = 'skill_draft'`
+- `chk_coding_tasks_seed_from_draft`: `seed IS NULL OR trigger_source = 'skill_draft'`
 
 ### Names `[confirmed]`
 
@@ -1284,29 +1284,29 @@ A UUIDv7's first 48 bits are its millisecond, so names cut to them can be shared
 `admitCodingTask` runs in its caller's transaction: it recovers by key, counts against the repo's cap, inserts, and owes `coding/task/start` while the row is `queued`. Its `source` says who asks:
 
 - `{ kind: "user", conversationId }`
-- `{ kind: "skill_draft", draftId }`, which requires the idempotency key; `[proposed]` `seed` joins it with the column
+- `{ kind: "skill_draft", draftId, seed }`, which requires the idempotency key; `seed` is null, or `from` and the findings one by one ([The seed](#the-seed-confirmed))
 
 `[proposed]` `startDraftAttempt` calls it and inserts the attempt row in the same transaction. A refusal is the value `rejected`: the transaction writes nothing and the draft stays in `awaiting_slot`. After the commit the caller does what `delegate` does: wakes the relay, and logs a refused owed event. Before the transaction it checks that a coding sandbox is configured, and parks at `stage_unavailable` (`sandbox`) when none is.
 
-### The seed
+### The seed `[confirmed]`
 
 `coding_tasks.seed`, nullable JSONB, `TaskSeedSchema`, written at insert and never after:
 
 | Field | Holds |
 |-|-|
 | `from` | `{ commitSha, path }`, or null: the commit to take a directory from, and the directory, `skills/<name>` |
-| `findings` | the findings the attempt answers, masked and fitted to 32 KiB at a finding boundary by `admitCodingTask` |
+| `findings` | the findings the attempt answers, as one text: masked and fitted to 32 KiB at a finding boundary by `admitCodingTask` (`fitFindings`). Empty when there are none, and then no prompt mentions them |
 
 The column is null for every other source, and for a draft's first attempt unless the draft is a Repair, whose first attempt has `from: null` and the failures it answers. It is set while the task is `queued`, so `chk_coding_tasks_queued_bare` does not name it.
 
 **What the worktree starts as.** Local `main`, with the seed's directory laid over it:
 
 1. `allocateTaskWorktree` reads local `main` and saves the assignment, `baseSha` included, as for any task.
-2. In the staging clone, before the rename and before any sandbox has the tree mounted, `allocateWorktree` cuts the branch at `baseSha`, fetches `from.commitSha` from the parent repo, where the draft has put it ([The attempt's commit](#the-attempts-commit-confirmed)), and, when that commit has a directory at the path, runs `git restore --source=<commitSha> --staged --worktree -- <path>` with literal pathspecs. That makes the directory the commit's exactly, its deletions included. Without one nothing is laid over, and `main`'s stays.
-3. When that changed anything, it commits the result on the task's branch and points `refs/remotes/origin/cogmo-seed` at the commit.
+2. In the staging clone, before the rename and before any sandbox has the tree mounted, `allocateWorktree` cuts the branch at `baseSha`, fetches `from.commitSha` from the parent repo, where the draft has put it ([The attempt's commit](#the-attempts-commit-confirmed)), and, when that commit has a directory at the path, removes the clone's and runs `git restore --source=<commitSha> --staged --worktree -- <path>`, with literal pathspecs. Removing it first checks every file out under the commit's own `.gitattributes`. That makes the directory the commit's exactly, its deletions included. Without one nothing is laid over, and `main`'s stays.
+3. When that changed anything, it commits the result on the task's branch and points `refs/remotes/cogmo/seed` at the commit.
 4. The clone is renamed into place.
 
-The seed commit reaches no branch: `publishTree` takes the staged tree, not its history, so the task's first published commit has `baseSha` as its parent. The ref keeps teardown as it is: `rev-list HEAD --not --remotes` reads a seeded tree nobody touched as clean, which it is, since an earlier attempt pushed its content. An attempt that ends before its first edit so needs no salvage push.
+Every git command that writes files in a seeded clone reads none of the host's config, attributes or template, so no filter or hook of the host's changes the tree. The seed commit is never published: `publishTree` takes the staged tree, not its history, so the task's first published commit has `baseSha` as its parent. The ref keeps teardown as it is: `rev-list HEAD --not --remotes` reads a seeded tree nobody touched as clean, which it is, since an earlier attempt pushed its content. So an attempt that ends before its first edit needs no salvage push.
 
 | Consequence | Why it holds |
 |-|-|
@@ -1318,7 +1318,7 @@ The seed commit reaches no branch: `publishTree` takes the staged tree, not its 
 | Register's identity check needs no exception | No commit of Cogmo's, and none of an earlier attempt's, is in `main..tip`: only this task's published commits are |
 | `main`'s own change to the same directory is overwritten | Only Cogmo advances `main`, and a deploy or rollback of this skill while its draft is open moves the skill's sha, on which register ends the draft `base_moved`. [Re-merge](skills.md#re-merge), which continues past such a change, must put `main`'s diff of the directory in the findings |
 
-**Which commit.** The draft names the `published_commit` of its latest attempt that has one, read from the attempts' task rows. An attempt that failed its suite three times published nothing, so the next one starts from an older attempt's version, or from `main`. The findings then speak of code the session cannot see, and the prompt says so.
+**Which commit.** The draft names the `published_commit` of its latest attempt that has one, read from the attempts' task rows. An attempt that failed its suite three times published nothing, so the next one starts from an older attempt's version, or from `main`. The findings then speak of code the session cannot see. A Repair's speak of the live version, which it can. So the prompt says only that they may be about another version, to be checked against the tree.
 
 **The session is fresh.** The plan prompt carries the findings after the goal, fenced as data, as "what an earlier attempt was told". The execute session resumes the plan's and needs no repeat. A fix pass's session has no scrollback, so its prompt carries them too, below what failed.
 
@@ -1440,7 +1440,7 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 | PR | Contains | Migration | Production lines |
 |-|-|-|-|
 | 1 `[confirmed]` | The source, its CHECK, [names](#names-confirmed) for every source, admission's `source`, the gate, the re-arm, the auto-register's skip; the `base_moved` pre-submit verdict's schema and decision ([With S10](#with-s10)), which nothing writes yet | `ADD VALUE 'skill_draft'`, `chk_coding_tasks_draft_shape` | 150–210 |
-| 2 | The seed: its column and CHECK, the overlay, the prompts | the column and the CHECK | 150–200 |
+| 2 `[confirmed]` | The seed: its column and CHECK, the overlay, the prompts | the column and the CHECK | 150–200 |
 | 3 `[confirmed]` | `closeTaskPr`, `reconcileTaskPr`'s call, `attachOpenTaskPr`'s match on the commit, `recordPrOpened`'s reason, `fetchTaskTip` | none | 170–230 |
 | 4 `[confirmed]` | `install_unavailable`: the launcher's, `.cogmo/prepare`'s and register's controls, the verify run's waits | `ADD VALUE 'install_unavailable'`, `install_retry_at` | 140–190 |
 | 5 `[confirmed]` | `usage_limited`: the parser, the reason, the reset on the row | two files: `ADD VALUE 'usage_limited'` and `usage_resets_at`, then its CHECK | 80–120 |

@@ -23,8 +23,8 @@ export interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
  * Idempotent on the row: an assignment already persisted is reused;
  * otherwise one is derived from the task id, its base the commit the parent
  * repo's HEAD names, and persisted under the run's token before the branch
- * is cut at that base. A run that no longer owns the task writes nothing and
- * cuts nothing.
+ * is cut at that base, with the seed's directory laid over it. A run that no
+ * longer owns the task writes nothing and cuts nothing.
  *
  * The worktree is a standalone host clone on the task branch. An empty
  * parent names no HEAD, so its assignment carries no base, and the branch
@@ -64,6 +64,7 @@ export async function allocateTaskWorktree(
     worktreePath: assignment.worktreePath,
     remoteUrl: repo.remoteUrl,
     baseSha: assignment.baseSha ?? null,
+    seed: task.seed,
     signal,
   });
   return ok("allocated");

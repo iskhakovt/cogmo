@@ -53,7 +53,7 @@ function draftAttempt(repo: CodingRepoRow, attempt: number) {
   return {
     repo,
     goal: "write the skill",
-    source: { kind: "skill_draft", draftId: DRAFT_ID },
+    source: { kind: "skill_draft", draftId: DRAFT_ID, seed: null },
     idempotencyKey: `skill-draft:${DRAFT_ID}:1:${attempt}`,
   } as const;
 }
@@ -87,6 +87,36 @@ describe("admitCodingTask for a skill draft", () => {
     });
     expect(admitted.refused).toEqual([]);
     expect(await owedIds()).toEqual([`task-start-${admitted.task.id}`]);
+  });
+
+  it("keeps the seed, its findings masked and cut to 32 KiB at a finding boundary", async () => {
+    const repo = await seedRepo();
+    const from = { commitSha: "a".repeat(40), path: "skills/echo" };
+    // The NUL would hide the token from the masker, and Postgres refuses it.
+    const token = `ghp_\u0000${"a".repeat(36)}`;
+    const long = "x".repeat(20_000);
+    const attempt = draftAttempt(repo, 2);
+
+    const admitted = await tx((trx) =>
+      admitCodingTask(
+        trx,
+        { store, owedEvents },
+        {
+          ...attempt,
+          source: {
+            ...attempt.source,
+            seed: { from, findings: [`push: ${token}\ud800`, long, long] },
+          },
+        },
+      ),
+    );
+
+    assertKind(admitted, "admitted");
+    const row = await tx((trx) => store.getTask(trx, admitted.task.id));
+    expect(row?.seed).toEqual({
+      from,
+      findings: `push: ghp_REDACTED\ufffd\n${long}\n[1 more findings]`,
+    });
   });
 
   it("recovers the attempt's task by its key", async () => {
