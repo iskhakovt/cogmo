@@ -455,6 +455,7 @@ The image entrypoint dispatches based on the first arg:
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
 | `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`. See [Replacing a secret](#replacing-a-secret). |
+| `profile` | List the profiles with their tool sets (`list`) and replace one's tool set (`tools <profile> <tool>...`), org profiles included; see [Profiles](#profiles). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
@@ -495,6 +496,19 @@ SELECT 'image', p.name, s.name FROM image_providers p JOIN secrets s ON s.id = p
 ```
 
 A skill or an MCP server may still read a provider's key under its old name, `<provider>_api_key`. Point it at the provider's own row instead of replacing the old one: `tavily_api_key` and `fal_api_key` are also web search's and the built-in fal's.
+
+### Profiles
+
+A profile's tool set is a list of tool names and patterns; a tool is offered when any one of them matches it. A new list replaces the whole old one, from the next turn on:
+
+```bash
+docker exec cogmo node dist/main.js profile list
+docker exec cogmo node dist/main.js profile tools default                                        # show
+docker exec cogmo node dist/main.js profile tools default web_search fetch_url 'mcp__github__*'  # replace
+docker exec cogmo node dist/main.js profile tools default --none                                 # no tools
+```
+
+Quote patterns, or the shell may expand them. `*` allows every tool, those of tool servers and skills added later included. An exclusion takes nothing away from the entries beside it: `'*' '!mcp__github__*'` still allows every tool. To keep one out, list the ones you want.
 
 ## Web UI
 

@@ -97,7 +97,7 @@ docker run -d --name cogmo --network cogmo \
   ghcr.io/iskhakovt/cogmo:<version>
 ```
 
-Message your bot on Telegram, or open the web UI through an HTTPS proxy in front of port 9090 and log in with the token `cogmo web-token` prints. Liveness is `GET /health` on the same port. Providers, models, sub-agents, image models and skills are managed afterwards with `cogmo provider`, `cogmo model`, `cogmo subagent`, `cogmo image-provider`, `cogmo image-model` and `cogmo skills`, and `cogmo secrets set` replaces a stored secret — see [`deploy.md` → Subcommands](deploy.md#subcommands).
+Message your bot on Telegram, or open the web UI through an HTTPS proxy in front of port 9090 and log in with the token `cogmo web-token` prints. Liveness is `GET /health` on the same port. Providers, models, profiles' tool sets, sub-agents, image models and skills are managed afterwards with `cogmo provider`, `cogmo model`, `cogmo profile`, `cogmo subagent`, `cogmo image-provider`, `cogmo image-model` and `cogmo skills`, and `cogmo secrets set` replaces a stored secret — see [`deploy.md` → Subcommands](deploy.md#subcommands).
 
 ## For contributors
 
