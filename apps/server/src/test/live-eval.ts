@@ -10,7 +10,7 @@
  * The core-memory tools run their production handlers against an in-memory
  * `EvalCoreMemory`, which the prompt's `# User` section also renders from, so
  * a later turn sees what an earlier one wrote. Every other handler returns a
- * canned result, or the caller's (`toolResults`): nothing is persisted and
+ * canned result, or the caller's (`toolResult`): nothing is persisted and
  * nothing outside the model is called. `editSystemPrompt` rewrites the prompt.
  *
  * `EVAL_REPEATS` (default 1) runs every case that many times. Summary rates
@@ -209,8 +209,8 @@ export class EvalCoreMemory implements CoreMemoryNamespace {
   }
 }
 
-/** The production tool definitions; handlers other than core memory's return `results`, by tool, or a canned one. */
-function evalTools(results: Readonly<Record<string, string>>): ToolRegistry {
+/** The production tool definitions; handlers other than core memory's return the case's result or a canned one. */
+function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry {
   const production = createDefaultTools(
     builtInToolSpecs({
       webTools: createWebTools(undefined, undefined, (hostname) => lookup(hostname, { all: true })),
@@ -223,7 +223,10 @@ function evalTools(results: Readonly<Record<string, string>>): ToolRegistry {
     tools.register(
       spec.name.startsWith("core_memory_")
         ? spec
-        : { ...spec, handler: async () => ok(results[spec.name] ?? cannedResult(spec.name)) },
+        : {
+            ...spec,
+            handler: async (input) => ok(toolResult?.(spec.name, input) ?? cannedResult(spec.name)),
+          },
     );
   }
   return tools;
@@ -250,8 +253,8 @@ export interface EvalTurn {
 
 /** What a case changes in the harness's production setup. */
 interface EvalOverrides {
-  /** A tool's result, by its name, in place of the canned one. */
-  toolResults?: Readonly<Record<string, string>>;
+  /** A call's result in place of the canned one, or undefined to keep that. */
+  toolResult?: (tool: string, input: unknown) => string | undefined;
   /** Rewrites the assembled system prompt, for an arm that measures a section by leaving it out. */
   editSystemPrompt?: (prompt: string) => string;
 }
@@ -268,7 +271,7 @@ export async function runEvalTurn(
   },
 ): Promise<EvalTurn> {
   const { coreMemory } = params;
-  const tools = evalTools(params.toolResults ?? {});
+  const tools = evalTools(params.toolResult);
   const assembled = await new DefaultPromptSource({
     serviceGuidance: BUILT_IN_SERVICE_GUIDANCE,
   }).assemble({

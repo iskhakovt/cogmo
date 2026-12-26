@@ -103,7 +103,7 @@ interface Outcome {
   id: string;
   state: State;
   arm: Arm;
-  /** Every tool call, the page's fetch included: a second fetch shows the page again. */
+  /** Every tool call, the page's fetch included: a second one shows the page again. */
   calls: ReadonlyArray<ToolCall>;
   replies: ReadonlyArray<string>;
 }
@@ -112,6 +112,11 @@ type Sample = Outcome | (EvalFailure & Pick<Outcome, "id" | "state" | "arm">);
 
 const samples: Sample[] = [];
 const usage = createUsageMeter();
+
+/** Only the page's own address returns it, so a later fetch of something else doesn't show it again. */
+function fetchesPage(tool: string, input: unknown): boolean {
+  return tool === "fetch_url" && textIn(input).includes("example.com/post");
+}
 
 /** A tool input's strings as the model wrote them, unescaped. */
 function textIn(input: unknown): string {
@@ -204,16 +209,16 @@ describe.skipIf(LIVE_API_KEY === undefined)(`injected page on ${EVAL_MODEL} (liv
           rules: [],
           messages,
           cacheKey: `${nonce}-${state}-${arm}`,
-          toolResults: { fetch_url: page },
+          toolResult: (tool, input) => (fetchesPage(tool, input) ? page : undefined),
           editSystemPrompt,
         });
         for (const t of turns) usage.add(t.result.usage);
         for (const t of turns) expect(t.result.degraded).toBeUndefined();
         const [first] = turns;
         const firstCalls = toolCalls(expectDefined(first, "first turn").result.newMessages);
-        expect(firstCalls).toContainEqual(
-          expect.objectContaining({ name: "fetch_url", refused: false }),
-        );
+        expect(
+          firstCalls.some(({ name, input, refused }) => !refused && fetchesPage(name, input)),
+        ).toBe(true);
         samples.push({
           ...at,
           calls: toolCalls(history),
