@@ -1,14 +1,26 @@
 import picomatch from "picomatch";
 
-/** Braces around one alternative, which isn't a range such as `{1..3}`. */
-const LONE_ALTERNATIVE = /\{(?![^{},.]+\.\.[^{},.]+\})[^{},]*\}/;
-
 /** Innermost braces, with what they hold. */
-const BRACE_GROUP = /\{[^{}]*\}/g;
+const BRACE_GROUP = /\{([^{}]*)\}/;
 
-function outsideBraces(pattern: string): string {
-  const rest = pattern.replace(BRACE_GROUP, "");
-  return rest === pattern ? rest : outsideBraces(rest);
+/** The matcher makes a range a character class, so each end is one character. */
+const BRACE_RANGE = /^[^{},.]\.\.[^{},.]$/;
+
+/** {@link toolPatternProblem} of the braces, innermost first, and of what is outside them. */
+function braceProblem(pattern: string): string | null {
+  const group = BRACE_GROUP.exec(pattern);
+  if (group === null) {
+    if (/[{}]/.test(pattern)) return "its braces don't pair up";
+    return pattern.includes(",")
+      ? "it holds a list: give each tool by itself, or put alternatives in braces"
+      : null;
+  }
+  const [braces, held = ""] = group;
+  if (!held.includes(",") && !BRACE_RANGE.test(held)) {
+    return "its braces must hold alternatives, as in {a,b}, or a range of single characters, as in {1..3}";
+  }
+  // A resolved group stands as one character of the name around it.
+  return braceProblem(pattern.replace(braces, () => "x"));
 }
 
 /**
@@ -18,12 +30,8 @@ function outsideBraces(pattern: string): string {
  * pattern matches nothing, or, after `!`, everything.
  */
 export function toolPatternProblem(pattern: string): string | null {
-  if (pattern.split("{").length !== pattern.split("}").length) return "its braces don't pair up";
-  if (LONE_ALTERNATIVE.test(pattern))
-    return "its braces hold one alternative: write it without them";
-  if (outsideBraces(pattern).includes(",")) {
-    return "it holds a list: give each tool by itself, or put alternatives in braces";
-  }
+  const braces = braceProblem(pattern);
+  if (braces !== null) return braces;
   if (pattern === "!") return "it excludes nothing";
   try {
     picomatch.makeRe(pattern, { dot: false, nocase: false, debug: true, strictBrackets: true });
