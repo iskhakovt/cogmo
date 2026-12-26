@@ -1,6 +1,6 @@
 /**
- * Names of the `secrets` rows that hold provider and web-tool keys and the
- * egress proxy's CA (design/infrastructure.md → Secret names). A provider's row
+ * Names of the `secrets` rows that hold provider, web-tool and tool server
+ * keys and the egress proxy's CA (design/infrastructure.md → Secret names). A provider's row
  * carries its kind as a prefix, so no provider name an operator picks can reach
  * another row.
  */
@@ -34,4 +34,12 @@ export function egressCaSecretName(generation: number): string {
 
 export function isEgressCaSecret(name: string): boolean {
   return /^egress-ca\/\d+$/.test(name);
+}
+
+/**
+ * Whether the name is in the namespace of MCP servers' own secrets,
+ * `mcp:<server>:<key>`, which no other part of Cogmo reads.
+ */
+export function isMcpSecret(name: string): boolean {
+  return name.startsWith("mcp:");
 }
