@@ -10,7 +10,8 @@
  * The core-memory tools run their production handlers against an in-memory
  * `EvalCoreMemory`, which the prompt's `# User` section also renders from, so
  * a later turn sees what an earlier one wrote. Every other handler returns a
- * canned result: nothing is persisted and nothing outside the model is called.
+ * canned result, or the caller's (`toolResults`): nothing is persisted and
+ * nothing outside the model is called. `editSystemPrompt` rewrites the prompt.
  *
  * `EVAL_REPEATS` (default 1) runs every case that many times. Summary rates
  * count every sample, and each repeat's own rate follows in brackets; the pure
