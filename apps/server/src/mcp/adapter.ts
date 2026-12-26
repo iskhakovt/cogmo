@@ -142,10 +142,12 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
   // A server should repeat its structured output as text, so it is read only
   // when there is none. A text block passes as the server wrote it.
   if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
+    const bytes = new Set(content.map(bytesOf));
     lines.push(
-      JSON.stringify(structuredContent, (_key, value: unknown) =>
-        typeof value === "string" ? withoutInlineData(value) : value,
-      ),
+      JSON.stringify(structuredContent, (_key, value: unknown) => {
+        if (typeof value !== "string") return value;
+        return bytes.has(value) ? "…" : withoutInlineData(value);
+      }),
     );
   }
   const text = lines.join("\n");
@@ -200,15 +202,18 @@ function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
   return `[${kind}: ${facts.filter((fact) => fact !== undefined).join(", ")}]`;
 }
 
-/**
- * Text with the bytes it is made of left out: a `data:` URI keeps its media
- * type, and a long run of bare base64 its size. Other text is kept.
- */
+/** Text with each `data:` URI in it cut to its media type, since the rest is the content itself. */
 function withoutInlineData(text: string): string {
   if (/^data:(?:[\w.+-]+\/[\w.+-]+)?\s*(?:;[^,;]*)*,/i.test(text)) {
     return `${text.split(",", 1)[0]?.slice(0, 100)},…`;
   }
-  return /^[A-Za-z0-9+/_=\r\n-]{1000,}$/.test(text) ? label("base64", [base64Size(text)]) : text;
+  return text.replace(/(data:[\w.+-]+\/[\w.+-]+(?:;[^,;\s]*)*;base64,)[A-Za-z0-9+/=_-]+/gi, "$1…");
+}
+
+/** The base64 a block carries, if any. */
+function bytesOf(block: McpContentBlock): string | undefined {
+  if (block.type === "image" || block.type === "audio") return block.data;
+  return block.type === "resource" && "blob" in block.resource ? block.resource.blob : undefined;
 }
 
 function base64Size(data: string): string {
