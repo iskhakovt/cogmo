@@ -148,10 +148,11 @@ async function loadCore() {
 
 async function loadSecretsDeps(): Promise<SecretsCliDeps> {
   const { readSecretValue } = await import("./cli/secret-input.js");
-  const { runInTx, secretsStore } = await loadCore();
+  const { runInTx, secretsStore, mcpStore } = await loadCore();
   return {
     runInTx,
     secretsStore,
+    mcpStore,
     readValue: () => readSecretValue(process.stdin),
   };
 }
