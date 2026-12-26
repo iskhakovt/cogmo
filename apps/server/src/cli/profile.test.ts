@@ -76,6 +76,13 @@ describe("profileCli", () => {
     ]);
   });
 
+  it("changes nothing when the servers can't be read", async () => {
+    const { run, agentStore, mcpStore } = setup();
+    mcpStore.listServers.mockRejectedValue(new Error("down"));
+    await run("tools", "research", "mcp__mail__*").catch(() => undefined);
+    expect(agentStore.updateProfile).not.toHaveBeenCalled();
+  });
+
   it("warns of the same when it shows the tools", async () => {
     const { run, mcpStore, out, err } = setup({
       listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, toolSet: ["mcp__mail__*"] }]),
