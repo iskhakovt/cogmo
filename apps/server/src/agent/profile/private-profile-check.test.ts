@@ -33,7 +33,9 @@ describe("createPrivateProfileCheck", () => {
     const check = checkOver(read);
 
     expect(await check()).toBe(true);
+    const asked = performance.now();
     expect(await check()).toBe(true);
+    expect(performance.now() - asked).toBeLessThan(1_000);
     expect(read).toHaveBeenCalledOnce();
 
     stuck.resolve(false);
