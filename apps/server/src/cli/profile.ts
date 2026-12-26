@@ -21,14 +21,17 @@ import {
 import { privateToolReach } from "../agent/profile/private-tool-reach.js";
 import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
-import { isPlainToolPattern } from "../agent/tool-matchers.js";
+import { isPlainToolPattern, namesServer } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
+import type { McpServer } from "../mcp/config.js";
+import type { McpStore } from "../mcp/store/index.js";
 import { ATTACHMENT_PREFIXES } from "../transport/attachment-store.js";
 import { identifier, text } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
 export interface ProfileCliDeps {
   runInTx: Transactor;
+  mcpStore: Pick<McpStore, "listServers">;
   agentStore: Pick<
     AgentStore,
     "getFirstUser" | "getDefaultProfile" | "listProfiles" | "markProfilePrivate" | "updateProfile"
@@ -127,11 +130,13 @@ async function showTools(nameOrId: string, deps: ProfileCliDeps, io: CliIo): Pro
   const found = await deps.runInTx((tx) =>
     findProfile(tx, deps.agentStore, { userId: user.id, nameOrId }),
   );
+  const servers = await deps.runInTx((tx) => deps.mcpStore.listServers(tx));
   return found.match(
     (profile) => {
       for (const tool of profile.toolSet) io.out(tool);
       if (profile.toolSet.length === 0) io.err("(no tools)");
       if (profile.private) reportReach(profile, io);
+      else warnWithheld(profile, servers, io);
       return 0;
     },
     (e) => refuse(e, nameOrId, io),
@@ -145,6 +150,8 @@ async function setTools(
 ): Promise<number> {
   const user = await firstUser(deps, io);
   if (user === null) return 1;
+  // Read first: after the set is replaced, nothing may fail before the operator is told.
+  const servers = await deps.runInTx((tx) => deps.mcpStore.listServers(tx));
   const set = await setProfileTools(deps, {
     userId: user.id,
     nameOrId: args.profile,
@@ -157,6 +164,7 @@ async function setTools(
         reportReach(profile, io);
         return 0;
       }
+      warnWithheld(profile, servers, io);
       const excluding = profile.toolSet.filter((entry) => entry.startsWith("!"));
       if (excluding.length > 0 && profile.toolSet.length > 1) {
         io.err(
@@ -166,6 +174,15 @@ async function setTools(
       return 0;
     },
     (e) => refuse(e, args.profile, io),
+  );
+}
+
+/** A shared profile that names a private server's tools gets none of them. */
+function warnWithheld(profile: Profile, servers: ReadonlyArray<McpServer>, io: CliIo): void {
+  const withheld = servers.filter((s) => s.private && namesServer(profile.toolSet, s.name));
+  if (withheld.length === 0) return;
+  io.err(
+    `warning: private tool servers offer nothing to a profile that isn't private: ${withheld.map((s) => s.name).join(", ")}. Name them in one marked with \`cogmo profile private\`.`,
   );
 }
 
@@ -212,7 +229,7 @@ const WHAT_THE_MARK_DOES = [
   "- Other profiles don't see its scheduled tasks.",
   "- In every profile, file tools and skills stop reaching stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
   `- A workspace file saved under ${ATTACHMENT_PREFIXES.map((prefix) => `${prefix}/`).join(", ")} is hidden with them, in every profile: move it first.`,
-  "- A tool server's tools still go to every other profile whose tool set matches them.",
+  "- A tool server's tools still go to every other profile whose tool set matches them, unless the server is private too: `cogmo mcp private <server>`.",
   "- It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
   "- Memories, rules, core memory, files, pipelines and skills made before stay where they are.",
 ];

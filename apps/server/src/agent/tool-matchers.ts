@@ -134,6 +134,14 @@ export function readPrivateToolEntry(entry: string): PrivateToolEntry {
 }
 
 /**
+ * Whether an entry spells out the tool server `server`, as one of its tools'
+ * names or as a pattern over them. `*` matches its tools without naming it.
+ */
+export function namesServer(toolSet: ReadonlyArray<string>, server: string): boolean {
+  return toolSet.some((entry) => LITERAL_SERVER_PREFIX.exec(entry)?.[0] === `mcp__${server}__`);
+}
+
+/**
  * Which tools a profile offers, for every source. A shared profile's entries
  * are the patterns of {@link compileToolMatchers}. A private one's offer only
  * what they name, so nothing added later is in it unasked, and a skill can't

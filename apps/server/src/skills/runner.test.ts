@@ -10,7 +10,7 @@ import type { Database, Transactor } from "../db/index.js";
 import type { SandboxClient } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
-import { mockFilesService } from "../test/factories.js";
+import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import type { ContainerEgress } from "./egress/container-egress.js";
@@ -114,6 +114,7 @@ async function makeRunner(
     store,
     runInTx: tx,
     secretsStore: opts.secretsStore ?? makeMockSecrets(),
+    mcpStore: mockMcpStore(),
     userTimezone: "UTC",
     defaultRunAs: DEFAULT_RUN_AS,
     ...offlineWasm(wasmRoot),
@@ -598,6 +599,7 @@ inputs:
       store,
       runInTx: tx,
       secretsStore: makeMockSecrets(),
+      mcpStore: mockMcpStore(),
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       ...offline,
@@ -1272,6 +1274,7 @@ describe("SkillRunnerImpl with the egress proxy", () => {
       store,
       runInTx: tx,
       secretsStore: makeMockSecrets(),
+      mcpStore: mockMcpStore(),
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       ...offlineWasm(wasmRoot),
@@ -1364,6 +1367,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       store,
       runInTx: tx,
       secretsStore: makeMockSecrets(),
+      mcpStore: mockMcpStore(),
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       ...offlineWasm(wasmRoot),
@@ -1566,6 +1570,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       store,
       runInTx: tx,
       secretsStore: makeMockSecrets(),
+      mcpStore: mockMcpStore(),
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       ...offlineWasm(wasmRoot),

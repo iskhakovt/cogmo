@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compileToolMatchers,
   isPlainToolPattern,
+  namesServer,
   PRIVATE_PROFILE_CLOSED_TOOLS,
   profileToolMatcher,
   type ToolSource,
@@ -91,6 +92,21 @@ describe("compileToolMatchers", () => {
     const match = compileToolMatchers(["mcp__github__*"]);
     expect(match("mcp__github__list_issues")).toBe(true);
     expect(match("mcp__GitHub__list_issues")).toBe(false);
+  });
+});
+
+describe("namesServer", () => {
+  it.each([
+    ["mcp__mail__*", true],
+    ["mcp__mail__read", true],
+    ["mcp__mail__{read,list}", true],
+    ["*", false],
+    ["mcp__*", false],
+    ["mcp__m*__read", false],
+    ["!mcp__mail__read", false],
+    ["mcp__mail_two__read", false],
+  ])("reads whether %s spells the server out", (entry, named) => {
+    expect(namesServer(["web_search", entry], "mail")).toBe(named);
   });
 });
 

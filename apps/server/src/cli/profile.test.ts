@@ -1,7 +1,13 @@
 import { ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../agent/store/index.js";
-import { captureIo, fakeRunInTx, mockAgentStore } from "../test/factories.js";
+import {
+  captureIo,
+  fakeRunInTx,
+  mcpServer,
+  mockAgentStore,
+  mockMcpStore,
+} from "../test/factories.js";
 import { type ProfileCliDeps, profileCli } from "./profile.js";
 import { type LoadDeps, runCli } from "./run.js";
 
@@ -30,13 +36,15 @@ function setup(overrides?: Parameters<typeof mockAgentStore>[0]) {
     updateProfile: vi.fn(async (_tx, _id, changes) => ok({ ...RESEARCH, ...changes })),
     ...overrides,
   });
+  const mcpStore = mockMcpStore();
   const loadDeps = vi.fn<LoadDeps<ProfileCliDeps>>(async () => ({
     runInTx: fakeRunInTx,
     agentStore,
+    mcpStore,
   }));
   const { io, out, err } = captureIo();
   const run = (...argv: string[]) => runCli(profileCli(io, loadDeps), argv, io);
-  return { run, agentStore, loadDeps, out, err };
+  return { run, agentStore, mcpStore, loadDeps, out, err };
 }
 
 describe("profileCli", () => {
@@ -54,6 +62,35 @@ describe("profileCli", () => {
     });
     expect(out.join("\n")).toContain("web_search mcp__github__*");
     expect(err).toEqual([]);
+  });
+
+  it("warns that a private server named by a shared profile offers it nothing", async () => {
+    const { run, mcpStore, err } = setup();
+    mcpStore.listServers.mockResolvedValue([
+      mcpServer({ name: "mail", private: true }),
+      mcpServer({ name: "github" }),
+    ]);
+    expect(await run("tools", "research", "mcp__mail__*", "mcp__github__*")).toBe(0);
+    expect(err).toEqual([
+      "warning: private tool servers offer nothing to a profile that isn't private: mail. Name them in one marked with `cogmo profile private`.",
+    ]);
+  });
+
+  it("changes nothing when the servers can't be read", async () => {
+    const { run, agentStore, mcpStore } = setup();
+    mcpStore.listServers.mockRejectedValue(new Error("down"));
+    await run("tools", "research", "mcp__mail__*").catch(() => undefined);
+    expect(agentStore.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it("warns of the same when it shows the tools", async () => {
+    const { run, mcpStore, out, err } = setup({
+      listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, toolSet: ["mcp__mail__*"] }]),
+    });
+    mcpStore.listServers.mockResolvedValue([mcpServer({ name: "mail", private: true })]);
+    expect(await run("tools", "research")).toBe(0);
+    expect(out).toEqual(["mcp__mail__*"]);
+    expect(err.join("\n")).toContain("offer nothing to a profile that isn't private: mail");
   });
 
   it("lists an entry that holds a space in quotes, apart from its neighbours", async () => {

@@ -214,7 +214,7 @@ A refusal costs one tool-result row and one more iteration; no handler runs. Imp
 
 ### Private Profiles `[confirmed]`
 
-A tool server can hold private data, a mailbox for instance, and that data can carry instructions. A **private profile** is where such a server is used: nothing Cogmo keeps from its conversations reaches another profile, and only tools the operator named can carry anything out. `profiles.private` is the mark; [private servers](integrations/mcp.md#private-servers-proposed) are the other half. It is unrelated to `conversations.is_private`, a one-to-one chat.
+A tool server can hold private data, a mailbox for instance, and that data can carry instructions. A **private profile** is where such a server is used: nothing Cogmo keeps from its conversations reaches another profile, and only tools the operator named can carry anything out. `profiles.private` is the mark; [private servers](integrations/mcp.md#private-servers-confirmed) are the other half. It is unrelated to `conversations.is_private`, a one-to-one chat.
 
 **What is inside.** The operator's own systems, which see every profile's text: the database, object storage, Hindsight and the models it calls, the profile's model, summarization and voice providers, logs, and the chat the user reads it in. The mark is about other profiles, and about everything else.
 
@@ -250,7 +250,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **Warned about, not refused.** A private profile with a tool that reaches outside is allowed. Refusing would forbid answering a mail or looking up a word in it, and Cogmo can't tell what a skill or a server reaches, so a refusal would promise more than it checks. The wildcard rule makes it a decision, and `cogmo profile tools` and `cogmo profile private` list every named tool that isn't known to stay inside.
 
-**Naming a private server doesn't make a profile private.** A mark that followed the tool set would come and go with it: taking the server out would release the profile's old conversations to the Observer. So the mark is its own act, and until it is made the server's tools are withheld and the command says so `[proposed]`.
+**Naming a private server doesn't make a profile private.** A mark that followed the tool set would come and go with it: taking the server out would release the profile's old conversations to the Observer. So the mark is its own act, and until it is made the server's tools are withheld, and `cogmo mcp private` and `cogmo profile tools` say so.
 
 **The mark is permanent.** What it holds back is still in the conversations, tasks and staged rows, and unmarking would release all of it at once. A profile marked by mistake is replaced by a new one; it can be deleted like any other only if it was never used, and has no staged rows. For the same reason the installation's default profile can't be marked: new chats and skill runs from the command line start there.
 
@@ -271,7 +271,7 @@ The mark is a setting of the profile, a boolean, and not a status: nothing moves
 | `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
 | A turn is being prepared under a shared profile, its conversation is switched away, then the profile is marked | The turn runs on, and its result would land in the other profile's conversation | Its tool calls find the conversation under another profile and get no private tool |
 | A switch away and the mark at once | The switch locks the outgoing profile's row `FOR SHARE`, and the mark updates that row | The one that commits second fails with `40001` or waits, so a switch either commits before the mark or is refused by it: no private turn runs in between |
-| Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Disable the private servers, and don't run the older release on this database |
+| Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Remove the private servers first, and don't run the older release on this database |
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
 | The mark can't be read, or not within two seconds, before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 

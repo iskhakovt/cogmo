@@ -1,6 +1,7 @@
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
+import type { McpStore } from "../../mcp/store/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { truncate } from "../../util/string.js";
 import { DefaultCtxHandler } from "../ctx-handler.js";
@@ -31,6 +32,8 @@ export interface ExecuteRunDeps {
   store: SkillStore;
   runInTx: Transactor;
   secretsStore: SecretsStore;
+  /** Says which secrets are a private tool server's, which no skill gets. */
+  mcpStore: Pick<McpStore, "listServers">;
   /** IANA timezone: `ctx.user().timezone`. */
   userTimezone: string;
   runtime: RuntimeConfig;
@@ -72,6 +75,7 @@ export async function executeRun(
     runId: run.id,
     user: { id: runAs.userId, timezone: deps.userTimezone },
     secretsStore: deps.secretsStore,
+    mcpStore: deps.mcpStore,
     runInTx: deps.runInTx,
     service: runAs.service,
     recordContextCall: (call) => deps.runInTx((tx) => deps.store.recordContextCall(tx, call)),

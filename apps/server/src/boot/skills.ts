@@ -90,6 +90,7 @@ export async function bootstrapSkillRunner(
     store: core.skillStore,
     runInTx: core.runInTx,
     secretsStore: core.secretsStore,
+    mcpStore: core.mcpStore,
     ...(sandboxes.invoke && { sandbox: sandboxes.invoke }),
     ...(sandboxes.register && { registerSandbox: sandboxes.register }),
     releaseVersion: env.VERSION,
