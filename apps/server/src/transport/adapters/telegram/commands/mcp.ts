@@ -63,9 +63,10 @@ async function replyList(
   const lines = res.value.map((s) => {
     const transportKind = s.config.transport;
     const enabledMark = s.enabled ? "" : " (disabled)";
+    const privateMark = s.private ? " (private)" : "";
     const counts = `${s.approvedToolCount}/${s.toolCount} tool${s.toolCount === 1 ? "" : "s"} approved`;
     const tail = s.lastError ? ` — last error: ${truncate(s.lastError, 80)}` : "";
-    return `${s.name} [${transportKind}] — ${s.approvalStatus}, ${counts}${enabledMark}${tail}`;
+    return `${s.name} [${transportKind}] — ${s.approvalStatus}, ${counts}${privateMark}${enabledMark}${tail}`;
   });
   // Budget warning: when the total approved-tool count across all enabled
   // servers exceeds the configured cap, `resolveTools` drops the tail

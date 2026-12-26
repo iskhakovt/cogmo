@@ -177,6 +177,7 @@ describe("createInboundDispatch", () => {
         transport,
         attachments: mockAttachmentStore(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+        linkPreviewsOff: async () => false,
       });
       return { transport };
     }

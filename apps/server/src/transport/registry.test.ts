@@ -91,6 +91,20 @@ describe("startChannels", () => {
     expect(createTransport).not.toHaveBeenCalled();
   });
 
+  it("tells each adapter to turn link previews off once a private profile exists", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
+    const hasPrivateProfile = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await startChannels(
+      registryDeps([channel("ch-1", "alpha", {})], {
+        agentStore: mockAgentStore({ hasPrivateProfile }),
+      }),
+    );
+    const { linkPreviewsOff } = setupDeps(modules.alpha.setup, 0);
+
+    expect(await linkPreviewsOff()).toBe(false);
+    expect(await linkPreviewsOff()).toBe(true);
+  });
+
   it("sets up one adapter per row, in row order, and collects what each returns", async () => {
     const alphaOne: AdapterSetupResult = { adapter: mockAdapter() };
     const alphaTwo: AdapterSetupResult = { adapter: mockAdapter() };

@@ -314,6 +314,19 @@ describe("handleReflect", () => {
     expect(ctx.reply.mock.calls[1]?.[0]).toMatch(/Evolution isn't wired/i);
   });
 
+  it("says a private profile's conversation is not learned from", async () => {
+    const transport = transportWith({
+      evolution: {
+        triggerReflection: vi
+          .fn()
+          .mockResolvedValue(ok({ status: "skipped", reason: "private_profile" })),
+      },
+    });
+    const ctx = mkCtx();
+    await handleReflect(transport, ctx);
+    expect(ctx.reply.mock.calls[1]?.[0]).toMatch(/profile is private/);
+  });
+
   // Coverage for the "row vanished mid-call" branches — exercised when
   // the Observer returns skipped with reason `conversation_not_found` or
   // `profile_not_found`. Both should fall through to the same soft-error

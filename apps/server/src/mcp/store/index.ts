@@ -58,6 +58,9 @@ export interface McpStore {
 
   setEnabled(tx: Transaction, id: string, enabled: boolean): Promise<void>;
 
+  /** Mark a server private. Returns whether it wasn't before; the caller checks it exists. */
+  markServerPrivate(tx: Transaction, id: string): Promise<boolean>;
+
   setServerApprovalStatus(
     tx: Transaction,
     id: string,
@@ -200,6 +203,15 @@ export class DrizzleMcpStore implements McpStore {
 
   async setEnabled(tx: Transaction, id: string, enabled: boolean): Promise<void> {
     await tx.update(mcpServers).set({ enabled }).where(eq(mcpServers.id, id));
+  }
+
+  async markServerPrivate(tx: Transaction, id: string): Promise<boolean> {
+    const marked = await tx
+      .update(mcpServers)
+      .set({ private: true })
+      .where(and(eq(mcpServers.id, id), eq(mcpServers.private, false)))
+      .returning({ id: mcpServers.id });
+    return marked.length > 0;
   }
 
   async setServerApprovalStatus(
@@ -357,6 +369,7 @@ function rowToServer(row: typeof mcpServers.$inferSelect): McpServer {
     config: row.config,
     enabled: row.enabled,
     approvalStatus: row.approvalStatus,
+    private: row.private,
     lastConnectedAt: row.lastConnectedAt,
     lastError: row.lastError,
     createdAt: row.createdAt,

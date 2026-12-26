@@ -22,6 +22,7 @@ function makeServer(name = "github"): McpServer {
     },
     enabled: true,
     approvalStatus: "approved",
+    private: false,
     lastConnectedAt: null,
     lastError: null,
     createdAt: new Date(),

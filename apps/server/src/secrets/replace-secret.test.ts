@@ -1,6 +1,7 @@
 import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../db/index.js";
+import { DrizzleMcpStore } from "../mcp/store/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "./encryption.js";
 import { gitHubIdentitySecretName } from "./github.js";
@@ -13,6 +14,7 @@ let runInTx: Transactor;
 let close: () => Promise<void>;
 
 const NAME = llmProviderSecretName("anthropic");
+const mcpStore = new DrizzleMcpStore();
 const secretsStore = new DrizzleSecretsStore(
   deriveMasterKey(parseMasterKey(generateMasterKey()), "cogmo/secrets-at-rest/v1"),
 );
@@ -29,7 +31,7 @@ const store = (name: string, plaintext: string) =>
   runInTx((tx) => secretsStore.putSecret(tx, { name, plaintext, description: "a key" }));
 const stored = (name: string) => runInTx((tx) => secretsStore.getSecret(tx, name));
 const replace = (name: string, readValue: ReplaceSecretDeps["readValue"]) =>
-  replaceSecret({ runInTx, secretsStore, readValue }, { name });
+  replaceSecret({ runInTx, secretsStore, mcpStore, readValue }, { name });
 
 describe("replaceSecret", () => {
   it("replaces the value in the same row, unvalidated, and no other's", async () => {
@@ -109,5 +111,71 @@ describe("replaceSecret", () => {
     });
     expect(refused._unsafeUnwrapErr()).toEqual({ kind: "unknown_name", known: [] });
     expect(await stored(NAME)).toBeUndefined();
+  });
+
+  describe("a name with no row", () => {
+    const addServer = (name: string) =>
+      runInTx((tx) =>
+        mcpStore.addServer(tx, {
+          name: "mail",
+          config: {
+            transport: "http",
+            url: "https://mail.example/mcp",
+            headers: {
+              Authorization: { kind: "secret", name },
+              "X-Client": { kind: "literal", value: "mcp:mail:literal" },
+            },
+          },
+          enabled: true,
+        }),
+      );
+
+    it("is stored when an MCP server's config names it", async () => {
+      await addServer("mcp:mail:authorization");
+
+      const set = await replace("mcp:mail:authorization", async () => ok("Bearer x"));
+
+      expect(set._unsafeUnwrap()).toEqual({ kind: "stored" });
+      expect(await stored("mcp:mail:authorization")).toBe("Bearer x");
+    });
+
+    it("keeps the value another command stored under it meanwhile", async () => {
+      await addServer("mcp:mail:authorization");
+
+      const refused = await replace("mcp:mail:authorization", async () => {
+        await store("mcp:mail:authorization", "another's");
+        return ok("Bearer x");
+      });
+
+      expect(refused._unsafeUnwrapErr()).toEqual({ kind: "stored_meanwhile" });
+      expect(await stored("mcp:mail:authorization")).toBe("another's");
+    });
+
+    it("is not stored once its server is removed meanwhile", async () => {
+      const server = await addServer("mcp:mail:authorization");
+
+      const refused = await replace("mcp:mail:authorization", async () => {
+        await runInTx((tx) => mcpStore.removeServer(tx, server.id));
+        return ok("Bearer x");
+      });
+
+      expect(refused._unsafeUnwrapErr()).toMatchObject({ kind: "unknown_name" });
+      expect(await stored("mcp:mail:authorization")).toBeUndefined();
+    });
+
+    it.each([
+      ["another key of the server", "mcp:mail:authorisation", "mcp:mail:authorization"],
+      ["a literal value", "mcp:mail:literal", "mcp:mail:authorization"],
+      ["a name outside the servers' own", "tavily_api_key", "tavily_api_key"],
+    ])("is refused, unread, when it is %s", async (_case, name, referenced) => {
+      await addServer(referenced);
+      const readValue = vi.fn(async () => ok("x"));
+
+      expect((await replace(name, readValue))._unsafeUnwrapErr()).toMatchObject({
+        kind: "unknown_name",
+      });
+      expect(readValue).not.toHaveBeenCalled();
+      expect(await stored(name)).toBeUndefined();
+    });
   });
 });

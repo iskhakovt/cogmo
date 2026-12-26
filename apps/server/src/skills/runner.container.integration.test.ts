@@ -37,7 +37,7 @@ import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
 import { daemonSocketPath } from "../test/daemon-socket.js";
 import { everyLimits } from "../test/egress-limits.js";
-import { mockFilesService } from "../test/factories.js";
+import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
@@ -726,6 +726,7 @@ describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (runc on a rootless daem
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -761,6 +762,7 @@ describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (runc on a rootless daem
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -806,6 +808,7 @@ resources:
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -867,6 +870,7 @@ async def run(inputs, ctx):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -996,6 +1000,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1029,6 +1034,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1074,6 +1080,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1104,6 +1111,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1148,6 +1156,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1199,6 +1208,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1232,6 +1242,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1782,6 +1793,7 @@ class Input(BaseModel):
             runInTx: tx,
             store: skillStore,
             secretsStore: stubSecrets(),
+            mcpStore: mockMcpStore(),
             registerSandbox: client,
             containerImage: SKILLS_IMAGE,
             skillsRepoPath,

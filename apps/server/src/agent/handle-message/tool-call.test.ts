@@ -20,7 +20,7 @@ import { memoryRetain } from "../memory-tools.js";
 import type { PipelineStore } from "../pipeline/store/index.js";
 import { scheduleTask } from "../scheduling/tools.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { scheduledTasks, turns } from "../store/schema.js";
+import { profiles, scheduledTasks, turns } from "../store/schema.js";
 import {
   defineTool,
   reject,
@@ -415,6 +415,40 @@ describe("toolCall", () => {
       message: "the write tool could not be loaded, so it did not run",
     });
   });
+
+  it.each([
+    { left: false, marked: true, verdict: "ok" },
+    { left: true, marked: false, verdict: "ok" },
+    { left: true, marked: true, verdict: "rejected" },
+  ])(
+    "runs no tool of a private profile once the conversation has left it: left $left, private $marked",
+    async ({ left, marked, verdict }) => {
+      const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
+      const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
+      await db.update(profiles).set({ toolSet: ["write"], private: marked });
+      if (left) {
+        const conversation = expectDefined(
+          await tx((trx) => store.getConversation(trx, turn.conversationId)),
+          "conversation",
+        );
+        const other = await tx((trx) =>
+          store.createProfile(trx, {
+            userId: conversation.userId,
+            name: "elsewhere",
+            basePrompt: "p",
+            model: "m",
+            toolSet: ["*"],
+          }),
+        );
+        await tx((trx) =>
+          store.setConversationProfile(trx, turn.conversationId, other._unsafeUnwrap().id),
+        );
+      }
+
+      expect(await call(deps, turnId, 11)).toEqual({ kind: verdict });
+      expect(run).toHaveBeenCalledTimes(verdict === "ok" ? 1 : 0);
+    },
+  );
 
   it("settles nothing for a refusal once its call was cancelled", async () => {
     const controller = new AbortController();
