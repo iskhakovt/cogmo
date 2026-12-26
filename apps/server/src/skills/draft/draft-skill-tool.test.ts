@@ -73,7 +73,7 @@ describe("draftSkillTool", () => {
 
     const said = (await call(CALL))._unsafeUnwrap();
 
-    expect(said).toMatch(/about to receive a card with the plan for 'tide-times'/);
+    expect(said).toMatch(/about to receive a card here with the plan for 'tide-times'/);
     expect(draft).toHaveBeenCalledExactlyOnceWith({
       spec: expect.objectContaining({
         ...CALL,
