@@ -153,7 +153,7 @@ type McpValueSource =
 }
 ```
 
-The runner resolves and injects at spawn time. Naming convention `mcp:<server>:<key>` is documentation, not enforcement. The value is stored with `cogmo secrets set <name>`, which creates a row a server's config refers to ([infrastructure.md](../infrastructure.md#replacing-a-secret-confirmed)), so it never passes through chat. `[proposed]`
+The runner resolves and injects at spawn time. Naming convention `mcp:<server>:<key>` is documentation, not enforcement. The value is stored with `cogmo secrets set <name>`, which creates a row a server's config refers to ([infrastructure.md](../infrastructure.md#replacing-a-secret-confirmed)), so it never passes through chat.
 
 This avoids OpenCode's `{env:VAR}` interpolation hack — typed `SecretRef` is cleaner than string-templating.
 
