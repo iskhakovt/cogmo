@@ -26,7 +26,7 @@ export const CONNECTION_HEADERS = [
 const UNBINDABLE_HEADERS: ReadonlySet<string> = new Set(["host", ...CONNECTION_HEADERS]);
 
 /** One segment's literal text, in the characters a URL parser leaves as they are; `*` is the wildcard. */
-const LITERAL = "[A-Za-z0-9._~!$&'()+,;=:@%-]*";
+const LITERAL = "(?:[A-Za-z0-9._~!$&'()+,;=:@-]|%[0-9A-Fa-f]{2})*";
 const SEGMENT = `/(?:\\*|${LITERAL})`;
 const LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
 

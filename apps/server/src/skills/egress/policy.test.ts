@@ -206,6 +206,25 @@ describe("decideEgress", () => {
       });
     });
 
+    it.each([
+      ["/{{value}}/*", "sendMessage", "shadow"],
+      ["/{{value}}/*", "getMe", "forward"],
+      ["/bot{{value}}/*", "getMe", "forward"],
+    ] as const)("%s makes a shadow run's GET of %s a %s", (path, method, kind) => {
+      const destination = "https://api.telegram.org/*";
+      const telegram = {
+        ...admitted,
+        allow: ["api.telegram.org"],
+        shadow: true,
+        bound: [{ name: "key", binding: { destination, location: "path" as const, path } }],
+      };
+      const token = path.split("/")[1]?.replace("{{value}}", PLACEHOLDER);
+
+      expect(
+        decide({ url: `https://api.telegram.org/${token}/${method}` }, telegram),
+      ).toMatchObject({ kind });
+    });
+
     it("is reported withheld from a request that isn't sent, though in its place", () => {
       const url = `https://api.test/${PLACEHOLDER}/a`;
       const bindings = [{ name: "key", use: "withheld" }];

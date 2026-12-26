@@ -165,7 +165,8 @@ export function decideEgress(
       if (known.kind === "shadow_only") {
         return { kind: "shadow", subject: known.subject, target, bindings };
       }
-      const path = { kind: "literal", path: url.value.pathname } as const;
+      const filled = sites.flatMap(({ at }) => (at.kind === "path" ? [at.index] : []));
+      const path = { kind: "literal", path: url.value.pathname, filled } as const;
       if (known.shadow && isWriteRequest(request.method, host, path)) {
         return { kind: "shadow", subject: known.subject, target, bindings };
       }

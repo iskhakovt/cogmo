@@ -12,6 +12,7 @@ describe("SkillSecretSchema", () => {
     { destination: "https://api.test:8443", location: "query", query: "api_key" },
     { destination, location: "path", path: "/bot{{value}}/*" },
     { destination, location: "path", path: "/{{value}}" },
+    { destination, location: "path", path: "/id%3A{{value}}%2f" },
     { destination: "https://api.test:65535", location: "query", query: "k" },
     { destination: `https://api.test/${"a".repeat(183)}`, location: "query", query: "k" },
   ])("takes a binding that names its place: %o", (binding) => {
@@ -43,6 +44,7 @@ describe("SkillSecretSchema", () => {
     ["a line break", { destination, location: "header", header: "X: {{value}}\nY: a" }],
     ["the Host header", { destination, location: "header", header: "Host: {{value}}" }],
     ["a framing header", { destination, location: "header", header: "content-length: {{value}}" }],
+    ["half an escape before the slot", { destination, location: "path", path: "/id%4{{value}}" }],
     ["two path slots", { destination, location: "path", path: "/{{value}}/{{value}}" }],
     ["another place's field", { destination, location: "query", query: "k", path: "/{{value}}" }],
     ["a place without its location", { destination, header: "X-Key: {{value}}" }],

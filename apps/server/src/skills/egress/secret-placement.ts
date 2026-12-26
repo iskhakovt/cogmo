@@ -29,8 +29,8 @@ export function secretPlaceholder(key: Uint8Array, runId: string, name: string):
   return `cogmo-secret-${createHmac("sha256", key).update(claim).digest("base64url")}`;
 }
 
-/** A placeholder of any run. */
-const PLACEHOLDERS = /cogmo-secret-[\w-]{43}/g;
+/** A placeholder of any run, though text before it starts like one: no other starts inside it. */
+const PLACEHOLDERS = /cogmo-secret-(?:(?!cogmo-secret-)[\w-]){43}/g;
 
 /** What became of the bound secrets a request named, as `skill_egress.bindings` holds it. */
 export const EgressBindingsSchema = z.array(

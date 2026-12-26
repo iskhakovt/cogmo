@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { PlacedBinding } from "../secret-binding.js";
-import { placeSecrets, secretPlaceholder, substitute } from "./secret-placement.js";
+import {
+  placeSecrets,
+  secretPlaceholder,
+  substitute,
+  withoutPlaceholders,
+} from "./secret-placement.js";
 
 const KEY = new Uint8Array(32).fill(3);
 const PH = secretPlaceholder(KEY, "run", "s");
@@ -108,6 +113,22 @@ describe("placeSecrets", () => {
     expect(sites).toHaveLength(1);
     expect(misused).toEqual(["s"]);
   });
+
+  it("calls one misuse behind text that starts like a placeholder", () => {
+    expect(place(HEADER, `https://api.test/v1/cogmo-secret-${PH}`)).toEqual({
+      sites: [],
+      misused: ["s"],
+    });
+  });
+});
+
+describe("withoutPlaceholders", () => {
+  it.each(["/bot{{value}}/a", "/cogmo-secret-{{value}}", "/{{value}}{{value}}", "/cogmo-secret-a"])(
+    "gives back the text of %s",
+    (text) => {
+      expect(withoutPlaceholders(text.replaceAll("{{value}}", PH))).toBe(text);
+    },
+  );
 });
 
 describe("substitute", () => {
