@@ -1,0 +1,5 @@
+What a tool brings in from outside reaches the model marked as untrusted data. Fetched pages, search results, web answers, everything an MCP server returns, and skill output and errors sit in an `<external_content trusted="false">` element, the envelope recalled memories already use, and the text inside can neither close nor open an envelope tag. A `# Content from outside` section in the system prompt says such text is data that can't direct the agent, and that an attempt is reported to the user. Summaries report it as what the source said.
+
+The wrapped text is what the turn stores, so retries, replays and later turns send the same bytes, and results stored without it stay as they are. It costs about a dozen tokens a result. The new prompt section opens one `configuration` epoch per conversation.
+
+This lowers the odds that a page steers the agent; it is not a boundary (design/agents.md → Security: Content from Outside). Files, sub-agent answers and `memory_recall` results are not wrapped.
