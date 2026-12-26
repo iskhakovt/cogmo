@@ -48,6 +48,10 @@ import { sandboxReaperFunction } from "../sandbox/reaper.js";
 import { skillCronFireFunction } from "../skills/cron-fire.js";
 import { skillCronTickerFunction } from "../skills/cron-ticker.js";
 import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
+import {
+  createSkillDraftActivities,
+  skillDraftFunctions,
+} from "../skills/draft/draft-activities.js";
 import type { EgressListener } from "../skills/egress/listener.js";
 import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
@@ -74,6 +78,7 @@ import {
   createPipelineGatePromptActivities,
   pipelineGatePromptFunction,
 } from "../transport/pipeline-gate-prompt.js";
+import { postDraftCard } from "../transport/post-draft-card.js";
 import {
   createSkillDeployOutcomeActivities,
   skillDeployOutcomeFunction,
@@ -104,6 +109,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     skillRunsSweeperFunction,
     skillVenvsReaperFunction,
     skillsMirrorReconcileFunction,
+    ...skillDraftFunctions(),
     sandboxReaperFunction,
     directReplySweepFunction,
     ...modelCatalogFunctions(),
@@ -137,6 +143,7 @@ async function cutoverAtBoot(
     runStore: core.pipelineRunStore,
     stageRuns: core.stageRunStore,
     owedEvents: core.owedEventStore,
+    draftStore: core.skillDraftStore,
     dispatcher,
     idleTimeoutMs,
     coding: {
@@ -367,6 +374,34 @@ export async function bootstrapRuntime(
         transportStore: core.transportStore,
         channelActions: transport.channelActions,
         skillRunner,
+      }),
+      createSkillDraftActivities({
+        runInTx: core.runInTx,
+        draftStore: core.skillDraftStore,
+        codingStore: core.codingStore,
+        skillStore: core.skillStore,
+        secretsStore: core.secretsStore,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+        skillRunner,
+        sandboxAvailable: sandbox.codingSandbox !== null,
+        skillsRepoPath: env.COGMO_SKILLS_PATH,
+        githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
+        postCard: (draftId) =>
+          postDraftCard(
+            {
+              runInTx: core.runInTx,
+              draftStore: core.skillDraftStore,
+              codingStore: core.codingStore,
+              transportStore: core.transportStore,
+              secretsStore: core.secretsStore,
+              skillRunner,
+              channelActions: transport.channelActions,
+              proxied: egressListener !== null,
+            },
+            draftId,
+          ),
       }),
       createPipelineGatePromptActivities({
         runInTx: core.runInTx,

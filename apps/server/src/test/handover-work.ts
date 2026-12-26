@@ -15,11 +15,13 @@ import { conversations, orchestrationCutovers, turns } from "../agent/store/sche
 import type { Database, Transactor } from "../db/index.js";
 import type { SandboxClient } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { DrizzleSkillDraftStore } from "../skills/store/drafts.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { owedEvents } from "../temporal/store/schema.js";
 import { inboundMessages } from "../transport/store/schema.js";
 import type { seedConversation } from "./agent-store-fixtures.js";
 import { expectDefined, expectOk } from "./assertions.js";
+import { seedDraft } from "./skill-drafts.js";
 import { J, stageRunHarness } from "./stage-runs.js";
 import { admitUserTurn } from "./turn-preparation.js";
 
@@ -145,6 +147,7 @@ export function handoverWork(db: Database, tx: Transactor) {
   }
 
   const codingStore = new DrizzleCodingStore();
+  const draftStore = new DrizzleSkillDraftStore();
 
   /** One item for every step, each in a conversation of its own. */
   async function seedEveryKind(conv: SeededConversation): Promise<void> {
@@ -199,6 +202,7 @@ export function handoverWork(db: Database, tx: Transactor) {
     await tx((trx) => codingStore.insertTask(trx, task));
     const { id } = await tx((trx) => codingStore.insertTask(trx, task));
     await tx((trx) => codingStore.transitionTaskStatus(trx, id, "queued", "planning"));
+    await seedDraft(tx, conv.userId);
   }
 
   const dispatcher = mock<Pick<Dispatcher, "emit" | "startRun">>();
@@ -212,6 +216,7 @@ export function handoverWork(db: Database, tx: Transactor) {
     runStore: h.deps.runStore,
     stageRuns: h.deps.stageRuns,
     owedEvents: h.deps.owedEvents,
+    draftStore,
     dispatcher,
     idleTimeoutMs: 60 * 60 * 1000,
     coding: {

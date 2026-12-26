@@ -5,7 +5,7 @@ import { buildDraftCardKeyboard } from "../../../skills/draft/draft-keyboard.js"
 import type { SkillsInlineKeyboardMarkup } from "../../../skills/skills-keyboard.js";
 import { loggableError } from "../../../util/loggable-error.js";
 import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
-import { fitTaskFailure } from "./coding-failure-notice-poster.js";
+import { fitTail, fitTaskFailure } from "./coding-failure-notice-poster.js";
 import { fitTelegramMessage, fitTo, TELEGRAM_MAX_MESSAGE_LENGTH } from "./message-limit.js";
 
 type PostDraftCard = Extract<ChannelAction, { kind: "post_skill_draft_card" }>;
@@ -58,10 +58,13 @@ function stuckCardText(skillName: string, card: StuckCard): string {
     .with("checks_refused", () => {
       const lead = "its checks don't pass.\n";
       const tail = "\n\nRetry has the author fix this.";
-      const findings = fitFindings(
-        card.findings,
-        (text) => lead.length + text.length + tail.length <= room,
-      );
+      const left = room - lead.length - tail.length;
+      const [only, ...others] = card.findings;
+      // One finding is a command's whole output, which says what failed at its end.
+      const findings =
+        only !== undefined && others.length === 0
+          ? fitTail(only, left)
+          : fitFindings(card.findings, (text) => text.length <= left);
       return `${lead}${findings}${tail}`;
     })
     .with("task_failed", () => {

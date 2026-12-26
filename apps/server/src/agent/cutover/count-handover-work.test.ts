@@ -104,6 +104,7 @@ describe("countHandoverWork", () => {
       "scheduled-task-fire": 7,
       "pipeline-gate-waiter": 8,
       "coding-task": 10,
+      "skill-draft": 1,
       "pipeline-stage-runner": 9,
     });
     expect(work.dispatcher.emit).not.toHaveBeenCalled();

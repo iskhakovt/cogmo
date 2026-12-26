@@ -1,3 +1,4 @@
+import type { SkillDraftStore } from "../../skills/store/drafts.js";
 import type { Dispatcher } from "../../temporal/flow/dispatcher.js";
 import type { StageRunStore } from "../pipeline/store/stage-runs.js";
 import type { AgentStore } from "../store/index.js";
@@ -12,6 +13,7 @@ import { rearmIdleTimers } from "./rearm-idle-timers.js";
 import { rearmInbound } from "./rearm-inbound.js";
 import { rearmScheduledFires } from "./rearm-scheduled-fires.js";
 import { rearmSettlements } from "./rearm-settlements.js";
+import { rearmSkillDrafts } from "./rearm-skill-drafts.js";
 import { type RearmStagesDeps, rearmStages } from "./rearm-stages.js";
 import type { RearmStep } from "./run-cutover.js";
 
@@ -20,6 +22,7 @@ export interface HandoverStepsDeps {
   runStore: RearmGateWaitersDeps["runStore"] & RearmStagesDeps["runStore"];
   stageRuns: StageRunStore;
   owedEvents: OweAgainStore;
+  draftStore: Pick<SkillDraftStore, "listOpenDraftIds">;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit" | "startRun">;
   idleTimeoutMs: number;
@@ -71,5 +74,6 @@ export function handoverSteps(
       rearm: (handover) => rearmCodingTasks({ ...coding, ...deps, fence }, handover),
     },
     { name: "pipeline-stage-runner", rearm: (handover) => rearmStages(deps, handover) },
+    { name: "skill-draft", rearm: (handover) => rearmSkillDrafts(deps, handover) },
   ];
 }

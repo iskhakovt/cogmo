@@ -1,4 +1,5 @@
 import type { Transaction } from "../../db/index.js";
+import type { SkillDraftStore } from "../../skills/store/drafts.js";
 import type { CodingStore } from "../coding/store/index.js";
 import type { PipelineRunStore } from "../pipeline/store/index.js";
 import type { AgentStore } from "../store/index.js";
@@ -11,6 +12,7 @@ export interface CountHandoverWorkDeps {
   agentStore: AgentStore;
   runStore: Pick<PipelineRunStore, "listRunsParkedAtGate" | "listRunningRuns">;
   codingStore: Pick<CodingStore, "listTasksForCutover">;
+  draftStore: Pick<SkillDraftStore, "listOpenDraftIds">;
   idleTimeoutMs: number;
 }
 
@@ -26,7 +28,7 @@ export async function countHandoverWork(
   deps: CountHandoverWorkDeps,
   handover: Handover,
 ): Promise<StepCounts> {
-  const { agentStore, runStore, codingStore } = deps;
+  const { agentStore, runStore, codingStore, draftStore } = deps;
   const { createdAt } = handover;
   const bound = { createdBefore: createdAt };
   const count = async (step: string, items: Promise<ReadonlyArray<unknown>>) => ({
@@ -43,5 +45,6 @@ export async function countHandoverWork(
     await count("pipeline-gate-waiter", runStore.listRunsParkedAtGate(tx, bound)),
     await count("coding-task", codingStore.listTasksForCutover(tx, createdAt)),
     await count("pipeline-stage-runner", runStore.listRunningRuns(tx, bound)),
+    await count("skill-draft", draftStore.listOpenDraftIds(tx, bound)),
   ];
 }

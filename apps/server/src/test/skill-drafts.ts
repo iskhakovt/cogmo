@@ -1,8 +1,12 @@
+import { eq } from "drizzle-orm";
+import { DrizzleCodingStore } from "../agent/coding/store/index.js";
+import { codingTasks } from "../agent/coding/store/schema.js";
 import { users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { DeployDrafts } from "../skills/deploy/deploy-deps.js";
 import type { SkillSpec } from "../skills/draft/spec.js";
 import { SkillSpecSchema } from "../skills/draft/spec.js";
+import { SKILLS_CODING_REPO_NAME } from "../skills/repo.js";
 import {
   DrizzleSkillDraftStore,
   type SkillDraftRow,
@@ -11,7 +15,7 @@ import {
 import { skillDeploys, skills } from "../skills/store/schema.js";
 import { ClassifierLogSchema } from "../skills/types.js";
 import { DrizzleOwedEventStore } from "../temporal/store/index.js";
-import { assertKind, expectDefined } from "./assertions.js";
+import { assertKind, expectDefined, expectOk } from "./assertions.js";
 
 /** A spec that parses, with `manifest` over its frontmatter. */
 export function skillSpec(manifest: Partial<SkillSpec["manifest"]> = {}): SkillSpec {
@@ -101,4 +105,53 @@ export async function seedDraft(
     }
     return draft;
   });
+}
+
+/** The skills repo's row, whose one slot the drafts' tasks share; its id. */
+export async function seedSkillsRepo(tx: Transactor): Promise<string> {
+  const repo = await tx((trx) =>
+    new DrizzleCodingStore().insertRepo(trx, {
+      name: SKILLS_CODING_REPO_NAME,
+      localPath: "/skills.git",
+      defaultBranch: "main",
+      remoteUrl: "https://github.com/o/library.git",
+      devcontainer: null,
+      allowedBackends: ["claude"],
+      verifyCommand: "true",
+      authorRunsCode: true,
+      verifyInstallCommand: null,
+      taskTokenBudget: 1,
+      taskWallTimeSeconds: 1,
+      maxConcurrentTasks: 1,
+    }),
+  );
+  return expectOk(repo).id;
+}
+
+/** A queued task of `draftId`'s, over {@link seedSkillsRepo}'s row; its id. */
+export async function seedDraftTask(
+  tx: Transactor,
+  repoId: string,
+  draftId: string,
+  attempt: number,
+): Promise<string> {
+  const { row } = await tx((trx) =>
+    new DrizzleCodingStore().insertOrRecoverTask(trx, {
+      repoId,
+      goal: "g",
+      backend: "claude",
+      triggerSource: "skill_draft",
+      triggerRef: draftId,
+      idempotencyKey: `skill-draft:${draftId}:${attempt}`,
+    }),
+  );
+  return row.id;
+}
+
+/** Record `commitSha` as what the task published, which only a verify run writes. */
+export async function seedPublished(db: Database, taskId: string, commitSha: string) {
+  await db
+    .update(codingTasks)
+    .set({ publishedCommit: { commitSha, treeSha: "0".repeat(40) } })
+    .where(eq(codingTasks.id, taskId));
 }

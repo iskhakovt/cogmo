@@ -439,6 +439,12 @@ export interface CodingStore {
 
   getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined>;
 
+  /** Every task of a skill draft, oldest first. */
+  listDraftTaskIds(tx: Transaction, draftId: string): Promise<ReadonlyArray<string>>;
+
+  /** The latest of a skill draft's tasks that published a commit. */
+  getLastPublishedDraftTaskId(tx: Transaction, draftId: string): Promise<string | undefined>;
+
   /**
    * The status of each existing task among `ids`; unknown ids are dropped.
    * Reads no JSONB column, so a row whose JSONB no longer parses still
@@ -732,6 +738,11 @@ function taskValues(params: InsertTaskParams) {
   };
 }
 
+/** The tasks a skill draft started, whose id is their trigger's. */
+function ofDraft(draftId: string) {
+  return and(eq(codingTasks.triggerSource, "skill_draft"), eq(codingTasks.triggerRef, draftId));
+}
+
 export class DrizzleCodingStore implements CodingStore {
   // --- Repos ---
 
@@ -893,6 +904,25 @@ export class DrizzleCodingStore implements CodingStore {
   async getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined> {
     const rows = await tx.select().from(codingTasks).where(eq(codingTasks.id, id)).limit(1);
     return rows[0];
+  }
+
+  async listDraftTaskIds(tx: Transaction, draftId: string): Promise<ReadonlyArray<string>> {
+    const rows = await tx
+      .select({ id: codingTasks.id })
+      .from(codingTasks)
+      .where(ofDraft(draftId))
+      .orderBy(asc(codingTasks.id));
+    return rows.map(({ id }) => id);
+  }
+
+  async getLastPublishedDraftTaskId(tx: Transaction, draftId: string): Promise<string | undefined> {
+    const rows = await tx
+      .select({ id: codingTasks.id })
+      .from(codingTasks)
+      .where(and(ofDraft(draftId), isNotNull(codingTasks.publishedCommit)))
+      .orderBy(desc(codingTasks.id))
+      .limit(1);
+    return rows[0]?.id;
   }
 
   async getTaskStatuses(
