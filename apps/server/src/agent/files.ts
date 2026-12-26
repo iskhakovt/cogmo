@@ -183,12 +183,14 @@ export function createFileWorkspace(
 /**
  * Whether `path` is under one of the attachment store's prefixes, or is one
  * with its slash; a file named like a prefix isn't. An S3-compatible server
- * that maps keys to file names can resolve `./` and `//`, so the path is
- * compared as it would.
+ * that maps keys to file names can resolve `./` and `//`, and another keeps
+ * them, so the path is compared both ways.
  */
 function isAttachmentPath(path: string): boolean {
   const key = posix.normalize(`/${path}`).slice(1);
-  return ATTACHMENT_PREFIXES.some((prefix) => key.startsWith(`${prefix}/`));
+  return ATTACHMENT_PREFIXES.some(
+    (prefix) => key.startsWith(`${prefix}/`) || path.startsWith(`${prefix}/`),
+  );
 }
 
 /** The AWS SDK's per-request options for a caller's signal. */

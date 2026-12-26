@@ -40,6 +40,24 @@ describe("createPrivateProfileCheck", () => {
     await vi.waitFor(async () => expect(await check()).toBe(false));
   });
 
+  it("runs one read at a time, calls made meanwhile sharing one started after them", async () => {
+    const first = Promise.withResolvers<boolean>();
+    const read = vi
+      .fn<AgentStore["hasPrivateProfile"]>()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue(true);
+    const check = checkOver(read);
+
+    const before = check();
+    const during = Array.from({ length: 50 }, () => check());
+    expect(read).toHaveBeenCalledOnce();
+
+    first.resolve(false);
+    expect(await before).toBe(false);
+    expect(new Set(await Promise.all(during))).toEqual(new Set([true]));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("answers yes when the read fails, and reads again the next time", async () => {
     const read = vi
       .fn<AgentStore["hasPrivateProfile"]>()
