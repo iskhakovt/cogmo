@@ -858,16 +858,16 @@ describe("advanceDueScheduledTasks's fires", () => {
   });
 
   it("fires the last occurrence of a schedule once, with the earlier ones counted, and disables it", async () => {
-    // croner searches no further than the year 9999: a yearly cron's last slot.
+    // croner searches no further than the year 2999: a yearly cron's last slot.
     const { userId, profileId } = await seedUserAndProfile();
     const task = await seedRecurring(userId, profileId, {
       cron: "0 0 1 1 *",
-      nextRunAt: new Date("9998-01-01T00:00:00Z"),
+      nextRunAt: new Date("2998-01-01T00:00:00Z"),
     });
-    const later = new Date("9999-06-01T00:00:00Z");
+    const later = new Date("2999-06-01T00:00:00Z");
 
     expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([
-      { taskId: task.id, scheduledFor: "9999-01-01T00:00:00.000Z" },
+      { taskId: task.id, scheduledFor: "2999-01-01T00:00:00.000Z" },
     ]);
     expect(await fireRows()).toEqual([
       expect.objectContaining({
@@ -878,8 +878,8 @@ describe("advanceDueScheduledTasks's fires", () => {
     ]);
     expect(await tx((trx) => store.getScheduledTask(trx, task.id))).toMatchObject({
       enabled: false,
-      nextRunAt: new Date("9999-01-01T00:00:00Z"),
-      lastRunAt: new Date("9999-01-01T00:00:00Z"),
+      nextRunAt: new Date("2999-01-01T00:00:00Z"),
+      lastRunAt: new Date("2999-01-01T00:00:00Z"),
     });
     expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([]);
   });
@@ -888,9 +888,9 @@ describe("advanceDueScheduledTasks's fires", () => {
     const { userId, profileId } = await seedUserAndProfile();
     const task = await seedRecurring(userId, profileId, {
       cron: "0 0 1 1 *",
-      nextRunAt: new Date("9999-01-01T00:00:00Z"),
+      nextRunAt: new Date("2999-01-01T00:00:00Z"),
     });
-    const later = new Date("9999-06-01T00:00:00Z");
+    const later = new Date("2999-06-01T00:00:00Z");
     expect(await tick({ runInTx: tx, store, now: () => later })).toHaveLength(1);
     await db.execute(sql`DELETE FROM scheduled_task_fires WHERE task_id = ${task.id}`);
     await db.execute(sql`UPDATE scheduled_tasks SET enabled = true WHERE id = ${task.id}`);

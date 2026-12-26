@@ -206,8 +206,8 @@ describe("Transport.scheduling.enable", () => {
   });
 
   describe("a recurring task at its final slot", () => {
-    // croner searches no further than the year 9999: a yearly cron's last slot.
-    const FINAL = new Date("9999-01-01T00:00:00Z");
+    // croner searches no further than the year 2999: a yearly cron's last slot.
+    const FINAL = new Date("2999-01-01T00:00:00Z");
 
     afterEach(() => {
       vi.useRealTimers();
@@ -225,7 +225,7 @@ describe("Transport.scheduling.enable", () => {
     }
 
     it("refuses it once the slot has fired, with schedule_exhausted", async () => {
-      const { result, agentStore } = await enableAt(new Date("9999-06-01T00:00:00Z"), {
+      const { result, agentStore } = await enableAt(new Date("2999-06-01T00:00:00Z"), {
         lastRunAt: FINAL,
       });
 
@@ -234,9 +234,9 @@ describe("Transport.scheduling.enable", () => {
     });
 
     it.each([
-      ["still ahead", new Date("9998-06-01T00:00:00Z"), null],
+      ["still ahead", new Date("2998-06-01T00:00:00Z"), null],
       ["due exactly now", FINAL, null],
-      ["past and never fired", new Date("9999-06-01T00:00:00Z"), new Date("9998-01-01T00:00:00Z")],
+      ["past and never fired", new Date("2999-06-01T00:00:00Z"), new Date("2998-01-01T00:00:00Z")],
     ])("enables it while the slot is %s: the tick fires it", async (_label, now, lastRunAt) => {
       const { result, agentStore } = await enableAt(now, { lastRunAt });
 
@@ -245,7 +245,7 @@ describe("Transport.scheduling.enable", () => {
     });
 
     it("enables a task whose schedule does not parse: the tick disables it again", async () => {
-      const { result } = await enableAt(new Date("9999-06-01T00:00:00Z"), {
+      const { result } = await enableAt(new Date("2999-06-01T00:00:00Z"), {
         timezone: "Nowhere/Bad",
         lastRunAt: FINAL,
       });

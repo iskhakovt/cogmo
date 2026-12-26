@@ -227,37 +227,6 @@ describe("computeNextRun", () => {
   });
 });
 
-describe("a stepped range that ends past its field's maximum", () => {
-  const from = new Date("2026-12-26T00:00:00Z");
-
-  it.each([
-    ["minute", "0-60/59 9 * * *", "0-59/59 9 * * *"],
-    ["hour", "0 9-24/2 * * *", "0 9-23/2 * * *"],
-    ["day", "0 9 1-32/2 * *", "0 9 1-31/2 * *"],
-    ["month", "0 9 1 2-13/2 *", "0 9 1 2-12/2 *"],
-    ["weekday", "0 9 * * 0-8/3", "0 9 * * 0-7/3"],
-    ["listed hour", "0 6,9-24/2 * * *", "0 6,9-23/2 * * *"],
-  ])("keeps a stored schedule firing, read as ending there: %s", (_field, stored, ending) => {
-    let after = from;
-    for (let i = 0; i < 10; i++) {
-      const next = computeNextRun(stored, "UTC", after);
-      expect(next).toEqual(computeNextRun(ending, "UTC", after));
-      after = next;
-    }
-  });
-
-  it("refuses a new one, naming the value", () => {
-    expect(validateCron("0 9-24/2 * * *", "UTC")._unsafeUnwrapErr()).toMatchObject({
-      kind: "malformed",
-      message: expect.stringContaining("24"),
-    });
-  });
-
-  it("leaves a range without a step to croner", () => {
-    expect(() => computeNextRun("0 9-24 * * *", "UTC", from)).toThrow(/24/);
-  });
-});
-
 describe("MIN_CRON_INTERVAL_SECONDS", () => {
   it("is 60 — minute granularity of standard 5-field cron", () => {
     expect(MIN_CRON_INTERVAL_SECONDS).toBe(60);

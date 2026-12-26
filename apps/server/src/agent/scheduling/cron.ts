@@ -156,34 +156,10 @@ export function countRuns(
   });
 }
 
-/** The highest value of each of the five fields; a weekday's 7 is Sunday. */
-const FIELD_MAX = [59, 23, 31, 12, 7] as const;
-
-/**
- * Ends a stepped range at its field's maximum: `9-24/2` hours reads as
- * `9-23/2`, the same hours. croner refuses such an end, but a stored schedule
- * may hold one, and a schedule that ran must keep running. `validateCron`
- * leaves it to croner, so a new schedule is refused with the value to fix.
- */
-function endStepsInRange(expression: string): string {
-  return expression
-    .trim()
-    .split(/\s+/)
-    .map((field, i) => {
-      const max = FIELD_MAX[i];
-      if (max === undefined) return field;
-      return field.replace(
-        /(?<![\w-])(\d+)-(\d+)(?=\/\d+(?:,|$))/g,
-        (_range, from: string, to: string) => `${from}-${Math.min(Number(to), max)}`,
-      );
-    })
-    .join(" ");
-}
-
 /** A croner instance, or the parse error the expression or the timezone raises. */
 function parsed(expression: string, timezone: string): Result<Cron, CronUnparseable> {
   try {
-    const cron = new Cron(endStepsInRange(expression), { timezone, paused: true });
+    const cron = new Cron(expression, { timezone, paused: true });
     // croner throws on a pattern it can't parse at construction, and on an
     // unknown timezone at the first date it converts.
     cron.nextRun(new Date(0));
