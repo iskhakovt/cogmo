@@ -154,6 +154,10 @@ describe("substitute", () => {
       "a segment that climbs the path",
       sent({ ...PATH, path: "/{{value}}/*" }, `https://api.test/${PH}/a`, ".."),
     ],
+    [
+      "a segment that climbs it, spelt otherwise",
+      sent({ ...PATH, path: "/%2e{{value}}/*" }, `https://api.test/%2e${PH}/a`, "."),
+    ],
   ])("has no request to send for %s", (_name, result) => {
     expect(result._unsafeUnwrapErr()).toEqual({ unavailable: ["s"] });
   });

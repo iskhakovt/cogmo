@@ -12,12 +12,17 @@ describe("SkillSecretSchema", () => {
     { destination: "https://api.test:8443", location: "query", query: "api_key" },
     { destination, location: "path", path: "/bot{{value}}/*" },
     { destination, location: "path", path: "/{{value}}" },
+    { destination: "https://api.test:65535", location: "query", query: "k" },
   ])("takes a binding that names its place: %o", (binding) => {
     expect(accepts(binding)).toBe(true);
   });
 
   it.each([
     ["plain http", { destination: "http://api.test/*", location: "query", query: "k" }],
+    [
+      "a port past the last",
+      { destination: "https://api.test:65536", location: "query", query: "k" },
+    ],
     ["any host", { destination: "https://*.test/*", location: "query", query: "k" }],
     ["userinfo", { destination: "https://a@api.test/*", location: "query", query: "k" }],
     ["part of a segment", { destination: "https://api.test/a*", location: "query", query: "k" }],

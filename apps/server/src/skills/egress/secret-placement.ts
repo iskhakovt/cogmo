@@ -196,8 +196,8 @@ function textAt(at: SecretSite["at"], value: string): string | null {
     .with({ kind: "path" }, ({ before, after }) => {
       const text = encoded(value);
       const segment = text === null ? null : `${before}${text}${after}`;
-      // A URL parser takes these for steps along the path.
-      return segment === "." || segment === ".." ? null : segment;
+      // A URL parser takes these for steps along the path, `%2e` for a dot.
+      return segment !== null && /^(?:\.|%2e){1,2}$/i.test(segment) ? null : segment;
     })
     .exhaustive();
 }

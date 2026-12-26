@@ -37,6 +37,7 @@ const DestinationSchema = z
     new RegExp(`^https://${LABEL}(?:\\.${LABEL})+(?::[1-9][0-9]{0,4})?(?:${SEGMENT})*$`),
     "must be https://host, optionally with :port and a path whose segments are literal or '*'",
   )
+  .refine((destination) => URL.canParse(destination), "must be a URL, its port at most 65535")
   .describe(
     "The only destination the value is sent to: https, one exact host, and optionally a path. " +
       "`*` stands for one path segment, or as the last one for the rest of the path.",

@@ -437,6 +437,30 @@ describe("egress_ca_generations", () => {
   });
 });
 
+describe("skill_egress.bindings", () => {
+  it("is refused malformed, on the way in and on the way out", async () => {
+    const bindings = [{ name: "key", use: "leaked" }] as unknown as EgressRequestRow["bindings"];
+    await expect(tx((trx) => store.beginEgress(trx, { ...request(), bindings }))).rejects.toThrow();
+
+    await tx((trx) =>
+      store.insertEndedEgress(
+        trx,
+        { ...request(), runId, credentialClass: "run" },
+        {
+          outcome: "denied",
+          failureReason: "credential_unavailable",
+          status: null,
+          responseBytes: 0,
+        },
+      ),
+    );
+    await tx((trx) =>
+      trx.execute(sql`UPDATE skill_egress SET bindings = '[{"name": "key", "use": "leaked"}]'`),
+    );
+    await expect(tx((trx) => store.listUnavailableSecrets(trx, runId))).rejects.toThrow();
+  });
+});
+
 describe("listUnavailableSecrets", () => {
   it("names each secret the run's requests were refused for, once", async () => {
     const refuse = (
