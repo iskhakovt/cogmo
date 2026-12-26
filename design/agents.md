@@ -226,7 +226,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
-| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The attachment store takes its prefixes from the list the file service hides |
+| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other |
 | `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
 | `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
@@ -240,7 +240,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 - it is the tool's exact name; or
 - it starts with a literal `mcp__<server>__`, and the tool, one of that server's, matches the whole entry. `mcp__mail__read_*` offers `mcp__mail__read_thread` and not `mcp__mail__send`. A tool the server adds later is still offered only once the user approves it.
 
-So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`) isn't offered there at all, so it can't stand in for the one the operator named.
+So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`), or like any tool of Cogmo's own, whether or not that one is available, isn't offered there at all, so it can't stand in for the one the operator named.
 
 What can then carry text out is a list the operator wrote: `web_search`, `web_answer`, `fetch_url`, `generate_image`, `subagent__<name>`, `delegate_coding`, a skill (to its manifest's hosts where the [egress proxy](skills.md#egress-proxy-proposed) runs; without it a container skill reaches any host), another server, and the private server's own tools: a mailbox that can send is a way out by itself. A run `start_pipeline` starts stays under the profile, and its stages only narrow these tools.
 
@@ -250,7 +250,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **Naming a private server doesn't make a profile private.** A mark that followed the tool set would come and go with it: taking the server out would release the profile's old conversations to the Observer. So the mark is its own act, and until it is made the server's tools are withheld and the command says so.
 
-**The mark is permanent.** What it holds back is still in the conversations, tasks and staged rows, and unmarking would release all of it at once. A profile marked by mistake is replaced by a new one. For the same reason the installation's default profile can't be marked: new chats and skill runs from the command line start there.
+**The mark is permanent.** What it holds back is still in the conversations, tasks and staged rows, and unmarking would release all of it at once. A profile marked by mistake is replaced by a new one; it can be deleted like any other only if it was never used, and has no staged rows. For the same reason the installation's default profile can't be marked: new chats and skill runs from the command line start there.
 
 **From before the mark.** The profile's conversations are covered whole, earlier turns included, as is anything the Observer hadn't reached. Memories, rules, core memory blocks, files, pipelines and skills already made stay: Hindsight has merged their facts with others, so taking them out again can't be complete. The command says so. A conversation that left the profile before the mark isn't covered.
 
@@ -274,7 +274,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
 | The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 
-**Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own.
+**Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own. `generate_image` takes a stored image by its path in any profile, so a path copied out of a private conversation gives that image away; the path holds a random id, and no other profile's tool shows it.
 
 ## Routing: Agents-as-Tools `[confirmed]`
 

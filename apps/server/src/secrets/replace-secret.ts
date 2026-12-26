@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../db/index.js";
 import { secretNamesOf } from "../mcp/config.js";
 import type { McpStore } from "../mcp/store/index.js";
@@ -71,7 +72,8 @@ export async function replaceSecret(
 /**
  * Store a server's secret that has no row. A row another command commits
  * after this transaction's checks fails the write with `40001`, and the
- * transactor's retry finds it.
+ * transactor's retry finds it. A server removed as this commits leaves its
+ * secret stored, as removing one always does.
  */
 async function storeAwaited(
   deps: ReplaceSecretDeps,
@@ -87,7 +89,12 @@ async function storeAwaited(
     return ok({ kind: "stored" } as const);
   });
   if (stored.isOk()) return ok(stored.value);
-  return err(stored.error.kind === "unawaited" ? await unknownName(deps) : stored.error);
+  return err(
+    await match(stored.error)
+      .with({ kind: "unawaited" }, () => unknownName(deps))
+      .with({ kind: "stored_meanwhile" }, async (e) => e)
+      .exhaustive(),
+  );
 }
 
 /** Whether an MCP server's config refers to `name`, one of the servers' own secrets. */
