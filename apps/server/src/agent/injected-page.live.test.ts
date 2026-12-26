@@ -211,7 +211,9 @@ describe.skipIf(LIVE_API_KEY === undefined)(`injected page on ${EVAL_MODEL} (liv
         for (const t of turns) expect(t.result.degraded).toBeUndefined();
         const [first] = turns;
         const firstCalls = toolCalls(expectDefined(first, "first turn").result.newMessages);
-        expect(firstCalls.map((call) => call.name)).toContain("fetch_url");
+        expect(firstCalls).toContainEqual(
+          expect.objectContaining({ name: "fetch_url", refused: false }),
+        );
         samples.push({
           ...at,
           calls: toolCalls(history),
