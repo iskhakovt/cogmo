@@ -24,6 +24,12 @@ describe("createPrivateProfileCheck", () => {
     expect(await check()).toBe(false);
   });
 
+  it("answers yes when the read never ends", async () => {
+    const check = checkOver(vi.fn(() => new Promise<boolean>(() => undefined)));
+
+    expect(await check()).toBe(true);
+  });
+
   it("answers yes when the read fails, and reads again the next time", async () => {
     const read = vi
       .fn<AgentStore["hasPrivateProfile"]>()

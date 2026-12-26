@@ -21,7 +21,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { Transaction, Transactor } from "../../db/index.js";
+import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import {
   type AgentStore,
@@ -29,6 +29,7 @@ import {
   LatenessSchema,
   MAX_GRACE_SECONDS,
   MIN_GRACE_SECONDS,
+  type Profile,
   type ScheduledTask,
   type ScheduledTaskStore,
   type ScheduleKind,
@@ -137,6 +138,8 @@ export interface SchedulingServiceDeps {
   agentStore: ScheduledTaskStore & Pick<AgentStore, "getProfile" | "listProfiles">;
   userId: string;
   profileId: string;
+  /** Whether the profile was private when the caller read it: only then does it see a private profile's tasks. */
+  profilePrivate: boolean;
   /** Fallback IANA tz when create() args omit `timezone`. Sourced from `env.USER_TIMEZONE`. */
   defaultTimezone: string;
   /** Maximum active (enabled or disabled) tasks per user. Defaults to `DEFAULT_SCHEDULED_TASK_CAP`. */
@@ -161,10 +164,13 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
     }
   };
 
-  /** Whether the scoped profile may see a task: its own, or one of a profile that isn't private. */
-  const visible = async (tx: Transaction, profileId: string): Promise<boolean> =>
-    profileId === deps.profileId ||
-    (await deps.agentStore.getProfile(tx, profileId))?.private === false;
+  /**
+   * Whether the scoped profile may see a profile's tasks: one's that isn't
+   * private, or its own. A call that read its profile before the mark sees
+   * none made after it, since its conversation may have moved to another.
+   */
+  const visible = (owner: Pick<Profile, "id" | "private">): boolean =>
+    !owner.private || (deps.profilePrivate && owner.id === deps.profileId);
 
   return {
     async create(args, idempotencyKey) {
@@ -324,9 +330,7 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
       return deps.runInTx(async (tx) => {
         const rows = await deps.agentStore.listScheduledTasks(tx, deps.userId);
         const profiles = await deps.agentStore.listProfiles(tx, deps.userId);
-        const shown = new Set(
-          profiles.filter((p) => !p.private || p.id === deps.profileId).map((p) => p.id),
-        );
+        const shown = new Set(profiles.filter(visible).map((p) => p.id));
         return rows.filter((row) => shown.has(row.profileId)).map(toSummary);
       });
     },
@@ -339,7 +343,8 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
       // multi-user).
       return await deps.runInTx(async (tx) => {
         const row = await deps.agentStore.getScheduledTask(tx, id);
-        if (!row || row.userId !== deps.userId || !(await visible(tx, row.profileId))) {
+        const owner = row && (await deps.agentStore.getProfile(tx, row.profileId));
+        if (!row || row.userId !== deps.userId || !owner || !visible(owner)) {
           return err({ kind: "not_found" as const, id });
         }
         await deps.agentStore.deleteScheduledTask(tx, id);

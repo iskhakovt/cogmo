@@ -70,7 +70,7 @@ export function errorMessage(err: TransportError): string {
     case "private_profile_conversation":
       return (
         "This conversation's profile is private, so the conversation stays with it. " +
-        "Use /new to start one under another profile."
+        "Use /new <profile> to start one under another."
       );
     case "alias_taken":
       return "That alias is already used by another conversation.";
