@@ -26,7 +26,8 @@ describe("isPlainToolPattern", () => {
     "!mcp__{shard[1,3]}__*",
     "mcp__[a",
     "!(web_search)",
-  ])("refuses %s", (pattern) => {
+    "a".repeat(65_537),
+  ])("refuses %.30s", (pattern) => {
     expect(isPlainToolPattern(pattern)).toBe(false);
   });
 });

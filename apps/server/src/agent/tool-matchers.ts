@@ -1,7 +1,7 @@
 import picomatch from "picomatch";
 
-/** Names, `*`, `?` and alternatives in braces, all of it excluded by a leading `!`. */
-const PLAIN_PATTERN = /^!?(?:[\w*?-]|\{[\w*?-]+(?:,[\w*?-]+)+\})+$/;
+/** Names, `*`, `?` and alternatives in braces, all of it excluded by a leading `!`. The matcher throws on a very long one. */
+const PLAIN_PATTERN = /^(?=.{1,1000}$)!?(?:[\w*?-]|\{[\w*?-]+(?:,[\w*?-]+)+\})+$/;
 
 /**
  * Whether a pattern is one the CLI takes. The matcher knows more syntax, and
