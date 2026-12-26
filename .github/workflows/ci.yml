@@ -356,7 +356,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: unit
           files: apps/server/coverage/unit/lcov.info
-      - uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
+      - uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: always()
         with:
           name: Unit Test Results
@@ -395,7 +395,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: unit
           files: apps/server/coverage/unit-pyodide/lcov.info
-      - uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
+      - uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: always()
         with:
           name: Pyodide Unit Test Results
@@ -501,7 +501,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: integration
           files: apps/server/coverage/integration/lcov.info
-      - uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
+      - uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: always()
         with:
           name: Integration Test Results
@@ -561,7 +561,7 @@ jobs:
         env:
           E2E_IMAGE: cogmo:ci
           TESTCONTAINERS_RYUK_DISABLED: "true"
-      - uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
+      - uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: always()
         with:
           name: E2E Test Results
