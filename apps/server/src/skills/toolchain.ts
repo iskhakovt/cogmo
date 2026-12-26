@@ -77,7 +77,7 @@ export const SKILLS_INSTALL_COMMAND = [
  * `images/skills/toolchain/`. Also the package whose install tells an index
  * that does not answer from a dependency it refuses.
  */
-export const PYYAML_VERSION = "6.0.4";
+export const PYYAML_VERSION = "6.0.5";
 
 type ToolchainFileMode = "100644" | "100755";
 
