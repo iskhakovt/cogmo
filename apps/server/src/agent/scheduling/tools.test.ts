@@ -228,7 +228,7 @@ describe("scheduleTask tool", () => {
     [
       "task cap exceeded",
       { kind: "task_cap_exceeded", limit: 200, current: 200 },
-      /scheduled-task cap \(200\/200\).*Remove an unused task/,
+      /scheduled-task cap \(200\/200\).*counts every profile.*`remove_task`.*\/schedules/,
     ],
   ])("formats SchedulingError kind=%s", async (_label, error, pattern) => {
     const service = buildService({ create: vi.fn().mockResolvedValue(err(error)) });
