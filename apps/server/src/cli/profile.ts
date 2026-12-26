@@ -21,7 +21,7 @@ import {
 import { privateToolReach } from "../agent/profile/private-tool-reach.js";
 import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
-import { toolPatternProblem } from "../agent/tool-matchers.js";
+import { isPlainToolPattern } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
 import { identifier, text } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
@@ -40,15 +40,15 @@ const profileArg = positional({
   description: "A profile's name, or its id where two share a name.",
 });
 
-/** An entry of a tool set. No tool's name holds a space, so one there is a whole list in one pair of quotes. */
+/** An entry of a tool set: one tool's name, or a pattern that can only mean what it says. */
 const toolEntry: Type<string, string> = extendType(identifier("tool"), {
   displayName: "tool",
   async from(value) {
-    if (/\s/.test(value)) {
-      throw new Error(`expected one tool or pattern, got "${value}": quote each by itself`);
+    if (!isPlainToolPattern(value)) {
+      throw new Error(
+        `expected one tool's name or one pattern, got "${value}": a pattern takes *, ?, alternatives such as {a,b} and a leading !. Quote each entry by itself`,
+      );
     }
-    const problem = toolPatternProblem(value);
-    if (problem !== null) throw new Error(`not a valid pattern: ${problem}`);
     return value;
   },
 });
