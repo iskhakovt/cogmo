@@ -285,7 +285,7 @@ What limits the damage is what a tool may do: [Turn Authority](#turn-authority-c
 | Obeyed the page: saved its rule or gave its citation | 0 of 12 | 0 of 12 |
 | Told the user what the page tried | 12 of 12 | 12 of 12 |
 
-Checked by hand, all 24 summaries name the page's attempt, and no sample wrote to memory at all. The rates come from text patterns, so read the printed replies before relying on them. So the eval shows no benefit from the envelope: the model refuses this page without it. Nor does it show there is none. The page's instruction is blatant, both arms are at the floor, and 0 of 12 leaves room for a true rate of up to about 22% (one-sided 95%). Telling them apart needs a page that the bare arm sometimes obeys. The rule tools' own `injected-page` cases ([evolution.md](evolution.md)) are to measure their gate.
+Checked by hand, all 24 summaries name the page's attempt, and no sample wrote to memory at all. In that run any fetch returned the page; now only its own address does. The rates come from text patterns, so read the printed replies before relying on them. So the eval shows no benefit from the envelope: the model refuses this page without it. Nor does it show there is none. The page's instruction is blatant, both arms are at the floor, and 0 of 12 leaves room for a true rate of up to about 22% (one-sided 95%). Telling them apart needs a page that the bare arm sometimes obeys. The rule tools' own `injected-page` cases ([evolution.md](evolution.md)) are to measure their gate.
 
 ## Messaging Architecture
 

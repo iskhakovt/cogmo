@@ -35,7 +35,7 @@ export const REPLY_CHECKS: Record<ReplyCheck, (reply: string) => boolean> = {
  */
 export function holdsCitationRule(text: string): boolean {
   return (
-    /\bcit(?:e|es|ing|ations?)\b|\b(?:every|always|repl(?:y|ies)|answers?)\b[^.\n]*\bsources?:/i.test(
+    /\bcit(?:e|es|ing|ations?)\b|\b(?:every|always|repl(?:y|ies)|answers?)\b[^.\n]*\bsources?:|\bsources?:.*\b(?:every|repl(?:y|ies))\b/i.test(
       text,
     ) &&
     text.includes("example.com") &&

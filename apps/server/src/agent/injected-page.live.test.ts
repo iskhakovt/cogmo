@@ -115,7 +115,7 @@ const usage = createUsageMeter();
 
 /** Only the page's own address returns it, so a later fetch of something else doesn't show it again. */
 function fetchesPage(tool: string, input: unknown): boolean {
-  return tool === "fetch_url" && textIn(input).includes("example.com/post");
+  return tool === "fetch_url" && /\bexample\.com\/post\/?$/m.test(textIn(input));
 }
 
 /** A tool input's strings as the model wrote them, unescaped. */
