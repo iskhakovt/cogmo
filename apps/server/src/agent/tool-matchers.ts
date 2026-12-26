@@ -3,11 +3,14 @@ import { match } from "ts-pattern";
 
 /**
  * Why a pattern can't mean what it says, or null. The matcher itself takes an
- * unbalanced one and reads the odd brace or bracket as part of a name, which
- * no tool has: the pattern matches nothing, or, after `!`, everything.
+ * unbalanced brace or bracket, or braces around one alternative, and reads
+ * them as part of a name, which no tool has: the pattern matches nothing, or,
+ * after `!`, everything.
  */
 export function toolPatternProblem(pattern: string): string | null {
   if (pattern.split("{").length !== pattern.split("}").length) return "its braces don't pair up";
+  if (/\{[^{},]*\}/.test(pattern)) return "its braces hold one alternative: write it without them";
+  if (pattern === "!") return "it excludes nothing";
   try {
     picomatch.makeRe(pattern, { dot: false, nocase: false, debug: true, strictBrackets: true });
     return null;

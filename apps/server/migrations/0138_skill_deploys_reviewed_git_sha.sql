@@ -1,0 +1,1 @@
+ALTER TABLE "skill_deploys" ADD COLUMN "reviewed_git_sha" text;
