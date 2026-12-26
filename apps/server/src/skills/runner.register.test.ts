@@ -4367,7 +4367,11 @@ async def run(inputs, ctx):
     );
 
     it("a repeat at main skips the tests, recording tip_is_main", async () => {
-      const h = sessionHarness(checked(true), checked(true));
+      const h = sessionHarness(
+        checked(true),
+        replying({ type: "test_findings", findings: [], count: 1 }),
+        checked(true),
+      );
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       const sha = await pushEcho(ECHO_MANIFEST, TESTS);
       const real = DrizzleSkillStore.prototype.executeRegister.bind(store);
