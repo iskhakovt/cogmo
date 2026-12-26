@@ -193,7 +193,7 @@ describe("mcpDescriptorToToolSpec", () => {
   });
 
   it("envelopes non-text content as JSON", async () => {
-    const content = [{ type: "resource_link", uri: "https://example.com/doc", text: "Doc" }];
+    const content = [{ type: "resource_link", text: "Doc", uri: "https://example.com/doc" }];
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       descriptor: makeDescriptor(),
