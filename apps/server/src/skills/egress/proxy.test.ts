@@ -14,10 +14,12 @@ import { generateCACertificate } from "mockttp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
 import { everyLimits } from "../../test/egress-limits.js";
+import { type BoundSecret, PlacedBindingSchema } from "../secret-binding.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
 import { type EgressSubject, mintEgressCredential, proxyAuthorization } from "./credential.js";
 import type { EgressAdmission } from "./policy.js";
 import { EGRESS_REQUEST_CAP_BYTES, type EgressProxyOptions, startEgressProxy } from "./proxy.js";
+import { type EgressBindings, secretPlaceholder } from "./secret-placement.js";
 
 const KEY = new Uint8Array(32).fill(7);
 const RUN = "0190a5f0-0000-7000-8000-000000000001";
@@ -38,6 +40,7 @@ interface AuditRow {
   origin: string;
   path: string;
   completion?: EgressCompletion;
+  bindings?: EgressBindings;
 }
 
 /** What the test's upstreams saw. */
@@ -47,6 +50,13 @@ const seen: { requests: IncomingMessage[]; connections: number; bodies: string[]
   bodies: [],
 };
 const rows: AuditRow[] = [];
+/** What the run's manifest binds, and the values `cogmo serve` answers with. */
+const secrets: { bound: BoundSecret[]; values: Map<string, string>; asked: number } = {
+  bound: [],
+  values: new Map(),
+  asked: 0,
+};
+const named = (bindings: EgressBindings) => (bindings.length === 0 ? {} : { bindings });
 const resolved: string[] = [];
 const auditGate = { failBegin: false, failRefused: false, failComplete: false };
 /** What `begin` and `admit` wait for. */
@@ -57,10 +67,10 @@ const waits: { begin: Promise<void> | null; admit: Promise<void> | null } = {
 const admission = { fails: false };
 
 const audit: EgressAudit = {
-  begin: async ({ target }) => {
+  begin: async ({ target, bindings }) => {
     if (auditGate.failBegin) throw new Error("audit down");
     const id = `row-${rows.length}`;
-    rows.push({ id, origin: target.origin, path: target.path });
+    rows.push({ id, origin: target.origin, path: target.path, ...named(bindings) });
     await waits.begin;
     return id;
   },
@@ -72,13 +82,14 @@ const audit: EgressAudit = {
   shadowed: async ({ target }) => {
     rows.push({ id: `row-${rows.length}`, origin: target.origin, path: "shadowed" });
   },
-  refused: async ({ target, reason }) => {
+  refused: async ({ target, reason, bindings }) => {
     if (auditGate.failRefused) throw new Error("audit down");
     rows.push({
       id: `row-${rows.length}`,
       origin: target.origin,
       path: target.path,
       refused: reason,
+      ...named(bindings),
     });
   },
 };
@@ -92,7 +103,14 @@ const admit = async (subject: EgressSubject): Promise<EgressAdmission> => {
   if ("registerSessionId" in subject) return { kind: "shadow_only", subject, allow };
   return subject.runId === ENDED
     ? { kind: "revoked", subject }
-    : { kind: "admitted", subject, allow, limits: subject.class, shadow: subject.runId === SHADOW };
+    : {
+        kind: "admitted",
+        subject,
+        allow,
+        limits: subject.class,
+        shadow: subject.runId === SHADOW,
+        bound: secrets.bound,
+      };
 };
 
 /** The one address the tunnel under test takes for public: where the upstreams listen. */
@@ -222,6 +240,10 @@ beforeAll(async () => {
     credentialKey: KEY,
     audit,
     admit,
+    secrets: async (_subject, names) => {
+      secrets.asked += 1;
+      return new Map([...secrets.values].filter(([name]) => names.includes(name)));
+    },
     gate: { connections: 40, connectionsPerCredential: 8, unauthenticatedMs: 400 },
     tunnel: {
       limits: {
@@ -253,6 +275,7 @@ beforeEach(() => {
   Object.assign(auditGate, { failBegin: false, failRefused: false, failComplete: false });
   Object.assign(waits, { begin: null, admit: null });
   admission.fails = false;
+  Object.assign(secrets, { bound: [], values: new Map(), asked: 0 });
 });
 
 interface Answer {
@@ -544,6 +567,91 @@ describe("forwarding", () => {
     });
 
     expect(got.status).toBe(200);
+  });
+});
+
+describe("a bound secret", () => {
+  const PLACEHOLDER = secretPlaceholder(KEY, RUN, "key");
+  const bind = (place: Record<string, string>, value?: string) => {
+    const destination = `https://upstream.test:${tlsPort}/*`;
+    secrets.bound = [
+      { name: "key", binding: PlacedBindingSchema.parse({ destination, ...place }) },
+    ];
+    if (value !== undefined) secrets.values.set("key", value);
+  };
+  const at = (path: string) => `https://upstream.test:${tlsPort}${path}`;
+  const HEADER = { location: "header", header: "Authorization: Bearer {{value}}" } as const;
+  const bearer = { authorization: `Bearer ${PLACEHOLDER}` };
+
+  it("is sent as its value in its header, and the audit names it", async () => {
+    bind(HEADER, "s3cret");
+
+    expect((await send(at("/a"), { headers: bearer })).status).toBe(200);
+
+    expect(seen.requests[0]?.headers.authorization).toBe("Bearer s3cret");
+    expect(rows).toMatchObject([{ path: "/a", bindings: [{ name: "key", use: "substituted" }] }]);
+  });
+
+  it("is sent as its value in its header through a tunnel", async () => {
+    bind(HEADER, "s3cret");
+    const tls = await tlsOver(await openTunnel(`upstream.test:${tlsPort}`), "upstream.test");
+
+    await exchange(
+      tls,
+      `GET /a HTTP/1.1\r\nHost: upstream.test:${tlsPort}\r\nAuthorization: Bearer ${PLACEHOLDER}\r\n\r\n`,
+    );
+
+    expect(seen.requests[0]?.headers.authorization).toBe("Bearer s3cret");
+  });
+
+  it.each([
+    ["query", { location: "query", query: "k" }, `/a?b=%2f&k=${PLACEHOLDER}`, "/a?b=%2f&k=1:x%26y"],
+    [
+      "path",
+      { location: "path", path: "/bot{{value}}/*" },
+      `/bot${PLACEHOLDER}/a`,
+      "/bot1:x%26y/a",
+    ],
+  ] as const)("is sent as its value in its %s", async (_name, place, path, sent) => {
+    bind(place, "1:x&y");
+
+    expect((await send(at(path))).status).toBe(200);
+
+    expect(seen.requests[0]?.url).toBe(sent);
+    expect(JSON.stringify(rows)).not.toContain("x&y");
+    expect(rows[0]?.path).not.toContain(PLACEHOLDER);
+  });
+
+  it("goes nowhere else but as its placeholder, and the audit says so", async () => {
+    bind(HEADER, "s3cret");
+
+    await send(at("/a"), { method: "POST", body: Buffer.from(PLACEHOLDER) });
+    await send(`http://upstream.test:${plainPort}/a`, { headers: bearer });
+
+    expect(seen.bodies[0]).toBe(PLACEHOLDER);
+    expect(seen.requests[1]?.headers.authorization).toBe(`Bearer ${PLACEHOLDER}`);
+    expect(secrets.asked).toBe(0);
+    expect(rows.map(({ bindings }) => bindings)).toEqual([
+      [{ name: "key", use: "misuse" }],
+      [{ name: "key", use: "misuse" }],
+    ]);
+  });
+
+  it.each([
+    ["has none", undefined],
+    ["has one its place cannot hold", "a\r\nX-Injected: b"],
+  ])("sends nothing where the secret %s", async (_name, value) => {
+    bind(HEADER, value);
+
+    expect(await send(at("/a"), { headers: bearer })).toMatchObject({
+      status: 502,
+      reason: "credential_unavailable",
+    });
+
+    expect(seen.connections).toBe(0);
+    expect(rows).toMatchObject([
+      { refused: "credential_unavailable", bindings: [{ name: "key", use: "unavailable" }] },
+    ]);
   });
 });
 
@@ -1094,6 +1202,10 @@ describe("failing closed", () => {
       credentialKey: KEY,
       audit,
       admit,
+      secrets: async (_subject, names) => {
+        secrets.asked += 1;
+        return new Map([...secrets.values].filter(([name]) => names.includes(name)));
+      },
       gate: { connections: 4, connectionsPerCredential: 4, unauthenticatedMs: 400 },
       tunnel: {
         limits: everyLimits({ responseBytes: 1, connectionMs: 1 }),

@@ -1,0 +1,45 @@
+import type { Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
+import { isEgressCaSecret } from "../../secrets/names.js";
+import type { SecretsStore } from "../../secrets/store/index.js";
+import type { EgressSubject } from "./credential.js";
+import type { EgressAdmission } from "./policy.js";
+
+const log = logger.child({ component: "skills.egress" });
+
+export interface BoundSecretValuesDeps {
+  runInTx: Transactor;
+  secretsStore: Pick<SecretsStore, "getSecret">;
+  admit(subject: EgressSubject): Promise<EgressAdmission>;
+}
+
+/**
+ * The values of `names` for the proxy's process to send (design/skills.md →
+ * Egress proxy → Substitution). It holds no secret of its own, so this answers
+ * only for a run still admitted, and only with what its manifest binds. A name
+ * without a value is left out.
+ */
+export async function boundSecretValues(
+  deps: BoundSecretValuesDeps,
+  subject: EgressSubject,
+  names: ReadonlyArray<string>,
+): Promise<ReadonlyMap<string, string>> {
+  const admission = await deps.admit(subject);
+  if (admission.kind !== "admitted") return new Map();
+  // Cogmo's own key is never one to send, whatever the manifest declares.
+  const wanted = admission.bound
+    .map(({ name }) => name)
+    .filter((name) => names.includes(name) && !isEgressCaSecret(name));
+  const values = new Map<string, string>();
+  await deps.runInTx(async (tx) => {
+    // Filled again from the start when the transaction is retried.
+    values.clear();
+    for (const name of wanted) {
+      const value = await deps.secretsStore.getSecret(tx, name);
+      if (value !== undefined) values.set(name, value);
+    }
+  });
+  const missing = names.filter((name) => !values.has(name));
+  if (missing.length > 0) log.warn({ missing }, "a skill's bound secret has no value to send");
+  return values;
+}

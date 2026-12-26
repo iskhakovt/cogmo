@@ -329,6 +329,21 @@ describe("SkillRunnerImpl.register (P3.3)", { timeout: 60_000 }, () => {
     expect(deploy?.classifierLog?.capabilities?.egressListener).toBe(up);
   });
 
+  it.each([true, false])("records whether the proxy fills in bound secrets: %s", async (on) => {
+    const runner = await makeRunner(on ? { egress: mock<RunEgress>() } : {});
+    await pushFeatureBranch({
+      work: repo.work,
+      branch: "skill/echo",
+      manifest: ECHO_MANIFEST,
+      body: ECHO_BODY,
+    });
+    const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+    assertStatus(result, "live");
+
+    const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
+    expect(deploy?.classifierLog?.capabilities?.bindingsSubstituted).toBe(on);
+  });
+
   it("registers a fresh skill — advances main, writes DB rows, deletes branch", async () => {
     const runner = await makeRunner();
     const sha = await pushFeatureBranch({
@@ -1126,7 +1141,7 @@ outputs:
       expect(outcome).toEqual(shownBy(edit));
       expect(outcome?.facts).toMatchObject({
         description: "a version that sends",
-        secrets: [{ name: "api_key", bound: false }],
+        secrets: [{ name: "api_key", boundTo: null }],
         priorGitSha: first.gitSha,
       });
       // The edit leaves the first deploy's message as it was.

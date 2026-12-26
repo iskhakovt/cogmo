@@ -1,4 +1,5 @@
 import type { SkillRiskReason } from "../risk-reasons.js";
+import { boundSecrets, secretName } from "../secret-binding.js";
 import type { SkillDeployRow } from "../store/index.js";
 import type { SkillEffect, SkillManifest } from "../types.js";
 
@@ -12,8 +13,11 @@ export interface DeployFacts {
   effects: { declared: readonly SkillEffect[]; detected: readonly SkillEffect[] };
   /** The manifest's `network.allow`; empty without a `network:` block. */
   hosts: readonly string[];
-  /** Each declared secret, and whether it carries a destination binding. */
-  secrets: readonly { name: string; bound: boolean }[];
+  /**
+   * Each declared secret, with the one destination the egress proxy sends it
+   * to; null for a raw one, whose value the skill gets.
+   */
+  secrets: readonly { name: string; boundTo: string | null }[];
   dependencies: readonly string[];
   schedule: string | null;
   reasons: readonly SkillRiskReason[];
@@ -36,15 +40,19 @@ export function replacedGitSha(deploy: {
 /** The facts of `deploy`, whose version `manifest` is the manifest of. */
 export function deployFacts(manifest: SkillManifest, deploy: SkillDeployRow): DeployFacts {
   const log = deploy.classifierLog;
+  const destinations = new Map(
+    log.capabilities?.bindingsSubstituted === true
+      ? boundSecrets(manifest.secrets).map(({ name, binding }) => [name, binding.destination])
+      : [],
+  );
   return {
     description: manifest.description,
     effects: { declared: [...log.declared_effects], detected: [...log.detected_effects] },
     hosts: [...(manifest.network?.allow ?? [])],
-    secrets: manifest.secrets.map((secret) =>
-      typeof secret === "string"
-        ? { name: secret, bound: false }
-        : { name: secret.name, bound: secret.binding !== undefined },
-    ),
+    secrets: manifest.secrets.map((secret) => ({
+      name: secretName(secret),
+      boundTo: destinations.get(secretName(secret)) ?? null,
+    })),
     dependencies: [...manifest.dependencies],
     schedule: manifest.schedule ?? null,
     reasons: [...log.reasons],

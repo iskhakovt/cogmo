@@ -1,3 +1,4 @@
+import { type BoundSecret, boundSecrets } from "../secret-binding.js";
 import type { SkillsRepo } from "../skill-files.js";
 import { readSkillSource } from "../skill-source.js";
 import type { SkillManifest } from "../types.js";
@@ -7,6 +8,8 @@ export interface SkillEgressPolicy {
   /** `network.allow`; empty without a `network` block. */
   allow: ReadonlyArray<string>;
   tier: SkillManifest["tier"];
+  /** The secrets the proxy fills in. */
+  bound: ReadonlyArray<BoundSecret>;
 }
 
 /**
@@ -25,8 +28,8 @@ export function skillEgressLoader(
     if (source.isErr()) {
       throw new Error(`skill ${version} cannot be read: ${source.error.kind}`);
     }
-    const { network, tier } = source.value.manifest;
-    const policy = { allow: network?.allow ?? [], tier };
+    const { network, tier, secrets } = source.value.manifest;
+    const policy = { allow: network?.allow ?? [], tier, bound: boundSecrets(secrets) };
     loaded.set(version, policy);
     return policy;
   };

@@ -8,11 +8,12 @@ import {
 } from "./policy.js";
 
 const subject = { class: "run", runId: "0190a5f0-0000-7000-8000-000000000001" } as const;
-const admitted: EgressAdmission = {
+const admitted: Extract<EgressAdmission, { kind: "admitted" }> = {
   kind: "admitted",
   subject,
   shadow: false,
   limits: "container_run",
+  bound: [],
   allow: ["api.test", "*.zone.test", "xn--bcher-kva.test", "ported.test:8443"],
 };
 const CAP = 100;
@@ -25,13 +26,13 @@ function request(over: Partial<EgressRequest> = {}): EgressRequest {
     url,
     destination: { host: parsed.hostname, port: portOf(parsed) },
     headers: [["Host", parsed.host]],
-    heldBodyBytes: 0,
+    body: new Uint8Array(),
     ...over,
   };
 }
 
 const decide = (over: Partial<EgressRequest> = {}, admission: EgressAdmission = admitted) =>
-  decideEgress(request(over), admission, CAP);
+  decideEgress(request(over), admission, CAP, (_subject, name) => `ph-${name}`);
 
 describe("decideEgress", () => {
   it("forwards to an allowed host, and records no query", () => {
@@ -40,6 +41,8 @@ describe("decideEgress", () => {
       subject,
       target: { method: "GET", origin: "https://ported.test:8443", path: "/a/b" },
       limits: "container_run",
+      sites: [],
+      misused: [],
       url: "https://ported.test:8443/a/b?token=x",
     });
   });
@@ -116,7 +119,7 @@ describe("decideEgress", () => {
     ["a declared body the wire layer dropped", [["Content-Length", "50"]] as const, 0],
     ["a chunked body it dropped", [["Transfer-Encoding", "chunked"]] as const, 0],
   ])("refuses %s", (_name, headers, heldBodyBytes) => {
-    expect(decide({ headers, heldBodyBytes })).toMatchObject({
+    expect(decide({ headers, body: new Uint8Array(heldBodyBytes) })).toMatchObject({
       kind: "refuse",
       reason: "too_large",
     });
@@ -127,7 +130,7 @@ describe("decideEgress", () => {
     ["empty", [["Content-Length", "0"]] as const, 0],
     ["chunked", [["Transfer-Encoding", "chunked"]] as const, 7],
   ])("forwards a body %s", (_name, headers, heldBodyBytes) => {
-    expect(decide({ headers, heldBodyBytes }).kind).toBe("forward");
+    expect(decide({ headers, body: new Uint8Array(heldBodyBytes) }).kind).toBe("forward");
   });
 
   it.each([
@@ -138,9 +141,7 @@ describe("decideEgress", () => {
   ])("answers a shadow run's request: %s", (_name, over, kind) => {
     const allow = ["api.test", "api.telegram.org"];
 
-    expect(
-      decide(over, { kind: "admitted", subject, shadow: true, limits: "run", allow }).kind,
-    ).toBe(kind);
+    expect(decide(over, { ...admitted, shadow: true, allow }).kind).toBe(kind);
   });
 
   it.each([
@@ -163,6 +164,44 @@ describe("decideEgress", () => {
     expect(
       decide(over, { kind: "shadow_only", subject: register, allow: admitted.allow }),
     ).toMatchObject({ subject: register, ...decision });
+  });
+
+  describe("a bound secret", () => {
+    const bound = {
+      ...admitted,
+      bound: [
+        {
+          name: "key",
+          binding: { destination: "https://api.test/*", location: "path", path: "/{{value}}/*" },
+        },
+      ],
+    } as const;
+
+    it("is found in its place, and is not in the path recorded", () => {
+      expect(decide({ url: "https://api.test/ph-key/a" }, bound)).toMatchObject({
+        kind: "forward",
+        url: "https://api.test/ph-key/a",
+        target: { path: "/{{value}}/a" },
+        sites: [{ name: "key", at: { kind: "path", index: 0 } }],
+        misused: [],
+      });
+    });
+
+    it("is reported misused, whatever becomes of the request", () => {
+      const misused = ["key"];
+      const url = "https://api.test/a?q=ph-key";
+
+      expect(decide({ url }, bound)).toMatchObject({ kind: "forward", sites: [], misused });
+      expect(decide({ url: "https://other.test/ph-key" }, bound)).toMatchObject({
+        kind: "refuse",
+        reason: "host_not_allowed",
+        misused,
+      });
+      expect(decide({ url, method: "POST" }, { ...bound, shadow: true })).toMatchObject({
+        kind: "shadow",
+        misused,
+      });
+    });
   });
 
   it("refuses a revoked subject by name, and a missing one without", () => {

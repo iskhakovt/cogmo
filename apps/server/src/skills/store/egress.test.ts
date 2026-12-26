@@ -88,6 +88,7 @@ const request = (): EgressRequestRow => ({
   origin: "https://api.test",
   path: "/a",
   requestBytes: 3,
+  bindings: null,
 });
 const begin = () => tx((trx) => store.beginEgress(trx, request()));
 const complete = (id: string, end: EgressEnd) => tx((trx) => store.completeEgress(trx, id, end));
@@ -239,7 +240,7 @@ describe("skill_egress", () => {
     const registerSessionId = await tx((trx) =>
       store.insertRegisterSession(trx, { skillName: "weather", tipSha: SHA }),
     );
-    const { method, origin, path, requestBytes } = request();
+    const { method, origin, path, requestBytes, bindings } = request();
     await tx((trx) =>
       store.beginEgress(trx, {
         credentialClass: "verify_install",
@@ -248,6 +249,7 @@ describe("skill_egress", () => {
         origin,
         path,
         requestBytes,
+        bindings,
       }),
     );
 
@@ -432,5 +434,36 @@ describe("egress_ca_generations", () => {
       "23505",
       "uq_egress_ca_generations_active",
     );
+  });
+});
+
+describe("listUnavailableSecrets", () => {
+  it("names each secret the run's requests were refused for, once", async () => {
+    const refuse = (
+      bindings: EgressRequestRow["bindings"],
+      failureReason: "credential_unavailable" | "host_not_allowed",
+      of = runId,
+    ) =>
+      tx((trx) =>
+        store.insertEndedEgress(
+          trx,
+          { ...request(), runId: of, credentialClass: "run", bindings },
+          { outcome: "denied", failureReason, status: null, responseBytes: 0 },
+        ),
+      );
+    const other = await insertRun({ deadline: "1 minute" });
+    await refuse([{ name: "b", use: "unavailable" }], "credential_unavailable");
+    await refuse(
+      [
+        { name: "a", use: "unavailable" },
+        { name: "b", use: "unavailable" },
+        { name: "strayed", use: "misuse" },
+      ],
+      "credential_unavailable",
+    );
+    await refuse([{ name: "elsewhere", use: "misuse" }], "host_not_allowed");
+    await refuse([{ name: "other", use: "unavailable" }], "credential_unavailable", other);
+
+    expect(await tx((trx) => store.listUnavailableSecrets(trx, runId))).toEqual(["a", "b"]);
   });
 });

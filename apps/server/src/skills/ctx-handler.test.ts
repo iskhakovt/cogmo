@@ -78,6 +78,7 @@ interface Deps {
   files: Service["files"];
   recordContextCall: DefaultCtxHandlerOptions["recordContextCall"];
   secretIssued: DefaultCtxHandlerOptions["secretIssued"];
+  placeholder: DefaultCtxHandlerOptions["placeholder"];
   egressMask: EgressMask | undefined;
 }
 
@@ -90,6 +91,7 @@ function deps(overrides?: Partial<Deps>): Deps {
     files: mockFilesService(),
     recordContextCall: vi.fn().mockResolvedValue(undefined),
     secretIssued: vi.fn(),
+    placeholder: undefined,
     egressMask: undefined,
     ...overrides,
   };
@@ -117,6 +119,7 @@ function handlerOver(m: SkillManifest, d: Deps, http: CtxHttp): DefaultCtxHandle
   return new DefaultCtxHandler({
     http,
     secretIssued: d.secretIssued,
+    placeholder: d.placeholder,
     manifest: m,
     runId: "run-1",
     user: { id: "user-1", timezone: "UTC" },
@@ -1741,6 +1744,39 @@ describe("DefaultCtxHandler", () => {
       // The success path: now() — even if audit fails, return value is correct.
       const r = await served(h.handle({ method: "now", args: {} }));
       expect(r).toBe("2026-01-01T00:00:00.000Z");
+    });
+  });
+
+  describe("a bound secret", () => {
+    const bound = () =>
+      manifest(
+        "secrets:\n  - raw\n  - name: bound\n    binding:\n      destination: https://x.com/*\n" +
+          '      location: header\n      header: "X-Key: {{value}}"',
+      );
+    const get = (d: ReturnType<typeof deps>, name: string) =>
+      makeHandler(bound(), d).handle({ method: "secrets.get", args: { name } });
+
+    it("is a placeholder where the proxy fills it in, and is not told of as issued", async () => {
+      const d = deps({ placeholder: (name) => `placeholder-${name}` });
+      d.secretsStore.getSecret.mockResolvedValue("v");
+
+      expect(await served(get(d, "bound"))).toBe("placeholder-bound");
+      expect(d.secretIssued).not.toHaveBeenCalled();
+      expect(await served(get(d, "raw"))).toBe("v");
+    });
+
+    it("is refused while it is not configured", async () => {
+      const d = deps({ placeholder: (name) => `placeholder-${name}` });
+      d.secretsStore.getSecret.mockResolvedValue(undefined);
+
+      expect(await refusal(get(d, "bound"))).toMatchObject({ kind: "secret_not_found" });
+    });
+
+    it("is its value where there is no proxy", async () => {
+      const d = deps();
+      d.secretsStore.getSecret.mockResolvedValue("v");
+
+      expect(await served(get(d, "bound"))).toBe("v");
     });
   });
 

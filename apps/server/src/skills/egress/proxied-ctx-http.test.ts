@@ -132,8 +132,10 @@ beforeAll(async () => {
             ],
             limits: "run",
             shadow: world.shadow,
+            bound: [],
           }
         : { kind: "revoked", subject },
+    secrets: async () => new Map(),
     gate: { connections: 20, connectionsPerCredential: 4, unauthenticatedMs: 2_000 },
     tunnel: {
       limits: everyLimits({ responseBytes: 6 * 1024 * 1024, connectionMs: 20_000 }),

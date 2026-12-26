@@ -42,7 +42,9 @@ const proxy = await startEgressProxy({
     allow: [`upstream.test:${upstream}`],
     limits: "run",
     shadow: false,
+    bound: [],
   }),
+  secrets: async () => new Map(),
   gate: { connections: 10, connectionsPerCredential: 5, unauthenticatedMs: 5_000 },
   tunnel: {
     limits: everyLimits({ responseBytes: 100_000, connectionMs: 10_000 }),

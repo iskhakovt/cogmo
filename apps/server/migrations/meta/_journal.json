@@ -967,6 +967,13 @@
       "when": 1798233794450,
       "tag": "0137_coding_task_seed",
       "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1798268190864,
+      "tag": "0138_skill_egress_bindings",
+      "breakpoints": true
     }
   ]
 }

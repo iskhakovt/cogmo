@@ -28,6 +28,7 @@ import { type EgressListener, runEgressListener } from "./listener.js";
 import { probeEgressProxy } from "./probe.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
 import type { HeldProxyLock } from "./proxy-lock.js";
+import { secretPlaceholder } from "./secret-placement.js";
 
 /** The egress proxy in a real process of its own, in front of a local TLS upstream. */
 
@@ -113,6 +114,7 @@ function optionsWith(over: Partial<EgressChildOptions>): EgressChildOptions {
     socketPath,
     ca,
     credentialKey: KEY,
+    secrets: async () => new Map(),
     gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
     tunnel: {
       limits: everyLimits({ responseBytes: 100_000, connectionMs: 20_000 }),
@@ -126,6 +128,7 @@ function optionsWith(over: Partial<EgressChildOptions>): EgressChildOptions {
       allow: ["upstream.test", "crash.test", "print.test"].map((host) => `${host}:${port}`),
       limits: "run",
       shadow: false,
+      bound: [],
     }),
     calls: new EgressCalls(80),
     timing: { startMs: START_MS, callMs: 5_000, stopMs: 5_000 },
@@ -252,10 +255,48 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
       subject: { class: "run", runId: RUN },
       target: { method: "GET", origin: `https://upstream.test:${port}`, path: "/there" },
       requestBytes: 0,
+      bindings: [],
     });
     await expect
       .poll(() => completed)
       .toEqual([["row-1", { kind: "forwarded", status: 200, responseBytes: expect.any(Number) }]]);
+  });
+
+  it("sends a bound secret's value, which is asked for here", async () => {
+    const begin = vi.fn<EgressAudit["begin"]>().mockResolvedValue("row-1");
+    const secrets = vi
+      .fn<EgressChildOptions["secrets"]>()
+      .mockResolvedValue(new Map([["key", "v&1"]]));
+    const subject = { class: "run", runId: RUN } as const;
+    await running({
+      admit: async () => ({
+        kind: "admitted",
+        subject,
+        allow: [`upstream.test:${port}`],
+        limits: "run",
+        shadow: false,
+        bound: [
+          {
+            name: "key",
+            binding: {
+              destination: `https://upstream.test:${port}`,
+              location: "query",
+              query: "k",
+            },
+          },
+        ],
+      }),
+      secrets,
+      audit: auditing({ begin }),
+    });
+
+    await send(`/there?k=${secretPlaceholder(KEY, RUN, "key")}`);
+
+    expect(asked).toEqual(["/there?k=v%261"]);
+    expect(secrets).toHaveBeenCalledExactlyOnceWith(subject, ["key"]);
+    expect(begin).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ bindings: [{ name: "key", use: "substituted" }] }),
+    );
   });
 
   it("holds a populate's connection to its own limits", async () => {
@@ -266,6 +307,7 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
         allow: [`upstream.test:${port}`],
         limits: subject.class === "populate" ? "populate" : "run",
         shadow: false,
+        bound: [],
       }),
       tunnel: {
         limits: {
@@ -639,6 +681,7 @@ describe("a process that does not behave", { timeout: 60_000 }, () => {
       allow,
       limits: "run",
       shadow: false,
+      bound: [],
     }));
     const { child, proxy } = await misbehaving(
       `process.on("message", ({ type }) => { if (type === "stop") process.exit(0); });
@@ -664,6 +707,7 @@ describe("a process that does not behave", { timeout: 60_000 }, () => {
       allow,
       limits: "run",
       shadow: false,
+      bound: [],
     }));
     const { sent } = await misbehaving(
       `for (let id = 1; id <= 50; id++) call(id);

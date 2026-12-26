@@ -68,7 +68,7 @@ const NAME = "PLANTED-NAME";
 const FACTS = deployFactsFixture({
   description: "PLANTED-DESCRIPTION",
   hosts: ["PLANTED-HOST.example.com"],
-  secrets: [{ name: "PLANTED-SECRET", bound: true }],
+  secrets: [{ name: "PLANTED-SECRET", boundTo: "https://api.example.com/*" }],
   dependencies: ["PLANTED-DEPENDENCY==1.0"],
 });
 const ERROR = "schema: PLANTED-ERROR";

@@ -6,11 +6,13 @@ import {
   type LoggableError,
   MAX_FRAMES,
 } from "../../util/loggable-error.js";
+import { BoundSecretSchema } from "../secret-binding.js";
 import type { EgressCompletion } from "./audit.js";
 import { type EgressSubject, REGISTER_EGRESS_CLASSES, RUN_EGRESS_CLASSES } from "./credential.js";
 import { EGRESS_LIMITS_KEYS } from "./pin-tunnel.js";
 import type { EgressTarget } from "./policy.js";
 import { isEgressRefusal, isRecordedRefusal, type RecordedRefusalReason } from "./reasons.js";
+import { EgressBindingsSchema } from "./secret-placement.js";
 
 /**
  * What `cogmo serve` and the egress proxy's process say to each other over
@@ -55,7 +57,7 @@ const RecordedReasonSchema = z.custom<RecordedRefusalReason>(
   (value) => typeof value === "string" && isEgressRefusal(value) && isRecordedRefusal(value),
 );
 
-/** What the proxy asks of `cogmo serve`, which holds the database: admission and the audit. */
+/** What the proxy asks of `cogmo serve`, which holds the database: admission, bound secrets' values and the audit. */
 const EgressCallSchema = z.discriminatedUnion("method", [
   z.object({ method: z.literal("admit"), subject: SubjectSchema }),
   z.object({
@@ -63,6 +65,7 @@ const EgressCallSchema = z.discriminatedUnion("method", [
     subject: SubjectSchema,
     target: TargetSchema,
     requestBytes: Count,
+    bindings: EgressBindingsSchema,
   }),
   z.object({
     method: z.literal("complete"),
@@ -74,8 +77,19 @@ const EgressCallSchema = z.discriminatedUnion("method", [
     subject: SubjectSchema,
     target: TargetSchema,
     reason: RecordedReasonSchema,
+    bindings: EgressBindingsSchema,
   }),
-  z.object({ method: z.literal("shadowed"), subject: SubjectSchema, target: TargetSchema }),
+  z.object({
+    method: z.literal("shadowed"),
+    subject: SubjectSchema,
+    target: TargetSchema,
+    bindings: EgressBindingsSchema,
+  }),
+  z.object({
+    method: z.literal("secrets"),
+    subject: SubjectSchema,
+    names: z.array(z.string().min(1)),
+  }),
 ]);
 export type EgressCall = z.infer<typeof EgressCallSchema>;
 
@@ -88,12 +102,16 @@ export const AdmitAnswerSchema = z.discriminatedUnion("kind", [
     allow: z.array(z.string()).readonly(),
     limits: z.enum(EGRESS_LIMITS_KEYS),
     shadow: z.boolean(),
+    bound: z.array(BoundSecretSchema).readonly(),
   }),
   z.object({ kind: z.literal("shadow_only"), allow: z.array(z.string()).readonly() }),
 ]);
 export type AdmitAnswer = z.infer<typeof AdmitAnswerSchema>;
 /** The answer to `begin`: the row's id. */
 export const BeginAnswerSchema = z.string().min(1);
+/** The answer to `secrets`: the names that have a value, each with it. */
+export const SecretsAnswerSchema = z.array(z.tuple([z.string(), z.string()]));
+export type SecretsAnswer = z.infer<typeof SecretsAnswerSchema>;
 /** The answer to every other call: that it was done. */
 export const DoneAnswerSchema = z.null();
 

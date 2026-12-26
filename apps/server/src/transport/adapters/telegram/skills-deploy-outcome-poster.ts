@@ -107,7 +107,7 @@ function factLines({ riskTier, facts }: DeployedOutcome, runsAs: string): string
     ...(facts.hosts.length > 0 ? [`Hosts: ${facts.hosts.join(", ")}`] : []),
     ...(facts.secrets.length > 0
       ? [
-          `Secrets: ${facts.secrets.map((s) => `${s.name} (${s.bound ? "bound" : "raw"})`).join(", ")}`,
+          `Secrets: ${facts.secrets.map((s) => `${s.name} (${s.boundTo === null ? "raw" : `only to ${s.boundTo}`})`).join(", ")}`,
         ]
       : []),
     ...(facts.dependencies.length > 0 ? [`Dependencies: ${facts.dependencies.join(", ")}`] : []),

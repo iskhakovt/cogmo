@@ -12,6 +12,7 @@ import {
 import type { IssuedSecrets } from "./issued-secrets.js";
 import type { EgressTarget } from "./policy.js";
 import { shadowReply } from "./reasons.js";
+import type { EgressBindings } from "./secret-placement.js";
 
 export interface EgressAuditDeps {
   runInTx: Transactor;
@@ -37,9 +38,11 @@ export function createEgressAudit({
     subject: EgressSubject,
     { method, origin, path }: EgressTarget,
     requestBytes: number,
+    named: EgressBindings,
   ): EgressRequestRow => {
     const mask = maskOf(subject);
     const masked = mask.text(origin);
+    const bindings = named.length === 0 ? null : named;
     return (
       match(subject)
         .returnType<EgressRequestRow>()
@@ -53,6 +56,7 @@ export function createEgressAudit({
           origin: method === "CONNECT" ? issued.redact(runId, masked) || masked : masked,
           path: issued.redact(runId, mask.text(path)),
           requestBytes,
+          bindings,
         }))
         // A register issues no secret to its sessions but their credential.
         .with(
@@ -64,6 +68,7 @@ export function createEgressAudit({
             origin: masked,
             path: mask.text(path),
             requestBytes,
+            bindings,
           }),
         )
         .exhaustive()
@@ -71,15 +76,15 @@ export function createEgressAudit({
   };
   // Each row is built before its transaction, which may start after the run ended.
   return {
-    begin: ({ subject, target, requestBytes }) => {
-      const row = rowOf(subject, target, requestBytes);
+    begin: ({ subject, target, requestBytes, bindings }) => {
+      const row = rowOf(subject, target, requestBytes, bindings);
       return runInTx((tx) => store.beginEgress(tx, row));
     },
     complete: async (rowId, completion) => {
       await runInTx((tx) => store.completeEgress(tx, rowId, endOf(completion)));
     },
-    refused: ({ subject, target, reason }) => {
-      const row = rowOf(subject, target, 0);
+    refused: ({ subject, target, reason, bindings }) => {
+      const row = rowOf(subject, target, 0, bindings);
       return runInTx((tx) =>
         store.insertEndedEgress(tx, row, {
           outcome: "denied",
@@ -89,9 +94,9 @@ export function createEgressAudit({
         }),
       );
     },
-    shadowed: ({ subject, target }) => {
+    shadowed: ({ subject, target, bindings }) => {
       const { statusCode, body } = shadowReply();
-      const row = rowOf(subject, target, 0);
+      const row = rowOf(subject, target, 0, bindings);
       return runInTx((tx) =>
         store.insertEndedEgress(tx, row, {
           outcome: "shadowed",

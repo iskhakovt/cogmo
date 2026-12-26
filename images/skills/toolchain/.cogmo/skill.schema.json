@@ -121,28 +121,129 @@
                 "minLength": 1
               },
               "binding": {
-                "type": "object",
-                "properties": {
-                  "destination": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "substitute": {
-                    "anyOf": [
+                "anyOf": [
+                  {
+                    "oneOf": [
                       {
-                        "type": "string",
-                        "const": "url"
+                        "type": "object",
+                        "properties": {
+                          "destination": {
+                            "type": "string",
+                            "maxLength": 1000,
+                            "pattern": "^https:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::[1-9][0-9]{0,4})?(?:\\/(?:\\*|[^\\s/*?#{}]*))*$",
+                            "description": "The only destination the value is sent to: https, one exact host, and optionally a path. `*` stands for one path segment, or as the last one for the rest of the path."
+                          },
+                          "location": {
+                            "type": "string",
+                            "const": "header"
+                          },
+                          "header": {
+                            "type": "string",
+                            "maxLength": 1000,
+                            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+: *[ -z|~]*\\{\\{value\\}\\}[ -z|~]*$",
+                            "description": "The whole header the skill sends, as in `Authorization: Bearer {{value}}`."
+                          }
+                        },
+                        "required": [
+                          "destination",
+                          "location",
+                          "header"
+                        ],
+                        "additionalProperties": false
                       },
                       {
-                        "type": "string",
-                        "format": "starts_with",
-                        "pattern": "^header:.*"
+                        "type": "object",
+                        "properties": {
+                          "destination": {
+                            "type": "string",
+                            "maxLength": 1000,
+                            "pattern": "^https:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::[1-9][0-9]{0,4})?(?:\\/(?:\\*|[^\\s/*?#{}]*))*$",
+                            "description": "The only destination the value is sent to: https, one exact host, and optionally a path. `*` stands for one path segment, or as the last one for the rest of the path."
+                          },
+                          "location": {
+                            "type": "string",
+                            "const": "query"
+                          },
+                          "query": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "pattern": "^[^\\s&=#+%]+$",
+                            "description": "The query parameter whose whole value it is."
+                          }
+                        },
+                        "required": [
+                          "destination",
+                          "location",
+                          "query"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "destination": {
+                            "type": "string",
+                            "maxLength": 1000,
+                            "pattern": "^https:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::[1-9][0-9]{0,4})?(?:\\/(?:\\*|[^\\s/*?#{}]*))*$",
+                            "description": "The only destination the value is sent to: https, one exact host, and optionally a path. `*` stands for one path segment, or as the last one for the rest of the path."
+                          },
+                          "location": {
+                            "type": "string",
+                            "const": "path"
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 1000,
+                            "pattern": "^(?:\\/(?:\\*|[^\\s/*?#{}]*))*\\/[^\\s/*?#{}]*\\{\\{value\\}\\}[^\\s/*?#{}]*(?:\\/(?:\\*|[^\\s/*?#{}]*))*$",
+                            "description": "The path the skill requests, as in `/bot{{value}}/*`."
+                          }
+                        },
+                        "required": [
+                          "destination",
+                          "location",
+                          "path"
+                        ],
+                        "additionalProperties": false
                       }
                     ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "destination": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "substitute": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "const": "url"
+                          },
+                          {
+                            "type": "string",
+                            "format": "starts_with",
+                            "pattern": "^header:.*"
+                          }
+                        ]
+                      },
+                      "location": {
+                        "not": {}
+                      },
+                      "header": {
+                        "not": {}
+                      },
+                      "query": {
+                        "not": {}
+                      },
+                      "path": {
+                        "not": {}
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ]
                   }
-                },
-                "required": [
-                  "destination"
                 ]
               }
             },

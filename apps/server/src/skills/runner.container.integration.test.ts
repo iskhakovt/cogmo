@@ -1491,6 +1491,7 @@ class Input(BaseModel):
               allow: [origin],
               limits: "container_run",
               shadow: false,
+              bound: [],
             };
           },
         }),
@@ -1580,7 +1581,7 @@ class Input(BaseModel):
           {
             runInTx: tx,
             store: egressStore,
-            loadPolicy: async () => ({ allow: [origin], tier: "container" }),
+            loadPolicy: async () => ({ allow: [origin], tier: "container", bound: [] }),
           },
           subject,
         ),
@@ -1789,6 +1790,7 @@ class Input(BaseModel):
               socketPath,
               credentialKey,
               issued: new IssuedSecrets(),
+              unavailableSecrets: async () => [],
               registerSessions: egressStore,
               listenerId: async () => "listener",
               // It answers the check before the register, and stops once the
@@ -1905,6 +1907,7 @@ async function behindEgressProxy(
       ca,
       upstreamCas: [served.cert],
       credentialKey,
+      secrets: async () => new Map(),
       gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
       tunnel: {
         limits: everyLimits({ responseBytes: 16 * 1024 * 1024, connectionMs: 30_000 }),

@@ -15,6 +15,7 @@ import {
 } from "./pin-tunnel.js";
 import { decideEgress, type EgressAdmission } from "./policy.js";
 import { type EgressRefusalReason, refusalReply, shadowReply } from "./reasons.js";
+import { type EgressBindings, secretPlaceholder, substitute } from "./secret-placement.js";
 
 /**
  * The egress proxy: mockttp as the wire, behind the gate and in front of the
@@ -39,6 +40,11 @@ export interface EgressProxyOptions {
   credentialKey: Uint8Array;
   audit: EgressAudit;
   admit(subject: EgressSubject): Promise<EgressAdmission>;
+  /** The values of a run's bound secrets among `names`; one that has none is left out. */
+  secrets(
+    subject: EgressSubject,
+    names: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, string>>;
   gate: GateLimits;
   tunnel: PinTunnelOptions;
   /** Roots trusted upstream beside Node's; a test's own CA. */
@@ -121,7 +127,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       credentialKey: options.credentialKey,
       limits: options.gate,
       admit: options.admit,
-      refused: (refusal) => options.audit.refused(refusal),
+      refused: (refusal) => options.audit.refused({ ...refusal, bindings: [] }),
       failed: (id, { clientGone, status }) => {
         const reason = clientGone ? "client_aborted" : "upstream_error";
         const ended = settle(
@@ -180,7 +186,7 @@ function subjectOf(key: Uint8Array, tags: ReadonlyArray<string>): EgressSubject 
 
 /** `beforeRequest`: the policy's decision, audited before anything is forwarded. */
 async function judge(
-  options: Pick<EgressProxyOptions, "audit" | "admit" | "credentialKey"> & {
+  options: Pick<EgressProxyOptions, "audit" | "admit" | "secrets" | "credentialKey"> & {
     tunnel: PinTunnel;
     inFlight: Map<string, InFlight>;
     complete(rowId: string, completion: EgressCompletion): Promise<void>;
@@ -197,28 +203,46 @@ async function judge(
         url: request.url,
         destination: { host: request.destination.hostname, port: request.destination.port },
         headers: request.rawHeaders,
-        heldBodyBytes: request.body.buffer.byteLength,
+        body: request.body.buffer,
       },
       subject === null ? { kind: "missing" } : await options.admit(subject),
       EGRESS_REQUEST_CAP_BYTES,
+      (known, secret) =>
+        "runId" in known ? secretPlaceholder(options.credentialKey, known.runId, secret) : "",
     );
     return await match(decision)
       .with({ kind: "refuse", reason: "credential_missing" }, ({ reason }) => refuse(reason))
-      .with({ kind: "refuse" }, async ({ subject: known, target, reason }) => {
-        await options.audit.refused({ subject: known, target, reason });
+      .with({ kind: "refuse" }, async ({ subject: known, target, reason, misused }) => {
+        const bindings = usesOf("misuse", misused);
+        await options.audit.refused({ subject: known, target, reason, bindings });
         return refuse(reason);
       })
-      .with({ kind: "shadow" }, async ({ subject: known, target }) => {
-        await options.audit.shadowed({ subject: known, target });
+      .with({ kind: "shadow" }, async ({ subject: known, target, misused }) => {
+        const bindings = usesOf("misuse", misused);
+        await options.audit.shadowed({ subject: known, target, bindings });
         return { response: shadowReply() };
       })
-      .with({ kind: "forward" }, async ({ subject: known, target, url, limits }) => {
+      .with({ kind: "forward" }, async ({ subject: known, target, url, limits, ...placed }) => {
+        const names = placed.sites.map(({ name }) => name);
+        const sent = substitute(
+          url,
+          placed.sites,
+          names.length === 0 ? new Map() : await options.secrets(known, names),
+        );
+        const misuses = usesOf("misuse", placed.misused);
+        if (sent.isErr()) {
+          const reason = "credential_unavailable";
+          const bindings = [...usesOf("unavailable", sent.error.unavailable), ...misuses];
+          await options.audit.refused({ subject: known, target, reason, bindings });
+          return refuse(reason);
+        }
         const exchange = currentExchange.getStore();
         if (exchange === undefined) throw new Error("an egress request outside its exchange");
         const rowId = await options.audit.begin({
           subject: known,
           target,
           requestBytes: request.body.buffer.byteLength,
+          bindings: [...usesOf("substituted", names), ...misuses],
         });
         if (options.closing()) {
           // Its connection is cut, and `close` may have completed the rows in flight already.
@@ -232,9 +256,9 @@ async function judge(
         }
         exchange.ticket = options.tunnel.issue(limits);
         options.inFlight.set(request.id, { rowId, ticket: exchange.ticket });
-        const headers = { ...request.headers };
+        const headers = { ...request.headers, ...sent.value.headers };
         for (const name of ["keep-alive", "proxy-authorization"]) delete headers[name];
-        return { url, headers: { ...headers, connection: "close" } };
+        return { url: sent.value.url, headers: { ...headers, connection: "close" } };
       })
       .exhaustive();
   } catch (e) {
@@ -242,6 +266,10 @@ async function judge(
     log.error({ err: loggableError(e) }, "egress request refused: it could not be judged");
     return refuse("unavailable");
   }
+}
+
+function usesOf(use: EgressBindings[number]["use"], names: ReadonlyArray<string>): EgressBindings {
+  return names.map((name) => ({ name, use }));
 }
 
 /** Throws rather than answer none, which mockttp reads as a direct connection. */

@@ -136,6 +136,7 @@ describe("tsup build", () => {
         socketPath,
         ca: await generateCACertificate({}),
         credentialKey: new Uint8Array(32),
+        secrets: async () => new Map(),
         gate: { connections: 1, connectionsPerCredential: 1, unauthenticatedMs: 5_000 },
         tunnel: {
           limits: everyLimits({ responseBytes: 1, connectionMs: 1 }),

@@ -503,6 +503,7 @@ export class SkillRunnerImpl implements SkillRunner {
       readCapabilities: async () => ({
         ...BUILD_CAPABILITIES,
         egressListener: (await opts.isEgressListening?.()) ?? false,
+        bindingsSubstituted: opts.egress !== undefined,
       }),
       egress:
         opts.egress && registerSandbox

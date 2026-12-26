@@ -27,6 +27,13 @@ export interface SkillsCapabilities {
    * state). Recorded beside the tier; no rule reads it until the review panel.
    */
   egressListener: boolean;
+  /**
+   * The egress proxy fills in bound secrets, so a skill holds placeholders
+   * for them (design/skills.md → Egress proxy → Substitution). Set where the
+   * deployment has the proxy; without it every secret is raw. Recorded beside
+   * the tier; no rule reads it until the review panel.
+   */
+  bindingsSubstituted: boolean;
 }
 
 /**
@@ -40,4 +47,5 @@ export const BUILD_CAPABILITIES: Readonly<SkillsCapabilities> = Object.freeze({
   // The per-child cgroup needs the delegation sandbox.md defers.
   wasmMemoryBounded: false,
   egressListener: false,
+  bindingsSubstituted: false,
 });
