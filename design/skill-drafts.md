@@ -29,7 +29,7 @@ Every coding task is bought by a tap, and a tap buys at most one: Approve the fi
 
 The draft keeps the chat it was asked for in, the channel's type and `platform_address`, and posts everything there. `/new` changes the conversation and not the chat, and a repeated setup replaces the `channels` row and not its type, so nothing has to follow either. The spec card's and the stuck card's buttons check that the tapper resolves to the draft's owner; the approval card's check what every deploy's do.
 
-**A private profile starts no draft.** Every profile sees a skill's name and description, so `draft_skill` is one of the tools a [private profile](agents.md#private-profiles-proposed) never offers, and `Service` refuses it there, a revision included. A draft begun before the profile was marked goes on, as a coding task does: what it carries is the spec its owner approved.
+**A private profile starts no draft.** Every profile sees a skill's name and description, so `draft_skill` is one of the tools a [private profile](agents.md#private-profiles-confirmed) never offers, and `Service` refuses it there, a revision included. A draft begun before the profile was marked goes on, as a coding task does: what it carries is the spec its owner approved.
 
 ## The spec
 
@@ -233,7 +233,7 @@ A draft's tasks are the `coding_tasks` rows with its id in `trigger_ref`, so the
 
 ## Build order
 
-Each pull request works and merges alone. Until the last, nothing can insert a draft. Two features come first: private profiles, whose refusal the last one joins, and the substitution of bound secrets, whose facts and long-card rule the cards use.
+Each pull request works and merges alone. Until the last, nothing can insert a draft. They build on private profiles, whose refusal the last one joins, and on the substitution of bound secrets, whose facts and long-card rule the cards use.
 
 | # | Contains | Migration |
 |-|-|-|

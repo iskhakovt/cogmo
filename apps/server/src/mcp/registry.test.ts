@@ -264,8 +264,29 @@ describe("McpRegistryImpl.resolveTools", () => {
       { name: "create_pr", description: "d", inputSchema: { type: "object" } },
       { name: "list_issues", description: "d", inputSchema: { type: "object" } },
     ]);
-    const tools = await reg.resolveTools({ toolGlobs: ["mcp__github__list_*"] });
+    const tools = await reg.resolveTools({
+      profile: { toolSet: ["mcp__github__list_*"], private: false },
+    });
     expect(tools.map((t) => t.name)).toEqual(["mcp__github__list_issues"]);
+    await reg.stop();
+  });
+
+  it("offers a private server's tools only to a private profile that names it", async () => {
+    const { server, reg } = await seedApprovedServer("mail", [
+      { name: "read", description: "d", inputSchema: { type: "object" } },
+    ]);
+    const offered = async (toolSet: string[], isPrivate: boolean) =>
+      (await reg.resolveTools({ profile: { toolSet, private: isPrivate } })).map((t) => t.name);
+    expect(await offered(["*"], false)).toEqual(["mcp__mail__read"]);
+
+    expect(await tx((trx) => store.markServerPrivate(trx, server.id))).toBe(true);
+
+    expect(await offered(["*"], false)).toEqual([]);
+    expect(await offered(["!mcp__github__*"], false)).toEqual([]);
+    expect(await offered(["mcp__mail__*", "mcp__mail__read"], false)).toEqual([]);
+    expect(await offered(["*"], true)).toEqual([]);
+    expect(await offered(["mcp__mail__*"], true)).toEqual(["mcp__mail__read"]);
+    expect(await offered(["mcp__mail__read"], true)).toEqual(["mcp__mail__read"]);
     await reg.stop();
   });
 
@@ -284,7 +305,9 @@ describe("McpRegistryImpl.resolveTools", () => {
     await reg.approveServer(server.id);
     await tx((trx) => store.setToolApproval(trx, server.id, "approved_tool", "approved"));
     // pending_tool stays pending.
-    const tools = await reg.resolveTools({ toolGlobs: ["mcp__github__*"] });
+    const tools = await reg.resolveTools({
+      profile: { toolSet: ["mcp__github__*"], private: false },
+    });
     expect(tools.map((t) => t.name)).toEqual(["mcp__github__approved_tool"]);
     await reg.stop();
   });
@@ -302,7 +325,9 @@ describe("McpRegistryImpl.resolveTools", () => {
     await tx((trx) => store.setToolApproval(trx, server.id, "x", "approved"));
     // Manually downgrade the server.
     await tx((trx) => store.setServerApprovalStatus(trx, server.id, "needs_reapproval"));
-    const tools = await reg.resolveTools({ toolGlobs: ["mcp__github__*"] });
+    const tools = await reg.resolveTools({
+      profile: { toolSet: ["mcp__github__*"], private: false },
+    });
     expect(tools).toEqual([]);
     await reg.stop();
   });
@@ -312,7 +337,9 @@ describe("McpRegistryImpl.resolveTools", () => {
       { name: "x", description: "d", inputSchema: { type: "object" } },
     ]);
     await tx((trx) => store.setEnabled(trx, server.id, false));
-    const tools = await reg.resolveTools({ toolGlobs: ["mcp__github__*"] });
+    const tools = await reg.resolveTools({
+      profile: { toolSet: ["mcp__github__*"], private: false },
+    });
     expect(tools).toEqual([]);
     await reg.stop();
   });
@@ -322,7 +349,7 @@ describe("McpRegistryImpl.resolveTools", () => {
       { name: "x", description: "d", inputSchema: { type: "object" } },
     ]);
     const reg = makeRegistry(makeRunner({}));
-    expect(await reg.resolveTools({ toolGlobs: [] })).toEqual([]);
+    expect(await reg.resolveTools({ profile: { toolSet: [], private: false } })).toEqual([]);
     await reg.stop();
   });
 
@@ -348,7 +375,7 @@ describe("McpRegistryImpl.resolveTools", () => {
       toolBudget: 25,
     });
 
-    const tools = await reg.resolveTools({ toolGlobs: ["mcp__*"] });
+    const tools = await reg.resolveTools({ profile: { toolSet: ["mcp__*"], private: false } });
 
     expect(tools.map((t) => t.name)).toEqual(["mcp__github__a", "mcp__linear__b"]);
     expect(transactions).toBe(1);
@@ -361,7 +388,10 @@ describe("McpRegistryImpl.resolveTools", () => {
       { name: "b", description: "d", inputSchema: { type: "object" } },
       { name: "c", description: "d", inputSchema: { type: "object" } },
     ]);
-    const tools = await reg.resolveTools({ toolGlobs: ["mcp__github__*"], budget: 2 });
+    const tools = await reg.resolveTools({
+      profile: { toolSet: ["mcp__github__*"], private: false },
+      budget: 2,
+    });
     expect(tools.map((t) => t.name)).toEqual(["mcp__github__a", "mcp__github__b"]);
     await reg.stop();
   });

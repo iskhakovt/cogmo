@@ -147,6 +147,7 @@ describe("ClassifierLogSchema", () => {
         reviewPanel: true,
         wasmMemoryBounded: false,
         egressListener: false,
+        bindingsSubstituted: false,
       },
     };
     expect(ClassifierLogSchema.parse(log)).toEqual(log);
@@ -198,8 +199,8 @@ describe("ClassifierLogSchema", () => {
     expect(() => ClassifierLogSchema.parse({ ...STUB, suppressions: [suppression] })).toThrow();
   });
 
-  // Every reason a stored row can hold: `wasm_tier_held` once the hold lifts, and
-  // `no_offline_session`, which nothing writes.
+  // Every reason a stored row can hold: nothing writes `wasm_tier_held` or
+  // `no_offline_session`.
   it.each([
     { kind: "passed", count: 3 },
     ...[
@@ -249,6 +250,7 @@ describe("ClassifierLogSchema", () => {
       reviewPanel: false,
       wasmMemoryBounded: true,
       egressListener: false,
+      bindingsSubstituted: false,
     });
   });
 
@@ -265,6 +267,7 @@ describe("ClassifierLogSchema", () => {
         reviewPanel: false,
         wasmMemoryBounded: true,
         egressListener: true,
+        bindingsSubstituted: false,
       },
     };
     const parsed = ClassifierLogSchema.parse(log);
@@ -577,6 +580,20 @@ describe("SkillManifestSchema secrets union form", () => {
 
   it("rejects bare-string secret with empty name", () => {
     expect(() => SkillManifestSchema.parse({ ...MIN_MANIFEST, secrets: [""] })).toThrow();
+  });
+
+  it("refuses a bound secret declared twice, and takes a raw one that is", () => {
+    const names = (binding: Record<string, string>) =>
+      SkillManifestSchema.safeParse({
+        ...MIN_MANIFEST,
+        secrets: ["foo", { name: "foo", binding }],
+      });
+    const destination = "https://x.com/*";
+
+    expect(names({ destination, location: "query", query: "k" }).error?.issues).toMatchObject([
+      { path: ["secrets"], message: expect.stringContaining("'foo'") },
+    ]);
+    expect(names({ destination }).success).toBe(true);
   });
 
   it("accepts empty secrets array (default)", () => {

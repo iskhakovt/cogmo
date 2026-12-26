@@ -30,11 +30,13 @@ export type CoreMemoryWrite =
   | { kind: "override-matches-shared"; profileClass: string };
 
 /**
- * Why a write stored nothing: the turn's scope has no core memory, or `key`
- * is outside `BLOCK_KEY_PATTERN`.
+ * Why a write stored nothing: the turn's scope has no core memory, its
+ * profile is private, or `key` is outside `BLOCK_KEY_PATTERN`.
  */
 export type CoreMemoryWriteError =
-  { code: "core_memory_unavailable" } | { code: "invalid_key"; key: string };
+  | { code: "core_memory_unavailable" }
+  | { code: "private_profile" }
+  | { code: "invalid_key"; key: string };
 
 /** A write's effect on the stored block. */
 type BlockChange = CoreMemoryUpsertOutcome | "deleted";

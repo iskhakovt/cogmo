@@ -39,7 +39,7 @@ function stubService(): Service {
       recall: vi.fn().mockResolvedValue({ memories: [] }),
       retain: vi.fn().mockResolvedValue(undefined),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),
-      stageRetain: vi.fn().mockResolvedValue(undefined),
+      stageRetain: vi.fn().mockResolvedValue(ok(undefined)),
     },
     files: mockFilesService(),
     coreMemory: {

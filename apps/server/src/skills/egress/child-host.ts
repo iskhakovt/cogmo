@@ -17,11 +17,12 @@ import {
   EgressChildLogSchema,
   type EgressStart,
   FromEgressChildSchema,
+  type SecretsAnswer,
   type ToEgressChild,
 } from "./child-protocol.js";
 import type { EgressSubject } from "./credential.js";
 import type { EgressAdmission } from "./policy.js";
-import type { EgressCa, EgressProxy, EgressProxyEnd } from "./proxy.js";
+import type { EgressCa, EgressProxy, EgressProxyEnd, EgressProxyOptions } from "./proxy.js";
 
 /**
  * The egress proxy's process as `cogmo serve` runs it (design/skills.md →
@@ -71,6 +72,7 @@ export interface EgressChildOptions {
   tunnel: EgressStart["tunnel"];
   audit: EgressAudit;
   admit(subject: EgressSubject): Promise<EgressAdmission>;
+  secrets: EgressProxyOptions["secrets"];
   /**
    * Shared by every process this one starts: a call outlives the proxy that
    * made it while the database is stuck.
@@ -225,7 +227,7 @@ export async function runOnEgressChild(
 
 /** The reply to a call that `calls` let start: its answer, or that it failed, which the proxy takes as a refusal. */
 async function answered(
-  deps: Pick<EgressChildOptions, "admit" | "audit" | "calls">,
+  deps: Pick<EgressChildOptions, "admit" | "secrets" | "audit" | "calls">,
   id: number,
   call: EgressCall,
 ): Promise<ToEgressChild> {
@@ -243,25 +245,27 @@ async function answered(
 }
 
 function answer(
-  { admit, audit }: Pick<EgressChildOptions, "admit" | "audit">,
+  { admit, secrets, audit }: Pick<EgressChildOptions, "admit" | "secrets" | "audit">,
   call: EgressCall,
-): Promise<AdmitAnswer | string | null> {
+): Promise<AdmitAnswer | SecretsAnswer | string | null> {
   return match(call)
-    .returnType<Promise<AdmitAnswer | string | null>>()
+    .returnType<Promise<AdmitAnswer | SecretsAnswer | string | null>>()
     .with({ method: "admit" }, async ({ subject }) => admit(subject))
-    .with({ method: "begin" }, ({ subject, target, requestBytes }) =>
-      audit.begin({ subject, target, requestBytes }),
-    )
+    .with({ method: "begin" }, ({ method: _method, ...request }) => audit.begin(request))
+    .with({ method: "secrets" }, async ({ subject, names }) => {
+      const values = await secrets(subject, names);
+      return values && [...values];
+    })
     .with({ method: "complete" }, async ({ rowId, completion }) => {
       await audit.complete(rowId, completion);
       return null;
     })
-    .with({ method: "refused" }, async ({ subject, target, reason }) => {
-      await audit.refused({ subject, target, reason });
+    .with({ method: "refused" }, async ({ method: _method, ...request }) => {
+      await audit.refused(request);
       return null;
     })
-    .with({ method: "shadowed" }, async ({ subject, target }) => {
-      await audit.shadowed({ subject, target });
+    .with({ method: "shadowed" }, async ({ method: _method, ...request }) => {
+      await audit.shadowed(request);
       return null;
     })
     .exhaustive();

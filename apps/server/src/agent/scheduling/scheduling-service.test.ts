@@ -49,6 +49,7 @@ async function seed(
     agentStore: store,
     userId,
     profileId,
+    profilePrivate: false,
     defaultTimezone: "UTC",
     ...(taskCap !== undefined && { taskCap }),
   });
@@ -256,6 +257,7 @@ describe("SchedulingService.create — cap enforcement", () => {
       agentStore: store,
       userId,
       profileId,
+      profilePrivate: false,
       defaultTimezone: "UTC",
       taskCap: 2,
     });
@@ -284,6 +286,7 @@ describe("SchedulingService.create — cap enforcement", () => {
       agentStore: store,
       userId,
       profileId,
+      profilePrivate: false,
       defaultTimezone: "UTC",
       taskCap: 1,
     });
@@ -382,6 +385,45 @@ describe("SchedulingService.remove", () => {
 
     // Sanity: the row still exists for user A.
     expect(await a.service.list()).toHaveLength(1);
+  });
+});
+
+describe("SchedulingService — a private profile's tasks", () => {
+  it("are its own to list and remove, and another profile sees none", async () => {
+    const { userId, service } = await seed();
+    const other = await tx((trx) =>
+      store
+        .createProfile(trx, { userId, name: "mail", basePrompt: "p", model: "m", toolSet: [] })
+        .then(expectOk),
+    );
+    const mailService = (profilePrivate: boolean) =>
+      createSchedulingService({
+        runInTx: tx,
+        agentStore: store,
+        userId,
+        profileId: other.id,
+        profilePrivate,
+        defaultTimezone: "UTC",
+      });
+    const before = mailService(false);
+    const cron = { kind: "recurring", cron: "0 9 * * *" } as const;
+    const own = expectOk(await service.create({ ...cron, prompt: "standup" }));
+    const hidden = expectOk(await before.create({ ...cron, prompt: "read the inbox" }));
+    expect(await service.list()).toHaveLength(2);
+
+    await tx((trx) => store.markProfilePrivate(trx, other.id));
+
+    expect((await service.list()).map((t) => t.id)).toEqual([own.id]);
+    expect((await service.remove(hidden.id))._unsafeUnwrapErr()).toEqual({
+      kind: "not_found",
+      id: hidden.id,
+    });
+    // A call that read the profile before the mark is a shared profile's.
+    expect((await before.list()).map((t) => t.id)).toEqual([own.id]);
+    expect((await before.remove(hidden.id)).isErr()).toBe(true);
+    const mail = mailService(true);
+    expect((await mail.list()).map((t) => t.id).toSorted()).toEqual([own.id, hidden.id].toSorted());
+    expect((await mail.remove(hidden.id)).isOk()).toBe(true);
   });
 });
 

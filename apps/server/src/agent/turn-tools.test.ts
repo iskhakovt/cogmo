@@ -95,6 +95,20 @@ describe("bindFrozenTools", () => {
     expect(bound.get("echo")?.requires).toBe("any_turn");
   });
 
+  it("doesn't run a tool that may run once under a frozen class that repeats it", async () => {
+    const skill: ToolSpec = { ...echo, retry: "safe" };
+    const handler = vi.fn(echo.handler);
+
+    const bound = bindFrozenTools(
+      freezeToolTable(registryOf(skill)),
+      registryOf({ ...echo, handler }),
+    );
+    const result = await expectDefined(bound.get("echo"), "echo").handler({ n: 1 }, service);
+
+    expect(result.isErr()).toBe(true);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("rejects a table that isn't a list of frozen specs", () => {
     const live = registryOf(echo);
 

@@ -15,7 +15,7 @@ import type {
   FinishedOriginal,
   NormalizedImageResult,
 } from "../../transport/attachment-original.js";
-import type { AttachmentStore } from "../../transport/attachment-store.js";
+import type { AttachmentStem, AttachmentStore } from "../../transport/attachment-store.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import {
   type InboundContent,
@@ -152,7 +152,7 @@ export async function normalizeArrival(
         pushText(blocks, renderInboundText(block.text, block.forwarded));
       } else if (block.type === "image" || block.type === "document") {
         // An inline original's key: its inbound row and position, durable across retries.
-        const inlineStem = `inbound/${id}-${index}`;
+        const inlineStem: AttachmentStem = `inbound/${id}-${index}`;
         blocks.push(...(await arriveAttachment(deps, route, load, block, inlineStem)));
       }
       // Voice was substituted with its transcript upstream.
@@ -203,7 +203,7 @@ async function arriveAttachment(
   route: ArrivalRoute,
   load: TurnLoad,
   attachment: InboundAttachment,
-  inlineStem: string,
+  inlineStem: AttachmentStem,
 ): Promise<StoredContentBlock[]> {
   const kind: AttachmentKind =
     attachment.type === "image" || isImageMediaType(attachment.mediaType) ? "image" : "document";
@@ -282,7 +282,7 @@ async function arriveDocument(
 async function readOriginal(
   deps: NormalizeArrivalDeps,
   attachment: InboundAttachment,
-  inlineStem: string,
+  inlineStem: AttachmentStem,
 ): Promise<{ path: string; bytes: Buffer } | null> {
   if (attachment.path !== undefined) {
     const read = await deps.attachments.read(attachment.path);
@@ -297,7 +297,7 @@ async function readOriginal(
  * A normalized copy's key stem, derived from its original's so a retried
  * upload overwrites the same object: `inbound/<id>.png` → `normalized/<id><suffix>`.
  */
-function normalizedStem(originalPath: string, suffix: string): string {
+function normalizedStem(originalPath: string, suffix: string): AttachmentStem {
   const slash = originalPath.indexOf("/");
   const rest = slash === -1 ? originalPath : originalPath.slice(slash + 1);
   const dot = rest.lastIndexOf(".");

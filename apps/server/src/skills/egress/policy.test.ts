@@ -6,16 +6,19 @@ import {
   type EgressAdmission,
   type EgressRequest,
 } from "./policy.js";
+import { secretPlaceholder } from "./secret-placement.js";
 
 const subject = { class: "run", runId: "0190a5f0-0000-7000-8000-000000000001" } as const;
-const admitted: EgressAdmission = {
+const admitted: Extract<EgressAdmission, { kind: "admitted" }> = {
   kind: "admitted",
   subject,
   shadow: false,
   limits: "container_run",
+  bound: [],
   allow: ["api.test", "*.zone.test", "xn--bcher-kva.test", "ported.test:8443"],
 };
 const CAP = 100;
+const PLACEHOLDER = secretPlaceholder(new Uint8Array(32), subject.runId, "key");
 
 function request(over: Partial<EgressRequest> = {}): EgressRequest {
   const url = over.url ?? "https://api.test/a";
@@ -25,13 +28,13 @@ function request(over: Partial<EgressRequest> = {}): EgressRequest {
     url,
     destination: { host: parsed.hostname, port: portOf(parsed) },
     headers: [["Host", parsed.host]],
-    heldBodyBytes: 0,
+    body: new Uint8Array(),
     ...over,
   };
 }
 
 const decide = (over: Partial<EgressRequest> = {}, admission: EgressAdmission = admitted) =>
-  decideEgress(request(over), admission, CAP);
+  decideEgress(request(over), admission, CAP, () => PLACEHOLDER);
 
 describe("decideEgress", () => {
   it("forwards to an allowed host, and records no query", () => {
@@ -40,6 +43,8 @@ describe("decideEgress", () => {
       subject,
       target: { method: "GET", origin: "https://ported.test:8443", path: "/a/b" },
       limits: "container_run",
+      sites: [],
+      misused: [],
       url: "https://ported.test:8443/a/b?token=x",
     });
   });
@@ -116,7 +121,7 @@ describe("decideEgress", () => {
     ["a declared body the wire layer dropped", [["Content-Length", "50"]] as const, 0],
     ["a chunked body it dropped", [["Transfer-Encoding", "chunked"]] as const, 0],
   ])("refuses %s", (_name, headers, heldBodyBytes) => {
-    expect(decide({ headers, heldBodyBytes })).toMatchObject({
+    expect(decide({ headers, body: new Uint8Array(heldBodyBytes) })).toMatchObject({
       kind: "refuse",
       reason: "too_large",
     });
@@ -127,7 +132,7 @@ describe("decideEgress", () => {
     ["empty", [["Content-Length", "0"]] as const, 0],
     ["chunked", [["Transfer-Encoding", "chunked"]] as const, 7],
   ])("forwards a body %s", (_name, headers, heldBodyBytes) => {
-    expect(decide({ headers, heldBodyBytes }).kind).toBe("forward");
+    expect(decide({ headers, body: new Uint8Array(heldBodyBytes) }).kind).toBe("forward");
   });
 
   it.each([
@@ -138,9 +143,7 @@ describe("decideEgress", () => {
   ])("answers a shadow run's request: %s", (_name, over, kind) => {
     const allow = ["api.test", "api.telegram.org"];
 
-    expect(
-      decide(over, { kind: "admitted", subject, shadow: true, limits: "run", allow }).kind,
-    ).toBe(kind);
+    expect(decide(over, { ...admitted, shadow: true, allow }).kind).toBe(kind);
   });
 
   it.each([
@@ -163,6 +166,85 @@ describe("decideEgress", () => {
     expect(
       decide(over, { kind: "shadow_only", subject: register, allow: admitted.allow }),
     ).toMatchObject({ subject: register, ...decision });
+  });
+
+  describe("a bound secret", () => {
+    const bound = {
+      ...admitted,
+      bound: [
+        {
+          name: "key",
+          binding: { destination: "https://api.test/*", location: "path", path: "/{{value}}/*" },
+        },
+      ],
+    } as const;
+
+    it("is found in its place, and is not in the path recorded", () => {
+      expect(decide({ url: `https://api.test/${PLACEHOLDER}/a` }, bound)).toMatchObject({
+        kind: "forward",
+        url: `https://api.test/${PLACEHOLDER}/a`,
+        target: { path: "/{{value}}/a" },
+        sites: [{ name: "key", at: { kind: "path", index: 0 } }],
+        misused: [],
+      });
+    });
+
+    it("is reported misused, whatever becomes of the request", () => {
+      const misused = ["key"];
+      const url = `https://api.test/a?q=${PLACEHOLDER}`;
+
+      expect(decide({ url }, bound)).toMatchObject({ kind: "forward", sites: [], misused });
+      const bindings = [{ name: "key", use: "misuse" }];
+      expect(decide({ url: `https://other.test/${PLACEHOLDER}` }, bound)).toMatchObject({
+        kind: "refuse",
+        reason: "host_not_allowed",
+        bindings,
+      });
+      expect(decide({ url, method: "POST" }, { ...bound, shadow: true })).toMatchObject({
+        kind: "shadow",
+        bindings,
+      });
+    });
+
+    it.each([
+      ["api.telegram.org", true, "shadow"],
+      ["api.telegram.org", false, "forward"],
+      ["api.test", true, "forward"],
+    ] as const)("in a path of %s, shadow %s, makes a GET a %s", (host, shadow, kind) => {
+      const binding = {
+        destination: `https://${host}/*`,
+        location: "path",
+        path: "/{{value}}/*",
+      } as const;
+      const run = { ...admitted, allow: [host], shadow, bound: [{ name: "key", binding }] };
+
+      expect(decide({ url: `https://${host}/${PLACEHOLDER}/sendMessage` }, run)).toMatchObject({
+        kind,
+      });
+    });
+
+    it("is reported withheld from a request that isn't sent, though in its place", () => {
+      const url = `https://api.test/${PLACEHOLDER}/a`;
+      const bindings = [{ name: "key", use: "withheld" }];
+
+      expect(decide({ url }, { ...bound, allow: ["zone.test"] })).toMatchObject({
+        kind: "refuse",
+        reason: "host_not_allowed",
+        bindings,
+      });
+      expect(decide({ url, method: "POST" }, { ...bound, shadow: true })).toMatchObject({
+        kind: "shadow",
+        bindings,
+      });
+    });
+  });
+
+  it("records a refused run's placeholder as its template's text", () => {
+    const url = `https://api.test/${PLACEHOLDER}/a`;
+
+    expect(decide({ url }, { kind: "revoked", subject })).toMatchObject({
+      target: { path: "/{{value}}/a" },
+    });
   });
 
   it("refuses a revoked subject by name, and a missing one without", () => {

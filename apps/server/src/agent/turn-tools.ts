@@ -55,10 +55,14 @@ export function freezeToolTable(registry: ToolRegistry): string {
  * A spec frozen without a retry class binds as `once`, the class that never
  * runs a handler twice.
  *
+ * A live tool of a stricter retry class than the frozen one isn't its handler:
+ * the turn retries by the frozen class, and another tool can have come to the
+ * name, such as a server's where a skill's was.
+ *
  * `requires` comes from `live`, as the handler does, so the running build's
  * policy is the one that applies.
  *
- * A frozen tool missing from `live` keeps its definition and policy and gets a
+ * A frozen tool without its handler in `live` keeps its definition and policy and gets a
  * handler that rejects every call, so the model reads an `is_error` result; it
  * binds as `any_turn`, which lets every call reach that handler. A live tool
  * the turn didn't freeze is not offered.
@@ -66,10 +70,12 @@ export function freezeToolTable(registry: ToolRegistry): string {
 export function bindFrozenTools(table: string, live: ToolRegistry): ToolRegistry {
   const registry = new ToolRegistry();
   for (const spec of z.array(FrozenToolSpecSchema).parse(JSON.parse(table))) {
-    const liveSpec = live.get(spec.name);
+    const found = live.get(spec.name);
+    const retry = spec.retry ?? "once";
+    const liveSpec = retry !== "once" && found?.retry === "once" ? undefined : found;
     registry.register({
       ...spec,
-      retry: spec.retry ?? "once",
+      retry,
       requires: liveSpec?.requires ?? "any_turn",
       handler: liveSpec?.handler ?? unavailable(spec.name),
       ...(liveSpec?.normalizeInput !== undefined && { normalizeInput: liveSpec.normalizeInput }),

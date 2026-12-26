@@ -71,16 +71,17 @@ export const mockBotApi = {
 
 /**
  * Make one Bot API call through the installed transformers, as grammY chains
- * them, with `answer` standing in for grammY's client: it resolves with the
- * parsed reply or rejects with the request's failure.
+ * them, with `answer` standing in for grammY's client: it is given the payload
+ * the transformers sent on, and resolves with the parsed reply or rejects with
+ * the request's failure.
  */
 export function callThroughTransformers(
   method: string,
-  answer: () => Promise<unknown>,
+  answer: (payload: unknown) => Promise<unknown>,
 ): Promise<unknown> {
   const call = transformers.reduce<ApiCall>(
     (prev, transformer) => (m, payload, signal) => transformer(prev, m, payload, signal),
-    () => answer(),
+    (_method, payload) => answer(payload),
   );
   return call(method, {});
 }

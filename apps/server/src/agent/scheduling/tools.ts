@@ -198,7 +198,11 @@ export const listTasks = defineTool({
   handler: async (_input, service) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);
     const tasks = await service.scheduling.list();
-    return ok(tasks.length === 0 ? "No scheduled tasks." : formatTaskList(tasks));
+    return ok(
+      tasks.length === 0
+        ? "No scheduled tasks this profile can see. Your user sees every profile's with /schedules or in the web UI."
+        : formatTaskList(tasks),
+    );
   },
 });
 
@@ -255,9 +259,13 @@ function schedulingRejection(error: SchedulingError): ToolRejection {
       { kind: "task_cap_exceeded" },
       (e) =>
         `you've hit the scheduled-task cap (${e.current}/${e.limit}). ` +
-        "Remove an unused task with `remove_task` before scheduling another.",
+        "It counts every profile's tasks. Remove an unused one with `remove_task`, or ask your user to with /schedules, before scheduling another.",
     )
-    .with({ kind: "not_found" }, (e) => `no scheduled task with id '${e.id}' found for this user.`)
+    .with(
+      { kind: "not_found" },
+      (e) =>
+        `no scheduled task with id '${e.id}' that this profile can see. Your user manages every profile's with /schedules.`,
+    )
     .exhaustive();
   return { message };
 }
@@ -313,7 +321,7 @@ function formatTaskList(tasks: ReadonlyArray<ScheduledTaskSummary>): string {
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
     return a.nextRunAt.getTime() - b.nextRunAt.getTime();
   });
-  const header = `You have ${tasks.length} scheduled task${tasks.length === 1 ? "" : "s"}:`;
+  const header = `This profile can see ${tasks.length} scheduled task${tasks.length === 1 ? "" : "s"}:`;
   const lines = sorted.map((t, i) => {
     const schedule =
       t.kind === "recurring" ? `cron '${t.cron}' (${t.timezone})` : `one-off (${t.timezone})`;

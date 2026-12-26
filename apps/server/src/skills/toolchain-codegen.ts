@@ -348,7 +348,7 @@ export function renderToolchainClaudeMd(): string {
     "",
     "## test_skill.py",
     "",
-    `Register checks \`test_skill.py\` as it checks \`skill.py\`: at most ${SKILL_BODY_MAX_LINES} lines and ${SKILL_BODY_MAX_CHARACTERS} characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${listOf(IMPORT_RUNTIME_ROOTS)} and the modules a declared dependency installs, it may import ${inWords(IMPORT_TEST_ROOTS)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. No suite reaches a real host, so a test that needs a real answer fails. For a container-tier skill, register also runs the suite within ${SUITE_CAP_S} s: one that runs longer passes \`.cogmo/verify\` and is refused.`,
+    `Register checks \`test_skill.py\` as it checks \`skill.py\`: at most ${SKILL_BODY_MAX_LINES} lines and ${SKILL_BODY_MAX_CHARACTERS} characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${listOf(IMPORT_RUNTIME_ROOTS)} and the modules a declared dependency installs, it may import ${inWords(IMPORT_TEST_ROOTS)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. No suite reaches a real host, so a test that needs a real answer fails. Register also runs the suite, on CPython whatever the skill's tier, within ${SUITE_CAP_S} s: one that runs longer passes \`.cogmo/verify\` and is refused.`,
     "",
     "## SKILL.md frontmatter",
     "",

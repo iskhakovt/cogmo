@@ -96,6 +96,10 @@ export async function handleReflect(
       ctx.reply(
         match(reason)
           .with("nothing_new", () => "Nothing new since the Observer last ran.")
+          .with(
+            "private_profile",
+            () => "This conversation's profile is private, so nothing is learned from it.",
+          )
           // The row vanished mid-call: a soft error, so the command doesn't crash the bot.
           .with(
             "conversation_not_found",

@@ -1,3 +1,4 @@
+import { ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { MemoryProvider } from "../memory/provider.js";
@@ -11,7 +12,7 @@ const stubFiles: Service["files"] = mockFilesService();
 
 const stubCoreMemory = mock<Service["coreMemory"]>();
 
-const stubStage: Service["memory"]["stageRetain"] = async () => {};
+const stubStage: Service["memory"]["stageRetain"] = async () => ok(undefined);
 
 function mockMemory(): MemoryProvider {
   return {
