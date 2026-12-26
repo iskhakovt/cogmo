@@ -360,7 +360,7 @@ describe("removeTask tool", () => {
     });
     const result = await removeTask.handler({ id: VALID_ID_MISSING }, service);
     expect(result._unsafeUnwrapErr().message).toBe(
-      `no scheduled task with id '${VALID_ID_MISSING}' found for this user.`,
+      `no scheduled task with id '${VALID_ID_MISSING}' that this profile can see. Your user manages every profile's with /schedules.`,
     );
   });
 

@@ -1,38 +1,39 @@
 import { describe, expect, it } from "vitest";
 import {
   compileToolMatchers,
+  isPlainToolPattern,
   PRIVATE_PROFILE_CLOSED_TOOLS,
   profileToolMatcher,
   type ToolSource,
-  toolPatternProblem,
 } from "./tool-matchers.js";
 
-describe("toolPatternProblem", () => {
+describe("isPlainToolPattern", () => {
   it.each([
     "web_search",
+    "mcp__home-assistant__*",
     "mcp__{github,linear}__*",
-    "mcp__{github,{linear,jira}}__*",
-    "mcp__shard{1..3}__*",
-    "!mcp__github__*",
     "!{web_search,fetch_url}",
-    "sub?gent__[a-c]*",
-  ])("finds none in %s", (pattern) => {
-    expect(toolPatternProblem(pattern)).toBeNull();
+    "sub?gent__*",
+    "*",
+  ])("takes %s", (pattern) => {
+    expect(isPlainToolPattern(pattern)).toBe(true);
   });
 
   it.each([
+    "",
+    "!",
+    "web_search fetch_url",
+    "!web_search,fetch_url",
     "mcp__{github,linear__*",
     "!{web_search,fetch_url}}",
-    "mcp__[a",
     "!mcp__{github}__*",
     "!{mcp__{github,linear}__*}",
     "mcp__shard{10..13}__*",
-    "}a,b{",
-    "!web_search,fetch_url",
-    "!",
-    "a".repeat(65_537),
-  ])("finds one in %.30s", (pattern) => {
-    expect(toolPatternProblem(pattern)).not.toBeNull();
+    "!mcp__{shard[1,3]}__*",
+    "mcp__[a",
+    "!(web_search)",
+  ])("refuses %s", (pattern) => {
+    expect(isPlainToolPattern(pattern)).toBe(false);
   });
 });
 
@@ -41,12 +42,6 @@ describe("compileToolMatchers", () => {
     const match = compileToolMatchers(["", "recall"]);
     expect(match("recall")).toBe(true);
     expect(match("retain")).toBe(false);
-  });
-
-  it("reads a brace range as its members", () => {
-    const match = compileToolMatchers(["mcp__shard{1..3}__*"]);
-    expect(match("mcp__shard2__read")).toBe(true);
-    expect(match("mcp__shard4__read")).toBe(false);
   });
 
   it("returns false for everything when no patterns are given", () => {

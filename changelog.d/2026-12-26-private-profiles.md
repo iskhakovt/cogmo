@@ -7,3 +7,5 @@ A profile can be marked private, for conversations that read data other profiles
 Not covered: other profiles' file tools can read the images, documents and voice clips such a conversation stored, Telegram fetches a link in a reply to show its preview, and a profile whose tool set holds `*` is still offered every tool server.
 
 Migration `0139` adds `profiles.private`, false for every existing profile, which changes nothing for them. An older release ignores the mark.
+
+The web UI's System page shows each scheduled task's id, and `/schedules` points there for the tasks past the 15 it shows.
