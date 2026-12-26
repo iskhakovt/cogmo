@@ -8,7 +8,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
-import { seedConversation, TEST_MODEL } from "../../test/agent-store-fixtures.js";
+import { seedConversation, seedUser, TEST_MODEL } from "../../test/agent-store-fixtures.js";
 import { assertKind } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
@@ -49,8 +49,12 @@ async function openUser() {
 
   return {
     first,
-    openConversation: async (isPrivate: boolean) =>
-      (await tx((trx) => agentStore.createConversation(trx, { userId, profileId, isPrivate }))).id,
+    openConversation: async (isPrivate: boolean, owner = userId) =>
+      (
+        await tx((trx) =>
+          agentStore.createConversation(trx, { userId: owner, profileId, isPrivate }),
+        )
+      ).id,
     /** A message on the conversation, `minutesAgo`. */
     async say(conversationId: string, minutesAgo: number) {
       const { id } = await tx((trx) =>
@@ -171,13 +175,47 @@ describe("a fire, for a user with one chat", () => {
     expect(await user.shownAt("telegram", "42")).toBe(landed);
   });
 
-  it("does not land on a group's conversation", async () => {
+  it("does not land on a conversation another user has taken the chat to", async () => {
+    const user = await openUser();
+    const theirs = await user.openConversation(true, await seedUser(tx));
+    await user.say(user.first, 300);
+    await user.show("telegram", "42", user.first, 600);
+    await user.show("telegram", "42", theirs, 1);
+
+    expect(await user.fire()).not.toBe(theirs);
+  });
+
+  it("lands on the tab the user is talking in when nothing else reaches them", async () => {
+    const user = await openUser();
+    await user.say(user.first, 1);
+    await user.show("web", "tab-1", user.first, 5);
+
+    expect(await user.fire()).toBe(user.first);
+  });
+
+  it("stays out of a group: it lands on the tab and the group keeps its conversation", async () => {
     const user = await openUser();
     const group = await user.openConversation(false);
     await user.say(group, 1);
     await user.show("telegram", "-100", group, 30);
+    await user.say(user.first, 5);
+    await user.show("web", "tab-1", user.first, 10);
 
-    expect(await user.fire()).not.toBe(group);
+    expect(await user.fire()).toBe(user.first);
+    expect(await user.shownAt("telegram", "-100")).toBe(group);
+  });
+
+  it("leaves a group where it is when it moves an idle chat", async () => {
+    const user = await openUser();
+    const group = await user.openConversation(false);
+    await user.say(group, 1);
+    await user.show("telegram", "-100", group, 30);
+    await user.say(user.first, 300);
+    await user.show("telegram", "42", user.first, 600);
+
+    const landed = await user.fire();
+    expect(await user.shownAt("telegram", "42")).toBe(landed);
+    expect(await user.shownAt("telegram", "-100")).toBe(group);
   });
 });
 

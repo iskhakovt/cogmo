@@ -59,8 +59,6 @@ beforeAll(async () => {
         runInTx,
         agentStore,
         transportStore: {
-          resolveSession: (tx, channelId, address) =>
-            transportStore.resolveSession(tx, channelId, address),
           findReachableChannelsForUserProfile: (tx, userId, profileId) =>
             transportStore.findReachableChannelsForUserProfile(tx, userId, profileId),
           findInboundByIdempotencyKey: (tx, key) =>

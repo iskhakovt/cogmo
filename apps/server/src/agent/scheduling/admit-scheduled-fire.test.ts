@@ -129,17 +129,6 @@ function deps(w: World): AdmitScheduledFireDeps {
         w.fires.set(slot, { ...fire, status: "skipped", skipReason: reason, resolvedAt });
         return { kind: "transitioned" };
       },
-      getConversation: async (_tx, id) => {
-        log("getConversation");
-        return {
-          id,
-          userId: "user-1",
-          profileId: "profile-1",
-          isPrivate: true,
-          cooldownState: null,
-          voiceMode: null,
-        };
-      },
       getLastMessageTime: async () => {
         log("getLastMessageTime");
         return w.conversation?.lastMessageAt;
@@ -159,23 +148,16 @@ function deps(w: World): AdmitScheduledFireDeps {
       },
     },
     transportStore: {
-      resolveSession: async (_tx, channelId, platformAddress) => {
-        log("resolveSession");
-        return w.conversation === undefined
-          ? undefined
-          : {
-              id: `session-${channelId}`,
-              channelId,
-              platformAddress,
-              conversationId: w.conversation.id,
-              status: "active",
-              receive: "routed",
-              openedAt: new Date(NOW.getTime() - 24 * 60 * 60_000),
-            };
-      },
       findReachableChannelsForUserProfile: async () => {
         log("findReachableChannels");
-        return w.reachable;
+        const current =
+          w.conversation === undefined
+            ? null
+            : {
+                conversationId: w.conversation.id,
+                openedAt: new Date(NOW.getTime() - 24 * 60 * 60_000),
+              };
+        return w.reachable.map((channel) => ({ ...channel, current }));
       },
       findInboundByIdempotencyKey: async (_tx, key) => {
         log("findInboundByIdempotencyKey");
@@ -306,11 +288,10 @@ describe("admitScheduledFire", () => {
   it("locks the task first, then reads, then samples the clock, then writes", async () => {
     const w = world();
     await deliver(w, SLOT);
-    expect(w.calls.slice(0, 7)).toEqual([
+    expect(w.calls.slice(0, 6)).toEqual([
       "lockScheduledTask",
       "findFire",
       "findReachableChannels",
-      "resolveSession",
       "clock",
       "setLastDispatchedFor",
       "claimFire",

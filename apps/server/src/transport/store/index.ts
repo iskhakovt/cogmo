@@ -107,13 +107,15 @@ export type PersistInboundParams =
       platformTs: Date;
     };
 
-/** `(channelId, channelType, platformAddress, receive)` tuple from `findReachableChannelsForUserProfile`. */
+/** A chat of the user's on the profile, from `findReachableChannelsForUserProfile`. */
 export interface ReachableChannel {
   channelId: string;
   /** `channels.type` — lets callers require a channel with a given capability. */
   channelType: string;
   platformAddress: string;
   receive: ChannelSessionReceive;
+  /** The conversation the chat is on and when its session opened; null with no active session. */
+  current: { conversationId: string; openedAt: Date } | null;
 }
 
 export type { BufferedInboundEntry };
@@ -465,7 +467,9 @@ export interface TransportStore
    * Closed sessions are included — a `/end`-ed Telegram chat is still
    * reachable, the rotation just opens a fresh session against the same
    * `(channelId, platformAddress)`. A revoked Direct client's addresses are
-   * not: nobody can read what is sent there. A `receive: "all"` address is a
+   * not: nobody can read what is sent there. A chat whose newest session is on
+   * a group's conversation is not either: these callers send private text no
+   * member asked for. A `receive: "all"` address is a
    * Web UI tab, which chooses the conversation it shows and may be closed for
    * good, so tabs are returned only for a user no other channel reaches.
    */
@@ -1591,12 +1595,16 @@ export class DrizzleTransportStore implements TransportStore {
     // requires aliases (`other_cs`, `other_conv`).
     const otherCs = alias(channelSessions, "other_cs");
     const otherConv = alias(conversations, "other_conv");
-    const reachable = await tx
+    const newest = await tx
       .selectDistinctOn([channelSessions.channelId, channelSessions.platformAddress], {
         channelId: channelSessions.channelId,
         channelType: channels.type,
         platformAddress: channelSessions.platformAddress,
         receive: channelSessions.receive,
+        status: channelSessions.status,
+        conversationId: channelSessions.conversationId,
+        openedAt: channelSessions.createdAt,
+        isPrivate: conversations.isPrivate,
       })
       .from(channelSessions)
       .innerJoin(conversations, eq(conversations.id, channelSessions.conversationId))
@@ -1628,6 +1636,12 @@ export class DrizzleTransportStore implements TransportStore {
         channelSessions.platformAddress,
         desc(channelSessions.id),
       );
+    const reachable = newest
+      .filter((row) => row.isPrivate)
+      .map(({ status, conversationId, openedAt, isPrivate: _isPrivate, ...chat }) => ({
+        ...chat,
+        current: status === "active" ? { conversationId, openedAt } : null,
+      }));
     const notTabs = reachable.filter((channel) => channel.receive !== "all");
     return notTabs.some(hasReader) ? notTabs : reachable;
   }

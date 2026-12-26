@@ -205,7 +205,13 @@ describe("PipelinesService.start", () => {
     agentStore.getTurn.mockResolvedValue(turnFixture("open"));
     transportStore.findLeftChats.mockResolvedValue([]);
     transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
-      { channelId: "tg", channelType: "telegram", platformAddress: "42", receive: "routed" },
+      {
+        channelId: "tg",
+        channelType: "telegram",
+        platformAddress: "42",
+        receive: "routed",
+        current: null,
+      },
     ]);
     transportStore.moveSession.mockResolvedValue({
       session: {

@@ -46,6 +46,7 @@ const CHANNEL = {
   channelType: "telegram",
   platformAddress: "42",
   receive: "routed" as const,
+  current: null,
 };
 
 /** A task whose slot the tick fired: the task advanced, the fire `owed`. */

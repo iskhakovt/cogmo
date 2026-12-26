@@ -71,7 +71,13 @@ function makeDeps() {
   agentStore.getTurn.mockResolvedValue(turnFixture("open"));
   transportStore.findLeftChats.mockResolvedValue([]);
   transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
-    { channelId: "tg", channelType: "telegram", platformAddress: "42", receive: "routed" },
+    {
+      channelId: "tg",
+      channelType: "telegram",
+      platformAddress: "42",
+      receive: "routed",
+      current: null,
+    },
   ]);
   transportStore.moveSession.mockResolvedValue({
     session: {
@@ -208,7 +214,13 @@ describe("startPipelineRun", () => {
   it("refuses a gated pipeline when no reachable channel can show a checkpoint", async () => {
     const { deps, transportStore, agentStore, record } = makeDeps();
     transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
-      { channelId: "web-1", channelType: "web", platformAddress: "tab-1", receive: "all" },
+      {
+        channelId: "web-1",
+        channelType: "web",
+        platformAddress: "tab-1",
+        receive: "all",
+        current: null,
+      },
     ]);
 
     const result = await startPipelineRun(deps, ARGS);
@@ -261,12 +273,14 @@ describe("startPipelineRun", () => {
       channelType: "telegram",
       platformAddress: "43",
       receive: "routed" as const,
+      current: null,
     };
     const FEED = {
       channelId: "direct-1",
       channelType: "direct",
       platformAddress: clientAddress(crypto.randomUUID(), "main"),
       receive: "routed" as const,
+      current: null,
     };
 
     it("moves the user's other chats, and not that one", async () => {

@@ -3,6 +3,7 @@ A scheduled message goes where the user is. Its admission looks at the chats tha
 - A chat that resumed an older conversation gets the message in that conversation, and stays on it.
 - The message is never posted on a conversation only a Web UI tab still shows while another chat reaches the user.
 - With two chats on different conversations, the message goes to the one active last and neither moves.
+- A scheduled message, or a pipeline's start, leaves a chat on a group's conversation alone.
 - Resuming a conversation counts as activity, as it does for the idle check on an incoming message.
 
 The rule is in `design/scheduling.md` → Synthetic conversation turn.

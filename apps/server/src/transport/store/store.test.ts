@@ -1328,7 +1328,13 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result).toEqual([
-        { channelId, channelType: "direct", platformAddress: "addr-1", receive: "routed" },
+        {
+          channelId,
+          channelType: "direct",
+          platformAddress: "addr-1",
+          receive: "routed",
+          current: { conversationId, openedAt: expect.any(Date) },
+        },
       ]);
     });
 
@@ -1354,7 +1360,24 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result).toHaveLength(1);
-      expect(result[0]?.channelId).toBe(channelId);
+      expect(result[0]).toMatchObject({ channelId, current: null });
+    });
+
+    it("leaves out a chat on a group's conversation, even one with an older private one", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const channelId = await seedChannel("telegram");
+      const { id: group } = await tx((trx) =>
+        agentStore.createConversation(trx, { userId, profileId, isPrivate: false }),
+      );
+      await seedSession(channelId, conversationId, "42");
+      const old = await seedSession(channelId, conversationId, "-100");
+      await tx((trx) => store.closeSession(trx, old));
+      await seedSession(channelId, group, "-100");
+
+      const result = await tx((trx) =>
+        store.findReachableChannelsForUserProfile(trx, userId, profileId),
+      );
+      expect(result.map((channel) => channel.platformAddress)).toEqual(["42"]);
     });
 
     it("leaves out a revoked Direct client's addresses and keeps an active one's", async () => {
@@ -1427,7 +1450,13 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result).toEqual([
-        { channelId, channelType: "direct", platformAddress: "shared-addr", receive: "routed" },
+        {
+          channelId,
+          channelType: "direct",
+          platformAddress: "shared-addr",
+          receive: "routed",
+          current: { conversationId, openedAt: expect.any(Date) },
+        },
       ]);
     });
 

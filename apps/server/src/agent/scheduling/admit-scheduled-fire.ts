@@ -6,8 +6,8 @@
  *   1. Lock the task `FOR UPDATE`, then read the fire. No task or no fire:
  *      `not_found`, nothing written.
  *   2. A fire past `owed` returns its committed verdict.
- *   3. Read the destination: every reachable channel, the conversation each
- *      is on, and when each was last active.
+ *   3. Read the destination: every reachable chat, the conversation each is
+ *      on, and when each was last active.
  *   4. Sample the clock, then decide, the first match winning: `expired`;
  *      `superseded` at or below the task's highest dispatched slot;
  *      `no_reachable_channel`; otherwise `dispatched`.
@@ -48,13 +48,11 @@ export interface AdmitScheduledFireDeps {
     | "claimFire"
     | "skipFire"
     | "setLastDispatchedFor"
-    | "getConversation"
     | "getLastMessageTime"
     | "createConversation"
   >;
   transportStore: Pick<
     TransportStore,
-    | "resolveSession"
     | "findReachableChannelsForUserProfile"
     | "findInboundByIdempotencyKey"
     | "moveSession"
@@ -151,20 +149,13 @@ function decide(
     .exhaustive();
 }
 
-/** A reachable chat on a private conversation, and when its user was last active there. */
-interface AttendedChat {
-  conversationId: string;
-  /** The later of the session's opening and the conversation's last message, as `resolveSession` measures quiet. */
-  lastActiveAt: Date;
-  /** No message yet. */
-  empty: boolean;
-}
-
 /**
  * Step 3's reads, returning the destination as of a clock sampled after them:
  * the conversation of the chat active last, when that is inside the idle
  * timeout or the conversation is empty, moving nothing; otherwise every
- * reachable channel, rotated onto a fresh conversation.
+ * reachable chat, rotated onto a fresh conversation. Active counts from the
+ * later of the session's opening and the conversation's last message, as the
+ * idle check on an inbound does (`transport/sessions/resolve-session.ts`).
  */
 async function readDestination(
   tx: Transaction,
@@ -176,44 +167,23 @@ async function readDestination(
     task.userId,
     task.profileId,
   );
-  const chats: AttendedChat[] = [];
+  const chats: Array<{ conversationId: string; lastActiveMs: number; empty: boolean }> = [];
   for (const channel of channels.filter(hasReader)) {
-    const chat = await readAttendedChat(tx, deps, channel);
-    if (chat !== null) chats.push(chat);
+    if (channel.current === null) continue;
+    const { conversationId, openedAt } = channel.current;
+    const lastMessageAt = await deps.agentStore.getLastMessageTime(tx, conversationId);
+    chats.push({
+      conversationId,
+      lastActiveMs: Math.max(openedAt.getTime(), lastMessageAt?.getTime() ?? 0),
+      empty: !lastMessageAt,
+    });
   }
-  const latest = R.firstBy(chats, [(chat) => chat.lastActiveAt.getTime(), "desc"]);
+  const latest = R.firstBy(chats, [R.prop("lastActiveMs"), "desc"]);
   return (now) => {
-    if (
-      latest !== undefined &&
-      (latest.empty || now.getTime() - latest.lastActiveAt.getTime() < deps.idleTimeoutMs)
-    ) {
+    if (latest && (latest.empty || now.getTime() - latest.lastActiveMs < deps.idleTimeoutMs)) {
       return { kind: "reuse", conversationId: latest.conversationId };
     }
     return channels.length === 0 ? { kind: "none" } : { kind: "rotate", channels };
-  };
-}
-
-/** Null for a chat with no active session, and for one on a group's conversation, where a broadcast is refused. */
-async function readAttendedChat(
-  tx: Transaction,
-  deps: AdmitScheduledFireDeps,
-  channel: ReachableChannel,
-): Promise<AttendedChat | null> {
-  const session = await deps.transportStore.resolveSession(
-    tx,
-    channel.channelId,
-    channel.platformAddress,
-  );
-  if (!session) return null;
-  const { conversationId, openedAt } = session;
-  const conversation = await deps.agentStore.getConversation(tx, conversationId);
-  if (conversation?.isPrivate !== true) return null;
-  const lastMessageAt = await deps.agentStore.getLastMessageTime(tx, conversationId);
-  return {
-    conversationId,
-    lastActiveAt:
-      lastMessageAt !== undefined && lastMessageAt > openedAt ? lastMessageAt : openedAt,
-    empty: lastMessageAt === undefined,
   };
 }
 

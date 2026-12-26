@@ -34,11 +34,15 @@ function deps(over: Partial<SchedulesCliDeps> = {}): SchedulesCliDeps {
     runInTx: tx,
     agentStore: store,
     transportStore: mockTransportStore({
-      findReachableChannelsForUserProfile: vi
-        .fn()
-        .mockResolvedValue([
-          { channelId: "ch-1", channelType: "telegram", platformAddress: "42", receive: "routed" },
-        ]),
+      findReachableChannelsForUserProfile: vi.fn().mockResolvedValue([
+        {
+          channelId: "ch-1",
+          channelType: "telegram",
+          platformAddress: "42",
+          receive: "routed",
+          current: null,
+        },
+      ]),
       persistInbound: vi.fn().mockResolvedValue({ id: "019d0000-0000-7000-8000-000000000001" }),
       findInboundByIdempotencyKey: vi.fn().mockResolvedValue({
         id: "019d0000-0000-7000-8000-000000000001",
