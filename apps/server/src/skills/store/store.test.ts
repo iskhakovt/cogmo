@@ -2322,6 +2322,35 @@ describe("DrizzleSkillStore", () => {
       expect(edit.deploy.priorGitSha).toBe(SHA_NEW);
     });
 
+    it("records the commit each deploy was judged on, and approve keeps it", async () => {
+      const live = await register();
+      assertKind(live, "live");
+      expect(live.deploy.reviewedGitSha).toBe(live.deploy.gitSha);
+
+      const pending = await register({
+        branchTipSha: SHA_NEW,
+        riskTier: "approve",
+        classifierLog: APPROVE_LOG,
+      });
+      assertKind(pending, "pending_approval");
+      expect(pending.deploy.reviewedGitSha).toBe(SHA_NEW);
+
+      await tx((trx) => approve(trx, pending.deploy.id));
+      const approved = await reloadDeploy(pending.deploy.id);
+      expect(approved).toMatchObject({ status: "live", reviewedGitSha: SHA_NEW });
+
+      const rolledBack = await tx((trx) =>
+        store.executeRollback(trx, {
+          ...executeRegisterParams({}),
+          restoringGitSha: SHA_EDIT,
+          restoresGitSha: SHA,
+          expectedLiveSha: null,
+        }),
+      );
+      assertKind(rolledBack, "live");
+      expect(rolledBack.deploy).toMatchObject({ gitSha: SHA_EDIT, reviewedGitSha: SHA_EDIT });
+    });
+
     it("counts a rolled-back version as live when the next deploy names what it replaces", async () => {
       await register();
       const edit = await register({ branchTipSha: SHA_NEW });
