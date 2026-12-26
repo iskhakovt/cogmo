@@ -265,6 +265,29 @@ describe("mcpDescriptorToToolSpec", () => {
       expect(out).not.toContain(data);
     });
 
+    it("shows a data URI's media type, not the content in it", async () => {
+      const uri = `data:application/pdf;base64,${data}`;
+      const out = (
+        await call({
+          content: [
+            { type: "resource_link", name: "report", uri },
+            { type: "resource", resource: { uri, text: "hello" } },
+          ],
+        })
+      )._unsafeUnwrap();
+      expect(out).toBe(
+        externalContent(
+          "[link: report, data:application/pdf;base64,…]\n[resource: data:application/pdf;base64,…]\nhello",
+        ),
+      );
+    });
+
+    it("measures line-wrapped base64 by the bytes it decodes to", async () => {
+      const wrapped = "A".repeat(1320).replace(/.{76}/g, "$&\r\n");
+      const content = [{ type: "image", data: wrapped, mimeType: "image/png" }];
+      expect((await call({ content }))._unsafeUnwrap()).toContain("[image: image/png, 1 kB]");
+    });
+
     it("names each kind once, however many came back", async () => {
       expect((await call({ content: [image, image] }))._unsafeUnwrap()).toContain(
         "Cogmo can't show you the images above, and hasn't sent them to your user.",

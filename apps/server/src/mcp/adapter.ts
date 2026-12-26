@@ -139,7 +139,7 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
   const { content, structuredContent, isError } = CallToolResultSchema.parse(result ?? {});
   const blocks = content.map(readBlock);
   const lines = blocks.map((block) => block.text);
-  // A server should repeat its structured output as text; one that did isn't repeated here.
+  // A server should repeat its structured output as text, so it is read only when there is none.
   if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
     lines.push(JSON.stringify(structuredContent));
   }
@@ -165,16 +165,20 @@ function readBlock(block: McpContentBlock): ReadBlock {
       unseen: type,
     }))
     .with({ type: "resource_link" }, ({ name, title, uri, mimeType, description }) => ({
-      text: [label("link", [title ?? name, uri, mimeType]), description]
+      text: [label("link", [title ?? name, shownUri(uri), mimeType]), description]
         .filter((line) => line !== undefined)
         .join("\n"),
       unseen: null,
     }))
     .with({ type: "resource" }, ({ resource }) =>
       "text" in resource
-        ? { text: `${label("resource", [resource.uri])}\n${resource.text}`, unseen: null }
+        ? { text: `${label("resource", [shownUri(resource.uri)])}\n${resource.text}`, unseen: null }
         : {
-            text: label("file", [resource.uri, resource.mimeType, base64Size(resource.blob)]),
+            text: label("file", [
+              shownUri(resource.uri),
+              resource.mimeType,
+              base64Size(resource.blob),
+            ]),
             unseen: "file",
           },
     )
@@ -185,8 +189,13 @@ function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
   return `[${kind}: ${facts.filter((fact) => fact !== undefined).join(", ")}]`;
 }
 
+/** A `data:` URI holds the content itself, so only its media type is shown. */
+function shownUri(uri: string): string {
+  return /^data:/i.test(uri) ? `${uri.split(",", 1)[0]?.slice(0, 100)},…` : uri;
+}
+
 function base64Size(data: string): string {
-  return `${Math.ceil(Buffer.byteLength(data, "base64") / 1000)} kB`;
+  return `${Math.ceil(Buffer.from(data, "base64").length / 1000)} kB`;
 }
 
 /** Cogmo's own sentence on what the model was not given, empty when it was given all. */
