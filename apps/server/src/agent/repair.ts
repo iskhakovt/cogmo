@@ -37,6 +37,7 @@ import type {
   ToolUseBlock,
 } from "../llm/types.js";
 import { canonicalJson, sha256 } from "../util/canonical-json.js";
+import { beforeExternalContent } from "./envelope.js";
 import { countServerMismatches } from "./server-mismatches.js";
 
 /**
@@ -940,6 +941,10 @@ export function summarizeToolHistory(
   );
 }
 
+/**
+ * The first line of a failure in the tool's own words. The nudge that quotes
+ * it is the loop's text, so what the failure holds from outside stays out.
+ */
 function firstLineSummary(content: unknown): string | null {
   const raw =
     typeof content === "string"
@@ -954,7 +959,7 @@ function firstLineSummary(content: unknown): string | null {
             .join("\n")
         : "";
   const trimmed =
-    raw
+    beforeExternalContent(raw)
       .split("\n")
       .find((l) => l.trim().length > 0)
       ?.trim() ?? "";
