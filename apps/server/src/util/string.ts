@@ -32,10 +32,12 @@ export function escapeClosingTags(text: string, names: ReadonlyArray<string>): s
 /**
  * `escapeClosingTags` for opening tags as well: `<name` becomes `\u003cname`,
  * so text placed inside a named element can't open one either. In JSON text both
- * are escapes of the same character, so parsing gives the original back.
+ * are escapes of the same character, so parsing gives the original back. The
+ * name directly follows the `<`, as XML and HTML require of a tag, and ends at a
+ * space, slash, `>`, the text's end or a JSON escape (`\n`): `i < turn)` is code.
  */
 export function escapeTags(text: string, names: ReadonlyArray<string>): string {
-  const opening = new RegExp(`<(\\s*${wholeName(names)})`, "gi");
+  const opening = new RegExp(`<((?:${names.join("|")})(?:[\\s/>\\\\]|$))`, "gi");
   return escapeClosingTags(text, names).replace(opening, "\\u003c$1");
 }
 

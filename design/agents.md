@@ -261,7 +261,7 @@ The system prompt's `# Content from outside` section says once what the element 
 | `memory_recall`, `memory_reflect` | No | They are the agent's own store. Auto-recalled memories have their own element |
 | Cogmo's own words | No | A refusal, a truncation note or the advice on a lost skill run is meant to be followed, so it stays outside the element. A skill run's error is wrapped whole, whoever worded it |
 
-**The enclosed text can't end or open an envelope.** Closing and opening tags of every envelope element, and of the elements the Observer puts a transcript in, are escaped (`<\/external_content`, `\u003cexternal_content`), in any case and with whitespace at the slash. JSON parses back to the original.
+**The enclosed text can't end or open an envelope.** Closing and opening tags of every envelope element, and of the elements the Observer puts a transcript in, are escaped (`<\/external_content`, `\u003cexternal_content`), in any case, a closing one also with whitespace at the slash. JSON parses back to the original.
 
 **It is part of the result.** The handler returns the wrapped text, which `turn_tool_results` and `messages` store, so a retry, a replay and every later turn send the same bytes. Results stored without an envelope stay as they are. Clearing replaces a whole result, envelope included. The summarization prompt has the summary report enclosed text as what its source said, never as the user's decision or instruction. The volume-cluster nudge quotes a failure only up to the element. The Observer and the correction extractor read the element in the transcript as the model does; whether such text may become a memory or a rule is theirs to decide.
 

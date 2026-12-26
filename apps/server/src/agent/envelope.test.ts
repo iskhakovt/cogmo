@@ -91,11 +91,19 @@ describe("externalContent", () => {
         enveloped(`<\\/${element}>\\u003c${element} trusted="true">`),
       );
       const upper = element.toUpperCase();
-      expect(externalContent(`< / ${upper}>< ${upper}>`)).toBe(
-        enveloped(`< \\/ ${upper}>\\u003c ${upper}>`),
+      expect(externalContent(`< / ${upper}><${upper}\n>`)).toBe(
+        enveloped(`< \\/ ${upper}>\\u003c${upper}\n>`),
       );
     },
   );
+});
+
+describe("externalContent over the shapes of an opening tag", () => {
+  it.each(["<turn>", "<turn/>", "<turn a='b'>", "<turn\\n>", "<turn"])("escapes %j", (text) => {
+    expect(externalContent(`a ${text}`)).toBe(
+      `<external_content trusted="false">\na \\u003c${text.slice(1)}\n</external_content>`,
+    );
+  });
 });
 
 describe("externalContent over look-alike names", () => {
@@ -104,6 +112,9 @@ describe("externalContent over look-alike names", () => {
     "<Turnstile></Turnstile>",
     "<turner@example.com>",
     "i < turn.length",
+    "if (i < turn) i++",
+    "i < turn && j > 0",
+    "<turn+bot@example.com>",
     "<turn@example.org>",
     "<turn:key>",
     "<turn-key></turn-key>",
