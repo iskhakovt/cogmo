@@ -10,6 +10,7 @@ import { generateCACertificate } from "mockttp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { everyLimits } from "../../test/egress-limits.js";
 import { type CtxHttpAnswer, type CtxHttpRequest, MAX_HTTP_RESPONSE_BYTES } from "../ctx-http.js";
+import type { BoundSecret } from "../secret-binding.js";
 import type { EgressAudit } from "./audit.js";
 import { mintEgressCredential } from "./credential.js";
 import { listenOnSocket } from "./listen.js";
@@ -17,19 +18,19 @@ import type { EgressAdmission } from "./policy.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
 import { EGRESS_REQUEST_CAP_BYTES, startEgressProxy } from "./proxy.js";
 import { EGRESS_REASON_HEADER } from "./reasons.js";
+import { secretPlaceholder } from "./secret-placement.js";
 
 /** The client against the real proxy, with local upstreams behind it. */
 
 const KEY = new Uint8Array(32).fill(7);
-const CREDENTIAL = mintEgressCredential(KEY, {
-  class: "run",
-  runId: "0190a5f0-0000-7000-8000-000000000001",
-});
+const RUN = "0190a5f0-0000-7000-8000-000000000001";
+const CREDENTIAL = mintEgressCredential(KEY, { class: "run", runId: RUN });
 const PLANTED = "planted-secret";
 
-const world: { admission: EgressAdmission["kind"]; shadow: boolean } = {
+const world: { admission: EgressAdmission["kind"]; shadow: boolean; bound: BoundSecret[] } = {
   admission: "admitted",
   shadow: false,
+  bound: [],
 };
 /** What reached the upstreams. */
 const seen: Array<{ method: string; url: string; headers: Record<string, unknown>; body: string }> =
@@ -132,7 +133,7 @@ beforeAll(async () => {
             ],
             limits: "run",
             shadow: world.shadow,
-            bound: [],
+            bound: world.bound,
           }
         : { kind: "revoked", subject },
     secrets: async () => new Map(),
@@ -156,7 +157,7 @@ afterAll(async () => {
 beforeEach(() => {
   seen.length = 0;
   recorded.length = 0;
-  Object.assign(world, { admission: "admitted", shadow: false });
+  Object.assign(world, { admission: "admitted", shadow: false, bound: [] });
 });
 
 function send(
@@ -278,6 +279,21 @@ describe("proxiedCtxHttp", () => {
       kind: "network_error",
       message: expect.stringContaining("no longer in flight"),
     });
+    expect(seen).toEqual([]);
+  });
+
+  it("fails for a bound secret that has no value, recorded by the proxy alone", async () => {
+    const destination = `https://upstream.test:${tlsPort}/*`;
+    const binding = { destination, location: "header", header: "X-Api-Key: {{value}}" } as const;
+    world.bound = [{ name: "key", binding }];
+    const headers = { "x-api-key": secretPlaceholder(KEY, RUN, "key") };
+
+    expect(await refused(send(secure("/"), { headers }))).toMatchObject({
+      kind: "network_error",
+      message: expect.stringContaining("a secret bound to it is not configured"),
+      byProxy: true,
+    });
+    expect(recorded).toEqual(["credential_unavailable"]);
     expect(seen).toEqual([]);
   });
 

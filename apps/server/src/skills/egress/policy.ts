@@ -165,12 +165,10 @@ export function decideEgress(
       if (known.kind === "shadow_only") {
         return { kind: "shadow", subject: known.subject, target, bindings };
       }
-      const filled = sites.flatMap(({ at }) => (at.kind === "path" ? [at.index] : []));
-      // An encoded slash moves the segments a server reads off the ones counted here.
-      const path: RequestPath =
-        filled.length > 0 && /%2f/i.test(url.value.pathname)
-          ? { kind: "templated" }
-          : { kind: "literal", path: url.value.pathname, filled };
+      // A value could make the path any endpoint, and none is read here.
+      const path: RequestPath = sites.some(({ at }) => at.kind === "path")
+        ? { kind: "templated" }
+        : { kind: "literal", path: url.value.pathname };
       if (known.shadow && isWriteRequest(request.method, host, path)) {
         return { kind: "shadow", subject: known.subject, target, bindings };
       }

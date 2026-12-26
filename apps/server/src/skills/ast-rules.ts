@@ -265,14 +265,7 @@ export const WRITE_EFFECTS: ReadonlySet<SkillEffect> = new Set<SkillEffect>([
  * replacement field falls in it, read from the template before any URL
  * normalization, since a field can hold `/`, `..`, `?` or `#`.
  */
-export type RequestPath =
-  | {
-      kind: "literal";
-      path: string;
-      /** The segments, by index, whose text is not known: the egress proxy fills them in. */
-      filled?: ReadonlyArray<number>;
-    }
-  | { kind: "templated" };
+export type RequestPath = { kind: "literal"; path: string } | { kind: "templated" };
 
 /** A host whose API acts on `GET`, and the paths that do. */
 interface WriteEndpoint {
@@ -292,22 +285,17 @@ const WRITE_ENDPOINTS: readonly WriteEndpoint[] = [
  * Whether a request is a write: a method other than `GET`; a `GET` to a host
  * with `WRITE_ENDPOINTS` entries whose path is templated, since a field can
  * form any of them; or a `GET` whose literal path, percent-decoded, matches
- * one, a filled segment matching anything. `method` is uppercased, as
- * `cogmo_ctx` sends it.
+ * one. `method` is uppercased, as `cogmo_ctx` sends it.
  */
 export function isWriteRequest(method: string, host: string, path: RequestPath): boolean {
   if (method !== "GET") return true;
   const endpoints = WRITE_ENDPOINTS.filter((endpoint) => endpoint.host === host.toLowerCase());
   return match(path)
     .with({ kind: "templated" }, () => endpoints.length > 0)
-    .with({ kind: "literal" }, ({ path: sent, filled }) => {
+    .with({ kind: "literal" }, ({ path: sent }) => {
       const decoded = decodeAsciiEscapes(sent);
       return endpoints.some((endpoint) =>
-        endpoint.paths.some((pattern) => {
-          const segments = pattern.split("/").slice(1);
-          const open = segments.map((segment, i) => (filled?.includes(i) === true ? "*" : segment));
-          return globRegExp(`/${open.join("/")}`).test(decoded);
-        }),
+        endpoint.paths.some((pattern) => globRegExp(pattern).test(decoded)),
       );
     })
     .exhaustive();
