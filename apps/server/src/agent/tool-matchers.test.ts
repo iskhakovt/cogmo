@@ -9,12 +9,16 @@ describe("toolPatternProblem", () => {
     },
   );
 
-  it.each(["mcp__{github,linear__*", "!{web_search,fetch_url}}", "mcp__[a", "a".repeat(65_537)])(
-    "finds one in %.30s",
-    (pattern) => {
-      expect(toolPatternProblem(pattern)).not.toBeNull();
-    },
-  );
+  it.each([
+    "mcp__{github,linear__*",
+    "!{web_search,fetch_url}}",
+    "mcp__[a",
+    "!mcp__{github}__*",
+    "!",
+    "a".repeat(65_537),
+  ])("finds one in %.30s", (pattern) => {
+    expect(toolPatternProblem(pattern)).not.toBeNull();
+  });
 });
 
 describe("compileToolMatchers", () => {
