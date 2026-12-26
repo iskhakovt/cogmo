@@ -1,0 +1,1 @@
+A new scheduled task or pipeline whose stepped range ends past its field's maximum, such as `0 9-24/2 * * *`, is refused with the value to fix, since croner 11.2 checks range ends. Stored schedules of that form, and skills', keep firing at the same times: cogmo reads the range as ending at the maximum.
