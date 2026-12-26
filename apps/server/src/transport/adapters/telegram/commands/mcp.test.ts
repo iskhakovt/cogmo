@@ -10,6 +10,7 @@ describe("handleMcp", () => {
     toolCount?: number;
     approvedToolCount?: number;
     enabled?: boolean;
+    private?: boolean;
     lastError?: string | null;
   }) {
     return {
@@ -22,6 +23,7 @@ describe("handleMcp", () => {
         env: {},
       },
       enabled: overrides.enabled ?? true,
+      private: overrides.private ?? false,
       approvalStatus: overrides.approvalStatus ?? "pending",
       lastConnectedAt: null,
       lastError: overrides.lastError ?? null,
@@ -68,6 +70,7 @@ describe("handleMcp", () => {
               toolCount: 5,
               approvedToolCount: 3,
             }),
+            mcpServerStatus({ name: "mail", approvalStatus: "approved", private: true }),
             mcpServerStatus({
               name: "linear",
               approvalStatus: "pending",
@@ -86,6 +89,7 @@ describe("handleMcp", () => {
     await handleMcp(transport, ctx);
     const reply = (ctx.reply.mock.calls[0]?.[0] ?? "") as string;
     expect(reply).toMatch(/github \[stdio\] — approved, 3\/5 tools approved/);
+    expect(reply).toMatch(/mail \[stdio\] — approved, .* approved \(private\)/);
     expect(reply).toMatch(/linear \[stdio\] — pending, 0\/0 tools approved \(disabled\)/);
   });
 

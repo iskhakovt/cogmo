@@ -155,7 +155,7 @@ What a turn's tools may do depends on who started the turn. A user turn acts wit
 | `subagent__*` | `any_turn` | allowed | Tool-free, text out. |
 | `memory_recall`, `memory_reflect`, `core_memory_read`, `read_file`, `list_files`, `list_tasks`, `list_pipelines`, `get_current_time` | `any_turn` | allowed | Reads. |
 
-**Read from the live declaration, not the frozen table.** `bindFrozenTools` takes `requires` from the live spec, as it takes the handler, so the policy that applies is always the running build's, and a tool whose handler a deploy replaced can't run under the old one's permission. A frozen tool with no live spec binds as `any_turn`, so a call reaches the substitute handler, which has no effect and answers that the tool could not be loaded. The frozen table and its schema don't change, so adding the field opens no `configuration` epoch.
+**Read from the live declaration, not the frozen table.** `bindFrozenTools` takes `requires` from the live spec, as it takes the handler, so the policy that applies is always the running build's, and a tool whose handler a deploy replaced can't run under the old one's permission. A frozen tool with no live spec, or one whose live tool may run only once where the frozen class repeats it, binds as `any_turn`, so a call reaches the substitute handler, which has no effect and answers that the tool could not be loaded. The frozen table and its schema don't change, so adding the field opens no `configuration` epoch.
 
 **Enforced in one place: `toolCall`**, the only production code that runs a tool's handler, for a chat turn and a stage's alike. The attempt claims the call's row and passes its fence as for any call, then calls `authorize` with the turn's authority and the bound spec. On a refusal it settles the row `rejected` with the refusal's message and `reason: "needs_user_turn"`, a new optional field of that outcome, and never calls the handler. The row is the record of the refusal, until `turn-retention` sweeps it. The verdict is `{ kind: "allowed" } | { kind: "refused"; reason: "needs_user_turn"; source: "scheduled" | "pipeline" }`, matched exhaustively. The workflow sees the `rejected` verdict it already handles, so no command, payload or recorded history changes, and Temporal never holds the tool's name. After the settle it logs `agent.tool_refused` with the turn's id, the call's position and the source, best-effort and without the tool's name, as every line of a stage's activities ([stage-workflow.md → Logs](stage-workflow.md#logs)). The plan-then-execute refusal evolution.md specifies for the rule tools is a separate check at the same point, since it also reads the turn's iteration rows.
 
@@ -211,6 +211,71 @@ A refusal costs one tool-result row and one more iteration; no handler runs. Imp
 - **A fire ending its own task** ("check every hour until it's in stock"). It needs the firing task's id as durable turn state, which the turn doesn't carry today; `remove_task` stays `user_turn` until then.
 - **MCP servers and skills in non-user turns.** Their approval is the only gate today; a per-server or per-skill opt-out would let the user keep one with irreversible writes out of fires.
 - **The creation side.** A fire's task is created in a user turn, possibly after that turn read an injected page. The plan-then-execute refusal evolution.md gives the rule tools would apply to `schedule_task` as well; this section bounds what a fire can do, not whether it gets created.
+
+### Private Profiles `[confirmed]`
+
+A tool server can hold private data, a mailbox for instance, and that data can carry instructions. A **private profile** is where such a server is used: nothing Cogmo keeps from its conversations reaches another profile, and only tools the operator named can carry anything out. `profiles.private` is the mark; [private servers](integrations/mcp.md#private-servers-confirmed) are the other half. It is unrelated to `conversations.is_private`, a one-to-one chat.
+
+**What is inside.** The operator's own systems, which see every profile's text: the database, object storage, Hindsight and the models it calls, the profile's model, summarization and voice providers, logs, and the chat the user reads it in. The mark is about other profiles, and about everything else.
+
+**What it closes, whatever the tool set says.** Each is a store or a path Cogmo owns that another profile reads:
+
+| Way out | Closed by |
+|-|-|
+| Memories and learned rules the Observer extracts | The fire is skipped as `private_profile`; discovery checks again in its own transaction, so a fire already running when the chat switches to the profile finds none of its turns |
+| `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
+| `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
+| `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
+| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
+| `define_pipeline`, `activate_pipeline`, `register_skill` | Not offered: every profile sees the definitions and the skills' names and descriptions, and runs the active definition |
+| `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
+| `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
+| `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new <profile>` starts a conversation there |
+| Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
+
+`rule_set` and `draft_skill` will be closed the same way when they are built.
+
+**What it leaves to the tool set, by name only.** In a private profile an entry offers a tool in one of two ways, and any other entry (`*`, `sub*`, `!x`) offers nothing:
+
+- it is the tool's exact name; or
+- it starts with a literal `mcp__<server>__`, and the tool, one of that server's, matches the whole entry. `mcp__mail__read_*` offers `mcp__mail__read_thread` and not `mcp__mail__send`. A tool the server adds later is still offered only once the user approves it.
+
+So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`), or like any tool of Cogmo's own, whether or not that one is available, isn't offered there at all, so it can't stand in for the one the operator named.
+
+What can then carry text out is a list the operator wrote: `web_search`, `web_answer`, `fetch_url`, `generate_image`, `subagent__<name>`, `delegate_coding`, a skill (to its manifest's hosts where the [egress proxy](skills.md#egress-proxy-proposed) runs; without it a container skill reaches any host), another server, and the private server's own tools: a mailbox that can send is a way out by itself. A run `start_pipeline` starts stays under the profile, and its stages only narrow these tools.
+
+The system prompt says the profile is private and what it can't save, over the general guidance and the onboarding text that ask the model to.
+
+One function decides, `profileToolMatcher({ toolSet, private })`, for the built-in, image, sub-agent, skill and MCP tools alike. The frozen table doesn't: each tool call builds the live handlers from the profile's row, so a tool the mark removes has none from the turn's next call. A call whose conversation has left the turn's profile gets no tool of a private one.
+
+**Warned about, not refused.** A private profile with a tool that reaches outside is allowed. Refusing would forbid answering a mail or looking up a word in it, and Cogmo can't tell what a skill or a server reaches, so a refusal would promise more than it checks. The wildcard rule makes it a decision, and `cogmo profile tools` and `cogmo profile private` list every named tool that isn't known to stay inside.
+
+**Naming a private server doesn't make a profile private.** A mark that followed the tool set would come and go with it: taking the server out would release the profile's old conversations to the Observer. So the mark is its own act, and until it is made the server's tools are withheld, and `cogmo mcp private` and `cogmo profile tools` say so.
+
+**The mark is permanent.** What it holds back is still in the conversations, tasks and staged rows, and unmarking would release all of it at once. A profile marked by mistake is replaced by a new one; it can be deleted like any other only if it was never used, and has no staged rows. For the same reason the installation's default profile can't be marked: new chats and skill runs from the command line start there.
+
+**From before the mark.** The profile's conversations are covered whole, earlier turns included, as is anything the Observer hadn't reached. Memories, rules, core memory blocks, files, pipelines and skills already made stay: Hindsight has merged their facts with others, so taking them out again can't be complete. The command says so. A conversation that left the profile before the mark isn't covered, nor is a fact staged under another profile before the conversation came to this one.
+
+**Existing rows.** Every profile and server migrates as not private, and until one is marked nothing behaves differently.
+
+**Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. A profile is given by name or id; a name that an org profile and the user's own share is refused with both ids. Chat commands take the user's own profile there, so a private profile needs a name of its own. No tool or chat command sets the mark or a tool set.
+
+The mark is a setting of the profile, a boolean, and not a status: nothing moves through it, and no work stands at one of its values. Setting it is refused for the default profile and changes nothing the second time, and nothing clears it.
+
+| Case | State | Why safe, or the residual |
+|-|-|-|
+| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline, task list or skill. A coding task delegated before the mark runs on, one on the `skills` repo included, though a repeat of the call that lost its result says it was refused |
+| A shared profile's turn is running when its conversation is switched to the private one | The turn finishes on its snapshot, and its writes go where a shared profile's do | It holds only what was said before the switch: a message sent after it waits for the next turn, which is private |
+| A shared profile's scheduled task fires into a conversation that is switched to the private one before the turn is prepared | The turn runs under the private profile, as any message in that conversation does | The task's prompt came from outside and may use the private tools, but what it reads stays in the private conversation |
+| Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: the turns the fire had planned, at most ten a phase and all from before the mark, may still be extracted |
+| `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
+| A turn is being prepared under a shared profile, its conversation is switched away, then the profile is marked | The turn runs on, and its result would land in the other profile's conversation | Its tool calls find the conversation under another profile and get no private tool |
+| A switch away and the mark at once | The switch locks the outgoing profile's row `FOR SHARE`, and the mark updates that row | The one that commits second fails with `40001` or waits, so a switch either commits before the mark or is refused by it: no private turn runs in between |
+| Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Remove the private servers first, and don't run the older release on this database |
+| Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
+| The mark can't be read, or not within two seconds, before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
+
+**Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own. `generate_image` takes a stored image by its path in any profile, so a path copied out of a private conversation gives that image away; the path holds a random id, and no other profile's tool shows it.
 
 ## Routing: Agents-as-Tools `[confirmed]`
 

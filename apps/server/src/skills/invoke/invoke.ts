@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
+import type { McpStore } from "../../mcp/store/index.js";
 import type { SessionSandbox } from "../../sandbox/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import type { DirectCtxHttpOptions } from "../ctx-http.js";
@@ -29,6 +30,8 @@ export interface InvokeDeps {
   store: SkillStore;
   runInTx: Transactor;
   secretsStore: SecretsStore;
+  /** Says which secrets are a private tool server's, which no skill gets. */
+  mcpStore: Pick<McpStore, "listServers">;
   /** IANA timezone: `ctx.user().timezone`. */
   userTimezone: string;
   sourceCache: SkillSourceCache;

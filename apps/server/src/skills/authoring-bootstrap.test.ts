@@ -32,6 +32,7 @@ import { DrizzleCodingStore } from "../agent/coding/store/index.js";
 import { allocateWorktree } from "../agent/coding/worktree.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { mockMcpStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
@@ -257,6 +258,7 @@ describe("skill authoring bootstrap — boot → fetch → register chain", () =
       store: skillStore,
       runInTx: tx,
       secretsStore: mock<SecretsStore>(),
+      mcpStore: mockMcpStore(),
       userTimezone: "UTC",
       // Unscheduled skill: the identity never reaches a row.
       defaultRunAs: { userId: "user-1", profileId: "profile-1" },

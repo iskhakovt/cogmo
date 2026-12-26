@@ -335,6 +335,7 @@ describe("the reply feed's media round trips (real Postgres, RustFS)", () => {
       transport,
       attachments,
       boundary: { promptTimeoutMs: 30_000, minUserTurns: 3 },
+      linkPreviewsOff: async () => false,
     });
     return { adapter: asBatchAdapter(adapter), transport, attachments };
   }

@@ -1,6 +1,6 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { uniqueViolationAs } from "../agent/store/errors.js";
-import { compileToolMatchers } from "../agent/tool-matchers.js";
+import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import type { ToolSpec } from "../agent/tools.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
@@ -25,8 +25,8 @@ import {
 import { MCP_SERVER_NAME_CONSTRAINT, type McpStore } from "./store/index.js";
 
 export interface ResolveToolsParams {
-  /** picomatch-compatible globs from `profile.toolSet`. Empty array = no MCP tools surfaced. */
-  toolGlobs: readonly string[];
+  /** The turn's profile. An empty tool set surfaces no MCP tool. */
+  profile: ProfileToolSet;
   /** Override the registry's default tool budget for this call. */
   budget?: number;
 }
@@ -38,8 +38,9 @@ export interface McpRegistry {
    * Build the per-turn MCP tool list. Surfaces a tool only when:
    *   1. its server is `enabled` AND `approval_status = approved`,
    *   2. its pin's `approval_status = approved`,
-   *   3. its composed name (`mcp__<server>__<tool>`) matches one of the globs,
-   *   4. it survives the alphabetical-cap at `budget` (or the registry default).
+   *   3. its composed name (`mcp__<server>__<tool>`) is one the profile offers,
+   *   4. a private server's, only when the profile is private too,
+   *   5. it survives the alphabetical-cap at `budget` (or the registry default).
    */
   resolveTools(params: ResolveToolsParams): Promise<readonly ToolSpec[]>;
 
@@ -122,12 +123,17 @@ export class McpRegistryImpl implements McpRegistry {
   }
 
   async resolveTools(params: ResolveToolsParams): Promise<readonly ToolSpec[]> {
-    const matcher = compileToolMatchers(params.toolGlobs);
-    if (params.toolGlobs.length === 0) return [];
+    if (params.profile.toolSet.length === 0) return [];
+    const offered = profileToolMatcher(params.profile);
 
     const pinned = await this.#runInTx((tx) => this.#store.listApprovedToolPins(tx));
     const tools = pinned
-      .filter(({ server, pin }) => matcher(composeMcpToolName(server.name, pin.toolName)))
+      .filter(
+        ({ server, pin }) =>
+          // A private profile's matcher offers a server's tool only by naming the server.
+          (!server.private || params.profile.private) &&
+          offered(composeMcpToolName(server.name, pin.toolName), "mcp"),
+      )
       .map(({ server, pin }) =>
         mcpDescriptorToToolSpec({
           server,

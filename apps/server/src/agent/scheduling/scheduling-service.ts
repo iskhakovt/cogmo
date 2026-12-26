@@ -24,10 +24,12 @@ import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import {
+  type AgentStore,
   type Lateness,
   LatenessSchema,
   MAX_GRACE_SECONDS,
   MIN_GRACE_SECONDS,
+  type Profile,
   type ScheduledTask,
   type ScheduledTaskStore,
   type ScheduleKind,
@@ -116,23 +118,28 @@ export interface SchedulingService {
     idempotencyKey?: string,
   ): Promise<Result<{ id: string; nextRunAt: Date }, SchedulingError>>;
 
-  /** List all scheduled tasks for the scoped user, newest-first. Includes disabled rows. */
+  /**
+   * List the scoped user's scheduled tasks, newest-first, disabled rows
+   * included. Another profile's are left out when that profile is private.
+   */
   list(): Promise<ReadonlyArray<ScheduledTaskSummary>>;
 
   /**
    * Delete a scheduled task. Verifies the row belongs to the scoped
    * user before deleting (defence against tools that supply a spoofed
    * id from another user). Returns `not_found` if the id doesn't
-   * exist OR isn't owned by this user.
+   * exist, isn't owned by this user, or isn't one `list` shows.
    */
   remove(id: string): Promise<Result<void, SchedulingError>>;
 }
 
 export interface SchedulingServiceDeps {
   runInTx: Transactor;
-  agentStore: ScheduledTaskStore;
+  agentStore: ScheduledTaskStore & Pick<AgentStore, "getProfile" | "listProfiles">;
   userId: string;
   profileId: string;
+  /** Whether the profile was private when the caller read it: only then does it see a private profile's tasks. */
+  profilePrivate: boolean;
   /** Fallback IANA tz when create() args omit `timezone`. Sourced from `env.USER_TIMEZONE`. */
   defaultTimezone: string;
   /** Maximum active (enabled or disabled) tasks per user. Defaults to `DEFAULT_SCHEDULED_TASK_CAP`. */
@@ -156,6 +163,14 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
       );
     }
   };
+
+  /**
+   * Whether the scoped profile may see a profile's tasks: one's that isn't
+   * private, or its own. A call that read its profile before the mark sees
+   * none made after it, since its conversation may have moved to another.
+   */
+  const visible = (owner: Pick<Profile, "id" | "private">): boolean =>
+    !owner.private || (deps.profilePrivate && owner.id === deps.profileId);
 
   return {
     async create(args, idempotencyKey) {
@@ -312,8 +327,12 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
     },
 
     async list() {
-      const rows = await deps.runInTx((tx) => deps.agentStore.listScheduledTasks(tx, deps.userId));
-      return rows.map(toSummary);
+      return deps.runInTx(async (tx) => {
+        const rows = await deps.agentStore.listScheduledTasks(tx, deps.userId);
+        const profiles = await deps.agentStore.listProfiles(tx, deps.userId);
+        const shown = new Set(profiles.filter(visible).map((p) => p.id));
+        return rows.filter((row) => shown.has(row.profileId)).map(toSummary);
+      });
     },
 
     async remove(id) {
@@ -324,7 +343,8 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
       // multi-user).
       return await deps.runInTx(async (tx) => {
         const row = await deps.agentStore.getScheduledTask(tx, id);
-        if (!row || row.userId !== deps.userId) {
+        const owner = row && (await deps.agentStore.getProfile(tx, row.profileId));
+        if (!row || row.userId !== deps.userId || !owner || !visible(owner)) {
           return err({ kind: "not_found" as const, id });
         }
         await deps.agentStore.deleteScheduledTask(tx, id);

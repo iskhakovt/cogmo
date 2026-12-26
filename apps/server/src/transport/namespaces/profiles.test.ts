@@ -494,6 +494,7 @@ describe("profiles.update memoryScope validation", () => {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       }),
     );
     const agentStore = mockAgentStore({
