@@ -258,12 +258,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. A profile is given by name or id; a name that an org profile and the user's own share is refused with both ids. Chat commands take the user's own profile there, so a private profile needs a name of its own. No tool or chat command sets the mark or a tool set.
 
-The mark is a boolean, not an enum: it has two values, one move between them and no data of its own.
-
-| Transition | Guard | Writes |
-|-|-|-|
-| shared → private | not the default profile | `profiles.private = true`; a repeat changes nothing |
-| private → shared | illegal | — |
+The mark is a setting of the profile, a boolean, and not a status: nothing moves through it, and no work stands at one of its values. Setting it is refused for the default profile and changes nothing the second time, and nothing clears it.
 
 | Case | State | Why safe, or the residual |
 |-|-|-|
