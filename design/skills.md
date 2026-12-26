@@ -2215,7 +2215,7 @@ Staging is per task, never per container: a warm worker serves many tasks and sk
      - github_token
    ```
 
-2. At deploy time, every listed secret must exist in the `secrets` table.
+2. Deploying does not check that a listed secret is stored: one that isn't is refused as `secret_not_found` when the skill asks for it.
 3. At runtime, `ctx.secrets.get(name)` checks the manifest, reads the encrypted `secrets` row, returns the value (for a bound secret where the egress proxy is on, a placeholder: [Egress proxy](#egress-proxy-proposed) → Substitution) and records the access, by name, in `skill_context_calls`.
 4. Rotation needs no change to skill code: the next `get` returns the new value.
 
@@ -2504,12 +2504,12 @@ The credential rides in mockttp's metadata channel: `Proxy-Authorization: Basic 
 - A secret bound to no place keeps the pull model and classifies as `raw_secret` ([Risk tiers](#risk-tiers-without-a-human)). It is the fallback for credentials no binding can place, such as a signing key the skill computes with, or a user and password an API takes as HTTP Basic, unless the secret is stored already encoded.
 - **Residual:** an upstream can reflect the substituted value back, a query parameter or path segment echoed in an error body or a `Location` header, and the response streams to the skill unmodified, since no rule sets a response hook. Redacting it would need one, which would end streaming, so it is p3 at most.
 
-**OAuth refresh** `[proposed]`. `exchange: oauth_refresh` makes the proxy trade the stored refresh token for an access token at substitution time, so no long-lived credential reaches the request.
+**OAuth refresh** `[proposed]`. It waits for a way to store a skill's own secret: `cogmo secrets set` replaces a stored one and `cogmo setup` writes Cogmo's own, so nothing can put a refresh token there. `exchange: oauth_refresh`, on a `header` binding, makes the proxy trade the stored refresh token for an access token at substitution time, so no long-lived credential reaches the request.
 
-- The secret's value holds the refresh token and what the exchange needs: the token endpoint, the client id and secret. The access token is cached in process, keyed by the secret's name and its row's nonce, so updating the secret invalidates it, and used until 60 s before its expiry.
-- A refresh holds `pg_advisory_xact_lock(hashtext('skill_oauth_refresh:' || name))` across the exchange and the write-back, in a READ COMMITTED transaction, so the secret it reads after the lock is the one the previous holder wrote back ([store-pattern](../.agents/rules/store-pattern.md)); the exchange's timeout bounds how long the transaction stays open. A request that needs the same secret waits, then uses the token the holder cached. Only the proxy holder runs exchanges.
+- The secret's value holds the refresh token and what the exchange needs: the token endpoint, the client id and secret, and how the client authenticates. It is never given to a skill raw, nor by a binding without `exchange`. The access token is cached in process, keyed by the secret's name and its row's nonce, so updating the secret invalidates it, and used until 60 s before its expiry.
+- A refresh locks the secret's row (`SELECT … FOR UPDATE`, its transaction's first statement) across the exchange and the write-back, so it neither reads a token another refresh has spent nor overwrites one the operator just stored; the exchange's timeout bounds how long the transaction stays open. The child waits longer for this call than for its others, and a write-back finishes though the request that asked for it is gone. A request that needs the same secret waits, then uses the token the holder cached. Only the proxy holder runs exchanges.
 - A response carrying a new refresh token, from a provider that rotates on use, is written back to the secret, re-encrypted, and committed before the access token is cached or used.
-- A refused grant (`invalid_grant`, or a 400 or 401 from the endpoint), an unreachable endpoint, a 5xx, a timeout, or a failed write-back refuses the request `502` with `x-cogmo-egress: credential_unavailable`, audited with that `failure_reason`; a refused grant also tells the owner to re-authorise the secret.
+- A refused grant (`invalid_grant`), any other refusal, an unreachable endpoint, a 5xx, a timeout, or a failed write-back refuses the request `502` with `x-cogmo-egress: credential_unavailable`, audited with that `failure_reason`; a refused grant also tells the owner to re-authorise the secret.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
