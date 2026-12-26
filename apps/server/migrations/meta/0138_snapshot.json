@@ -1,5 +1,5 @@
 {
-  "id": "faaf56b4-c651-4935-b54f-3be8ff8ebd7f",
+  "id": "fa1ed451-dd0c-430d-9336-12e7c6eca0e7",
   "prevId": "e0e9e82a-e857-457c-94a3-8d45a35462df",
   "version": "7",
   "dialect": "postgresql",
@@ -4927,6 +4927,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "reviewed_git_sha": {
+          "name": "reviewed_git_sha",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -5074,12 +5080,6 @@
           "name": "failure_reason",
           "type": "skill_egress_failure_reason",
           "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "bindings": {
-          "name": "bindings",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -7488,7 +7488,6 @@
         "host_not_allowed",
         "blocked_address",
         "credential_revoked",
-        "credential_unavailable",
         "not_http",
         "too_large",
         "over_limit",

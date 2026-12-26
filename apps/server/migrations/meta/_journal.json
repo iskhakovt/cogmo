@@ -971,8 +971,15 @@
     {
       "idx": 138,
       "version": "7",
-      "when": 1798268190864,
-      "tag": "0138_skill_egress_bindings",
+      "when": 1798267085411,
+      "tag": "0138_skill_deploys_reviewed_git_sha",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1798269597297,
+      "tag": "0139_skill_egress_bindings",
       "breakpoints": true
     }
   ]
