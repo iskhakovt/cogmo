@@ -15,7 +15,8 @@ export interface DeployFacts {
   hosts: readonly string[];
   /**
    * Each declared secret, with the one destination the egress proxy sends it
-   * to; null for a raw one, whose value the skill gets.
+   * to; null for a raw one, whose value the skill gets. As the proxy was at
+   * register: a run while it is off gets every value raw.
    */
   secrets: readonly { name: string; boundTo: string | null }[];
   dependencies: readonly string[];
