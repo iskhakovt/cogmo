@@ -4,7 +4,13 @@ import { postSkillResult } from "./skill-result-poster.js";
 
 async function post(text: string, sendMessage = vi.fn().mockResolvedValue({ message_id: 1 })) {
   const outcome = await postSkillResult({
-    action: { kind: "post_skill_result", platformAddress: "42", messageId: "r-1", text },
+    action: {
+      kind: "post_skill_result",
+      platformAddress: "42",
+      messageId: "r-1",
+      conversationId: "c-1",
+      text,
+    },
     sendMessage,
   });
   return { outcome, sendMessage };

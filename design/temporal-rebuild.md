@@ -190,6 +190,7 @@ The counts are taken in the transaction that writes the row, under each step's n
 | A gate tap accepted and not resolved; a gate's keyboard published and not posted | The gate's timeout, or a tap on a keyboard that is there |
 | A skill cron fire its ticker had advanced and published | The next slot |
 | **A skill's registration** after its coding task reached `pr_open` | Until `cogmo skills register <branch>` by hand, whose schedule runs as the install's owner with the default profile, not as the task's user and profile |
+| A scheduled skill's result, published and not sent | `skill_runs` keeps the output |
 | A failure or skill deploy notice, or a boundary prompt's edit, published and not run | The row says what happened |
 
 `cutover_abandoned` keeps its name; its user-facing text, "An upgrade or a recovery abandoned the run", is true of both kinds.

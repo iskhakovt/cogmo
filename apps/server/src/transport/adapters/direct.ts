@@ -25,8 +25,8 @@ export const channelType = "direct";
  * addresses. Outbound: a delivery to a client's session writes an entry to
  * the client's reply feed (design/transport/direct-ingress.md → Replies), a
  * `reply` or `voice` keyed by the delivery's message and a `notice` without
- * one, as a scheduled skill's result is. A session with no client prefix has no reader, so its deliveries are
- * dropped with a debug line.
+ * one, as a scheduled skill's result is. A session with no client prefix has no
+ * reader, so its deliveries are dropped with a debug line.
  */
 export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   const { transport } = deps;

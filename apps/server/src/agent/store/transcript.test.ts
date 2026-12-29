@@ -11,7 +11,7 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
 import { DrizzleConversationStore } from "./conversations.js";
-import { conversationSummaries, messages, systemPromptSnapshots } from "./schema.js";
+import { conversationSummaries, messages, profiles, systemPromptSnapshots } from "./schema.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
 
 let db: Database;
@@ -1933,8 +1933,8 @@ describe("scheduled skills' results", () => {
     const place = (text: string, outcome: Parameters<typeof seedSkillResult>[1]["outcome"]) =>
       seedSkillResult(tx, { userId, profileId, conversationId, text, outcome });
     const unshown = (turnRowId: string) =>
-      tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId }));
-    return { conversationId, say, place, unshown };
+      tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId, profileId }));
+    return { conversationId, profileId, say, place, unshown };
   }
 
   it("lists what no turn has shown, oldest first, with whether a chat took it", async () => {
@@ -1971,6 +1971,22 @@ describe("scheduled skills' results", () => {
 
     expect((await unshown(first)).map((result) => result.id)).toEqual([id]);
     expect(await unshown(second)).toEqual([]);
+  });
+
+  it("keeps a private profile's result from a turn of another profile", async () => {
+    const { conversationId, profileId, say, place, unshown } = await setup();
+    const turnRowId = await say();
+    await place("EUR 1.09", SENT);
+    const ofAnother = () =>
+      tx((trx) =>
+        store.listUnshownSkillResults(trx, { conversationId, turnRowId, profileId: turnRowId }),
+      );
+    expect(await ofAnother()).toHaveLength(1);
+
+    await db.update(profiles).set({ private: true }).where(eq(profiles.id, profileId));
+
+    expect(await ofAnother()).toEqual([]);
+    expect(await unshown(turnRowId)).toHaveLength(1);
   });
 
   it("lists every one for the conversation's history, being sent or shown alike", async () => {

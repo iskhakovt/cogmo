@@ -181,7 +181,11 @@ class WebUiAdapter implements StreamingAdapter {
    */
   async act(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>> {
     if (action.kind !== "post_skill_result") return { kind: "unsupported" };
-    const frame: SkillResultFrame = { id: action.messageId, text: action.text };
+    const frame: SkillResultFrame = {
+      id: action.messageId,
+      conversationId: action.conversationId,
+      text: action.text,
+    };
     this.#registry.send(action.platformAddress, {
       event: SKILL_RESULT,
       data: JSON.stringify(frame),

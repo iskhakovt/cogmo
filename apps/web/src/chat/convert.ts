@@ -92,7 +92,7 @@ export function historyToUi(message: ChatHistoryMessage): UiMessage {
 /** `messages` with a scheduled skill's result at the end, unless history already listed it. */
 export function appendSkillResult(
   messages: readonly UiMessage[],
-  { id, text }: SkillResultFrame,
+  { id, text }: Pick<SkillResultFrame, "id" | "text">,
 ): readonly UiMessage[] {
   if (messages.some((m) => m.id === id)) return messages;
   return [...messages, { id, role: "assistant", text, tools: [] }];

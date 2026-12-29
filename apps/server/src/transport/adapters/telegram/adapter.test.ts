@@ -2352,6 +2352,7 @@ describe("TelegramAdapter", () => {
         kind: "post_skill_result",
         platformAddress: "42",
         messageId: "r-1",
+        conversationId: "c-1",
         text: "EUR 1.09",
       });
 

@@ -125,7 +125,11 @@ export async function prepareTurnView(
 
   // Read ahead of compaction, which counts them.
   const skillResults = await deps.runInTx((tx) =>
-    deps.agentStore.listUnshownSkillResults(tx, { conversationId, turnRowId: transcript.turn.id }),
+    deps.agentStore.listUnshownSkillResults(tx, {
+      conversationId,
+      turnRowId: transcript.turn.id,
+      profileId,
+    }),
   );
 
   const context = await assembleTurnContext(service, {

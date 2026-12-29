@@ -25,8 +25,8 @@ export type NewSkillRunMessage =
   | { status: "skipped"; reason: SkippedReason };
 
 export type SkillRunMessageTransition =
-  | { kind: "transitioned" }
-  | { kind: "stale"; status: SkillRunMessageStatus }
+  | { kind: "transitioned"; row: SkillRunMessageRow }
+  | { kind: "stale"; row: SkillRunMessageRow }
   | { kind: "not_found" };
 
 /** The message of each scheduled run that had a result (design/skills.md → Scheduled results). */
@@ -75,15 +75,13 @@ export class DrizzleSkillRunMessageStore implements SkillRunMessageStore {
       .with({ status: "sent" }, () => null)
       .with({ status: "failed" }, (failed) => failed.reason)
       .exhaustive();
-    const updated = await tx
+    const [updated] = await tx
       .update(skillRunMessages)
       .set({ status: outcome.status, reason })
       .where(and(eq(skillRunMessages.runId, runId), eq(skillRunMessages.status, "sending")))
-      .returning({ id: skillRunMessages.id });
-    if (updated.length > 0) return { kind: "transitioned" };
+      .returning();
+    if (updated !== undefined) return { kind: "transitioned", row: updated };
     const current = await this.findByRun(tx, runId);
-    return current === undefined
-      ? { kind: "not_found" }
-      : { kind: "stale", status: current.status };
+    return current === undefined ? { kind: "not_found" } : { kind: "stale", row: current };
   }
 }

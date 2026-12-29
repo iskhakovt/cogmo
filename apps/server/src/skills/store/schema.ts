@@ -700,9 +700,8 @@ export const skillRunMessageReason = pgEnum("skill_run_message_reason", [
 ]);
 
 /**
- * The message a scheduled run's result is sent as, one per run. The row is
- * committed at `sending` before the send, which only the attempt that inserted
- * it makes. `text` is what was sent: masked and cut.
+ * The message a scheduled run's result is sent as, one per run
+ * (`transport/deliver-skill-result.ts`). `text` is what was sent: masked and cut.
  */
 export const skillRunMessages = pgTable(
   "skill_run_messages",

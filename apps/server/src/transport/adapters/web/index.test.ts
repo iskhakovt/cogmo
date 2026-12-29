@@ -231,6 +231,7 @@ describe("WebUiAdapter posting a scheduled skill's result", () => {
     kind: "post_skill_result",
     platformAddress: "tab-1",
     messageId: "r-1",
+    conversationId: "c-1",
     text: "EUR 1.09",
   } as const;
   const posted = { kind: "performed", action: "post_skill_result", outcome: "posted" };
@@ -240,7 +241,10 @@ describe("WebUiAdapter posting a scheduled skill's result", () => {
     const frames = connect("tab-1");
     expect(await adapter.act(post)).toEqual(posted);
     expect(frames).toEqual([
-      { event: "skill-result", data: JSON.stringify({ id: "r-1", text: "EUR 1.09" }) },
+      {
+        event: "skill-result",
+        data: JSON.stringify({ id: "r-1", conversationId: "c-1", text: "EUR 1.09" }),
+      },
     ]);
   });
 

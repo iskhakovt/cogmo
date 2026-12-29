@@ -60,12 +60,13 @@ export type Destination =
 export type Landing = Exclude<Destination, { kind: "none" }>;
 
 /**
- * Where to land, as of a clock sampled after them:
- * the conversation of the chat active last, when that is inside the idle
- * timeout or the conversation is empty, moving nothing; otherwise every
- * chat in reach, rotated onto a fresh conversation. Active counts from the
- * later of the session's opening and the conversation's last message, as the
- * idle check on an inbound does (`transport/sessions/resolve-session.ts`).
+ * Read the user's chats; what it returns says where to land as of a clock
+ * sampled after those reads: the conversation of the chat active last, when
+ * that is inside the idle timeout or the conversation is empty, moving nothing;
+ * otherwise every chat in reach, rotated onto a fresh conversation. Active
+ * counts from the later of the session's opening and the conversation's last
+ * message or scheduled skill's result, as the idle check on an inbound does
+ * (`transport/sessions/resolve-session.ts`).
  */
 export async function readDestination(
   tx: Transaction,
@@ -128,8 +129,8 @@ export async function readDestination(
 }
 
 /**
- * Hold the rows the destination was read from until the caller's transaction commits; a
- * change committed since raises `40001`. A rotation's sessions are held by
+ * Hold the rows the destination was read from until the caller's transaction
+ * commits; a change committed since raises `40001`. A rotation's sessions are held by
  * their move. The user's row comes before any session, as in every opener. On
  * `tab_closed` a tab the destination counted has closed since: the caller ends
  * its transaction having written nothing that matters, and decides again.

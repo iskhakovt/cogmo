@@ -74,6 +74,7 @@ export async function deliverSkillResult(
           kind: "post_skill_result",
           platformAddress,
           messageId: row.id,
+          conversationId,
           text: skillResultMessage(result),
         }),
         ids: { runId },
@@ -174,12 +175,13 @@ async function settle(
   runId: string,
   outcome: SkillRunMessageOutcome,
 ): Promise<SkillResultVerdict> {
-  const row = await deps.runInTx(async (tx) => {
+  const row = match(await deps.runInTx((tx) => deps.runMessages.settle(tx, runId, outcome)))
     // `stale` is an outcome another attempt recorded first, which stands.
-    await deps.runMessages.settle(tx, runId, outcome);
-    return deps.runMessages.findByRun(tx, runId);
-  });
-  if (row === undefined) throw new Error(`skill run ${runId}: its message is gone`);
+    .with({ kind: "transitioned" }, { kind: "stale" }, (settled) => settled.row)
+    .with({ kind: "not_found" }, () => {
+      throw new Error(`skill run ${runId}: its message is gone`);
+    })
+    .exhaustive();
   if (row.status === "failed") {
     logger.warn({ runId, reason: row.reason }, "a scheduled skill's result may not have arrived");
   }

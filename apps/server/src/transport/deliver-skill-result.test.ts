@@ -176,6 +176,7 @@ describe("deliverSkillResult", () => {
         kind: "post_skill_result",
         platformAddress: "42",
         messageId: row.id,
+        conversationId: user.conversationId,
         text: "⏰ rates\n\nEUR 1.09",
       },
     ]);
@@ -255,6 +256,63 @@ describe("deliverSkillResult", () => {
       reason: null,
     });
     expect((await user.row(runId)).conversationId).toBe(user.conversationId);
+  });
+
+  it("moves an idle open tab to the fresh conversation the message names", async () => {
+    const user = await setup();
+    await user.show("web", "tab-1", user.conversationId);
+    await user.say(user.conversationId, IDLE_MINUTES + 5);
+    user.openTabs.add("tab-1");
+    const runId = await user.run();
+
+    await deliverSkillResult(user.deps, { runId });
+
+    const { conversationId } = await user.row(runId);
+    expect(conversationId).not.toBe(user.conversationId);
+    expect(await user.shownAt("web", "tab-1")).toBe(conversationId);
+    expect(user.posts).toMatchObject([{ platformAddress: "tab-1", conversationId }]);
+  });
+
+  it("decides again when the tab it counted on closes before the message is placed", async () => {
+    const user = await setup();
+    const newest = await tx((trx) =>
+      agentStore.createConversation(trx, {
+        userId: user.userId,
+        profileId: user.profileId,
+        isPrivate: true,
+      }),
+    );
+    await user.show("web", "tab-1", user.conversationId);
+    await user.say(user.conversationId, 1);
+    const runId = await user.run();
+    user.openTabs.add("tab-1");
+    // The clock is read once the chats are, and before the rows are held.
+    const clock = () => {
+      user.openTabs.delete("tab-1");
+      return new Date();
+    };
+
+    await deliverSkillResult({ ...user.deps, clock }, { runId });
+
+    expect((await user.row(runId)).conversationId).toBe(newest.id);
+  });
+
+  it("counts a result one of two chats took as sent", async () => {
+    const user = await setup();
+    await user.show("telegram", "42", user.conversationId);
+    await user.show("telegram", "43", user.conversationId);
+    user.perform.mockResolvedValueOnce({
+      kind: "performed",
+      action: "post_skill_result",
+      outcome: "post_failed",
+    });
+    const runId = await user.run();
+
+    expect(await deliverSkillResult(user.deps, { runId })).toEqual({
+      status: "sent",
+      reason: null,
+    });
+    expect(user.perform).toHaveBeenCalledTimes(2);
   });
 
   it.each([

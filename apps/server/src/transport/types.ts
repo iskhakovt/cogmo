@@ -186,6 +186,7 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     platformAddress: z.string(),
     /** The `skill_run_messages` row, the message's id in the Web UI. */
     messageId: z.string(),
+    conversationId: z.string(),
     text: z.string(),
   }),
 ]);

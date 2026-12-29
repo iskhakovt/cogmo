@@ -52,10 +52,10 @@ describe("DrizzleSkillRunMessageStore", () => {
 
     expect(
       await tx((trx) => store.settle(trx, runId, { status: "failed", reason: "post_failed" })),
-    ).toEqual({ kind: "transitioned" });
-    expect(await tx((trx) => store.settle(trx, runId, { status: "sent" }))).toEqual({
+    ).toMatchObject({ kind: "transitioned", row: { runId, status: "failed" } });
+    expect(await tx((trx) => store.settle(trx, runId, { status: "sent" }))).toMatchObject({
       kind: "stale",
-      status: "failed",
+      row: { status: "failed" },
     });
     expect(await tx((trx) => store.findByRun(trx, runId))).toMatchObject({
       status: "failed",

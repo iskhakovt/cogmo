@@ -197,7 +197,7 @@ describe("DrizzleConversationStore", () => {
       expect(conversation?.lastMessagePreview).toBe("Fwd from Alice: see you at 8");
     });
 
-    it("listConversationsForUser previews a scheduled skill's result when it came last", async () => {
+    it("listConversationsForUser names the skill whose scheduled result came last, not its text", async () => {
       const { userId, profileId, conversationId, stamp } = await seedConversation(tx);
       const preview = async () => {
         const list = await tx((trx) => store.listConversationsForUser(trx, userId));
@@ -212,7 +212,7 @@ describe("DrizzleConversationStore", () => {
         text: "EUR 1.09",
         outcome: { status: "sent" },
       });
-      expect(await preview()).toEqual([{ id: conversationId, lastMessagePreview: "EUR 1.09" }]);
+      expect(await preview()).toEqual([{ id: conversationId, lastMessagePreview: "⏰ rates" }]);
 
       await tx((trx) =>
         transcriptStore.insertMessage(trx, {

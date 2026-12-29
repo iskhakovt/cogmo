@@ -28,6 +28,7 @@ import {
   conversations,
   type MessageRole,
   messages,
+  profiles,
   type SummarySourceValue,
   type SystemPromptEpochReason,
   systemPromptSnapshots,
@@ -379,11 +380,13 @@ export interface TranscriptStore {
   /**
    * The scheduled skills' results in the conversation that no turn has shown,
    * or that the turn of user row `turnRowId` has, oldest first. One still being
-   * sent waits for a later turn, which knows how the send ended.
+   * sent waits for a later turn, which knows how the send ended. A private
+   * profile's result is for a turn of that profile alone: the conversation can
+   * change its profile while a turn of another is prepared.
    */
   listUnshownSkillResults(
     tx: Transaction,
-    params: { conversationId: string; turnRowId: string },
+    params: { conversationId: string; turnRowId: string; profileId: string },
   ): Promise<SkillResult[]>;
 
   /** Record that the turn of user row `messageId` shows these results; one another turn has stays its. */
@@ -893,7 +896,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
 
   async listUnshownSkillResults(
     tx: Transaction,
-    params: { conversationId: string; turnRowId: string },
+    params: { conversationId: string; turnRowId: string; profileId: string },
   ): Promise<SkillResult[]> {
     const rows = await tx
       .select({
@@ -906,10 +909,12 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .from(skillRunMessages)
       .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
       .innerJoin(skills, eq(skills.id, skillRuns.skillId))
+      .innerJoin(profiles, eq(profiles.id, skillRuns.runAsProfileId))
       .where(
         and(
           eq(skillRunMessages.conversationId, params.conversationId),
           inArray(skillRunMessages.status, ["sent", "failed"]),
+          or(eq(profiles.id, params.profileId), eq(profiles.private, false)),
           or(
             isNull(skillRunMessages.shownMessageId),
             eq(skillRunMessages.shownMessageId, params.turnRowId),
@@ -928,12 +933,19 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     tx: Transaction,
     params: { ids: ReadonlyArray<string>; messageId: string },
   ): Promise<void> {
-    await tx
-      .update(skillRunMessages)
-      .set({ shownMessageId: params.messageId })
-      .where(
-        and(inArray(skillRunMessages.id, [...params.ids]), isNull(skillRunMessages.shownMessageId)),
-      );
+    // Each id is a parameter of the statement, which takes 65,535.
+    for (const ids of R.chunk([...params.ids], 1_000)) {
+      await tx
+        .update(skillRunMessages)
+        .set({ shownMessageId: params.messageId })
+        .where(
+          and(
+            inArray(skillRunMessages.id, ids),
+            inArray(skillRunMessages.status, ["sent", "failed"]),
+            isNull(skillRunMessages.shownMessageId),
+          ),
+        );
+    }
   }
 
   async listSkillResults(
