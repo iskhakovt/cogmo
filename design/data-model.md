@@ -59,6 +59,7 @@ Tables are documented in the design doc that owns their domain:
 | `skill_context_calls` | [skills.md](skills.md#data-model-confirmed) | Audit of each `ctx` RPC a run made. |
 | `skills_repo_mirror` | [skills.md](skills.md#data-model-confirmed), [Repo location](skills.md#repo-location) | Singleton push state of the skills repo's mirror. |
 | `skills_repo_layout` | [skills.md](skills.md#data-model-confirmed), [Per-skill structure](skills.md#per-skill-structure) | Singleton record of the commit that moved skills to `skills/<name>/`. |
+| `skill_drafts` | [skill-drafts.md](skill-drafts.md#table) | One request for a new skill, from its spec card to its end: `status` lifecycle, the approved spec, per-state data. |
 | `skill_register_sessions` | [skills.md](skills.md#egress-proxy-proposed) → Draftless register phases | What the egress credentials of a register's, dry run's or approve's sessions name: the commit, the phase, its expiry. |
 | `skill_egress` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Audit | One row per request through the skills egress proxy: destination without its query, size, status, outcome and why it failed. Deleted 30 days after the request, unless still pending. |
 | `egress_ca_generations` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → CA rotation | The generations of the CA the egress proxy signs with; each key is in a `secrets` row. |
@@ -104,7 +105,7 @@ Hindsight server creates and manages its own tables in its own database. Do not 
 | Separate inbound_messages / messages | Different lifecycles: inbound = durability buffer, messages = conversation turns. See [debounce.md](transport/debounce.md). |
 | No `ended_at` on conversations | Conversations go idle, don't end. `/new` creates a new one. |
 | Profiles separate from conversations | Different rates of change. Profile = what the agent is. Conversation = what's being discussed. |
-| Profiles split into org + user (nullable `user_id`) | Org profiles (NULL) are admin-curated and shared, evolving as a unit via shared steering rules. User profiles (set) are private and self-managed. Transport never mutates org profiles — admin ops happen out-of-band (psql/wizard). No admin role in code. |
+| Profiles split into org + user (nullable `user_id`) | Org profiles (NULL) are admin-curated and shared, evolving as a unit via shared steering rules. User profiles (set) are private and self-managed. Transport never mutates org profiles — admin ops happen out-of-band (the wizard, `cogmo profile`). No admin role in code. |
 | `user_selectable` on `model_providers` | Org policy gate: admins can route internal models (cheap summarization, experimental) via `model_providers` without exposing them in the user `/model` picker. Toggled out-of-band. |
 | Steering rules separate from prompts | Rules change fast (per correction), prompts change slow (globally optimized). Rules can be toggled, prioritized, scoped. |
 | Serialized per conversation | Agents not thread-safe (Letta docs). The `conversation-turn` lane (limit 1 per conversation, shared by `handle-message` and `pipeline-stage-runner`). |

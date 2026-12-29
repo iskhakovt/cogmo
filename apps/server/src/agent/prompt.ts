@@ -58,6 +58,9 @@ Be concise when the user wants a quick answer. Be thorough when the topic is com
 
 const ONBOARDING = `You don't know your user yet. In your first interaction, introduce yourself briefly and learn about them: their name, what they do, their timezone, and how they prefer to communicate. Save what you learn about them, including anything about them they mention in passing, to core memory with core_memory_update as soon as you learn it, without waiting to learn the rest: a block can start with one line.`;
 
+/** What `# User` and `# Capabilities` ask for that a private profile can't do. */
+const PRIVATE_PROFILE_GUIDANCE = `This profile is private. You can't save anything to long-term memory, core memory or the file workspace, define or activate pipelines, or add skills, whatever the sections above say. Reading them still works. If your user asks for one of these, tell them to ask in another profile.`;
+
 const RULES_PREAMBLE =
   "Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first.";
 
@@ -137,7 +140,7 @@ function formatRules(rules: ReadonlyArray<SectionedRule>): string {
 
 /**
  * Default prompt source: identity + user context + tools (auto-generated)
- * + service guidance + steering rules + how to read content from outside and
+ * + service guidance + the private-profile notice + steering rules + how to read content from outside and
  * the turn context.
  *
  * Nothing per-turn renders here: the time, recalled memories and reply
@@ -192,6 +195,11 @@ export class DefaultPromptSource implements PromptSource {
     // Service guidance — provided by each namespace implementation
     if (this.#serviceGuidance.length > 0) {
       parts.push(`# Capabilities\n\n${this.#serviceGuidance.join("\n\n")}`);
+    }
+
+    // After the sections it overrides
+    if (profile?.private === true) {
+      parts.push(`# Private profile\n\n${PRIVATE_PROFILE_GUIDANCE}`);
     }
 
     // Steering rules from DB

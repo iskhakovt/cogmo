@@ -293,7 +293,7 @@ async function freezeTools(
       userId: args.userId,
       profileId: args.profile.id,
       coreMemoryScope: args.coreMemoryScope,
-      toolSetGlobs: args.profile.toolSet,
+      profile: args.profile,
     }),
     args.stage.tools,
   );

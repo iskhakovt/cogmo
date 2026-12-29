@@ -89,7 +89,9 @@ export async function bootstrapSkillRunner(
   const skillRunner = await SkillRunnerImpl.create({
     store: core.skillStore,
     runInTx: core.runInTx,
+    drafts: { store: core.skillDraftStore, owedEvents: core.owedEventStore },
     secretsStore: core.secretsStore,
+    mcpStore: core.mcpStore,
     ...(sandboxes.invoke && { sandbox: sandboxes.invoke }),
     ...(sandboxes.register && { registerSandbox: sandboxes.register }),
     releaseVersion: env.VERSION,

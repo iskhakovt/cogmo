@@ -150,6 +150,10 @@ jobs:
               - 'apps/server/src/llm/types.ts'
               - 'apps/server/src/mcp/config.ts'
               - 'apps/server/src/sandbox/types.ts'
+              - 'apps/server/src/skills/egress/secret-placement.ts'
+              - 'apps/server/src/skills/draft/spec.ts'
+              - 'apps/server/src/skills/draft/state.ts'
+              - 'apps/server/src/skills/secret-binding.ts'
               - 'apps/server/src/skills/types.ts'
               - 'apps/server/src/transport/attachment-original.ts'
             design:
@@ -283,7 +287,7 @@ jobs:
           # Keep in sync with UV_VERSION in docker-bake.hcl — the single
           # source for the image's uv pin. (GitHub Actions can't read the
           # HCL variable, so this literal is the one manual mirror.)
-          version: "0.13.15"
+          version: "0.14.0"
           enable-cache: true
           cache-dependency-glob: |
             images/skills/uv.lock

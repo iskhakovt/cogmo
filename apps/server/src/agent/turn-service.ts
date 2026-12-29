@@ -6,6 +6,7 @@
  * (coding, skills, scheduling, pipelines) its turn exposes.
  */
 
+import { ok } from "neverthrow";
 import type { Transaction, Transactor } from "../db/index.js";
 import type { MemoryProvider } from "../memory/provider.js";
 import type { SkillsService } from "../skills/skills-service.js";
@@ -14,6 +15,7 @@ import { createCoreMemoryNamespace } from "./core-memory/core-memory-namespace.j
 import type { CoreMemoryScope } from "./core-memory/scope.js";
 import type { FileWorkspace } from "./files.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
+import { withoutSharedWrites } from "./profile/without-shared-writes.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import { createService, type Service, type StageRetainOptions } from "./service.js";
 import type { AgentStore, PendingMemoryOrigin, Profile } from "./store/index.js";
@@ -81,7 +83,7 @@ export async function buildTurnService(
     .runInTx((tx) => deps.agentStore.listProfileClasses(tx, userId))
     .then((classes) => classes.filter((c) => c.restricted).map((c) => c.name));
 
-  return createService(
+  const service = createService(
     deps.memory,
     userId,
     profile?.memoryScope ?? null,
@@ -106,12 +108,14 @@ export async function buildTurnService(
           ...stagingOrigin(opts),
         });
       });
+      return ok(undefined);
     },
     args.coding,
     args.skills,
     args.scheduling,
     args.pipelines,
   );
+  return profile?.private === true ? withoutSharedWrites(service) : service;
 }
 
 /** A skill's write stages as `skill`, naming it; every other write as `live_retain`. */

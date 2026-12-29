@@ -253,6 +253,49 @@ describe("AgentStore admin (real Postgres)", () => {
   });
 });
 
+describe("holdProfileMark (real Postgres)", () => {
+  const seed = () =>
+    tx(async (trx) => {
+      const { id: userId } = await store.createUser(trx);
+      const profile = expectOk(
+        await store.createProfile(trx, {
+          userId,
+          name: name("held"),
+          basePrompt: "p",
+          model: TEST_MODEL,
+          toolSet: [],
+        }),
+      );
+      return profile.id;
+    });
+
+  it("sees a mark committed after its transaction's snapshot, by a retry", async () => {
+    const id = await seed();
+    let attempts = 0;
+    const held = await tx(async (trx) => {
+      attempts += 1;
+      await store.getProfile(trx, id);
+      if (attempts === 1) await tx((other) => store.markProfilePrivate(other, id));
+      return store.holdProfileMark(trx, id);
+    });
+    expect({ held, attempts }).toEqual({ held: { private: true }, attempts: 2 });
+  });
+
+  it("keeps a mark waiting until its transaction ends", async () => {
+    const id = await seed();
+    const order: string[] = [];
+    let marking: Promise<unknown> | undefined;
+    await tx(async (trx) => {
+      expect(await store.holdProfileMark(trx, id)).toEqual({ private: false });
+      marking = tx((other) => store.markProfilePrivate(other, id)).then(() => order.push("mark"));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      order.push("switch");
+    });
+    await marking;
+    expect(order).toEqual(["switch", "mark"]);
+  });
+});
+
 describe("conversation summaries (real Postgres)", () => {
   const INBOUND = "019d0000-0000-7000-8000-0000000000ff";
 

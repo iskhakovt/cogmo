@@ -42,6 +42,12 @@ export interface AdapterDeps {
   /** Binary storage — adapters may download generated attachments for outbound delivery. */
   attachments: AttachmentStore;
   boundary: BoundaryConfig;
+  /**
+   * Whether link previews must be off: a preview fetches a URL the moment a
+   * reply holds it, so a private profile's reply could carry text out in one.
+   * Never rejects.
+   */
+  linkPreviewsOff: () => Promise<boolean>;
   /** Optional — present only when the sandbox module is initialized. */
   codingProgress?: CodingProgressDeps;
   /**

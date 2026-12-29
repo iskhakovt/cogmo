@@ -27,7 +27,7 @@ dev = [
     "pytest>=9.0.0",
     "pytest-asyncio>=1.3.0",
     # `toolchain/.cogmo/prepare` imports it.
-    "pyyaml>=6.0.4",
+    "pyyaml>=6.0.5",
 ]
 mutation = [
     "mutmut>=3.8.1",

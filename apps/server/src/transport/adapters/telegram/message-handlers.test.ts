@@ -75,6 +75,7 @@ describe("registerMessageHandlers", () => {
       transport,
       attachments: mockAttachmentStore(),
       boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+      linkPreviewsOff: async () => false,
     });
 
     // Enter /profile new flow
@@ -118,6 +119,7 @@ describe("registerMessageHandlers", () => {
         transport: mockTransport(),
         attachments: mockAttachmentStore(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+        linkPreviewsOff: async () => false,
       });
       await handlers.get("on:message:photo")!(makePhotoCtx(111));
 
@@ -133,6 +135,7 @@ describe("registerMessageHandlers", () => {
         transport: mockTransport(),
         attachments: mockAttachmentStore(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+        linkPreviewsOff: async () => false,
       });
       await handlers.get("on:message:photo")!(makePhotoCtx(111));
 

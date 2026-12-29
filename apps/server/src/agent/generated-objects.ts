@@ -7,10 +7,10 @@
  * `generated/<uuid>.<ext>`, which no sweep lists.
  */
 
-import type { AttachmentStore } from "../transport/attachment-store.js";
+import type { AttachmentPrefix, AttachmentStore } from "../transport/attachment-store.js";
 import type { ToolCallContext } from "./tools.js";
 
-const GENERATED_PREFIX = "generated";
+const GENERATED_PREFIX = "generated" satisfies AttachmentPrefix;
 
 /** The tools that write under a turn's prefix; the sweep lists only turns that called one. */
 export const GENERATED_OBJECT_TOOLS: ReadonlyArray<string> = ["generate_image", "send_document"];
@@ -33,13 +33,18 @@ export function writeGeneratedObject(
   if (ctx === undefined) {
     return attachments.upload(data, mediaType, GENERATED_PREFIX);
   }
-  return attachments.put(turnObjectPrefix(ctx.turnId) + attemptKey(ctx.attempt), data, mediaType, {
-    signal: ctx.signal,
-  });
+  return attachments.put(
+    `${turnObjectPrefix(ctx.turnId)}${attemptKey(ctx.attempt)}`,
+    data,
+    mediaType,
+    {
+      signal: ctx.signal,
+    },
+  );
 }
 
 /** The prefix of every object the turn's calls wrote, ending in `/`. */
-export function turnObjectPrefix(turnId: string): string {
+export function turnObjectPrefix(turnId: string): `${typeof GENERATED_PREFIX}/${string}/` {
   return `${GENERATED_PREFIX}/${turnId}/`;
 }
 

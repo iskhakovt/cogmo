@@ -3,6 +3,7 @@ import { match, P } from "ts-pattern";
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
 import { defaultSkillsImage } from "../env.js";
+import type { McpStore } from "../mcp/store/index.js";
 import type { SandboxClient, SessionSandbox } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
@@ -19,10 +20,15 @@ import {
 import { approveDeploy } from "./deploy/approve.js";
 import { checkRegisterDryRun } from "./deploy/check-register-dry-run.js";
 import { type DenyDeployError, denyDeploy } from "./deploy/deny.js";
-import type { DeployDeps } from "./deploy/deploy-deps.js";
+import type { DeployDeps, DeployDrafts } from "./deploy/deploy-deps.js";
 import { type DeployOutcome, loadDeployOutcome } from "./deploy/load-deploy-outcome.js";
 import type { SkillDeployOrigin } from "./deploy/origin.js";
 import { registerSkill } from "./deploy/register.js";
+import {
+  type RegisterDraftCommitOpts,
+  type RegisterDraftCommitResult,
+  registerDraftCommit,
+} from "./deploy/register-draft-commit.js";
 import type { RegisterDryRun, RegisterResult } from "./deploy/register-result.js";
 import { rollbackSkill } from "./deploy/rollback.js";
 import {
@@ -60,6 +66,7 @@ import type {
   SkillsMirrorFailure,
   SkillsMirrorStatus,
 } from "./store/index.js";
+import type { SkillManifest } from "./types.js";
 import { wallClockSOf } from "./wall-clock.js";
 import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
 import {
@@ -139,7 +146,14 @@ export interface SkillRunner {
    * Register's checks on `sha`, without its deploy (design/skills.md → Dry
    * run). An abort of `signal` throws its reason, as `register`'s does.
    */
-  checkRegister(opts: { sha: string; signal: AbortSignal }): Promise<RegisterDryRun>;
+  checkRegister(opts: {
+    sha: string;
+    /** For a draft's commit, the manifest its owner approved. */
+    approved: SkillManifest | null;
+    signal: AbortSignal;
+  }): Promise<RegisterDryRun>;
+  /** Register the commit a draft's task published; its deploy waits for the owner. */
+  registerDraft(opts: RegisterDraftCommitOpts): Promise<RegisterDraftCommitResult>;
   /** A `user` origin is also recorded as the deploy's `approved_by`. */
   approveDeploy(opts: { pendingId: string; origin: SkillDeployOrigin }): Promise<RegisterResult>;
   /** `not_found` or `not_pending` (with the row's status) when nothing was pending to deny. */
@@ -226,7 +240,11 @@ export interface SkillRunner {
 export interface SkillRunnerOptions {
   store: SkillStore;
   runInTx: Transactor;
+  /** The skill drafts a deploy is checked against, and moves. */
+  drafts: DeployDrafts;
   secretsStore: SecretsStore;
+  /** Says which secrets are a private tool server's, which no skill gets. */
+  mcpStore: Pick<McpStore, "listServers">;
   /** IANA timezone: `ctx.user().timezone`, and the zone manifest schedules fire in. */
   userTimezone: string;
   /** The install owner with the default profile — what an `owner` origin runs as. */
@@ -498,11 +516,13 @@ export class SkillRunnerImpl implements SkillRunner {
     this.#deploy = {
       store: opts.store,
       runInTx: opts.runInTx,
+      drafts: opts.drafts,
       secretsStore: opts.secretsStore,
       defaultRunAs: opts.defaultRunAs,
       readCapabilities: async () => ({
         ...BUILD_CAPABILITIES,
         egressListener: (await opts.isEgressListening?.()) ?? false,
+        bindingsSubstituted: opts.egress !== undefined,
       }),
       egress:
         opts.egress && registerSandbox
@@ -543,6 +563,7 @@ export class SkillRunnerImpl implements SkillRunner {
       store: opts.store,
       runInTx: opts.runInTx,
       secretsStore: opts.secretsStore,
+      mcpStore: opts.mcpStore,
       userTimezone: opts.userTimezone,
       sourceCache,
       sandbox: opts.sandbox && confined(opts.sandbox),
@@ -585,8 +606,16 @@ export class SkillRunnerImpl implements SkillRunner {
     return registerSkill(this.#deploy, opts);
   }
 
-  checkRegister(opts: { sha: string; signal: AbortSignal }): Promise<RegisterDryRun> {
+  checkRegister(opts: {
+    sha: string;
+    approved: SkillManifest | null;
+    signal: AbortSignal;
+  }): Promise<RegisterDryRun> {
     return checkRegisterDryRun(this.#deploy, opts);
+  }
+
+  registerDraft(opts: RegisterDraftCommitOpts): Promise<RegisterDraftCommitResult> {
+    return registerDraftCommit(this.#deploy, opts);
   }
 
   approveDeploy(opts: { pendingId: string; origin: SkillDeployOrigin }): Promise<RegisterResult> {

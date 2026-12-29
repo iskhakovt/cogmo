@@ -8,6 +8,7 @@ import { offeredBuiltIns } from "../core-memory-tools.js";
 import type { ImageToolsLoader } from "../image-tools-loader.js";
 import type { AgentStore } from "../store/index.js";
 import { buildSubAgentTools } from "../subagent/sub-agent-tool-builder.js";
+import type { ProfileToolSet } from "../tool-matchers.js";
 import type { ToolRegistry } from "../tools.js";
 
 export interface LiveToolCatalogDeps {
@@ -25,8 +26,8 @@ export interface LiveToolCatalogArgs {
   /** The turn's profile, which a skill run records as its run-as. */
   profileId: string;
   coreMemoryScope: CoreMemoryScope;
-  /** The profile's `toolSet` globs; empty offers every tool. */
-  toolSetGlobs: readonly string[];
+  /** What the profile offers; an empty tool set offers nothing. */
+  profile: ProfileToolSet;
 }
 
 /**
@@ -37,7 +38,7 @@ export interface LiveToolCatalogArgs {
  * appear immediately, and rolled-back / disabled / un-approved ones disappear.
  * The skill-tool builder is fault-tolerant: a single skill with unreadable git
  * source is logged and dropped, the rest of the list still loads. Composition
- * policy (built-ins win on collision; profile.toolSet globs filter every
+ * policy (built-ins win on collision; the profile's tool set filters every
  * source) lives in `composeTurnTools`. Image tools join the built-ins set
  * rather than the skill/MCP sets — they're first-party and should win on any
  * name collision with operator-installed extensions, same as memory / web /
@@ -50,7 +51,7 @@ export async function buildLiveToolCatalog(
   deps: LiveToolCatalogDeps,
   args: LiveToolCatalogArgs,
 ): Promise<ToolRegistry> {
-  const { userId, profileId, coreMemoryScope, toolSetGlobs } = args;
+  const { userId, profileId, coreMemoryScope, profile } = args;
   const imageTools = deps.imageToolsLoader ? await deps.imageToolsLoader.getTools() : [];
   const skillTools = deps.skillRunner
     ? await buildSkillTools(deps.skillRunner, { userId, profileId })
@@ -65,9 +66,7 @@ export async function buildLiveToolCatalog(
     await deps.runInTx((tx) => deps.agentStore.listSubAgents(tx, userId)),
     deps.resolveProvider,
   );
-  const mcpTools = deps.mcpRegistry
-    ? await deps.mcpRegistry.resolveTools({ toolGlobs: toolSetGlobs })
-    : [];
+  const mcpTools = deps.mcpRegistry ? await deps.mcpRegistry.resolveTools({ profile }) : [];
   return composeTurnTools({
     builtIns: offeredBuiltIns(coreMemoryScope, [
       ...deps.tools.snapshot(),
@@ -76,6 +75,6 @@ export async function buildLiveToolCatalog(
     ]),
     skillTools,
     mcpTools,
-    toolSetGlobs,
+    profile,
   });
 }

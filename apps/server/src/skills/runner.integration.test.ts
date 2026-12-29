@@ -27,8 +27,9 @@ import { HindsightMemoryProvider } from "../memory/hindsight.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectOk } from "../test/assertions.js";
-import { mockFileWorkspace } from "../test/factories.js";
+import { mockFileWorkspace, mockMcpStore } from "../test/factories.js";
 import { fileDatabaseUrl } from "../test/integration-file.js";
+import { deployDrafts } from "../test/skill-drafts.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { resolveSkillRunAs, type SkillRunAs } from "./run-as.js";
 import { SkillRunnerImpl } from "./runner.js";
@@ -93,7 +94,9 @@ async function makeRunner() {
     releaseVersion: "dev",
     store,
     runInTx: tx,
+    drafts: deployDrafts(),
     secretsStore,
+    mcpStore: mockMcpStore(),
     userTimezone: "UTC",
     // No skill here is scheduled, so the identity never reaches a row.
     defaultRunAs: { userId: "it-owner", profileId: "it-profile" },

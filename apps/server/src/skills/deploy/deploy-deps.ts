@@ -1,6 +1,7 @@
 import type { Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { SkillsCapabilities } from "../capabilities.js";
 import type { CpythonChecks } from "../cpython-checks.js";
 import type { LockfileCompiler, LockfileSnapshot } from "../deps.js";
@@ -9,15 +10,24 @@ import type { ImportedSchemas, SchemaImportError } from "../schema-import.js";
 import type { SkillsRepo } from "../skill-files.js";
 import type { SkillTests } from "../skill-tests.js";
 import type { SkillSourceCache } from "../source-cache.js";
+import type { SkillDraftStore } from "../store/drafts.js";
 import type { SkillRunIdentity, SkillStore } from "../store/index.js";
 import type { SkillManifest } from "../types.js";
 import type { FillBuiltins, SkillSchemaImportError, WasmProbe } from "../worker-wasm/wasm.js";
 import type { RegisterGrant } from "./with-register-egress.js";
 
+/** How the deploy use cases see skill drafts (design/skill-drafts.md). */
+export interface DeployDrafts {
+  store: SkillDraftStore;
+  owedEvents: Pick<OwedEventStore, "record">;
+}
+
 /** What the deploy use cases (register, approve, rollback, enable) share. */
 export interface DeployDeps {
   store: SkillStore;
   runInTx: Transactor;
+  /** The skill drafts a deploy is checked against, and moves. */
+  drafts: DeployDrafts;
   /** Resolves the GitHub identity the mirror push authenticates with. */
   secretsStore: SecretsStore;
   /** The install owner with the default profile — what an `owner` origin runs as. */

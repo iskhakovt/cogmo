@@ -13,6 +13,7 @@ import { DrizzleConnectorStore } from "../connector/store/index.js";
 import { DrizzleMcpStore } from "../mcp/store/index.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { DrizzleServeStore } from "../serve/store/index.js";
+import { DrizzleSkillDraftStore } from "../skills/store/drafts.js";
 import { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import { DrizzleSkillStore } from "../skills/store/index.js";
 import { DrizzleOwedEventStore } from "../temporal/store/index.js";
@@ -30,6 +31,7 @@ export interface Stores {
   stageRunStore: DrizzleStageRunStore;
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
+  skillDraftStore: DrizzleSkillDraftStore;
   skillEgressStore: DrizzleSkillEgressStore;
   serveStore: DrizzleServeStore;
   webSessionStore: DrizzleWebSessionStore;
@@ -49,6 +51,7 @@ export function createStores(): Stores {
     stageRunStore: new DrizzleStageRunStore(),
     mcpStore: new DrizzleMcpStore(),
     skillStore: new DrizzleSkillStore(),
+    skillDraftStore: new DrizzleSkillDraftStore(),
     skillEgressStore: new DrizzleSkillEgressStore(),
     serveStore: new DrizzleServeStore(),
     webSessionStore: new DrizzleWebSessionStore(),

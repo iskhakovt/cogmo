@@ -10,6 +10,7 @@ import { stageToolNames } from "../pipeline/stage-tools.js";
 import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
 import { coercedWithoutNul } from "../tool-input-coercion.js";
+import { NO_PROFILE_TOOLS } from "../tool-matchers.js";
 import { reject, runsInSettle, type ToolOutcome, type ToolSpec } from "../tools.js";
 import { errorName } from "../turn/send-turn-control.js";
 import { authorize, refusalMessage, type ToolVerdict, turnAuthorityOf } from "../turn-authority.js";
@@ -87,6 +88,8 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
       turn,
       inputs,
       userId: conversation.userId,
+      /** The conversation was switched to another profile since the turn froze its own. */
+      left: conversation.profileId !== inputs.snapshot.profileId,
       profile: await deps.agentStore.getProfile(tx, inputs.snapshot.profileId),
       stored: await deps.agentStore.getTurnIteration(tx, turnId, iteration),
     };
@@ -107,13 +110,14 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     .exhaustive();
   if (missed !== null) return missed;
 
-  const { turn, inputs, profile } = loaded;
+  const { turn, inputs, profile, left } = loaded;
   const { profileId, model } = inputs.snapshot;
   const live = await buildLiveToolCatalog(deps, {
     userId: loaded.userId,
     profileId,
     coreMemoryScope: inputs.coreMemoryScope,
-    toolSetGlobs: profile?.toolSet ?? [],
+    // A result would land in the other profile's conversation.
+    profile: profile === undefined || (left && profile.private) ? NO_PROFILE_TOOLS : profile,
   });
   const turnTools = bindFrozenTools(inputs.toolTable, live);
   const spec = turnTools.get(block.name);

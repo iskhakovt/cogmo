@@ -43,7 +43,14 @@ describe("migration 0127", { timeout: 30_000 }, () => {
 
     await applyFirstMigrations(client, BEFORE + 1);
 
-    const kept = await db.select().from(skillEgress);
+    // Named columns: the table at this migration lacks the ones later files add.
+    const kept = await db
+      .select({
+        runId: skillEgress.runId,
+        registerSessionId: skillEgress.registerSessionId,
+        credentialClass: skillEgress.credentialClass,
+      })
+      .from(skillEgress);
     expect(kept.map((row) => row.credentialClass).toSorted()).toEqual(["populate", "run"]);
     for (const row of kept) {
       expect(row.runId).not.toBeNull();

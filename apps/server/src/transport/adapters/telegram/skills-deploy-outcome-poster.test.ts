@@ -46,8 +46,8 @@ const FULL_FACTS = {
   effects: { declared: ["sends_message"], detected: ["reads_memory"] },
   hosts: ["api.example.com", "*.cdn.example.com"],
   secrets: [
-    { name: "api_key", bound: true },
-    { name: "legacy_token", bound: false },
+    { name: "api_key", boundTo: "https://api.example.com/*" },
+    { name: "legacy_token", boundTo: null },
   ],
   dependencies: ["httpx==0.27.0"],
   schedule: "0 9 * * *",
@@ -86,7 +86,7 @@ describe("the message text", () => {
         "Why notify: an acting effect (write, send, delete, financial or subprocess); a secret together with network access",
         "Effects: declared sends_message; detected reads_memory",
         "Hosts: api.example.com, *.cdn.example.com",
-        "Secrets: api_key (bound), legacy_token (raw)",
+        "Secrets: api_key (only to https://api.example.com/* while the egress proxy is on), legacy_token (raw)",
         "Dependencies: httpx==0.27.0",
         "Schedule: 0 9 * * * — deployed to run as whoever registered it",
       ].join("\n"),
@@ -134,7 +134,7 @@ describe("the message text", () => {
         "Why approve: an acting effect (write, send, delete, financial or subprocess); a secret together with network access",
         "Effects: declared sends_message; detected reads_memory",
         "Hosts: api.example.com, *.cdn.example.com",
-        "Secrets: api_key (bound), legacy_token (raw)",
+        "Secrets: api_key (only to https://api.example.com/* while the egress proxy is on), legacy_token (raw)",
         "Dependencies: httpx==0.27.0",
         "Schedule: 0 9 * * * — runs as whoever approves it",
         "Commit: def5678, replacing abc1234",
@@ -220,6 +220,22 @@ describe("the buttons", () => {
         ["❌ Deny", { action: "deny", pendingId: DEPLOY_ID }],
       ],
     ]);
+  });
+
+  it("pending, too long to show in full: none, and how to approve it", async () => {
+    const hosts = Array.from({ length: 30 }, (_, i) => `${"h".repeat(200)}${i}.test`);
+
+    const { text, opts } = await posted(deployed("pending_approval", { hosts }));
+
+    expect(opts).toEqual({});
+    expect(text.length).toBeLessThanOrEqual(4_096);
+    expect(text.split("\n")[0]).toContain(`cogmo skills approve ${DEPLOY_ID}`);
+  });
+
+  it("live, too long to show in full: Disable all the same", async () => {
+    const hosts = Array.from({ length: 30 }, (_, i) => `${"h".repeat(200)}${i}.test`);
+
+    expect(await buttonsOf(deployed("live", { hosts }))).toHaveLength(1);
   });
 
   it("rejected: none", async () => {

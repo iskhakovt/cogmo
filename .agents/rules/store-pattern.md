@@ -17,7 +17,7 @@ Each domain module owns its DB access in a `store/` subdirectory:
 | `sandbox/store/` | cogmo_instances, containers, networks, volumes |
 | `secrets/store/` | secrets |
 | `serve/store/` | serve_instances, serve_heartbeats |
-| `skills/store/` | skills, skill_deploys, skill_runs, skill_context_calls, skill_register_sessions, skill_egress, egress_ca_generations, skills_repo_layout, skills_repo_mirror |
+| `skills/store/` | skills, skill_deploys, skill_runs, skill_context_calls, skill_register_sessions, skill_egress, egress_ca_generations, skills_repo_layout, skills_repo_mirror, skill_drafts |
 | `web/store/` | web_sessions |
 | `connector/store/` | connectors |
 | `temporal/store/` | owed_events |
