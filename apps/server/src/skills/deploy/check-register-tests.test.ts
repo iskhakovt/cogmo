@@ -92,12 +92,6 @@ describe("checkRegisterTests", () => {
       testRunner: false,
     },
     {
-      reason: "wasm_tier_held",
-      tests: { sharedVenv: false },
-      skill: { manifest: WASM, lockfile: LOCKFILE },
-      testRunner: false,
-    },
-    {
       reason: "no_shared_venv",
       tests: { sharedVenv: false },
       skill: { lockfile: LOCKFILE },
@@ -124,6 +118,21 @@ describe("checkRegisterTests", () => {
       if (deployment !== undefined) expect(deployment.run).not.toHaveBeenCalled();
     },
   );
+
+  it("runs a wasm-tier skill's suite as a container-tier skill's, on its lockfile's venv", async () => {
+    const tests = testsAnswering(ok(2));
+
+    const checked = await checkRegisterTests(
+      tests,
+      { ...SKILL, manifest: WASM, lockfile: LOCKFILE },
+      OPTS,
+    );
+
+    expect(checked._unsafeUnwrap()).toEqual({ kind: "passed", count: 2 });
+    expect(tests.run).toHaveBeenCalledWith(
+      expect.objectContaining({ files: FILES, lockfile: LOCKFILE }),
+    );
+  });
 
   it("runs a dependency-free skill's suite without the shared venv volume", async () => {
     const tests = testsAnswering(ok(1), { sharedVenv: false });

@@ -6,7 +6,8 @@ import { seedProfile, seedUser } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleConversationStore } from "./conversations.js";
-import { DrizzleProfileStore } from "./profiles.js";
+import { DrizzlePendingMemoryStore } from "./pending-memories.js";
+import { DrizzleProfileStore, type Profile } from "./profiles.js";
 import { DrizzleScheduledTaskStore } from "./scheduled-tasks.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
 
@@ -62,6 +63,7 @@ describe("DrizzleProfileStore", () => {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       });
     });
 
@@ -220,6 +222,19 @@ describe("DrizzleProfileStore", () => {
       );
       expect(dup).toEqual(err({ kind: "profile_name_taken" }));
     });
+  });
+
+  it("hasPrivateProfile finds a private org profile among shared ones", async () => {
+    const userId = await seedUser(tx);
+    const base = { basePrompt: "p", model: "m", toolSet: [] };
+    await tx((trx) => store.createProfile(trx, { ...base, userId, name: "chat" }));
+    const org = await tx((trx) =>
+      store.createProfile(trx, { ...base, userId: null, name: "mail" }).then(expectOk),
+    );
+
+    expect(await tx((trx) => store.hasPrivateProfile(trx))).toBe(false);
+    await tx((trx) => store.markProfilePrivate(trx, org.id));
+    expect(await tx((trx) => store.hasPrivateProfile(trx))).toBe(true);
   });
 
   describe("profile admin", () => {
@@ -524,6 +539,52 @@ describe("DrizzleProfileStore", () => {
       );
       await tx((trx) => store.deleteProfile(trx, id).then(expectOk));
       expect(await tx((trx) => store.getProfile(trx, id))).toBeUndefined();
+    });
+
+    it("deleteProfile refuses while a private profile's staged memories are pending", async () => {
+      const u = await seedUser(tx);
+      const profileOf = (name: string) =>
+        tx((trx) =>
+          store
+            .createProfile(trx, { userId: u, name, basePrompt: "p", model: "m", toolSet: [] })
+            .then((r) => expectOk(r).id),
+        );
+      const [closed, shared] = [await profileOf("mail"), await profileOf("work")];
+      await tx((trx) => store.markProfilePrivate(trx, closed));
+      const pending = new DrizzlePendingMemoryStore();
+      for (const profileId of [closed, shared]) {
+        await tx((trx) =>
+          pending.stagePendingMemory(trx, {
+            userId: u,
+            profileId,
+            content: "fact",
+            source: "live_retain",
+          }),
+        );
+      }
+
+      expect(await tx((trx) => store.deleteProfile(trx, closed))).toEqual(
+        err({ kind: "profile_in_use" }),
+      );
+      expect((await tx((trx) => store.deleteProfile(trx, shared))).isOk()).toBe(true);
+    });
+
+    it("updateProfile leaves the private mark, given a profile read before it", async () => {
+      const u = await seedUser(tx);
+      const before = await tx((trx) =>
+        store
+          .createProfile(trx, { userId: u, name: "mail", basePrompt: "p", model: "m", toolSet: [] })
+          .then(expectOk),
+      );
+      await tx((trx) => store.markProfilePrivate(trx, before.id));
+
+      // A type without the mark still takes a value with it, as transport's `update` does.
+      const changes: Omit<Profile, "private"> = before;
+      const updated = await tx((trx) =>
+        store.updateProfile(trx, before.id, { ...changes, name: "post" }),
+      );
+
+      expect(expectOk(updated)).toMatchObject({ name: "post", private: true });
     });
 
     it("deleteProfile refuses while conversations reference it", async () => {

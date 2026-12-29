@@ -11,8 +11,6 @@ import { validPipelineDefinition } from "../agent/pipeline/test-fixtures.js";
 import type { PipelineDefinition } from "../agent/pipeline/types.js";
 import { executeRowsSchema } from "../db/helpers.js";
 import type { Database } from "../db/index.js";
-import { transactor } from "../db/transactor.js";
-import { seedConversation } from "./agent-store-fixtures.js";
 import { expectDefined } from "./assertions.js";
 
 const IdRowsSchema = executeRowsSchema(z.object({ id: z.string() }));
@@ -22,12 +20,37 @@ export interface SlugDefinition {
   conversationId: string;
 }
 
+/** Raw rows, since the stores write columns added after that release. */
+async function seedOldConversation(
+  db: Database,
+): Promise<{ userId: string; conversationId: string }> {
+  const [user] = IdRowsSchema.parse(
+    await db.execute(sql`INSERT INTO users DEFAULT VALUES RETURNING id`),
+  );
+  const userId = expectDefined(user, "user").id;
+  const [profile] = IdRowsSchema.parse(
+    await db.execute(sql`
+      INSERT INTO profiles (name, base_prompt, model, tool_set)
+      VALUES ('test', 'You are a test assistant.', 'claude-test', '[]'::jsonb)
+      RETURNING id
+    `),
+  );
+  const [conversation] = IdRowsSchema.parse(
+    await db.execute(sql`
+      INSERT INTO conversations (user_id, profile_id, is_private)
+      VALUES (${userId}, ${expectDefined(profile, "profile").id}, true)
+      RETURNING id
+    `),
+  );
+  return { userId, conversationId: expectDefined(conversation, "conversation").id };
+}
+
 /** A conversation and a definition for {@link insertSlugRun}. */
 export async function seedSlugDefinition(
   db: Database,
   compiled: PipelineDefinition = validPipelineDefinition(),
 ): Promise<SlugDefinition> {
-  const { userId, conversationId } = await seedConversation(transactor(db));
+  const { userId, conversationId } = await seedOldConversation(db);
   const rows = IdRowsSchema.parse(
     await db.execute(sql`
       INSERT INTO pipeline_definitions (user_id, name, version, source_text, compiled, active)

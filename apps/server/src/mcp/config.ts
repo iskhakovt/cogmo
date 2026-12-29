@@ -110,6 +110,8 @@ export interface McpServer {
   config: McpServerConfig;
   enabled: boolean;
   approvalStatus: McpServerApprovalStatus;
+  /** Its tools go only to a private profile that names it, and its secrets to no skill. */
+  private: boolean;
   lastConnectedAt: Date | null;
   lastError: string | null;
   createdAt: Date;

@@ -139,7 +139,9 @@ describe("MCP HTTP end-to-end against server-everything streamableHttp", () => {
     expect(pins.every((p) => p.schemaHash.length === 64)).toBe(true);
 
     await registry.approveTool(server.id, "echo");
-    const tools = await registry.resolveTools({ toolGlobs: ["mcp__everything_http__*"] });
+    const tools = await registry.resolveTools({
+      profile: { toolSet: ["mcp__everything_http__*"], private: false },
+    });
     expect(tools.map((t) => t.name)).toEqual(["mcp__everything_http__echo"]);
 
     const echoSpec = expectDefined(tools[0], "echo tool");

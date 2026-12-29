@@ -25,6 +25,7 @@ export const mcpToolApprovalStatus = pgEnum("mcp_tool_approval_status", [
  * - `approval_status` — `pending` until the operator approves the listed
  *   tools; flips to `needs_reapproval` when a server's tool schemas drift
  *   from the pinned hashes.
+ * - `private` — only a private profile that names the server gets its tools.
  */
 export const mcpServers = pgTable("mcp_servers", {
   id: pk(),
@@ -32,6 +33,11 @@ export const mcpServers = pgTable("mcp_servers", {
   config: jsonbZod("config", McpServerConfigSchema).notNull(),
   enabled: boolean("enabled").notNull(),
   approvalStatus: mcpServerApprovalStatus("approval_status").notNull(),
+  /**
+   * Set by `markServerPrivate` and never cleared: removing the server is the
+   * way back. It has a default so that an older release can still add a server.
+   */
+  private: boolean("private").notNull().default(false),
   lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
   lastError: text("last_error"),
   createdAt: ts(),

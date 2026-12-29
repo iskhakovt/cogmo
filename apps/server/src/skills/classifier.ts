@@ -6,6 +6,7 @@ import {
   computeRiskTier,
 } from "./ast-classifier.js";
 import type { SkillsCapabilities } from "./capabilities.js";
+import { secretName } from "./secret-binding.js";
 import type { ClassifierLog, SkillManifest } from "./types.js";
 
 /**
@@ -79,7 +80,7 @@ export function classifyManifestStub(
   manifest: SkillManifest,
   capabilities: SkillsCapabilities,
 ): ClassifierLog {
-  const declaredSecrets = manifest.secrets.map((s) => (typeof s === "string" ? s : s.name));
+  const declaredSecrets = manifest.secrets.map(secretName);
 
   const { riskTier, reasons } = computeRiskTier({
     declared: manifest.effects,

@@ -21,7 +21,10 @@ export interface ObjectStorage {
   attachmentEncryptionKey: Uint8Array | null;
 }
 
-export function createObjectStorage(masterKey: Uint8Array): ObjectStorage {
+export function createObjectStorage(
+  masterKey: Uint8Array,
+  privateProfileExists: () => Promise<boolean>,
+): ObjectStorage {
   checkS3KeyPair(env.S3_ACCESS_KEY, env.S3_SECRET_KEY);
   const s3Client = new S3Client({
     ...(env.S3_ENDPOINT ? { endpoint: env.S3_ENDPOINT, forcePathStyle: true } : {}),
@@ -43,6 +46,7 @@ export function createObjectStorage(masterKey: Uint8Array): ObjectStorage {
   const fileWorkspace = createFileWorkspace(
     s3Client,
     env.S3_BUCKET,
+    privateProfileExists,
     attachmentEncryptionKey ? { key: attachmentEncryptionKey } : undefined,
   );
   const baseAttachmentStore = createAttachmentStore(s3Client, env.S3_BUCKET);

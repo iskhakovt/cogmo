@@ -140,6 +140,7 @@ export async function createAdapterWithToken(
     transport,
     attachments,
     boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+    linkPreviewsOff: async () => false,
   });
 
   return { adapter: asBatchAdapter(result.adapter), transport, attachments };

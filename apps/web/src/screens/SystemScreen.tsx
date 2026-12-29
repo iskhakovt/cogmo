@@ -40,6 +40,7 @@ function SchedulingPanel() {
         <table className={table}>
           <thead>
             <tr>
+              <th className={th}>Id</th>
               <th className={th}>Kind</th>
               <th className={th}>Schedule</th>
               <th className={th}>Prompt</th>
@@ -50,9 +51,10 @@ function SchedulingPanel() {
             </tr>
           </thead>
           <tbody>
-            {tasks.length === 0 ? <EmptyRow colSpan={7} label="No scheduled tasks." /> : null}
+            {tasks.length === 0 ? <EmptyRow colSpan={8} label="No scheduled tasks." /> : null}
             {tasks.map((t: ScheduledTaskSummary) => (
               <tr key={t.id} className={trHover}>
+                <td className={tdMono}>{t.id}</td>
                 <td className={tdMono}>{t.kind}</td>
                 <td className={tdMono}>{t.cron ?? "one-off"}</td>
                 <td className={`${td} max-w-sm truncate`} title={t.prompt}>

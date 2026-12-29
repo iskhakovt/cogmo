@@ -30,6 +30,7 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("compartment_unknown"), name: z.string() }),
   z.object({ code: z.literal("profile_class_name_invalid"), name: z.string() }),
   z.object({ code: z.literal("model_unavailable"), model: z.string() }),
+  z.object({ code: z.literal("private_profile_conversation") }),
   z.object({ code: z.literal("alias_taken") }),
   z.object({ code: z.literal("operation_not_permitted") }),
   z.object({ code: z.literal("access_denied"), reason: z.string() }),

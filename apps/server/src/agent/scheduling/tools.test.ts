@@ -228,7 +228,7 @@ describe("scheduleTask tool", () => {
     [
       "task cap exceeded",
       { kind: "task_cap_exceeded", limit: 200, current: 200 },
-      /scheduled-task cap \(200\/200\).*Remove an unused task/,
+      /scheduled-task cap \(200\/200\).*counts every profile.*`remove_task`.*\/schedules/,
     ],
   ])("formats SchedulingError kind=%s", async (_label, error, pattern) => {
     const service = buildService({ create: vi.fn().mockResolvedValue(err(error)) });
@@ -265,9 +265,11 @@ describe("listTasks tool", () => {
     };
   }
 
-  it("returns 'No scheduled tasks.' when the list is empty", async () => {
+  it("says this profile sees none when the list is empty", async () => {
     const service = buildService({ list: vi.fn().mockResolvedValue([]) });
-    expect((await listTasks.handler({}, service))._unsafeUnwrap()).toBe("No scheduled tasks.");
+    expect((await listTasks.handler({}, service))._unsafeUnwrap()).toContain(
+      "No scheduled tasks this profile can see.",
+    );
   });
 
   it("renders one task as a numbered line with id, schedule, prompt, next, state", async () => {
@@ -284,7 +286,7 @@ describe("listTasks tool", () => {
     });
 
     const result = (await listTasks.handler({}, service))._unsafeUnwrap();
-    expect(result).toContain("You have 1 scheduled task:");
+    expect(result).toContain("This profile can see 1 scheduled task:");
     expect(result).toContain("[task-1]");
     expect(result).toContain("cron '0 9 * * *' (Europe/London)");
     expect(result).toContain("morning briefing");
@@ -299,7 +301,7 @@ describe("listTasks tool", () => {
         .mockResolvedValue([mkTask({ id: "a" }), mkTask({ id: "b" }), mkTask({ id: "c" })]),
     });
     expect((await listTasks.handler({}, service))._unsafeUnwrap()).toContain(
-      "You have 3 scheduled tasks:",
+      "This profile can see 3 scheduled tasks:",
     );
   });
 
@@ -358,7 +360,7 @@ describe("removeTask tool", () => {
     });
     const result = await removeTask.handler({ id: VALID_ID_MISSING }, service);
     expect(result._unsafeUnwrapErr().message).toBe(
-      `no scheduled task with id '${VALID_ID_MISSING}' found for this user.`,
+      `no scheduled task with id '${VALID_ID_MISSING}' that this profile can see. Your user manages every profile's with /schedules.`,
     );
   });
 

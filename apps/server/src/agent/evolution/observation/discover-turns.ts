@@ -11,7 +11,14 @@ import type { ObservationPhaseValue, TurnKindValue } from "../../store/schema.js
 
 export interface DiscoverTurnsDeps {
   runInTx: Transactor;
-  store: Pick<AgentStore, "listUndiscoveredTurns" | "insertTurnObservations" | "listOpenTurns">;
+  store: Pick<
+    AgentStore,
+    | "getConversation"
+    | "getProfile"
+    | "listUndiscoveredTurns"
+    | "insertTurnObservations"
+    | "listOpenTurns"
+  >;
 }
 
 /** What one fire observes, and what it leaves for a later one. */
@@ -29,6 +36,9 @@ export interface TurnPlan {
  * Idempotent: a re-run finds the rows and plans from them, and a concurrent
  * discovery's insert after this snapshot raises `40001`, which the transactor
  * retries onto the rows it wrote.
+ *
+ * A private profile's conversation has nothing to observe, whichever profile
+ * it was under when the fire started.
  */
 export async function discoverTurns(
   deps: DiscoverTurnsDeps,
@@ -36,6 +46,9 @@ export async function discoverTurns(
 ): Promise<TurnPlan> {
   const { conversationId, phase } = args;
   return deps.runInTx(async (tx) => {
+    const conversation = await deps.store.getConversation(tx, conversationId);
+    const profile = conversation && (await deps.store.getProfile(tx, conversation.profileId));
+    if (profile?.private === true) return { turns: [], remaining: 0, notUserSpeech: 0 };
     const found = await deps.store.listUndiscoveredTurns(tx, { conversationId, phase });
     const turns: ReadonlyArray<NewTurnObservation> = found.map((t) => ({
       ...t,

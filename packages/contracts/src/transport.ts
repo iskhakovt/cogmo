@@ -44,6 +44,7 @@ export type TransportError =
   | { code: "compartment_unknown"; name: string }
   | { code: "profile_class_name_invalid"; name: string }
   | { code: "model_unavailable"; model: string }
+  | { code: "private_profile_conversation" }
   | { code: "alias_taken" }
   | { code: "operation_not_permitted" }
   | { code: "access_denied"; reason: string }
@@ -197,7 +198,10 @@ export type EvolutionEventEntry = Omit<EvolutionEventRow, "userId">;
 
 export type TriggerReflectionOutcome =
   | { status: "no_session" }
-  | { status: "skipped"; reason: "conversation_not_found" | "profile_not_found" | "nothing_new" }
+  | {
+      status: "skipped";
+      reason: "conversation_not_found" | "profile_not_found" | "private_profile" | "nothing_new";
+    }
   | {
       status: "processed";
       eventId: string;

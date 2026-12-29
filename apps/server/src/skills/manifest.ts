@@ -1,5 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { parse as parseYaml } from "yaml";
+import type { z } from "zod";
 import { type SkillManifest, SkillManifestSchema } from "./types.js";
 
 /**
@@ -50,7 +52,7 @@ export function parseManifest(source: string): Result<ParsedManifest, ManifestPa
 
   const parsed = SkillManifestSchema.safeParse(raw);
   if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`);
+    const issues = parsed.error.issues.flatMap((issue) => issueLines(issue, []));
     return err({
       kind: "invalid_manifest",
       message: "manifest failed schema validation",
@@ -59,6 +61,24 @@ export function parseManifest(source: string): Result<ParsedManifest, ManifestPa
   }
 
   return ok({ manifest: parsed.data, body });
+}
+
+/**
+ * `issue` as author-facing lines. A union's own message is only "Invalid
+ * input", so its lines are those of the alternatives that take a value of
+ * this type, where there are any.
+ */
+function issueLines(issue: z.core.$ZodIssue, at: ReadonlyArray<PropertyKey>): string[] {
+  const path = [...at, ...issue.path];
+  const nested =
+    issue.code === "invalid_union"
+      ? issue.errors
+          .filter((issues) => !issues.some((i) => i.code === "invalid_type" && i.path.length === 0))
+          .flatMap((issues) => issues.flatMap((i) => issueLines(i, path)))
+      : [];
+  return nested.length > 0
+    ? R.unique(nested)
+    : [`${path.map(String).join(".") || "<root>"}: ${issue.message}`];
 }
 
 /** The parse error as author-facing lines: the schema issues, or its one message. */
