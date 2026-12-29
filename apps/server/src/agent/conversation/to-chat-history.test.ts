@@ -160,7 +160,6 @@ describe("withSkillResults", () => {
       [message("01-a", "hi"), message("03-c", "and in euros?")],
       [{ id: "02-b", skillName: "rates", text: "USD 1.17" }],
     );
-    // A reconnecting tab finds the results it missed by the mark.
     expect(history.map(({ role, text }) => [role, text])).toEqual([
       ["user", "hi"],
       ["assistant", "⏰ rates\n\nUSD 1.17"],

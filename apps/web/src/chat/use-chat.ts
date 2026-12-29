@@ -206,9 +206,17 @@ export function useChat(
     [conversationId, tab],
   );
 
-  // History tells of a turn this stream carries nothing of.
-  const owed = history.findLast((m) => m.running === true)?.turn;
-  const isRunning = sending || streaming !== null || (owed !== undefined && owed !== ended);
+  // History tells of a turn this stream carries nothing of, and of the end of
+  // one whose frames never came.
+  const requests = history.filter((m) => m.role === "user");
+  const owed = requests.findLast((m) => m.running === true)?.turn;
+  const sent = local.findLast(({ message }) => message.role === "user")?.inboundId;
+  const taken = sent !== undefined && requests.some((m) => m.inboundIds?.includes(sent));
+  const settled = requests.some((m) => m.turn === streaming && m.running !== true);
+  const isRunning =
+    (sending && !taken) ||
+    (streaming !== null && !settled) ||
+    (owed !== undefined && owed !== ended);
   const messages = useMemo(() => mergeChat(history, local), [history, local]);
   return useExternalStoreRuntime({ messages, isRunning, onNew, convertMessage });
 }

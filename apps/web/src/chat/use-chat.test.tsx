@@ -112,6 +112,32 @@ describe("useChat and a reply", () => {
     await expect.poll(isRunning).toBe(false);
   });
 
+  it("stops running once history has the turn of its send settled, with no end on the stream", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ inboundId: "i1" }),
+    );
+    onTestFinished(() => {
+      vi.mocked(fetch).mockRestore();
+    });
+    const { receive, send, isRunning } = await openChat();
+    await send("hi");
+    await receive(CHANGED);
+    expect(isRunning()).toBe(true);
+    getMessages.mockResolvedValue([{ ...HI, inboundIds: ["i1"], turn: "t-1" }]);
+    await receive(CHANGED);
+    await expect.poll(isRunning).toBe(false);
+  });
+
+  it("stops running once history has the streamed turn settled, though its end never came", async () => {
+    const { receive, isRunning } = await openChat();
+    await receive(start("t-1"));
+    await receive(delta("rest"));
+    expect(isRunning()).toBe(true);
+    getMessages.mockResolvedValue([{ ...HI, turn: "t-1" }, reply("m-2", "t-1", "rest")]);
+    await receive(CHANGED);
+    await expect.poll(isRunning).toBe(false);
+  });
+
   it("keeps the part the tab saw until the stored reply takes its place", async () => {
     const { receive, texts } = await openChat();
     await receive(READY);

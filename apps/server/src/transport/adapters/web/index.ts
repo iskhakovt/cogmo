@@ -202,9 +202,9 @@ class WebUiAdapter implements StreamingAdapter {
 
   /**
    * Send the run's turn-end frame to this tab, at most once: a second would
-   * reset the tab's running indicator while the next turn streams. The run counts as finished
-   * once a live stream took the frame. A tab that is away then misses it and
-   * learns from history that no turn is running.
+   * reset the tab's running indicator while the next turn streams. The run
+   * counts as finished once a live stream took the frame. A tab that is away
+   * then misses it and learns from history that no turn is running.
    */
   #finishTurn(key: string, { platformAddress, conversationId }: TurnAtTab): void {
     if (this.#finished.has(key)) return;

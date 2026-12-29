@@ -294,6 +294,19 @@ describe("mergeChat", () => {
     expect(textsOf(mergeChat([], local))).toEqual(["a", "live t-1", "b", "c"]);
   });
 
+  it("leaves out of a stored reply the tool card whose result the tab missed", () => {
+    const done = { id: "t1", name: "search", args: {}, result: "found" };
+    const missed = { id: "t2", name: "fetch", args: {} };
+    const history = [{ ...row("m1", "assistant", "answer"), turn: "t-1" }];
+    const merged = mergeChat(history, [reply("t-1", [done, missed])]);
+    expect(merged.map((m) => m.tools)).toEqual([[done]]);
+  });
+
+  it("keeps a live reply whose turn has only its user row in history", () => {
+    const history = [{ ...row("m1", "user", "a"), inboundIds: ["i1"], turn: "t-1" }];
+    expect(textsOf(mergeChat(history, [sent("a", "i1"), reply("t-1")]))).toEqual(["a", "live t-1"]);
+  });
+
   it("tells a send by its inbound message, not its words", () => {
     const history = [{ ...row("m1", "user", "book a flight"), inboundIds: ["i1"] }];
     const local = [sent("book a flight", "i1"), sent("book", "i2")];

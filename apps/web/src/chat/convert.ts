@@ -96,8 +96,8 @@ export function historyToUi(message: ChatHistoryMessage): UiMessage {
 /**
  * The chat: history, and the tab's own messages it doesn't have yet. A send is
  * in history once a turn's user row holds it, a reply once a row of its turn
- * is there, which then takes the tool cards the tab saw. A message history
- * lacks goes before the tab's next one that it has, or at the end.
+ * is there, which then takes the finished tool cards the tab saw. A message
+ * history lacks goes before the tab's next one that it has, or at the end.
  */
 export function mergeChat(
   history: readonly ChatHistoryMessage[],
@@ -118,7 +118,10 @@ export function mergeChat(
       continue;
     }
     at = merged.findIndex((m) => m.id === stored.id);
-    merged[at] = { ...historyToUi(stored), tools: message.tools };
+    merged[at] = {
+      ...historyToUi(stored),
+      tools: message.tools.filter((tool) => tool.result !== undefined),
+    };
   }
   return merged;
 }
