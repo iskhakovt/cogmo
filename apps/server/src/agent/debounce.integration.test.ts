@@ -5,10 +5,11 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { tsToMs } from "@temporalio/common/time";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { createRegistry } from "../temporal/flow/define.js";
-import { createDispatcher } from "../temporal/flow/dispatcher.js";
+import { createDispatcher, type Dispatcher } from "../temporal/flow/dispatcher.js";
 import { windowStateQuery } from "../temporal/flow/messages.js";
 import type { FlowCaps, FlowEvent } from "../temporal/flow/types.js";
 import {
@@ -79,10 +80,14 @@ afterAll(async () => {
 });
 
 /** Commit an inbound, then announce it. */
-async function arrive(
+async function arrive(conversationId: string, inboundMessageId: string): Promise<void> {
+  await arriveThrough(flow.dispatcher, conversationId, inboundMessageId);
+}
+
+async function arriveThrough(
+  dispatcher: Dispatcher,
   conversationId: string,
   inboundMessageId: string,
-  dispatcher = flow.dispatcher,
 ): Promise<void> {
   newestInbound.set(conversationId, inboundMessageId);
   const result = await dispatcher.emit([arrived(conversationId, inboundMessageId)]);
@@ -123,6 +128,30 @@ async function windowStatuses(conversationId: string): Promise<string[]> {
   return statuses;
 }
 
+/**
+ * How long after its window opened each timer of a window's run was due, by
+ * the workflow's own clock: a stalled runner moves when a timer is set, not
+ * when it is due.
+ */
+async function timersDue(conversationId: string, runId: string): Promise<number[]> {
+  const { events } = await flow.temporal.client.workflow
+    .getHandle(`debounce:debounce-router:${conversationId}`, runId)
+    .fetchHistory();
+  const due: number[] = [];
+  let now = 0;
+  let openedAt: number | null = null;
+  for (const event of events ?? []) {
+    if (event.workflowTaskStartedEventAttributes) now = tsToMs(event.eventTime);
+    // The window hands its run on: the next timer belongs to a new window.
+    if (event.activityTaskScheduledEventAttributes) openedAt = null;
+    if (event.timerStartedEventAttributes) {
+      openedAt ??= now;
+      due.push(now + tsToMs(event.timerStartedEventAttributes.startToFireTimeout) - openedAt);
+    }
+  }
+  return due;
+}
+
 describe("debounce router", () => {
   it("emits one inbound/ready for a burst, a period after its newest inbound, under the run its window names", async () => {
     const conv = randomUUID();
@@ -153,27 +182,29 @@ describe("debounce router", () => {
   });
 
   it("fires at the ceiling while inbounds keep arriving", async ({ signal }) => {
-    // A quiet period longer than the test can last, so that only the ceiling
-    // can wake the conversation, however long the runner stalls between two
-    // arrivals. A stall can also leave an arrival after the first wake, which
-    // rightly gets a wake of its own, so the count is not asserted.
-    const router = debounceRouterFunction({ idleTimeoutMs: IDLE_MS, maxWaitMs: MAX_WAIT_MS });
-    const debounce = { ...expectDefined(router.debounce, "debounce"), periodMs: 60 * 60_000 };
+    // A quiet period as long as the ceiling, so that every arrival after the
+    // first would put the fire past the ceiling. A stall can leave an arrival
+    // after the first wake, which rightly gets a wake of its own, so neither
+    // the wakes nor the wall clock are asserted.
     const dispatcher = createDispatcher({
       client: flow.temporal.client.workflow,
       taskQueue: flow.taskQueue,
-      registry: createRegistry([{ ...router, debounce }]),
+      registry: createRegistry([
+        debounceRouterFunction({ idleTimeoutMs: MAX_WAIT_MS, maxWaitMs: MAX_WAIT_MS }),
+      ]),
       caps: CAPS,
     });
     const conv = randomUUID();
-    const startedAt = Date.now();
     // Without a ceiling this lasts until the test times out.
     while (wakes(conv).length === 0 && !signal.aborted) {
-      await arrive(conv, nextId(), dispatcher);
+      await arriveThrough(dispatcher, conv, nextId());
       await wait(IDLE_MS / 2);
     }
 
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(MAX_WAIT_MS - 60);
+    const [, runId] = runOf(expectDefined(wakes(conv)[0], "wake")).split(":");
+    const due = await timersDue(conv, expectDefined(runId, "window run id"));
+    expect(due[0]).toBe(MAX_WAIT_MS);
+    expect(Math.max(...due)).toBe(MAX_WAIT_MS);
   });
 
   it("wakes with the conversation's newest inbound when a late arrival opens the window", async () => {
