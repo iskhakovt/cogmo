@@ -12,41 +12,41 @@
           {
             "name": "Read",
             "arguments": "{\"file_path\": \"/workspace/greet.ts\"}",
-            "id": "toolu_011EJFcgGQtzx3G8HE7bGm4X"
+            "id": "toolu_012NNPoCJUhbZZC7Xwz1VrLG"
           }
         ],
         "usage": {
           "input_tokens": 2,
-          "cache_creation_input_tokens": 4757,
-          "cache_read_input_tokens": 13207,
+          "cache_creation_input_tokens": 17678,
+          "cache_read_input_tokens": 0,
           "cache_creation": {
-            "ephemeral_5m_input_tokens": 4757,
+            "ephemeral_5m_input_tokens": 17678,
             "ephemeral_1h_input_tokens": 0
           },
           "output_tokens": 57
         }
       },
       "recordedTimings": {
-        "ttftMs": 662,
+        "ttftMs": 1854,
         "interChunkDelaysMs": [
           0,
           0,
           0,
-          201,
+          208,
           0,
           0,
           0,
           0,
           0,
-          0,
-          1
+          1,
+          0
         ],
-        "totalDurationMs": 864
+        "totalDurationMs": 2063
       },
       "metadata": {
-        "systemHash": "7b529828",
+        "systemHash": "1d494a2e",
         "toolsHash": "c8ff5292",
-        "requestHash": "78b559b21c8175ff"
+        "requestHash": "583dde2d0a21c272"
       }
     }
   ]

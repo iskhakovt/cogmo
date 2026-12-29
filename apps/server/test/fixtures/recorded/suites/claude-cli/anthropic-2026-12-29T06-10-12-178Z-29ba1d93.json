@@ -1,0 +1,82 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<system-reminder>\nAttribution for git commits and pull requests you create from here on (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder; the user's own instructions about these lines, such as a CLAUDE.md or memory rule, take precedence over this reminder, but do not add attribution lines this reminder leaves out):\n- End git commit messages with:\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n- End pull request descriptions with:\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n</system-reminder>\n# Approved\nThe plan you proposed has been approved. Proceed with the implementation.\n\n# Reminders\n- Stay on the current branch and inside /workspace.\n- Git credentials are NOT available — do not `git push` or `gh pr create`.\n  Cogmo handles push and PR opening after verifying your work.\n- When you believe the task is done, run the verify command and report\n  the result. If it fails, iterate.\n\n# Verify command\necho verify",
+        "model": "claude-opus-5-6",
+        "turnIndex": 3,
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "I added the JSDoc comment above `greet` in `/workspace/greet.ts`, covering a one-line summary, `@param name` and `@returns` with an example. The function's signature and body are unchanged.\n\n- **Verify command:** `echo verify` ran and printed `verify`. It doesn't test the code itself.\n- **Type check:** skipped, because `tsc` isn't installed here. The change only adds a comment.\n- **Git:** `/workspace` isn't a git repository in this environment (`fatal: not a git repository`). I couldn't confirm the `cogmo/cli-integration` branch, and nothing is committed. If Cogmo expects a repo here to push and open the PR, check that before the next step.",
+        "reasoningSignature": "CAQSkwYKEAgkGAI4AUIIdGhpbmtpbmcSDKvw+Am+1UvAxXZcExoMp78gG1Tl6gGACqfBIjBicqHywUNaNcMFS/G+FIqJNu9dPok7n8fc+qyIHNXxt27FZtBRzNeJg8vRwH/r2M4qsAWyVUwmWpVUrvAs1gVO9XNM1JN24uTec9MzNVJczfqcOS2lFcL9/41V3CUDWtqfr2j4QrbTeD/zknaL/dsQapExSTmcplrGNoYRFNWeMWYb/ZQjHTuXdhki/YhBio8GbL84+tuW8JHRyD3geRvU1V2QYBBOxeULmgMqtk6A+1YppajGs/GlrxPJvgZ/CjN9k2rKLFDrUjEslS4jLIuBEQttmPzHzW+h7+zUQoQ6/sSx91fRJThIeIkxgWLAqB6SqPWS70kbhUu3pVhT25ECAVTVDnrMfpGkKY548pwa0K1gFt/VsRoZ3ujq8pEcodLdU0SR5HZ6JpvvJKKTvr7yBHGeo0BTvE+6rp6xu5cUvK4QpNqfGw94Z4xiTCcaM/Rxl1tm2+vbe7zUei+Vp+1FtA699aY/MOnff4MhvT7p1jS0Me69VJT5Uiq25bGWLOpkY5FXNejpV68vEza2XunbvO87qvxC3Yj3q4VDRN/NzQIIa27aZ0XQ+uG02lrMIBnm3ohwhs1nLPq5iTkEhjKgDbSbiESBItfMGXvcEONYbIc2uoJ8erAXEELzKgyTdHyE1ORNerr4/Gl0ZryMUCRAC7qbyzb/oyYBQkgfDxHcBTAmo6NWlKwm6ZzTPtF87iHBV07AwTAG/USgwlWAevPWelVuR2BZRtR9m/D34I/L4jNTCLsN74hSPuG8wcFXPjs0q7Mb5wX9uHWBLknAhzHJ5eLQIpMMJeQYaDzLfuT4DDT6QSH8pNW8HU2tY++3XYb3rsJQaxJM7UP48WxWFEy9C8fnr4/O0fo/n1Xh10/EzW/8IvC41W1ia0vzRYlaz2kaYoHPn+voKSze4cE/ZmeOWtGw8i2TGWpeL5RZSssxh+sFqanWKQ4v3gZ2dVB1cKq+X16dB/GMW7e5Anu4BuyoohTeGAE=",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 622,
+          "cache_read_input_tokens": 18713,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 622,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "output_tokens": 256
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 718,
+        "interChunkDelaysMs": [
+          308,
+          1687,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "totalDurationMs": 2713
+      },
+      "metadata": {
+        "systemHash": "1d494a2e",
+        "toolsHash": "c8ff5292",
+        "requestHash": "b0f750603c8197e7"
+      }
+    }
+  ]
+}

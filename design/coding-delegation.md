@@ -1389,7 +1389,7 @@ A session that the subscription's limit ended fails its task `usage_limited`, fo
 - **A user's own task**, or another automated one, ends. The failure names the reset time; nothing starts it again, since its conversation has moved on, and the user asks again. It keeps no slot and no container.
 - **What the limit costs.** At the plan, a worktree and a container. Later, the session's unpublished edits, as with any session that dies.
 
-The fields are the pinned CLI's (2.1.355), read from its answers to a loopback server. It sets them from the `anthropic-ratelimit-unified-*` headers of a 429, for a subscription's token only, and ends the session at once; a 429 without those headers it retries for minutes. `claude-cli.integration.test.ts` runs the pinned CLI against such a server, with and without the headers, so a CLI bump that renames a field turns it red. **Residual:** a CLI that waits instead of ending is cut by the session's caps and fails `unexpected_error`.
+The fields are the pinned CLI's (2.1.358), read from its answers to a loopback server. It sets them from the `anthropic-ratelimit-unified-*` headers of a 429, for a subscription's token only, and ends the session at once; a 429 without those headers it retries for minutes. `claude-cli.integration.test.ts` runs the pinned CLI against such a server, with and without the headers, so a CLI bump that renames a field turns it red. **Residual:** a CLI that waits instead of ending is cut by the session's caps and fails `unexpected_error`.
 
 ### Rounds and fix passes
 
@@ -1534,7 +1534,7 @@ Two `coding_repos` columns, both set for the skills repo and written by `ensureS
 | `author_runs_code BOOLEAN NOT NULL` | `false`: every author session is started with `--restricted`, `--tools "Read,Edit,Write,Grep,Glob"`, `--strict-mcp-config` and, for execute and fix, `--permission-mode acceptEdits`, and with `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`. The prompt carries no instruction to run anything |
 | `verify_install_command TEXT`, nullable: null leaves the suite on the sandbox's network | set: the stage session runs it, and the suite session is created with no network and no Docker socket |
 
-What the flags do, checked by running CLI 2.1.355, the pinned version, against a mock API:
+What the flags do, checked by running CLI 2.1.358, the pinned version, against a mock API:
 
 - `--restricted` removes the tools that run commands, holds the file tools to the working directory with symlinks resolved, and loads no hook, setting or MCP server from the worktree or the home. The `--tools` list also drops WebFetch and subagents.
 - `acceptEdits` without a prompt channel refuses a write to a protected path, `.git` and `.claude` included, where `bypassPermissions` allows it. So the author cannot plant git config that a later command would run.
