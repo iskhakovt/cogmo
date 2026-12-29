@@ -66,7 +66,7 @@ describe("createDeliveryRouter", () => {
       const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
       await iteration.push(textDelta);
 
-      expect(openStream).toHaveBeenCalledWith("addr-s1", "run-1", undefined);
+      expect(openStream).toHaveBeenCalledWith("addr-s1", "run-1", undefined, ctx().conversationId);
       expect(handle.push).toHaveBeenCalledWith(textDelta);
     });
 
@@ -87,6 +87,25 @@ describe("createDeliveryRouter", () => {
 
       expect(handle.finish).toHaveBeenCalledTimes(1);
       expect(closed.sessions.map(({ sessionId }) => sessionId)).toEqual(["s1"]);
+    });
+  });
+
+  describe("historyChanged", () => {
+    it("tells each streaming adapter that listens, and leaves the others alone", () => {
+      const historyChanged = vi.fn();
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([
+          ["ch-batch", { adapter: mockAdapter() }],
+          ["ch-stream", { adapter: mockStreamingAdapter() }],
+          ["ch-web", { adapter: { ...mockStreamingAdapter(), historyChanged } }],
+        ]),
+        transportStore: mockTransportStore(),
+      });
+
+      router.historyChanged("conv-1");
+
+      expect(historyChanged).toHaveBeenCalledExactlyOnceWith("conv-1");
     });
   });
 

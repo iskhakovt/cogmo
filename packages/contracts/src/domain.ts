@@ -102,8 +102,12 @@ export interface ChatHistoryMessage {
   role: "user" | "assistant";
   text: string;
   attachments: readonly ChatHistoryAttachment[];
-  /** A scheduled skill's result, which no turn wrote; absent on a message. */
-  skillResult?: true;
+  /** On a user's row, the inbound messages (`emit`'s ids) its turn answers. */
+  inboundIds?: readonly string[];
+  /** On a turn's user row and reply rows, its stream key. */
+  turn?: string;
+  /** On a user's row, its turn still owes the reply. */
+  running?: true;
 }
 
 export interface ScheduledTaskSummary {

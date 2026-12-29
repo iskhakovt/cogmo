@@ -559,6 +559,33 @@ describe("DrizzleTurnStore", () => {
     });
   });
 
+  describe("listTurnRequests", () => {
+    it("lists what the conversation's turns answer, once each has its user row", async () => {
+      const conv = await seedConversation(tx);
+      const { id: other } = await tx((trx) =>
+        new DrizzleConversationStore().createConversation(trx, { ...conv, isPrivate: true }),
+      );
+      const [a, b] = [await inbound(conv), await inbound(conv)];
+      const list = () => tx((trx) => store.listTurnRequests(trx, conv.conversationId));
+      const elsewhere = { ...conv, conversationId: other };
+      await openWithUserRow(elsewhere, [await inbound(elsewhere)]);
+
+      const turn = await admit(conv, { inboundIds: [a, b] });
+      expect(await list()).toEqual([]);
+
+      const row = await message(conv, "user", b);
+      await tx((trx) => store.setTurnUserMessage(trx, turn.id, 0, row));
+      expect(await list()).toEqual([
+        { executionKey: turn.executionKey, userMessageId: row, inboundIds: [a, b], held: true },
+      ]);
+
+      await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
+      expect(await list()).toMatchObject([{ held: false }]);
+    });
+  });
+
   describe("setTurnUserMessage", () => {
     it("sets the user row once", async () => {
       const conv = await seedConversation(tx);

@@ -7,14 +7,15 @@
  *
  * Pure by design: it knows nothing about `node:http`. The route supplies an
  * `SseConnection` that owns the actual `ServerResponse` writes; the registry
- * just maps an address to whichever connection is currently live for it.
+ * maps an address to the stream that is live for it, and each stream names the
+ * one conversation it may carry (design/web-ui.md → Chat path).
  */
 
 /** One server-sent-events frame. Serialized to the wire by the route's `SseConnection`. */
 export interface SseFrame {
   /** SSE `event:` field. Omit for the default ("message") event. */
   event?: string;
-  /** SSE `data:` payload — already serialized (typically JSON). */
+  /** SSE `data:` payload, already serialized. */
   data: string;
   /**
    * SSE `id:` field — the `Last-Event-ID` reconnect cursor. Unused in Phase 2a
@@ -36,47 +37,59 @@ export interface SseConnection {
   send(frame: SseFrame): boolean;
 }
 
+/** One tab's open stream, for the one conversation it was opened for. */
+export interface TabStream {
+  readonly conversationId: string;
+  readonly connection: SseConnection;
+}
+
 /**
- * Maps a per-tab `platformAddress` to its currently-live SSE connection. A tab
- * reconnecting replaces its entry (last writer wins); the stale connection's
+ * Maps a per-tab `platformAddress` to its currently-live stream. A tab
+ * reconnecting replaces its entry (last writer wins); the stale stream's
  * deregister is a no-op because it only removes the entry if it still owns it.
  */
 export class WebStreamRegistry {
-  readonly #connections = new Map<string, SseConnection>();
+  readonly #streams = new Map<string, TabStream>();
 
   /**
-   * Register `conn` as the live connection for `platformAddress`, returning a
-   * deregister callback. The callback removes the entry only if `conn` is still
-   * the registered one — so a reconnect that replaced it isn't clobbered when
-   * the old connection later closes.
+   * Register `connection` as the live stream of `conversationId` for
+   * `platformAddress`, returning a deregister callback. The callback removes
+   * the entry only if the stream is still the registered one, so a reconnect
+   * that replaced it isn't clobbered when the old connection later closes.
    */
-  register(platformAddress: string, conn: SseConnection): () => void {
-    this.#connections.set(platformAddress, conn);
+  register(platformAddress: string, conversationId: string, connection: SseConnection): () => void {
+    const stream: TabStream = { conversationId, connection };
+    this.#streams.set(platformAddress, stream);
     return () => {
-      if (this.#connections.get(platformAddress) === conn) {
-        this.#connections.delete(platformAddress);
+      if (this.#streams.get(platformAddress) === stream) {
+        this.#streams.delete(platformAddress);
       }
     };
   }
 
-  /**
-   * Send a frame to the tab's live connection. Returns whether it was
-   * written — false when no tab is registered, and equally false when the
-   * registered connection's socket is already gone.
-   */
-  send(platformAddress: string, frame: SseFrame): boolean {
-    const conn = this.#connections.get(platformAddress);
-    if (!conn) return false;
-    return conn.send(frame);
+  /** The tab's live stream, if it was opened for `conversationId`: the only one that may carry its text. */
+  streamFor(platformAddress: string, conversationId: string): TabStream | undefined {
+    const stream = this.streamAt(platformAddress);
+    return stream?.conversationId === conversationId ? stream : undefined;
+  }
+
+  /** The tab's live stream, whichever conversation it is for. */
+  streamAt(platformAddress: string): TabStream | undefined {
+    return this.#streams.get(platformAddress);
+  }
+
+  /** The live streams of `conversationId`, one per tab on it. */
+  streamsOf(conversationId: string): ReadonlyArray<TabStream> {
+    return [...this.#streams.values()].filter((stream) => stream.conversationId === conversationId);
   }
 
   /** Whether a tab holds a live connection at `platformAddress`. */
   has(platformAddress: string): boolean {
-    return this.#connections.has(platformAddress);
+    return this.#streams.has(platformAddress);
   }
 
   /** Number of live connections — for diagnostics and tests. */
   get size(): number {
-    return this.#connections.size;
+    return this.#streams.size;
   }
 }

@@ -111,10 +111,23 @@ export function createTurnActivities(deps: TurnActivityDeps): TurnActivities {
     (args: Parameters<TurnActivities["deliverToSession"]>[0]) => deliverOwedReply(deps, args),
     { nothing_to_send: "retryable" },
   );
-  const failAndArm = resultActivity(deps.failTurn, { conversation_not_found: "outcome" });
-  const interrupt = resultActivity((args: InterruptTurnArgs) => interruptTurn(deps, args), {
-    conversation_not_found: "outcome",
-  });
+  // The turn's other two exits, as `persistTurn` does after its own.
+  const failAndArm = resultActivity(
+    async (args: FailTurnAndArmArgs) => {
+      const failed = await deps.failTurn(args);
+      deps.deliveryRouter.historyChanged(args.conversationId);
+      return failed;
+    },
+    { conversation_not_found: "outcome" },
+  );
+  const interrupt = resultActivity(
+    async (args: InterruptTurnArgs) => {
+      const stopped = await interruptTurn(deps, args);
+      deps.deliveryRouter.historyChanged(args.conversationId);
+      return stopped;
+    },
+    { conversation_not_found: "outcome" },
+  );
 
   return {
     admitTurn,

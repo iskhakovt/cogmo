@@ -292,6 +292,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getMessageStamp: vi.fn().mockResolvedValue(undefined),
     listUnshownSkillResults: vi.fn().mockResolvedValue([]),
     markSkillResultsShown: vi.fn().mockResolvedValue(undefined),
+    listTurnRequests: vi.fn().mockResolvedValue([]),
     listSkillResults: vi.fn().mockResolvedValue([]),
     getMessage: vi.fn().mockResolvedValue(undefined),
     insertOrRecoverPipelineTurn: vi.fn(),
@@ -871,7 +872,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
         receive: "routed",
       }),
     ),
-    emit: vi.fn().mockResolvedValue(ok(undefined)),
+    emit: vi.fn().mockResolvedValue(ok({ inboundMessageId: "inbound-1" })),
     uploadAttachment: vi.fn().mockResolvedValue("inbound/test.jpg"),
     conversations: {
       create: vi.fn().mockResolvedValue(ok({ conversationId: "conv-1" })),
@@ -1266,6 +1267,7 @@ export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): Deliver
       .fn()
       .mockResolvedValue(ok({ push: vi.fn().mockResolvedValue(ok(undefined)) })),
     quietStream: vi.fn(),
+    historyChanged: vi.fn(),
     closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
     notifyTurn: vi.fn().mockResolvedValue(undefined),

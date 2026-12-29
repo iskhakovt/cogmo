@@ -75,7 +75,7 @@ export interface TransportSessions {
     sessionId: string,
     content: InboundContent,
     platformTs: Date,
-  ): Promise<Result<void, TransportError>>;
+  ): Promise<Result<{ inboundMessageId: string }, TransportError>>;
   /**
    * Accept a Direct client's message under its `Idempotency-Key` in one
    * transaction: lock the client holding `tokenHash`, replay or refuse a
@@ -221,7 +221,7 @@ export function createSessions(
               conversationId: session.conversationId,
               inboundMessageId: inbound.id,
             });
-            return { kind: "persisted" } as const;
+            return { kind: "persisted", inboundMessageId: inbound.id } as const;
           })
           .exhaustive();
       });
@@ -229,9 +229,9 @@ export function createSessions(
       return match(outcome)
         .with({ kind: "not_found" }, () => err({ code: "session_not_found" as const, sessionId }))
         .with({ kind: "closed" }, () => err({ code: "session_closed" as const, sessionId }))
-        .with({ kind: "persisted" }, () => {
+        .with({ kind: "persisted" }, ({ inboundMessageId }) => {
           void relay.wake();
-          return ok(undefined);
+          return ok({ inboundMessageId });
         })
         .exhaustive();
     },

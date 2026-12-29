@@ -1,0 +1,3 @@
+**A reply in the Web UI stays in its own chat.** Switching chats while a reply is being written no longer shows the rest of it in the chat you switched to. The server sends a tab only what belongs to the conversation it has open: replies, their endings and scheduled skills' results alike. Going back shows that the reply is still running, and the whole of it once it is finished, without a reload; a tab that lost its connection meanwhile catches up the same way.
+
+When a reminder, a pipeline or a skill's result opens a new conversation for a user who has only the Web UI, the open tab goes to that conversation instead of showing its text in the old one.
