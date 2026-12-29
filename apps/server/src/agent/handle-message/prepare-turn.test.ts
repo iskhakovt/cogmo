@@ -6,6 +6,8 @@ import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
 import { memoryRecallFailures, promptServerMismatches } from "../../metrics.js";
+import type { SkillRunMessageOutcome } from "../../skills/store/run-messages.js";
+import { skillRunMessages } from "../../skills/store/schema.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockMemoryProvider, mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -26,7 +28,7 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { profiles, turnContexts, turns } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
-import { RECALL_UNAVAILABLE } from "../turn-context.js";
+import { RECALL_UNAVAILABLE, SKILL_RESULTS_HEADER, SKILL_RESULTS_SHOWN } from "../turn-context.js";
 import { buildTurnInputs, type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
 import { rebuildTurnView } from "./rebuild-turn-view.js";
 
@@ -1273,19 +1275,19 @@ describe("prepareTurn when memory recall doesn't work", () => {
 describe("prepareTurn after a scheduled skill's result", () => {
   const SENT = { status: "sent" } as const;
 
-  async function placing() {
-    const prep = await turnPreparation(tx);
+  async function placing(over: Parameters<typeof turnPreparation>[1]) {
+    const prep = await turnPreparation(tx, over);
     const conversation = expectDefined(
       await tx((trx) => store.getConversation(trx, prep.conversationId)),
       "conversation",
     );
-    const place = (text: string) =>
+    const place = (text: string, outcome: SkillRunMessageOutcome | null) =>
       seedSkillResult(tx, {
         userId: conversation.userId,
         profileId: conversation.profileId,
         conversationId: prep.conversationId,
         text,
-        outcome: SENT,
+        outcome,
       });
     const prepare = async (question: string) => {
       const turnId = await admitScheduledTurn(db, tx, prep.conversationId, question);
@@ -1296,8 +1298,8 @@ describe("prepareTurn after a scheduled skill's result", () => {
   }
 
   it("tells the next turn what the user was sent, and no later one again", async () => {
-    const { prep, place, prepare } = await placing();
-    const id = await place("USD 1.17 for 1 GBP");
+    const { prep, place, prepare } = await placing({});
+    const id = await place("USD 1.17 for 1 GBP", SENT);
 
     const turnId = await prepare("and in euros?");
 
@@ -1312,13 +1314,50 @@ describe("prepareTurn after a scheduled skill's result", () => {
     expect((await rebuiltBytes(prep, later)).split("USD 1.17 for 1 GBP")).toHaveLength(2);
   });
 
+  it("counts the results it has no room for, and no later turn brings them back", async () => {
+    const { prep, place, prepare } = await placing({});
+    for (let i = 0; i < SKILL_RESULTS_SHOWN + 2; i++) await place(`rate ${i};`, SENT);
+
+    const turnId = await prepare("and in euros?");
+
+    const bytes = await rebuiltBytes(prep, turnId);
+    expect(bytes).toContain("2 earlier ones aren't shown here.");
+    expect(bytes).not.toContain("rate 1;");
+    expect(bytes).toContain("rate 2;");
+    await completeTurn(prep, turnId);
+    const later = await prepare("thanks");
+    expect((await rebuiltBytes(prep, later)).split(SKILL_RESULTS_HEADER)).toHaveLength(2);
+  });
+
+  it("marks none on a retry after the context was stored, so one sent since comes next", async () => {
+    const writes = spiedWrites();
+    writes.spies.insertOrRecoverTurnInputs.mockRejectedValueOnce(new Error("connection lost"));
+    const { prep, place, prepare } = await placing({ agentStore: writes.agentStore });
+    const sending = await place("late rate", null);
+    for (let i = 0; i < SKILL_RESULTS_SHOWN + 1; i++) await place(`rate ${i};`, SENT);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "and in euros?");
+    await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
+      "connection lost",
+    );
+    await db
+      .update(skillRunMessages)
+      .set({ status: "sent" })
+      .where(eq(skillRunMessages.id, sending));
+
+    expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+
+    await completeTurn(prep, turnId);
+    const later = await rebuiltBytes(prep, await prepare("thanks"));
+    expect(later).toContain("late rate");
+  });
+
   it("prepares the same bytes again when the turn's preparation is retried", async () => {
-    const { prep, place, prepare } = await placing();
-    await place("USD 1.17");
+    const { prep, place, prepare } = await placing({});
+    await place("USD 1.17", SENT);
     const turnId = await prepare("and in euros?");
     const first = await rebuiltBytes(prep, turnId);
     // One that lands between the attempts waits for the next turn.
-    await place("USD 1.18");
+    await place("USD 1.18", SENT);
 
     expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
 

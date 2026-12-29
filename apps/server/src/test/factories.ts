@@ -290,7 +290,14 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     findUserMessage: vi.fn().mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     getMessageStamp: vi.fn().mockResolvedValue(undefined),
-    listUnshownSkillResults: vi.fn().mockResolvedValue([]),
+    listUnshownSkillResults: vi
+      .fn()
+      .mockImplementation(async (_tx, { conversationId, profileId }) => ({
+        conversationId,
+        profileId,
+        latest: [],
+        older: 0,
+      })),
     markSkillResultsShown: vi.fn().mockResolvedValue(undefined),
     listTurnRequests: vi.fn().mockResolvedValue([]),
     listSkillResults: vi.fn().mockResolvedValue([]),
@@ -306,7 +313,9 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getSummaryThrough: vi.fn().mockResolvedValue(undefined),
     getTurnContext: vi.fn().mockResolvedValue(undefined),
     // Echoes the insert, as a first attempt does.
-    insertOrRecoverTurnContext: vi.fn().mockImplementation(async (_tx, params) => params),
+    insertOrRecoverTurnContext: vi
+      .fn()
+      .mockImplementation(async (_tx, row) => ({ kind: "new", row })),
     listTurnContexts: vi.fn().mockResolvedValue([]),
     getLatestSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
     findSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
