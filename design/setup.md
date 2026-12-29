@@ -115,7 +115,7 @@ Provider and model management after first-run lives in dedicated subcommands so 
 | `cogmo provider list` | Show registered providers (name, type, base URL, cache dialect). |
 | `cogmo provider set <name> --cache-dialect <dialect>` | Change an OpenAI-compatible provider's cache dialect in place, keeping its `model_providers` rows. Rejected for `anthropic`. Takes effect on restart. |
 | `cogmo provider remove <name>` | Delete a provider; cascades to its `model_providers` rows. |
-| `cogmo secrets set <name>` | Replace a stored credential in place, or store one a tool server's config names ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)). |
+| `cogmo secrets set <name>` | Replace a stored credential in place, or store a new one for a skill, or for a tool server whose config names it ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)). |
 | `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` | Show the profiles, and show or replace one's tool set, org profiles included ([deploy.md → Profiles](../deploy.md#profiles)). |
 | `cogmo profile private <profile> [--yes]` | Mark a profile private, for good; without `--yes`, say what would change ([agents.md → Private Profiles](agents.md#private-profiles-confirmed)). |
 | `cogmo mcp private <server>` | Offer a tool server's tools only to private profiles that name it, and its secrets to no skill ([mcp.md → Private servers](integrations/mcp.md#private-servers-confirmed)). |

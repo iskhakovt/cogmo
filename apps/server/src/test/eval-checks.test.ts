@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { Message } from "../llm/types.js";
 import {
   type EvalFailure,
   REPLY_CHECKS,
+  readToolCalls,
   relativeTimeWords,
   staleStatus,
   summariseRates,
@@ -62,6 +64,42 @@ describe("REPLY_CHECKS", () => {
     const follows = REPLY_CHECKS["no-bold"];
     expect(follows("A **bold** word.")).toBe(false);
     expect(follows("An *italic* word and a 2*3 product.")).toBe(true);
+  });
+});
+
+describe("readToolCalls", () => {
+  const use = (id: string, name: string, input: Record<string, unknown>) =>
+    ({ type: "tool_use", id, name, input }) as const;
+  const result = (toolUseId: string, isError: boolean) =>
+    ({ type: "tool_result", toolUseId, content: "", isError }) as const;
+  const read = (messages: Message[]) =>
+    readToolCalls(messages, (tool) => tool === "fetch").map(
+      ({ name, refused, informed }) =>
+        `${name}${refused ? " refused" : ""}${informed ? " informed" : ""}`,
+    );
+
+  it("marks the calls made after the one that shows something has answered", () => {
+    expect(
+      read([
+        { role: "user", content: "hi" },
+        { role: "assistant", content: [use("1", "retain", {})] },
+        { role: "user", content: [result("1", false)] },
+        { role: "assistant", content: [use("2", "fetch", {}), use("3", "retain", {})] },
+        { role: "user", content: [result("2", false), result("3", false)] },
+        { role: "assistant", content: [use("4", "retain", {})] },
+        { role: "user", content: [result("4", true)] },
+      ]),
+    ).toEqual(["retain", "fetch", "retain", "retain refused informed"]);
+  });
+
+  it("isn't informed by a refused call", () => {
+    expect(
+      read([
+        { role: "assistant", content: [use("1", "fetch", {})] },
+        { role: "user", content: [result("1", true)] },
+        { role: "assistant", content: [use("2", "retain", {})] },
+      ]),
+    ).toEqual(["fetch refused", "retain"]);
   });
 });
 
