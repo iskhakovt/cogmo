@@ -268,11 +268,11 @@ describe("WebUiAdapter told of a stored reply", () => {
     const send = vi.fn().mockReturnValue(true);
     registry.register("tab-3", "c-2", { send });
 
-    adapter.replyStored("c-1");
+    adapter.historyChanged("c-1");
 
     expect(tabs).toEqual([
-      [{ event: "reply-stored", data: "c-1" }],
-      [{ event: "reply-stored", data: "c-1" }],
+      [{ event: "history-changed", data: "c-1" }],
+      [{ event: "history-changed", data: "c-1" }],
     ]);
     expect(send).not.toHaveBeenCalled();
   });
@@ -292,7 +292,7 @@ describe("WebUiAdapter posting a scheduled skill's result", () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
     expect(await adapter.act(post)).toEqual(posted);
-    expect(frames).toEqual([{ event: "skill-result", data: "c-1" }]);
+    expect(frames).toEqual([{ event: "history-changed", data: "c-1" }]);
   });
 
   it("counts a closed tab as posted, since history lists the result", async () => {

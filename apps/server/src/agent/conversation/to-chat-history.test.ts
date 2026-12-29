@@ -50,16 +50,23 @@ describe("toChatHistory", () => {
         { id: "m6", role: "assistant", content: "sure" },
       ],
       [
-        { executionKey: "turn-2", userMessageId: "m5", inboundIds: ["i3"] },
-        { executionKey: "turn-1", userMessageId: "m1", inboundIds: ["i1", "i2"] },
+        { executionKey: "turn-2", userMessageId: "m5", inboundIds: ["i3"], held: true },
+        { executionKey: "turn-1", userMessageId: "m1", inboundIds: ["i1", "i2"], held: false },
       ],
     );
-    expect(history.map(({ id, inboundIds, turn }) => ({ id, inboundIds, turn }))).toEqual([
+    expect(
+      history.map(({ id, inboundIds, turn, running }) => ({
+        id,
+        inboundIds,
+        turn,
+        running,
+      })),
+    ).toEqual([
       { id: "m0" },
-      { id: "m1", inboundIds: ["i1", "i2"] },
+      { id: "m1", inboundIds: ["i1", "i2"], turn: "turn-1" },
       { id: "m2", turn: "turn-1" },
       { id: "m4", turn: "turn-1" },
-      { id: "m5", inboundIds: ["i3"] },
+      { id: "m5", inboundIds: ["i3"], turn: "turn-2", running: true },
       { id: "m6", turn: "turn-2" },
     ]);
   });
@@ -154,7 +161,6 @@ describe("withSkillResults", () => {
       [{ id: "02-b", skillName: "rates", text: "USD 1.17" }],
     );
     // A reconnecting tab finds the results it missed by the mark.
-    expect(history.map(({ skillResult }) => skillResult)).toEqual([undefined, true, undefined]);
     expect(history.map(({ role, text }) => [role, text])).toEqual([
       ["user", "hi"],
       ["assistant", "⏰ rates\n\nUSD 1.17"],

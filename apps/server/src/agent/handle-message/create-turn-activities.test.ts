@@ -429,6 +429,7 @@ describe("createTurnActivities", () => {
       value: { kind: "failed", turnId: turn.turnId, stageRun: null },
     });
     expect(turn.deps.failTurn).toHaveBeenCalledWith(fail);
+    expect(turn.deps.deliveryRouter.historyChanged).toHaveBeenLastCalledWith(conversationId);
   });
 
   it("returns interruptTurn's missing conversation as an outcome, and its verdict as a value", async () => {
@@ -449,5 +450,6 @@ describe("createTurnActivities", () => {
       ok: true,
       value: { kind: "released" },
     });
+    expect(turn.deps.deliveryRouter.historyChanged).toHaveBeenLastCalledWith(turn.conversationId);
   });
 });

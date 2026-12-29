@@ -109,7 +109,9 @@ export function mergeChat(
     const row =
       message.role === "user"
         ? history.findIndex((m) => inboundId !== undefined && m.inboundIds?.includes(inboundId))
-        : history.findLastIndex((m) => turn !== undefined && m.turn === turn);
+        : history.findLastIndex(
+            (m) => m.role === "assistant" && turn !== undefined && m.turn === turn,
+          );
     const stored = history[row];
     if (stored === undefined) {
       merged.splice(at, 0, message);

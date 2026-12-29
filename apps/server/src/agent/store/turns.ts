@@ -173,6 +173,15 @@ export interface NewPipelineTurn {
   promptInboundId: string;
 }
 
+/** A turn's user row and the inbound messages it was made of. */
+export interface TurnRequest {
+  executionKey: string;
+  userMessageId: string;
+  inboundIds: ReadonlyArray<string>;
+  /** The turn is `open` or `paused`: its reply is still owed. */
+  held: boolean;
+}
+
 /**
  * The `turns` rows and the batching of chat inbounds (design/turn-batching.md):
  * each transition writes the turn and its rows together. Admit, Defer,
@@ -183,13 +192,6 @@ export interface NewPipelineTurn {
  * row may be gone, since removing a channel deletes its inbound rows whatever
  * their status; a turn's transitions and reads work on the rows that are left.
  */
-/** A turn's user row and the inbound messages it was made of. */
-export interface TurnRequest {
-  executionKey: string;
-  userMessageId: string;
-  inboundIds: ReadonlyArray<string>;
-}
-
 export interface TurnStore {
   /**
    * The conversation write: an UPDATE with a no-op SET of a non-key column,
@@ -547,11 +549,12 @@ export class DrizzleTurnStore implements TurnStore {
         executionKey: turns.executionKey,
         userMessageId: turns.userMessageId,
         inboundIds: turns.inboundIds,
+        status: turns.status,
       })
       .from(turns)
       .where(eq(turns.conversationId, conversationId));
-    return rows.flatMap(({ userMessageId, ...row }) =>
-      userMessageId === null ? [] : [{ ...row, userMessageId }],
+    return rows.flatMap(({ userMessageId, status, ...row }) =>
+      userMessageId === null ? [] : [{ ...row, userMessageId, held: HELD.includes(status) }],
     );
   }
 

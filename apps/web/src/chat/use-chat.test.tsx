@@ -40,16 +40,13 @@ async function openChat() {
   return { onMoved, receive, ids, texts, isRunning, send };
 }
 
-const ready = (running: boolean): Frame => ({
-  event: "ready",
-  data: JSON.stringify({ conversationId: "c-1", running }),
-});
+const READY: Frame = { event: "ready", data: JSON.stringify({ conversationId: "c-1" }) };
 const delta = (text: string): Frame => ({ data: JSON.stringify({ type: "text_delta", text }) });
 const TURN_END: Frame = { event: "turn-end", data: "{}" };
 const start = (turn: string): Frame => ({ event: "turn-start", data: turn });
-const STORED: Frame = { event: "reply-stored", data: "c-1" };
+const CHANGED: Frame = { event: "history-changed", data: "c-1" };
 const HI = row("m-1", "user", "hi");
-const result = { ...row("r-1", "assistant", "EUR 1.09"), skillResult: true };
+const result = row("r-1", "assistant", "EUR 1.09");
 const reply = (id: string, turn: string, text: string) => ({ ...row(id, "assistant", text), turn });
 
 beforeEach(() => {
@@ -67,7 +64,7 @@ describe("useChat and a scheduled skill's result", () => {
     });
     await expect.poll(texts).toEqual(["hi", "[tool-call]"]);
     getMessages.mockResolvedValue([HI, result]);
-    await receive({ event: "skill-result", data: "c-1" });
+    await receive(CHANGED);
     await expect.poll(texts).toEqual(["hi", "EUR 1.09", "[tool-call]"]);
     expect(onMoved).not.toHaveBeenCalled();
   });
@@ -84,41 +81,48 @@ describe("useChat and a scheduled skill's result", () => {
     const first = Promise.withResolvers<unknown[]>();
     getMessages.mockReturnValueOnce(first.promise).mockResolvedValue([HI, result]);
     const { receive, ids } = await openChat();
-    await receive(ready(false));
+    await receive(READY);
     first.resolve([HI]);
     await expect.poll(ids).toEqual(["m-1", "r-1"]);
   });
 });
 
 describe("useChat and a reply", () => {
-  it("shows the turn running from the stream's opening to its end", async () => {
+  const asked = { ...row("m-1", "user", "hi"), turn: "t-1" };
+  const owed = { ...asked, running: true };
+
+  it("shows a turn running that streams nothing here, until it is told of its end", async () => {
+    getMessages.mockResolvedValue([owed]);
     const { receive, isRunning } = await openChat();
-    await receive(ready(true));
-    expect(isRunning()).toBe(true);
-    await receive(TURN_END);
-    expect(isRunning()).toBe(false);
+    await receive(READY);
+    await expect.poll(isRunning).toBe(true);
+    getMessages.mockResolvedValue([asked]);
+    await receive(CHANGED);
+    await expect.poll(isRunning).toBe(false);
   });
 
-  it("shows the turn running from its next event, when the stream's opening knew of none", async () => {
+  it("shows the streamed turn running to its end, though history says it is owed", async () => {
     const { receive, isRunning } = await openChat();
-    await receive(ready(false));
-    expect(isRunning()).toBe(false);
     await receive(start("t-1"));
     await receive(delta("rest"));
     expect(isRunning()).toBe(true);
+    getMessages.mockResolvedValue([owed]);
+    await receive(CHANGED);
+    await receive(TURN_END);
+    await expect.poll(isRunning).toBe(false);
   });
 
   it("keeps the part the tab saw until the stored reply takes its place", async () => {
     const { receive, texts } = await openChat();
-    await receive(ready(true));
+    await receive(READY);
     await receive(start("t-1"));
     await receive(delta("rest"));
     await receive(TURN_END);
-    await receive(ready(false));
+    await receive(READY);
     await expect.poll(() => getMessages.mock.calls.length).toBe(3);
     await expect.poll(texts).toEqual(["hi", "rest"]);
     getMessages.mockResolvedValue([HI, reply("m-2", "t-1", "all the rest")]);
-    await receive(STORED);
+    await receive(CHANGED);
     await expect.poll(texts).toEqual(["hi", "all the rest"]);
   });
 
@@ -128,7 +132,7 @@ describe("useChat and a reply", () => {
     await receive(delta("whole"));
     const late = Promise.withResolvers<unknown[]>();
     getMessages.mockReturnValueOnce(late.promise);
-    await receive(ready(true));
+    await receive(READY);
     await receive(TURN_END);
     late.resolve([HI, reply("m-2", "t-1", "whole")]);
     await expect.poll(texts).toEqual(["hi", "whole"]);
@@ -139,7 +143,7 @@ describe("useChat and a reply", () => {
     await receive(start("t-1"));
     await receive(delta("half"));
     getMessages.mockResolvedValue([HI, reply("m-2", "t-1", "half and half")]);
-    await receive(ready(true));
+    await receive(READY);
     await receive(start("t-2"));
     await receive(delta("next"));
     await expect.poll(texts).toEqual(["hi", "half and half", "next"]);
@@ -154,7 +158,7 @@ describe("useChat and a reply", () => {
     expect(isRunning()).toBe(false);
     await receive(start("t-2"));
     await receive(abort);
-    await receive(STORED);
+    await receive(CHANGED);
     await expect.poll(texts).toEqual(["hi", "half\n\n⚠️ It broke.", "⚠️ It broke."]);
   });
 
@@ -163,8 +167,25 @@ describe("useChat and a reply", () => {
     await expect.poll(texts).toEqual(["hi"]);
     getMessages.mockRejectedValueOnce(new Error("offline"));
     getMessages.mockResolvedValue([HI, reply("m-2", "t-1", "answer")]);
-    await receive(STORED);
+    await receive(CHANGED);
     await expect.poll(texts, { timeout: 3_000 }).toEqual(["hi", "answer"]);
+  });
+
+  it("keeps the chat when every try of a load fails, and reads again when told to", async () => {
+    const { receive, texts } = await openChat();
+    await expect.poll(texts).toEqual(["hi"]);
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    getMessages.mockClear();
+    getMessages.mockRejectedValue(new Error("offline"));
+    await receive(CHANGED);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(getMessages).toHaveBeenCalledTimes(3);
+    expect(texts()).toEqual(["hi"]);
+    vi.useRealTimers();
+    getMessages.mockResolvedValue([HI, reply("m-2", "t-1", "answer")]);
+    await receive(CHANGED);
+    await expect.poll(texts).toEqual(["hi", "answer"]);
   });
 
   it("keeps a message no turn has taken, and not one the stored turn did", async () => {
@@ -183,7 +204,7 @@ describe("useChat and a reply", () => {
       { ...row("m-2", "user", "book a flight"), inboundIds: ["i-1"] },
       reply("m-3", "t-1", "answer"),
     ]);
-    await receive(STORED);
+    await receive(CHANGED);
     // The last is assistant-ui's own placeholder for the answer it waits for.
     await expect.poll(texts).toEqual(["hi", "book a flight", "answer", "book", ""]);
   });

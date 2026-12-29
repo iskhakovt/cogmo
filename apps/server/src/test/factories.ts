@@ -1267,7 +1267,7 @@ export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): Deliver
       .fn()
       .mockResolvedValue(ok({ push: vi.fn().mockResolvedValue(ok(undefined)) })),
     quietStream: vi.fn(),
-    replyStored: vi.fn(),
+    historyChanged: vi.fn(),
     closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
     notifyTurn: vi.fn().mockResolvedValue(undefined),

@@ -21,16 +21,12 @@ const TURN_END = "turn-end";
 /** Bound on remembered finished (runId, address) keys — see WebUiAdapter.#finished. */
 const FINISHED_RUNS_CAP = 1_000;
 const TURN_ABORT = "turn-abort";
-/**
- * The rest carry a bare id. It isn't JSON, so a client that doesn't know the
- * name skips the frame.
- */
+// The rest carry a bare id. It isn't JSON, so a client that doesn't know the
+// name skips the frame.
 /** The turn, by its stream key, that the events after it belong to. */
 const TURN_START = "turn-start";
-/** The tab's conversation has a turn's stored reply in its history. */
-const REPLY_STORED = "reply-stored";
-/** The tab's conversation has a scheduled skill's result in its history. */
-const SKILL_RESULT = "skill-result";
+/** The history of the tab's conversation has something new to read. */
+const HISTORY_CHANGED = "history-changed";
 /** A system move took the tab to this conversation. */
 const MOVED = "moved";
 
@@ -187,19 +183,17 @@ class WebUiAdapter implements StreamingAdapter {
     _opts: StreamOpts | undefined,
     conversationId: string,
   ): Promise<StreamHandle> {
-    await this.#followMove(platformAddress, conversationId);
+    // Not awaited: the router drops an open past its deadline, and one that
+    // settled later would leave a handle nothing closes.
+    void this.#followMove(platformAddress, conversationId);
     const key = `${runId}:${platformAddress}`;
     const existing = this.#active.get(key);
     if (existing) return existing;
     const tab: TurnAtTab = { platformAddress, conversationId, runId };
-    const endTurn = this.#registry.openTurn(platformAddress, conversationId);
     const handle = new WebStreamHandle(
       this.#registry,
       tab,
-      () => {
-        endTurn();
-        this.#active.delete(key);
-      },
+      () => this.#active.delete(key),
       () => this.#finishTurn(key, tab),
     );
     this.#active.set(key, handle);
@@ -208,10 +202,9 @@ class WebUiAdapter implements StreamingAdapter {
 
   /**
    * Send the run's turn-end frame to this tab, at most once: a second would
-   * reset the tab's running indicator while the next turn streams, since the
-   * client nulls its streaming id on every turn-end. The run counts as finished
+   * reset the tab's running indicator while the next turn streams. The run counts as finished
    * once a live stream took the frame. A tab that is away then misses it and
-   * learns from its next stream's `ready` frame that no turn is running.
+   * learns from history that no turn is running.
    */
   #finishTurn(key: string, { platformAddress, conversationId }: TurnAtTab): void {
     if (this.#finished.has(key)) return;
@@ -254,13 +247,13 @@ class WebUiAdapter implements StreamingAdapter {
     await this.#followMove(platformAddress, conversationId);
     this.#registry
       .streamFor(platformAddress, conversationId)
-      ?.connection.send({ event: SKILL_RESULT, data: conversationId });
+      ?.connection.send({ event: HISTORY_CHANGED, data: conversationId });
     return { kind: "performed", action: action.kind, outcome: "posted" };
   }
 
-  replyStored(conversationId: string): void {
+  historyChanged(conversationId: string): void {
     for (const { connection } of this.#registry.streamsOf(conversationId)) {
-      connection.send({ event: REPLY_STORED, data: conversationId });
+      connection.send({ event: HISTORY_CHANGED, data: conversationId });
     }
   }
 

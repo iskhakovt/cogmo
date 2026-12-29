@@ -17,15 +17,6 @@ export type StreamEvent =
    */
   | { type: "retract"; text: string; toolUseIds: ReadonlyArray<string> };
 
-/**
- * The data of the `ready` frame that opens a stream: the one conversation the
- * stream carries, and whether a turn there still owes this tab its end.
- */
-export interface ReadyFrame {
-  conversationId: string;
-  running: boolean;
-}
-
 /** What the send route answers: the id of the inbound message it stored. */
 export interface SentMessage {
   inboundId: string;

@@ -38,7 +38,7 @@ interface Transport {
   closeActiveSession(platformAddress: string): Promise<CloseActiveSessionOutcome>;
 
   // Inbound (hot path — top-level)
-  emit(sessionId: string, content: InboundContent, platformTs: Date): Promise<void>;
+  emit(sessionId: string, content: InboundContent, platformTs: Date): Promise<{ inboundMessageId: string }>;
 
   // Conversations (admin) — every mutator takes platformUserHandle for ACL
   conversations: {

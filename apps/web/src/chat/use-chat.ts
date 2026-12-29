@@ -1,5 +1,5 @@
 import { type AppendMessage, useExternalStoreRuntime } from "@assistant-ui/react";
-import type { ChatHistoryMessage, ReadyFrame, SentMessage, StreamEvent } from "@cogmo/contracts";
+import type { ChatHistoryMessage, SentMessage, StreamEvent } from "@cogmo/contracts";
 import { createEventSource } from "eventsource-client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../orpc.js";
@@ -65,15 +65,27 @@ export function useChat(
 ) {
   const [history, setHistory] = useState<readonly ChatHistoryMessage[]>([]);
   const [local, setLocal] = useState<readonly LocalMessage[]>([]);
-  const [isRunning, setIsRunning] = useState(false);
+  // A message is on its way to a turn.
+  const [sending, setSending] = useState(false);
+  // The turn the stream is in, and the last one it saw end.
+  const [streaming, setStreaming] = useState<string | null>(null);
+  const [ended, setEnded] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     // The turn whose events the stream carries, by its stream key.
     let turn: string | null = null;
-    setIsRunning(false);
+    setSending(false);
+    setStreaming(null);
+    setEnded(null);
     setHistory([]);
     setLocal([]);
+
+    const endTurn = (): void => {
+      setEnded(turn);
+      setStreaming(null);
+      setSending(false);
+    };
 
     const readHistory = async (): Promise<void> => {
       for (let attempt = 0; !cancelled; attempt++) {
@@ -106,10 +118,18 @@ export function useChat(
           return;
         }
         if (msg.event === "turn-end") {
-          setIsRunning(false);
+          endTurn();
           return;
         }
-        if (msg.event === "reply-stored" || msg.event === "skill-result") {
+        if (msg.event === "ready") {
+          // The stream opened, for the first time or again: a turn may have
+          // started or ended, and history grown, while there was none.
+          setStreaming(null);
+          setSending(false);
+          loadHistory();
+          return;
+        }
+        if (msg.event === "history-changed") {
           loadHistory();
           return;
         }
@@ -126,13 +146,6 @@ export function useChat(
         } catch {
           return;
         }
-        if (msg.event === "ready") {
-          // The stream opened, for the first time or again: a turn may have
-          // started or ended, and history grown, while there was none.
-          setIsRunning((data as ReadyFrame).running);
-          loadHistory();
-          return;
-        }
         // The server names the turn before anything of it.
         const of = turn;
         if (of === null) return;
@@ -144,11 +157,10 @@ export function useChat(
               text: [reply.text, `⚠️ ${message}`].filter((part) => part !== "").join("\n\n"),
             })),
           );
-          setIsRunning(false);
+          endTurn();
           return;
         }
-        // A tab that opened mid-turn learns of it from the turn's next event.
-        setIsRunning(true);
+        setStreaming(of);
         setLocal((prev) =>
           updateReply(prev, of, (reply) => applyStreamEvent(reply, data as StreamEvent)),
         );
@@ -170,7 +182,7 @@ export function useChat(
       if (text.length === 0) return;
       const id = localId("u");
       setLocal((prev) => [...prev, { message: { id, role: "user", text, tools: [] } }]);
-      setIsRunning(true);
+      setSending(true);
       try {
         const res = await credentialed(
           `/api/chat/${conversationId}?tab=${encodeURIComponent(tab)}`,
@@ -181,19 +193,22 @@ export function useChat(
           },
         );
         if (!res.ok) throw new Error(`send failed (${res.status})`);
-        const { inboundId } = (await res.json()) as SentMessage;
+        const { inboundId }: SentMessage = await res.json();
         setLocal((prev) => prev.map((m) => (m.message.id === id ? { ...m, inboundId } : m)));
-        // On success the turn streams back over the SSE, which clears isRunning
+        // On success the turn streams back over the SSE, which clears the indicator
         // at `turn-end`. On failure no events arrive, so clear it here and
         // surface the error instead of leaving the UI stuck "thinking".
       } catch {
-        setIsRunning(false);
+        setSending(false);
         setLocal((prev) => [...prev, note("Couldn't send your message.")]);
       }
     },
     [conversationId, tab],
   );
 
+  // History tells of a turn this stream carries nothing of.
+  const owed = history.findLast((m) => m.running === true)?.turn;
+  const isRunning = sending || streaming !== null || (owed !== undefined && owed !== ended);
   const messages = useMemo(() => mergeChat(history, local), [history, local]);
   return useExternalStoreRuntime({ messages, isRunning, onNew, convertMessage });
 }

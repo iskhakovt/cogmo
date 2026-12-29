@@ -89,7 +89,7 @@ interface StreamingAdapter {
     opts: StreamOpts | undefined,
     conversationId: string,  // whose text the stream carries
   ): Promise<StreamHandle>;
-  replyStored?(conversationId: string): void;  // the conversation's history has a new reply
+  historyChanged?(conversationId: string): void;  // clients showing the conversation read history again
   // and the optional sendVoice and act, as on Adapter (adapters.md → Adapter Interface)
 }
 

@@ -576,8 +576,13 @@ describe("DrizzleTurnStore", () => {
       const row = await message(conv, "user", b);
       await tx((trx) => store.setTurnUserMessage(trx, turn.id, 0, row));
       expect(await list()).toEqual([
-        { executionKey: turn.executionKey, userMessageId: row, inboundIds: [a, b] },
+        { executionKey: turn.executionKey, userMessageId: row, inboundIds: [a, b], held: true },
       ]);
+
+      await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
+      expect(await list()).toMatchObject([{ held: false }]);
     });
   });
 

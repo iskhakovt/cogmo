@@ -15,7 +15,7 @@ import type { SkillResult } from "../turn-context.js";
  * note, apart from the user's words. Turns with neither prose nor attachments
  * (tool roundtrips, the continuation prompt) are dropped. A turn's rows follow
  * its user row, which `turns` names: that row carries the inbound messages it
- * holds, and each reply row after it the turn.
+ * holds and whether the reply is still owed; it and each reply row, the turn.
  */
 export function toChatHistory(
   rows: ReadonlyArray<StoredMessage & { id: string }>,
@@ -28,7 +28,8 @@ export function toChatHistory(
     current = request ?? current;
     const ofTurn = {
       ...(request && { inboundIds: [...request.inboundIds] }),
-      ...(m.role === "assistant" && current && { turn: current.executionKey }),
+      ...(request?.held && { running: true as const }),
+      ...((request || m.role === "assistant") && current && { turn: current.executionKey }),
     };
     if (typeof m.content === "string") {
       return m.content.length > 0
@@ -58,7 +59,6 @@ export function withSkillResults(
       role: "assistant",
       text: skillResultMessage(result),
       attachments: [],
-      skillResult: true,
     }),
   );
   return R.sortBy([...history, ...placed], (message) => message.id);

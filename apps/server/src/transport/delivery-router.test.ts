@@ -90,22 +90,22 @@ describe("createDeliveryRouter", () => {
     });
   });
 
-  describe("replyStored", () => {
+  describe("historyChanged", () => {
     it("tells each streaming adapter that listens, and leaves the others alone", () => {
-      const replyStored = vi.fn();
+      const historyChanged = vi.fn();
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
         adapters: new Map([
           ["ch-batch", { adapter: mockAdapter() }],
           ["ch-stream", { adapter: mockStreamingAdapter() }],
-          ["ch-web", { adapter: { ...mockStreamingAdapter(), replyStored } }],
+          ["ch-web", { adapter: { ...mockStreamingAdapter(), historyChanged } }],
         ]),
         transportStore: mockTransportStore(),
       });
 
-      router.replyStored("conv-1");
+      router.historyChanged("conv-1");
 
-      expect(replyStored).toHaveBeenCalledExactlyOnceWith("conv-1");
+      expect(historyChanged).toHaveBeenCalledExactlyOnceWith("conv-1");
     });
   });
 

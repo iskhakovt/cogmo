@@ -135,8 +135,8 @@ export interface DeliveryRouter {
    * @public `finishStream` ends the turn's stream and decides coverage with it.
    */
   closeStream(streamKey: string, ending: StreamEnding): Promise<ClosedStream>;
-  /** The conversation's history has a new reply: tell each adapter whose clients read it. */
-  replyStored(conversationId: string): void;
+  /** The conversation's history changed, or a turn on it ended: tell each adapter whose clients read it. */
+  historyChanged(conversationId: string): void;
   notifyConversation(conversationId: string, text: string): Promise<void>;
   /**
    * `notifyConversation` for a notice about one turn: it also reaches the
@@ -266,9 +266,9 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     quietStream: fenced.quietStream,
     closeStream: fenced.closeStream,
 
-    replyStored(conversationId) {
+    historyChanged(conversationId) {
       for (const { adapter } of adapters.values()) {
-        if (isStreamingAdapter(adapter)) adapter.replyStored?.(conversationId);
+        if (isStreamingAdapter(adapter)) adapter.historyChanged?.(conversationId);
       }
     },
 

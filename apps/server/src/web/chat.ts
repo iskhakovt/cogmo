@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { ReadyFrame, SentMessage } from "@cogmo/contracts";
+import type { SentMessage } from "@cogmo/contracts";
 import { z } from "zod";
 import { logger } from "../logger.js";
 import type {
@@ -242,11 +242,7 @@ async function handleStream(
   res.writeHead(200, SSE_HEADERS);
   res.flushHeaders();
   const deregister = deps.registry.register(tab, conversationId, sseConnection(res));
-  const ready: ReadyFrame = {
-    conversationId,
-    running: deps.registry.isTurnOpen(tab, conversationId),
-  };
-  res.write(serializeFrame({ event: "ready", data: JSON.stringify(ready) }));
+  res.write(serializeFrame({ event: "ready", data: JSON.stringify({ conversationId }) }));
 
   const heartbeat = setInterval(() => {
     if (!res.destroyed && !res.writableEnded) res.write(": ping\n\n");

@@ -51,7 +51,7 @@ async function persistable() {
     owedEvents: mock<PersistTurnDeps["owedEvents"]>(),
     stageRuns: mock<PersistTurnDeps["stageRuns"]>(),
     relay: mock<PersistTurnDeps["relay"]>(),
-    deliveryRouter: { replyStored: vi.fn() },
+    deliveryRouter: { historyChanged: vi.fn() },
   };
   return { ...ended, deps, deliveries: deliveries.rows };
 }
@@ -90,7 +90,7 @@ describe("persistTurn", () => {
     await persistTurn(ended.deps, args);
     await persistTurn(ended.deps, args);
 
-    expect(vi.mocked(ended.deps.deliveryRouter.replyStored).mock.calls).toEqual([
+    expect(vi.mocked(ended.deps.deliveryRouter.historyChanged).mock.calls).toEqual([
       [conversationId],
       [conversationId],
     ]);
@@ -113,6 +113,6 @@ describe("persistTurn", () => {
       kind: "turn_failed",
     });
     expect(ended.deps.transportStore.listOwedReplyDeliveries).not.toHaveBeenCalled();
-    expect(ended.deps.deliveryRouter.replyStored).not.toHaveBeenCalled();
+    expect(ended.deps.deliveryRouter.historyChanged).not.toHaveBeenCalled();
   });
 });

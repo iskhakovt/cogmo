@@ -43,12 +43,6 @@ export interface TabStream {
   readonly connection: SseConnection;
 }
 
-/** A turn streaming to a tab, whether or not the tab is on its conversation now. */
-interface OpenTurn {
-  platformAddress: string;
-  conversationId: string;
-}
-
 /**
  * Maps a per-tab `platformAddress` to its currently-live stream. A tab
  * reconnecting replaces its entry (last writer wins); the stale stream's
@@ -56,7 +50,6 @@ interface OpenTurn {
  */
 export class WebStreamRegistry {
   readonly #streams = new Map<string, TabStream>();
-  readonly #turns = new Set<OpenTurn>();
 
   /**
    * Register `connection` as the live stream of `conversationId` for
@@ -83,22 +76,6 @@ export class WebStreamRegistry {
   /** The tab's live stream, whichever conversation it is for. */
   streamAt(platformAddress: string): TabStream | undefined {
     return this.#streams.get(platformAddress);
-  }
-
-  /** A turn of `conversationId` started streaming to the tab; the callback ends it. */
-  openTurn(platformAddress: string, conversationId: string): () => void {
-    const turn: OpenTurn = { platformAddress, conversationId };
-    this.#turns.add(turn);
-    return () => {
-      this.#turns.delete(turn);
-    };
-  }
-
-  /** Whether a turn of `conversationId` still owes the tab its end. */
-  isTurnOpen(platformAddress: string, conversationId: string): boolean {
-    return [...this.#turns].some(
-      (turn) => turn.platformAddress === platformAddress && turn.conversationId === conversationId,
-    );
   }
 
   /** The live streams of `conversationId`, one per tab on it. */

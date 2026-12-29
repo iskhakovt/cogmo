@@ -7,7 +7,7 @@ import type { PersistTurnArgs, PersistTurnVerdict } from "./turn-activities.js";
 export interface PersistTurnDeps extends PersistTurnRowsDeps {
   transportStore: PersistTurnRowsDeps["transportStore"] &
     Pick<TransportStore, "listOwedReplyDeliveries">;
-  deliveryRouter: Pick<DeliveryRouter, "replyStored">;
+  deliveryRouter: Pick<DeliveryRouter, "historyChanged">;
 }
 
 /**
@@ -15,8 +15,8 @@ export interface PersistTurnDeps extends PersistTurnRowsDeps {
  * {@link persistTurnRows}, then the reply's delivery rows still `owed`, in
  * the order the workflow delivers them, read on a replay of a committed
  * Complete too, so a retry after a lost result still delivers what the
- * first attempt owed. Each time the
- * router tells the channels that show history that the reply is in it.
+ * first attempt owed. Each time it tells the clients that show history to
+ * read the reply there.
  */
 export async function persistTurn(
   deps: PersistTurnDeps,
@@ -31,7 +31,7 @@ export async function persistTurn(
         turn: await deps.agentStore.getTurn(tx, args.turnId),
       }));
       if (turn === undefined) throw new Error(`persistTurn: no turn ${args.turnId}`);
-      deps.deliveryRouter.replyStored(turn.conversationId);
+      deps.deliveryRouter.historyChanged(turn.conversationId);
       return {
         kind: "persisted",
         replyMessageId,
