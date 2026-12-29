@@ -128,28 +128,45 @@ async function windowStatuses(conversationId: string): Promise<string[]> {
   return statuses;
 }
 
+interface WindowTimer {
+  /** When the window's workflow set it, by its own clock. */
+  setAt: number;
+  /** How long after the window opened it was due. */
+  due: number;
+}
+
 /**
- * How long after its window opened each timer of a window's run was due, by
- * the workflow's own clock: a stalled runner moves when a timer is set, not
- * when it is due.
+ * The timers of each window a workflow run held open, from its history. A
+ * stalled runner moves when a timer is set, not when it is due.
  */
-async function timersDue(conversationId: string, runId: string): Promise<number[]> {
+async function windowTimers(conversationId: string, runId: string): Promise<WindowTimer[][]> {
   const { events } = await flow.temporal.client.workflow
     .getHandle(`debounce:debounce-router:${conversationId}`, runId)
     .fetchHistory();
-  const due: number[] = [];
+  const windows: WindowTimer[][] = [];
   let now = 0;
+  let arrived = false;
   let openedAt: number | null = null;
+  let timers: WindowTimer[] = [];
   for (const event of events ?? []) {
-    if (event.workflowTaskStartedEventAttributes) now = tsToMs(event.eventTime);
-    // The window hands its run on: the next timer belongs to a new window.
-    if (event.activityTaskScheduledEventAttributes) openedAt = null;
+    if (event.workflowExecutionSignaledEventAttributes) arrived = true;
+    if (event.workflowTaskStartedEventAttributes) {
+      now = tsToMs(event.eventTime);
+      // The first arrival handled opens the window, also while it hands on a run.
+      if (arrived) openedAt ??= now;
+      arrived = false;
+    }
+    if (event.activityTaskScheduledEventAttributes) {
+      openedAt = null;
+      timers = [];
+    }
     if (event.timerStartedEventAttributes) {
-      openedAt ??= now;
-      due.push(now + tsToMs(event.timerStartedEventAttributes.startToFireTimeout) - openedAt);
+      if (timers.length === 0) windows.push(timers);
+      const length = tsToMs(event.timerStartedEventAttributes.startToFireTimeout);
+      timers.push({ setAt: now, due: now + length - expectDefined(openedAt, "window opening") });
     }
   }
-  return due;
+  return windows;
 }
 
 describe("debounce router", () => {
@@ -182,29 +199,35 @@ describe("debounce router", () => {
   });
 
   it("fires at the ceiling while inbounds keep arriving", async ({ signal }) => {
-    // A quiet period as long as the ceiling, so that every arrival after the
-    // first would put the fire past the ceiling. A stall can leave an arrival
-    // after the first wake, which rightly gets a wake of its own, so neither
-    // the wakes nor the wall clock are asserted.
+    // A quiet period as long as the ceiling, so that every arrival after a
+    // window's first would put its fire past the ceiling. A stall can leave an
+    // arrival after the first wake, which rightly gets a wake of its own, so
+    // neither the wakes nor the wall clock are asserted.
     const dispatcher = createDispatcher({
       client: flow.temporal.client.workflow,
       taskQueue: flow.taskQueue,
       registry: createRegistry([
         debounceRouterFunction({ idleTimeoutMs: MAX_WAIT_MS, maxWaitMs: MAX_WAIT_MS }),
       ]),
-      caps: CAPS,
+      // More than the test can send, so that one run's history holds every timer.
+      caps: { ...CAPS, window: { signalsPerRun: 2_000 } },
     });
-    const conv = randomUUID();
-    // Without a ceiling this lasts until the test times out.
-    while (wakes(conv).length === 0 && !signal.aborted) {
-      await arriveThrough(dispatcher, conv, nextId());
-      await wait(IDLE_MS / 2);
+    // A stall can also fire a window before its second arrival, which shows
+    // nothing about the ceiling: another conversation then has its turn.
+    let extended = false;
+    while (!extended && !signal.aborted) {
+      const conv = randomUUID();
+      // Without a ceiling this lasts until the test times out.
+      while (wakes(conv).length === 0 && !signal.aborted) {
+        await arriveThrough(dispatcher, conv, nextId());
+        await wait(IDLE_MS / 2);
+      }
+      const [, runId] = runOf(expectDefined(wakes(conv)[0], "wake")).split(":");
+      const windows = await windowTimers(conv, expectDefined(runId, "window run id"));
+      for (const { due } of windows.flat()) expect(due).toBe(MAX_WAIT_MS);
+      extended = windows.some((timers) => new Set(timers.map(({ setAt }) => setAt)).size > 1);
     }
-
-    const [, runId] = runOf(expectDefined(wakes(conv)[0], "wake")).split(":");
-    const due = await timersDue(conv, expectDefined(runId, "window run id"));
-    expect(due[0]).toBe(MAX_WAIT_MS);
-    expect(Math.max(...due)).toBe(MAX_WAIT_MS);
+    expect(extended).toBe(true);
   });
 
   it("wakes with the conversation's newest inbound when a late arrival opens the window", async () => {
