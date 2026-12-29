@@ -288,6 +288,7 @@ export async function bootstrapRuntime(
       timing,
       deliveryRouter: transport.deliveryRouter,
       isTabOpen,
+      replyStored: (reply) => transport.webStreamRegistry.replyStored(reply),
       codingServiceFactory: coding.codingServiceFactory,
       skillRunner,
       mcpRegistry,

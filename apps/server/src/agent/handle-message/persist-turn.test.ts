@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import { expectDefined } from "../../test/assertions.js";
@@ -51,6 +51,7 @@ async function persistable() {
     owedEvents: mock<PersistTurnDeps["owedEvents"]>(),
     stageRuns: mock<PersistTurnDeps["stageRuns"]>(),
     relay: mock<PersistTurnDeps["relay"]>(),
+    replyStored: vi.fn(),
   };
   return { ...ended, deps, deliveries: deliveries.rows };
 }
@@ -79,6 +80,11 @@ describe("persistTurn", () => {
       stage: null,
     });
     expect(replay).toEqual(first);
+    const stored = {
+      conversationId: ended.prep.conversationId,
+      streamKey: ended.turn.executionKey,
+    };
+    expect(vi.mocked(ended.deps.replyStored).mock.calls).toEqual([[stored], [stored]]);
   });
 
   it("returns turn_failed and lists nothing for a turn that failed first", async () => {
@@ -97,6 +103,7 @@ describe("persistTurn", () => {
     ).toEqual({
       kind: "turn_failed",
     });
+    expect(ended.deps.replyStored).not.toHaveBeenCalled();
     expect(ended.deps.transportStore.listOwedReplyDeliveries).not.toHaveBeenCalled();
   });
 });

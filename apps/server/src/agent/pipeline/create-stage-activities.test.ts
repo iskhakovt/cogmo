@@ -118,6 +118,7 @@ async function boundStage() {
     turn: createTurnActivities({
       ...deps,
       publisher: mock<TurnActivityDeps["publisher"]>(),
+      replyStored: vi.fn(),
       admitTurn: vi.fn(),
       failTurn: vi.fn(),
     }),

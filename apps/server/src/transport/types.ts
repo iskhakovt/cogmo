@@ -184,7 +184,7 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("post_skill_result"),
     platformAddress: z.string(),
-    /** The `skill_run_messages` row, the message's id in the Web UI. */
+    /** The `skill_run_messages` row. */
     messageId: z.string(),
     conversationId: z.string(),
     text: z.string(),
@@ -260,7 +260,13 @@ export interface StreamingAdapter {
   stop(): Promise<void>;
   /** Same contract as `Adapter.liveness`. */
   liveness(): ChannelLiveness | null;
-  openStream(platformAddress: string, streamKey: string, opts?: StreamOpts): Promise<StreamHandle>;
+  openStream(
+    platformAddress: string,
+    streamKey: string,
+    opts: StreamOpts | undefined,
+    /** The conversation the stream's text belongs to. */
+    conversationId: string,
+  ): Promise<StreamHandle>;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
   sendVoice?(
     platformAddress: string,

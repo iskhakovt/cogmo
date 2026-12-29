@@ -66,7 +66,7 @@ describe("createDeliveryRouter", () => {
       const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
       await iteration.push(textDelta);
 
-      expect(openStream).toHaveBeenCalledWith("addr-s1", "run-1", undefined);
+      expect(openStream).toHaveBeenCalledWith("addr-s1", "run-1", undefined, ctx().conversationId);
       expect(handle.push).toHaveBeenCalledWith(textDelta);
     });
 

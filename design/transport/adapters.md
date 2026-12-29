@@ -222,7 +222,7 @@ SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel A
 
 The turn's activities and the SSE handler share the process: the `WebUiAdapter` is a `StreamingAdapter` that writes each stream event to the open responses it holds in memory ([web-ui.md](../web-ui.md)). Zero additional infra.
 
-Frames carry no event id, and the replay of missed events from the DB is not built: a tab that lost its stream mid-turn shows the finished turn from history on reload.
+Frames carry no event id, and the replay of missed events from the DB is not built: a tab that lost its stream mid-turn is told once the reply is stored, and reads it from history ([web-ui.md → Chat path](../web-ui.md#chat-path)).
 
 Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem).
 

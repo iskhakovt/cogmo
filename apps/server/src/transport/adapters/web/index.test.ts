@@ -1,16 +1,18 @@
 import { err, ok } from "neverthrow";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { Transport } from "../../transport.js";
 import { WebUiAdapter } from "./index.js";
 import type { SseFrame } from "./stream-registry.js";
 import { WebStreamRegistry } from "./stream-registry.js";
 
 function setup() {
   const registry = new WebStreamRegistry();
-  const adapter = new WebUiAdapter(registry);
+  const resolveSession = vi.fn<Transport["resolveSession"]>().mockResolvedValue(null);
+  const adapter = new WebUiAdapter(registry, resolveSession);
   /** Connect a tab and return the list its frames land in. */
   const connect = (address: string): SseFrame[] => {
     const frames: SseFrame[] = [];
-    registry.register(address, {
+    registry.register(address, "c-1", {
       send: (f) => {
         frames.push(f);
         return true;
@@ -23,16 +25,16 @@ function setup() {
    * a destroyed response and the route's async `close` deregistration.
    */
   const connectDead = (address: string): void => {
-    registry.register(address, { send: () => false });
+    registry.register(address, "c-1", { send: () => false });
   };
-  return { registry, adapter, connect, connectDead };
+  return { registry, adapter, resolveSession, connect, connectDead };
 }
 
 describe("WebUiAdapter", () => {
   it("pushes stream events as default SSE frames to the tab's connection", async () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
-    const handle = await adapter.openStream("tab-1", "run-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     await handle.push({ type: "text_delta", text: "hi" });
     await handle.push({ type: "status", message: "thinking" });
     expect(frames).toEqual([
@@ -44,10 +46,10 @@ describe("WebUiAdapter", () => {
   it("sends the tab nothing when quieted and streams on over the same handle", async () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
-    const handle = await adapter.openStream("tab-1", "run-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     handle.setQuiet(true);
     expect(frames).toEqual([]);
-    expect(await adapter.openStream("tab-1", "run-1")).toBe(handle);
+    expect(await adapter.openStream("tab-1", "run-1", undefined, "c-1")).toBe(handle);
     await handle.push({ type: "text_delta", text: "hi" });
     expect(frames).toEqual([{ data: JSON.stringify({ type: "text_delta", text: "hi" }) }]);
   });
@@ -55,10 +57,10 @@ describe("WebUiAdapter", () => {
   it("emits named lifecycle frames on finish and abort", async () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
-    const streamed = await adapter.openStream("tab-1", "run-1");
+    const streamed = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     await streamed.push({ type: "text_delta", text: "hi" });
     await streamed.finish();
-    await (await adapter.openStream("tab-1", "run-2")).abort("boom");
+    await (await adapter.openStream("tab-1", "run-2", undefined, "c-1")).abort("boom");
     expect(frames).toEqual([
       { data: JSON.stringify({ type: "text_delta", text: "hi" }) },
       { event: "turn-end", data: "{}" },
@@ -75,19 +77,19 @@ describe("WebUiAdapter", () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
 
-    const live = await adapter.openStream("tab-1", "run-1");
+    const live = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     await live.push({ type: "text_delta", text: "hello" });
     await live.finish();
 
     // Repeated finishes: fresh handles, no pushes.
-    await (await adapter.openStream("tab-1", "run-1")).finish();
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
 
     const turnEnds = frames.filter((f) => f.event === "turn-end");
     expect(turnEnds).toHaveLength(1);
 
     // An abort on an un-pushed handle still fires.
-    await (await adapter.openStream("tab-1", "run-1")).abort("boom");
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).abort("boom");
     expect(frames.at(-1)).toEqual({
       event: "turn-abort",
       data: JSON.stringify({ message: "boom" }),
@@ -102,15 +104,15 @@ describe("WebUiAdapter", () => {
     const { adapter, connect } = setup();
 
     // First finish: nobody connected — nothing delivered, nothing recorded.
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
 
     // Tab reconnects during the run's trailing boundaries.
     const frames = connect("tab-1");
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
     expect(frames).toEqual([{ event: "turn-end", data: "{}" }]);
 
     // Delivered once — the next phantom finish is suppressed.
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
     expect(frames).toHaveLength(1);
   });
 
@@ -122,15 +124,15 @@ describe("WebUiAdapter", () => {
     const { adapter, connect, connectDead } = setup();
     connectDead("tab-1");
 
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
 
     // The tab reconnects (its dead connection is replaced) — a later
     // boundary finish must still deliver.
     const frames = connect("tab-1");
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
     expect(frames).toEqual([{ event: "turn-end", data: "{}" }]);
 
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
     expect(frames).toHaveLength(1);
   });
 
@@ -143,34 +145,34 @@ describe("WebUiAdapter", () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
 
-    await (await adapter.openStream("tab-1", "run-1")).finish();
+    await (await adapter.openStream("tab-1", "run-1", undefined, "c-1")).finish();
 
     expect(frames).toEqual([{ event: "turn-end", data: "{}" }]);
 
     // A different run on the same tab gets its own frame.
-    await (await adapter.openStream("tab-1", "run-2")).finish();
+    await (await adapter.openStream("tab-1", "run-2", undefined, "c-1")).finish();
     expect(frames.filter((f) => f.event === "turn-end")).toHaveLength(2);
   });
 
   it("dedups by (runId, address) — a retry reopen returns the same handle", async () => {
     const { adapter } = setup();
-    const first = await adapter.openStream("tab-1", "run-1");
-    const again = await adapter.openStream("tab-1", "run-1");
+    const first = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
+    const again = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     expect(again).toBe(first);
   });
 
   it("gives distinct handles to different tabs on the same run", async () => {
     const { adapter } = setup();
-    const a = await adapter.openStream("tab-1", "run-1");
-    const b = await adapter.openStream("tab-2", "run-1");
+    const a = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
+    const b = await adapter.openStream("tab-2", "run-1", undefined, "c-1");
     expect(b).not.toBe(a);
   });
 
   it("releases the dedup slot on finish so a later reopen is fresh", async () => {
     const { adapter } = setup();
-    const first = await adapter.openStream("tab-1", "run-1");
+    const first = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     await first.finish();
-    const reopened = await adapter.openStream("tab-1", "run-1");
+    const reopened = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     expect(reopened).not.toBe(first);
   });
 
@@ -178,18 +180,18 @@ describe("WebUiAdapter", () => {
     // The push stays ok (SSE is best effort); the finish tells the router the
     // tab didn't see the reply as it streamed.
     const { adapter, connect } = setup();
-    const handle = await adapter.openStream("tab-1", "run-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     expect(await handle.push({ type: "text_delta", text: "missed" })).toEqual(ok(undefined));
     const frames = connect("tab-1");
     await handle.push({ type: "text_delta", text: " seen" });
 
-    expect(await handle.finish()).toEqual(err(expect.stringContaining("no connection")));
+    expect(await handle.finish()).toEqual(err(expect.stringContaining("not shown all")));
     expect(frames.at(-1)).toEqual({ event: "turn-end", data: "{}" });
   });
 
   it("finishes ok when only frames that aren't content went unreceived", async () => {
     const { adapter, connect } = setup();
-    const handle = await adapter.openStream("tab-1", "run-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     await handle.push({ type: "status", message: "thinking" });
     await handle.push({ type: "text_delta", text: "" });
     connect("tab-1");
@@ -201,18 +203,18 @@ describe("WebUiAdapter", () => {
   it("fails its finish for a tool result whose tool start the tab never received", async () => {
     // A tab that joins mid-call can't pair the result with a tool, so it shows nothing of it.
     const { adapter, connect } = setup();
-    const handle = await adapter.openStream("tab-1", "run-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     await handle.push({ type: "tool_start", id: "t1", name: "generate_image", input: {} });
     connect("tab-1");
     await handle.push({ type: "tool_result", name: "generate_image", output: "{}" });
 
-    expect(await handle.finish()).toEqual(err(expect.stringContaining("no connection")));
+    expect(await handle.finish()).toEqual(err(expect.stringContaining("not shown all")));
   });
 
   it("finishes ok for a tool result whose tool start the tab received", async () => {
     const { adapter, connect } = setup();
     connect("tab-1");
-    const handle = await adapter.openStream("tab-1", "run-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
     await handle.push({ type: "tool_start", id: "t1", name: "generate_image", input: {} });
     await handle.push({ type: "tool_result", name: "generate_image", output: "{}" });
 
@@ -221,8 +223,44 @@ describe("WebUiAdapter", () => {
 
   it("drops frames when the tab has no live connection", async () => {
     const { adapter } = setup(); // no connect()
-    const handle = await adapter.openStream("ghost", "run-1");
+    const handle = await adapter.openStream("ghost", "run-1", undefined, "c-1");
     await expect(handle.push({ type: "text_delta", text: "x" })).resolves.toEqual(ok(undefined));
+  });
+});
+
+describe("WebUiAdapter and a tab whose stream changes mid-reply", () => {
+  it("fails the finish though each frame reached one, and has the tab read the stored reply", async () => {
+    const { registry, adapter, connect } = setup();
+    connect("tab-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
+    await handle.push({ type: "text_delta", text: "first" });
+    const frames = connect("tab-1");
+    expect(await handle.finish()).toEqual(err(expect.stringContaining("not shown all")));
+
+    registry.replyStored({ conversationId: "c-1", streamKey: "run-1" });
+    expect(frames).toEqual([
+      { event: "turn-end", data: "{}" },
+      { event: "reply-stored", data: "c-1" },
+    ]);
+  });
+
+  it("tells a tab that saw the whole reply nothing", async () => {
+    const { registry, adapter, connect } = setup();
+    const frames = connect("tab-1");
+    const handle = await adapter.openStream("tab-1", "run-1", undefined, "c-1");
+    await handle.push({ type: "text_delta", text: "all" });
+    await handle.finish();
+    registry.replyStored({ conversationId: "c-1", streamKey: "run-1" });
+    expect(frames.map(({ event }) => event)).toEqual([undefined, "turn-end"]);
+  });
+
+  it("opens the stream though the session read for a move fails", async () => {
+    const { registry, adapter, resolveSession } = setup();
+    const send = vi.fn().mockReturnValue(true);
+    registry.register("tab-1", "c-2", { send });
+    resolveSession.mockRejectedValue(new Error("connection lost"));
+    await adapter.openStream("tab-1", "run-1", undefined, "c-1");
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
@@ -236,14 +274,14 @@ describe("WebUiAdapter posting a scheduled skill's result", () => {
   } as const;
   const posted = { kind: "performed", action: "post_skill_result", outcome: "posted" };
 
-  it("sends an open tab a frame of its own, outside any turn", async () => {
+  it("tells an open tab to read it in history, outside any turn", async () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
     expect(await adapter.act(post)).toEqual(posted);
     expect(frames).toEqual([
       {
         event: "skill-result",
-        data: JSON.stringify({ id: "r-1", conversationId: "c-1", text: "EUR 1.09" }),
+        data: "c-1",
       },
     ]);
   });

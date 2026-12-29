@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ReadyFrame } from "@cogmo/contracts";
 import { z } from "zod";
 import { logger } from "../logger.js";
 import type {
@@ -23,8 +24,8 @@ import { readJsonBody, sendBodyError } from "./body.js";
  * and the SSE registry key. The stream open is the single session owner — it
  * resumes the tab's session onto the conversation (`receive:"all"`); the send
  * route resolves that session and emits. Phase 2a streams live only; there's no
- * `Last-Event-ID` replay yet (a mid-stream disconnect recovers the completed turn
- * from history on reload).
+ * `Last-Event-ID` replay yet (a tab that missed part of a reply reads it from
+ * history once it is stored).
  */
 
 const HEARTBEAT_MS = 15_000;
@@ -240,8 +241,12 @@ async function handleStream(
 
   res.writeHead(200, SSE_HEADERS);
   res.flushHeaders();
-  const deregister = deps.registry.register(tab, sseConnection(res));
-  res.write(serializeFrame({ event: "ready", data: JSON.stringify({ conversationId }) }));
+  const deregister = deps.registry.register(tab, conversationId, sseConnection(res));
+  const ready: ReadyFrame = {
+    conversationId,
+    running: deps.registry.isTurnOpen(tab, conversationId),
+  };
+  res.write(serializeFrame({ event: "ready", data: JSON.stringify(ready) }));
 
   const heartbeat = setInterval(() => {
     if (!res.destroyed && !res.writableEnded) res.write(": ping\n\n");

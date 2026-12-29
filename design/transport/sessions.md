@@ -225,13 +225,13 @@ Closing the old session stops pending responses from the old conversation from b
 
 The SPA mints a per-tab id, which is the session's `platform_address`:
 
-1. `POST /api/chat` opens a conversation row only (`conversations.create`). The tab keeps the stream session of the conversation it is leaving, so an in-flight reply there still lands.
+1. `POST /api/chat` opens a conversation row only (`conversations.create`). The tab keeps the stream session of the conversation it is leaving until the new stream opens.
 2. The stream open resumes the tab onto the conversation with `receive: "all"`, closing the previous stream session.
 3. The stream's disconnect closes the session.
 
-**A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so another conversation's text never streams into the tab's view, its next send still finds its conversation, and a closed tab gets no session back. `start_pipeline`'s answer names the run's page (`/chat/<conversation id>`); a fire's opens the next time `/chat` loads while it is the newest.
+**A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so its next send still finds its conversation, and a closed tab gets no session back. `start_pipeline`'s answer names the run's page (`/chat/<conversation id>`); a fire's opens the next time `/chat` loads while it is the newest.
 
-The exception is a user no other channel reaches, whose tabs a rotation still takes, so a fire or a pipeline start has somewhere to deliver. A fire takes the open ones and leaves the closed ([scheduling.md](../scheduling.md#synthetic-conversation-turn)); a pipeline start takes every tab the user has had. Such a tab shows the new conversation's stream in the old view (frames name no conversation), mixed with what is still owed to the old one when a move lands in mid-turn, since that reply [follows the tab](#replies-follow-a-move-confirmed). Its next send answers 409 until it reopens a conversation, and its disconnect closes only the session its stream opened, not the one the rotation did. Residual: telling an open tab about the new conversation needs a push to it (todo.md → Scheduling).
+The exception is a user no other channel reaches, whose tabs a rotation still takes, so a fire or a pipeline start has somewhere to deliver. A fire takes the open ones and leaves the closed ([scheduling.md](../scheduling.md#synthetic-conversation-turn)); a pipeline start takes every tab the user has had. Such a tab's stream stays on the old conversation, and takes what is still owed there, until something is written for the new one: the stream refuses that, and the tab is told to open the new conversation. The web adapter tells it only when the address's active session is on the new conversation, read after the stream, so a tab whose user has switched chats since isn't taken back. Until it moves, its next send answers 409, and its disconnect closes only the session its stream opened, not the one the rotation did.
 
 ## Reachability Lookups
 

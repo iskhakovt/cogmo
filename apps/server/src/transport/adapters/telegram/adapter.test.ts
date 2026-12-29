@@ -26,7 +26,7 @@ import {
   createAdapter,
   createAdapterWithToken,
 } from "../../../test/telegram/harness.js";
-import type { Adapter, ChannelLiveness, StreamingAdapter } from "../../types.js";
+import type { Adapter, ChannelLiveness } from "../../types.js";
 import { TelegramAdapter } from "./adapter.js";
 import { setup } from "./index.js";
 
@@ -1174,7 +1174,7 @@ describe("TelegramAdapter", () => {
   describe("streaming", () => {
     async function createStreamingAdapter() {
       const { adapter } = await createAdapter();
-      return adapter as unknown as StreamingAdapter;
+      return adapter as unknown as TelegramAdapter;
     }
 
     it("openStream sends initial message on first push", async () => {
@@ -1756,9 +1756,9 @@ describe("TelegramAdapter", () => {
       vi.useRealTimers();
     });
 
-    async function createStreamingAdapter(): Promise<StreamingAdapter> {
+    async function createStreamingAdapter(): Promise<TelegramAdapter> {
       const { adapter } = await createAdapter();
-      return adapter as unknown as StreamingAdapter;
+      return adapter as unknown as TelegramAdapter;
     }
 
     /** Telegram's flood-wait answer, shaped as grammY's `GrammyError` carries it. */
@@ -2151,7 +2151,7 @@ describe("TelegramAdapter", () => {
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
         linkPreviewsOff: async () => false,
       });
-      return { adapter: result.adapter as unknown as StreamingAdapter, attachments };
+      return { adapter: result.adapter as unknown as TelegramAdapter, attachments };
     }
 
     it("sends generated image via sendPhoto on generate_image tool_result", async () => {
@@ -2666,7 +2666,7 @@ describe("TelegramAdapter", () => {
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
         linkPreviewsOff: async () => false,
       });
-      return { adapter: result.adapter as unknown as StreamingAdapter, attachments };
+      return { adapter: result.adapter as unknown as TelegramAdapter, attachments };
     }
 
     it("sends generated document via sendDocument with the provided filename", async () => {

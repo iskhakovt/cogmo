@@ -112,7 +112,7 @@ beforeAll(async () => {
     channelActions: createChannelActions(
       new Map([
         ["tg", { adapter: telegramAdapter() }],
-        ["web", { adapter: new WebUiAdapter(new WebStreamRegistry()) }],
+        ["web", { adapter: new WebUiAdapter(new WebStreamRegistry(), async () => null) }],
         ["direct", { adapter: direct.adapter }],
       ]),
     ),

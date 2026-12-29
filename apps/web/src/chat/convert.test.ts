@@ -1,3 +1,4 @@
+import type { ChatHistoryMessage } from "@cogmo/contracts";
 import { describe, expect, it } from "vitest";
 import {
   appendSkillResult,
@@ -8,6 +9,15 @@ import {
   type UiMessage,
   withHistory,
 } from "./convert.js";
+
+const text = (id: string): UiMessage => ({ id, role: "assistant", text: id, tools: [] });
+
+const row = (id: string, role: "user" | "assistant", text: string): ChatHistoryMessage => ({
+  id,
+  role,
+  text,
+  attachments: [],
+});
 
 const assistant: UiMessage = { id: "a1", role: "assistant", text: "", tools: [] };
 
@@ -257,16 +267,34 @@ describe("splitForwarded", () => {
 });
 
 describe("a scheduled skill's result", () => {
-  const text = (id: string): UiMessage => ({ id, role: "assistant", text: id, tools: [] });
-
   it("lands at the end once, however often its frame or history brings it", () => {
-    const once = appendSkillResult([text("m1")], { id: "r1", text: "EUR 1.09" });
+    const result = row("r1", "assistant", "EUR 1.09");
+    const once = appendSkillResult([text("m1")], result);
     expect(once.map((m) => m.text)).toEqual(["m1", "EUR 1.09"]);
-    expect(appendSkillResult(once, { id: "r1", text: "EUR 1.09" })).toBe(once);
+    expect(appendSkillResult(once, result)).toBe(once);
+  });
+});
+
+describe("withHistory", () => {
+  const none = { ended: new Set<string>(), known: new Set<string>() };
+
+  it("keeps what is on screen and not listed, after the history", () => {
+    const history = [row("m1", "user", "m1"), row("r1", "assistant", "r1")];
+    const merged = withHistory(history, [text("r1"), text("r2")], none);
+    expect(merged.map((m) => m.id)).toEqual(["m1", "r1", "r2"]);
   });
 
-  it("stays when the history that loads after it doesn't list it", () => {
-    const merged = withHistory([text("m1"), text("r1")], [text("r1"), text("r2")]);
-    expect(merged.map((m) => m.id)).toEqual(["m1", "r1", "r2"]);
+  it("drops an ended reply and keeps the one still streaming", () => {
+    const merged = withHistory([], [text("a1"), text("a2")], { ...none, ended: new Set(["a1"]) });
+    expect(merged.map((m) => m.id)).toEqual(["a2"]);
+  });
+
+  it("drops a sent message a new row holds, not one only an earlier row matches", () => {
+    const sent: UiMessage = { id: "u1", role: "user", text: "ok", tools: [] };
+    const history = [row("m1", "user", "ok")];
+    expect(withHistory(history, [sent], none).map((m) => m.id)).toEqual(["m1"]);
+    expect(
+      withHistory(history, [sent], { ...none, known: new Set(["m1"]) }).map((m) => m.id),
+    ).toEqual(["m1", "u1"]);
   });
 });

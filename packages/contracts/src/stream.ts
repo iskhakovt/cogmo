@@ -18,13 +18,10 @@ export type StreamEvent =
   | { type: "retract"; text: string; toolUseIds: ReadonlyArray<string> };
 
 /**
- * The data of a `skill-result` frame: what a scheduled skill returned, a
- * message outside any turn. History lists it under the same id. The
- * conversation is a fresh one when the tab's had gone idle: the server has moved
- * the tab's session there.
+ * The data of the `ready` frame that opens a stream: the one conversation the
+ * stream carries, and whether a turn there still owes this tab its end.
  */
-export interface SkillResultFrame {
-  id: string;
+export interface ReadyFrame {
   conversationId: string;
-  text: string;
+  running: boolean;
 }

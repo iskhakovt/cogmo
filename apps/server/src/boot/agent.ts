@@ -14,6 +14,7 @@ import { createCooldownLapseWakeActivities } from "../agent/cooldown-lapse-wake.
 import { createDocumentTools } from "../agent/document-tools.js";
 import { createObserverActivities, triggerReflection } from "../agent/evolution/index.js";
 import { createTurnActivities } from "../agent/handle-message/create-turn-activities.js";
+import type { PersistTurnDeps } from "../agent/handle-message/persist-turn.js";
 import { createTurnReportActivities } from "../agent/handle-message/report-turn-failure.js";
 import type { FailTurnAndArmArgs } from "../agent/handle-message/turn-activities.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
@@ -122,6 +123,8 @@ export interface AgentFunctionWiring {
   deliveryRouter: DeliveryRouter;
   /** Whether a Web UI tab streams from this process: `WebStreamRegistry.has`. */
   isTabOpen: (platformAddress: string) => boolean;
+  /** Tells the Web UI's tabs that a turn's reply is in history: `WebStreamRegistry.replyStored`. */
+  replyStored: PersistTurnDeps["replyStored"];
   codingServiceFactory: (conversationId: string) => CodingService;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
@@ -148,6 +151,7 @@ export function createAgentFunctions(
     timing,
     deliveryRouter,
     isTabOpen,
+    replyStored,
     codingServiceFactory,
     skillRunner,
     mcpRegistry,
@@ -240,6 +244,7 @@ export function createAgentFunctions(
     }),
     createTurnActivities({
       ...turnDeps,
+      replyStored,
       attachments: core.attachmentStore,
       images: { screen: screenImage, normalize: normalizeImage },
       voiceResolver,

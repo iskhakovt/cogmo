@@ -1,10 +1,5 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
-import type {
-  ChatHistoryAttachment,
-  ChatHistoryMessage,
-  SkillResultFrame,
-  StreamEvent,
-} from "@cogmo/contracts";
+import type { ChatHistoryAttachment, ChatHistoryMessage, StreamEvent } from "@cogmo/contracts";
 
 /** A tool call accumulated from `tool_start` (+ a later `tool_result`) during a turn. */
 export interface UiToolCall {
@@ -89,22 +84,34 @@ export function historyToUi(message: ChatHistoryMessage): UiMessage {
   return { id: message.id, role: message.role, text, tools: [] };
 }
 
-/** `messages` with a scheduled skill's result at the end, unless history already listed it. */
+/** `messages` with a scheduled skill's result at the end, unless it is there already. */
 export function appendSkillResult(
   messages: readonly UiMessage[],
-  { id, text }: Pick<SkillResultFrame, "id" | "text">,
+  result: ChatHistoryMessage,
 ): readonly UiMessage[] {
-  if (messages.some((m) => m.id === id)) return messages;
-  return [...messages, { id, role: "assistant", text, tools: [] }];
+  if (messages.some((m) => m.id === result.id)) return messages;
+  return [...messages, historyToUi(result)];
 }
 
-/** The loaded history, then what arrived while it loaded and it doesn't list. */
+/**
+ * The loaded history, then what is on screen and not in it: a reply that isn't
+ * in `ended`, and a message the user sent that no turn has taken, told by its
+ * text among the rows `known` doesn't have.
+ */
 export function withHistory(
-  history: readonly UiMessage[],
-  arrived: readonly UiMessage[],
+  history: readonly ChatHistoryMessage[],
+  onScreen: readonly UiMessage[],
+  { ended, known }: { ended: ReadonlySet<string>; known: ReadonlySet<string> },
 ): readonly UiMessage[] {
   const listed = new Set(history.map((m) => m.id));
-  return [...history, ...arrived.filter((m) => !listed.has(m.id))];
+  const taken = history.filter((m) => m.role === "user" && !known.has(m.id));
+  const kept = onScreen.filter(
+    (m) =>
+      !listed.has(m.id) &&
+      !ended.has(m.id) &&
+      (m.role !== "user" || !taken.some(({ text }) => text.includes(m.text))),
+  );
+  return [...history.map(historyToUi), ...kept];
 }
 
 function attachmentLine(attachment: ChatHistoryAttachment): string {

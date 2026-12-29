@@ -1,7 +1,7 @@
 /**
- * What a system move (a scheduled fire's or a pipeline start's rotation) does
- * to the Web UI's tabs: the chat routes, the web adapter and the delivery
- * router over the real stores.
+ * What the Web UI's tabs are sent when their conversation changes, by the user
+ * or by a system move (a scheduled fire's or a pipeline start's rotation): the
+ * chat routes, the web adapter and the delivery router over the real stores.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -19,7 +19,7 @@ import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { WebUiAdapter } from "../transport/adapters/web/index.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
-import { createDeliveryRouter } from "../transport/delivery-router.js";
+import { createDeliveryRouter, type DeliveryRouter } from "../transport/delivery-router.js";
 import { createSessions } from "../transport/namespaces/sessions.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { type ChatRouteDeps, handleChat, SessionCloses } from "./chat.js";
@@ -53,29 +53,29 @@ async function openWebUi() {
     shutdown.abort();
     await sessionCloses.settled();
   });
+  const sessions = createSessions({
+    channelId,
+    runInTx: tx,
+    transportStore,
+    agentStore,
+    defaultProfileId: profileId,
+    owedEvents: new DrizzleOwedEventStore(),
+    relay: { wake: async () => undefined },
+    attachments: mock<AttachmentStore>(),
+    idleTimeoutMs: 0,
+    sessionReceive: "all",
+  });
   const deps: ChatRouteDeps = {
-    transport: mockTransportDeep(
-      createSessions({
-        channelId,
-        runInTx: tx,
-        transportStore,
-        agentStore,
-        defaultProfileId: profileId,
-        owedEvents: new DrizzleOwedEventStore(),
-        relay: { wake: async () => undefined },
-        attachments: mock<AttachmentStore>(),
-        idleTimeoutMs: 0,
-        sessionReceive: "all",
-      }),
-    ),
+    transport: mockTransportDeep(sessions),
     registry,
     ownerHandle: "owner",
     shutdownSignal: shutdown.signal,
     sessionCloses,
   };
+  const adapter = new WebUiAdapter(registry, sessions.resolveSession);
   const router = createDeliveryRouter({
     runInTx: tx,
-    adapters: new Map([[channelId, { adapter: new WebUiAdapter(registry) }]]),
+    adapters: new Map([[channelId, { adapter }]]),
     transportStore,
   });
 
@@ -84,11 +84,22 @@ async function openWebUi() {
     profileId,
     conversationId,
     router,
+    /** What `deliverSkillResult` asks of a tab it read on the conversation. */
+    postSkillResult: (tab: string, conversation: string) =>
+      adapter.act({
+        kind: "post_skill_result",
+        platformAddress: tab,
+        messageId: "r-1",
+        conversationId: conversation,
+        text: "EUR 1.09",
+      }),
+    replyStored: (conversation: string) =>
+      registry.replyStored({ conversationId: conversation, streamKey: "turn-1" }),
     isTabOpen: (tab: string) => registry.has(tab),
-    /** A tab showing `conversationId`: what its stream wrote, and its disconnect. */
-    async openTab(tab: string) {
+    /** A tab opening a conversation's stream: what the stream wrote, and its disconnect. */
+    async openTab(tab: string, shown: string = conversationId) {
       const res = mock<ServerResponse>({ destroyed: false, writableEnded: false });
-      const path = `/api/chat/${conversationId}/stream`;
+      const path = `/api/chat/${shown}/stream`;
       const req = mock<IncomingMessage>({
         method: "GET",
         url: `${path}?tab=${tab}`,
@@ -123,6 +134,8 @@ async function openWebUi() {
     sessionOf: (tab: string) => tx((trx) => transportStore.resolveSession(trx, channelId, tab)),
   };
 }
+
+type WebUi = Awaited<ReturnType<typeof openWebUi>>;
 
 async function seedChannel(type: string): Promise<string> {
   return (
@@ -205,6 +218,108 @@ async function fireReminder(user: {
   return admitted.conversationId;
 }
 
+/** Another private conversation of the user's. */
+async function anotherConversation(user: { userId: string; profileId: string }): Promise<string> {
+  const { userId, profileId } = user;
+  return (
+    await tx((trx) => agentStore.createConversation(trx, { userId, profileId, isPrivate: true }))
+  ).id;
+}
+
+/** One iteration of a turn on the conversation, streaming to every tab on it. */
+async function startReply(router: DeliveryRouter, conversationId: string, iteration = 1) {
+  return expectOk(
+    await router.prepareIteration(
+      { conversationId, streamKey: "turn-1", isPrivate: true, routing: { kind: "broadcast" } },
+      { iteration, lease: 1 },
+    ),
+  );
+}
+
+/** The names of the frames a stream wrote, `message` for an unnamed one. */
+function eventsOf(written: string): string[] {
+  return written
+    .split("\n\n")
+    .filter((frame) => frame !== "")
+    .map((frame) => /^event: (.+)$/m.exec(frame)?.[1] ?? "message");
+}
+
+describe("a tab that switches chats while a reply is written", () => {
+  it.each([
+    ["finishes", { kind: "finish" }],
+    ["fails", { kind: "abort", error: "boom" }],
+  ] as const)(
+    "gets none of the rest in the chat it switched to when the reply %s",
+    async (_, ending) => {
+      const web = await openWebUi();
+      await web.openTab("tab-1");
+      const reply = await startReply(web.router, web.conversationId);
+      await reply.push({ type: "text_delta", text: "first half" });
+
+      const other = await web.openTab("tab-1", await anotherConversation(web));
+      const opened = other.written();
+      await reply.push({ type: "text_delta", text: "second half" });
+      await web.router.closeStream("turn-1", ending);
+
+      expect(other.written()).toBe(opened);
+    },
+  );
+
+  it("is told of the running reply when it comes back, and to read it whole once stored", async () => {
+    const web = await openWebUi();
+    await web.openTab("tab-1");
+    const reply = await startReply(web.router, web.conversationId);
+    await reply.push({ type: "text_delta", text: "first " });
+    await web.openTab("tab-1", await anotherConversation(web));
+    await reply.push({ type: "text_delta", text: "second " });
+
+    const back = await web.openTab("tab-1");
+    expect(back.written()).toContain('"running":true');
+    await reply.push({ type: "text_delta", text: "third" });
+    await web.router.closeStream("turn-1", { kind: "finish" });
+    web.replyStored(web.conversationId);
+
+    expect(eventsOf(back.written())).toEqual(["ready", "message", "turn-end", "reply-stored"]);
+  });
+
+  it("is told of no running reply when it comes back after the end, and still of the stored one", async () => {
+    const web = await openWebUi();
+    await web.openTab("tab-1");
+    await startReply(web.router, web.conversationId);
+    await web.openTab("tab-1", await anotherConversation(web));
+    await web.router.closeStream("turn-1", { kind: "finish" });
+
+    const back = await web.openTab("tab-1");
+    expect(back.written()).toContain('"running":false');
+    web.replyStored(web.conversationId);
+    expect(eventsOf(back.written())).toEqual(["ready", "reply-stored"]);
+  });
+
+  it("leaves a second tab on the conversation the whole reply", async () => {
+    const web = await openWebUi();
+    await web.openTab("tab-1");
+    const second = await web.openTab("tab-2");
+    const reply = await startReply(web.router, web.conversationId);
+    await reply.push({ type: "text_delta", text: "first half" });
+    await web.openTab("tab-1", await anotherConversation(web));
+    await reply.push({ type: "text_delta", text: "second half" });
+    await web.router.closeStream("turn-1", { kind: "finish" });
+    web.replyStored(web.conversationId);
+
+    expect(eventsOf(second.written())).toEqual(["ready", "message", "message", "turn-end"]);
+  });
+
+  it("is not sent back by a skill's result for the conversation it left", async () => {
+    const web = await openWebUi();
+    await web.openTab("tab-1");
+    const other = await web.openTab("tab-1", await anotherConversation(web));
+
+    await web.postSkillResult("tab-1", web.conversationId);
+
+    expect(eventsOf(other.written())).toEqual(["ready"]);
+  });
+});
+
 describe("a system move, for a user with a chat besides the Web UI", () => {
   it("leaves a tab on the conversation it shows: no foreign text, and its next send accepted", async () => {
     const web = await openWebUi();
@@ -253,6 +368,31 @@ describe("a system move, for a user with a chat besides the Web UI", () => {
 });
 
 describe("a system move, for a user whose only channel is the Web UI", () => {
+  it.each([
+    ["the new conversation's turn", (web: WebUi, moved: string) => startReply(web.router, moved)],
+    ["a skill's result", (web: WebUi, moved: string) => web.postSkillResult("tab-1", moved)],
+  ])("sends the tab after %s, showing none of it in the old view", async (_, deliver) => {
+    const web = await openWebUi();
+    const tab = await web.openTab("tab-1");
+    const moved = await fireReminder(web);
+
+    await deliver(web, moved);
+
+    expect(eventsOf(tab.written())).toEqual(["ready", "moved"]);
+    expect(tab.written()).toContain(`event: moved\ndata: ${moved}\n`);
+  });
+
+  it("leaves a moved tab where its user went since", async () => {
+    const web = await openWebUi();
+    await web.openTab("tab-1");
+    const moved = await fireReminder(web);
+    const other = await web.openTab("tab-1", await anotherConversation(web));
+
+    await web.postSkillResult("tab-1", moved);
+
+    expect(eventsOf(other.written())).toEqual(["ready"]);
+  });
+
   it("takes the tab, so the new conversation has someone to reach", async () => {
     const web = await openWebUi();
     await web.openTab("tab-1");

@@ -1,5 +1,5 @@
 import { type AppendMessage, useExternalStoreRuntime } from "@assistant-ui/react";
-import type { ChatHistoryMessage, SkillResultFrame, StreamEvent } from "@cogmo/contracts";
+import type { ReadyFrame, StreamEvent } from "@cogmo/contracts";
 import { createEventSource } from "eventsource-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../orpc.js";
@@ -7,7 +7,6 @@ import {
   appendSkillResult,
   applyStreamEvent,
   convertMessage,
-  historyToUi,
   type UiMessage,
   withHistory,
 } from "./convert.js";
@@ -43,50 +42,54 @@ export function useChat(
   const [isRunning, setIsRunning] = useState(false);
   // Id of the assistant message currently being streamed (null between turns).
   const streamingId = useRef<string | null>(null);
-  // Whether any local message (a user send or a streamed turn) has landed since
-  // open. Once true, a late history fetch must not replace the in-memory state.
-  const touched = useRef(false);
+  // The streamed messages whose turn has ended: once stored, history lists them under its own ids.
+  const ended = useRef(new Set<string>());
 
   useEffect(() => {
     let cancelled = false;
     streamingId.current = null;
-    touched.current = false;
+    ended.current = new Set();
     setIsRunning(false);
     setMessages([]);
 
-    // What the first load listed: a later one adds only the results placed since.
-    let listed: ReadonlySet<string> | null = null;
-    const seed = (history: readonly ChatHistoryMessage[]): void => {
-      if (cancelled) return;
-      const known = listed;
-      listed ??= new Set(history.map((m) => m.id));
-      // Only seed history if nothing local has happened yet. A late fetch must
-      // not clobber an optimistic user send or an already-streaming turn —
-      // neither is in `history` yet, so a replace would drop them. Side effect
-      // (Phase 2b): on a mid-stream refresh an early delta also suppresses the
-      // *prior* history for this session (it returns on the next reload). Since
-      // history ids (DB UUID) and live ids (localId) are disjoint, 2b can
-      // prepend history instead of suppressing it.
-      if (!touched.current) {
-        setMessages((prev) => withHistory(history.map(historyToUi), prev));
-      } else if (known !== null) {
-        const placed = history.filter((m) => m.skillResult === true && !known.has(m.id));
-        setMessages((prev) => placed.reduce(appendSkillResult, prev));
-      }
+    const endTurn = (): void => {
+      if (streamingId.current !== null) ended.current.add(streamingId.current);
+      streamingId.current = null;
+      setIsRunning(false);
     };
+
+    // What the first load listed: everything on screen besides it came later.
+    let known: ReadonlySet<string> | null = null;
     // One load at a time, so their answers come in the order they were read.
     let loads = Promise.resolve();
-    const loadHistory = (): void => {
+    /**
+     * Read history again: `all` rebuilds the chat from it, `results` only adds
+     * the scheduled skills' results, so the live turns keep their tool cards.
+     */
+    const loadHistory = (take: "all" | "results"): void => {
       loads = loads
-        .then(() => api.conversations.getMessages({ conversationId }))
-        .then(seed)
+        .then(async () => {
+          const endedBefore = new Set(ended.current);
+          const history = await api.conversations.getMessages({ conversationId });
+          if (cancelled) return;
+          const earlier = known;
+          known ??= new Set(history.map((m) => m.id));
+          setMessages((prev) =>
+            take === "all" || earlier === null
+              ? withHistory(history, prev, { ended: endedBefore, known: earlier ?? new Set() })
+              : history
+                  .filter((m) => m.skillResult === true && !earlier.has(m.id))
+                  .reduce(appendSkillResult, prev),
+          );
+        })
         // With no history the chat opens on what has arrived.
         .catch(() => undefined);
     };
-    loadHistory();
+    loadHistory("all");
 
     const onStreamEvent = (event: StreamEvent): void => {
-      touched.current = true;
+      // A tab that opened mid-turn learns of it from the turn's next event.
+      setIsRunning(true);
       const current = streamingId.current;
       if (current === null) {
         const id = localId("a");
@@ -107,14 +110,22 @@ export function useChat(
       url: `${SSE_BASE}/api/chat/${conversationId}/stream?tab=${encodeURIComponent(tab)}`,
       fetch: credentialed,
       onMessage: (msg) => {
-        if (msg.event === "ready") {
-          // Again, for a skill's result placed after the first load and before the stream opened.
-          loadHistory();
+        if (cancelled) return;
+        if (msg.event === "turn-end") {
+          endTurn();
           return;
         }
-        if (msg.event === "turn-end") {
-          streamingId.current = null;
-          setIsRunning(false);
+        // Part of the reply streamed while this tab was elsewhere.
+        if (msg.event === "reply-stored") {
+          loadHistory("all");
+          return;
+        }
+        if (msg.event === "skill-result") {
+          loadHistory("results");
+          return;
+        }
+        if (msg.event === "moved") {
+          onMoved(msg.data);
           return;
         }
         // Every other frame carries JSON. The server only emits valid frames, so
@@ -126,14 +137,12 @@ export function useChat(
         } catch {
           return;
         }
-        if (msg.event === "skill-result") {
-          // Outside any turn: it leaves the streaming message and `touched` alone.
-          const result = data as SkillResultFrame;
-          if (result.conversationId === conversationId) {
-            setMessages((prev) => appendSkillResult(prev, result));
-          } else {
-            onMoved(result.conversationId);
-          }
+        if (msg.event === "ready") {
+          // The stream opened, for the first time or again: a turn may have
+          // started or ended, and history grown, while there was none.
+          if ((data as ReadyFrame).running) setIsRunning(true);
+          else endTurn();
+          loadHistory("all");
           return;
         }
         if (msg.event === "turn-abort") {
@@ -146,14 +155,12 @@ export function useChat(
           } else {
             // Aborted before any delta — no in-flight message to annotate, so
             // surface a fresh one rather than clearing the spinner silently.
-            touched.current = true;
             setMessages((prev) => [
               ...prev,
               { id: localId("a"), role: "assistant", text: `⚠️ ${message}`, tools: [] },
             ]);
           }
-          streamingId.current = null;
-          setIsRunning(false);
+          endTurn();
           return;
         }
         onStreamEvent(data as StreamEvent);
@@ -173,7 +180,6 @@ export function useChat(
         .join("")
         .trim();
       if (text.length === 0) return;
-      touched.current = true;
       setMessages((prev) => [...prev, { id: localId("u"), role: "user", text, tools: [] }]);
       setIsRunning(true);
       try {

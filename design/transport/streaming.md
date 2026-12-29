@@ -86,7 +86,8 @@ interface StreamingAdapter {
   openStream(
     platformAddress: string,
     streamKey: string,
-    opts?: StreamOpts,
+    opts: StreamOpts | undefined,
+    conversationId: string,  // whose text the stream carries
   ): Promise<StreamHandle>;
   // and the optional sendVoice and act, as on Adapter (adapters.md → Adapter Interface)
 }
@@ -133,7 +134,7 @@ Each adapter decides how to render `StreamEvent`s. The interface delivers typed 
 - Write failures: see [Telegram stream handle](#telegram-stream-handle-confirmed)
 
 **Web UI:**
-- All events pushed as SSE, rendered as rich components (tool cards, streaming text)
+- All events pushed as SSE to the tabs whose stream is on the turn's conversation, rendered as rich components (tool cards, streaming text)
 
 **Direct:** batch only — the reply is an entry on the client's feed ([direct-ingress.md → Replies](direct-ingress.md#replies))
 
@@ -143,7 +144,7 @@ A turn, a chat message's or a pipeline stage's, streams from its activities: eac
 
 **`response/ready` is a notification, not a delivery trigger.** It signals that a chat turn's response is persisted, for the idle timer.
 
-**A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`, when it has one. The web adapter has none: a tab that missed the reply reads it from history on reload. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
+**A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`, when it has one. The web adapter has none: once the reply is stored, a tab that missed any of it is told to read it from history ([web-ui.md → Chat path](../web-ui.md#chat-path)). The web handle's pushes never fail (SSE is best effort); its `finish` errs unless one stream, still the tab's, took all the content, so a tab that switched chats or reconnected isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
 
 **Crash behavior:** a process that dies mid-stream leaves the iteration unstored, so the retry runs it again under a larger lease and streams it from the top; a stored iteration is read back and streams nothing. See Retry Deduplication below.
 
@@ -289,7 +290,7 @@ Targets are known before the response exists: the turn's inbound rows and the co
 | Streaming | `StreamingAdapter` | Before persist (real-time) | `openStream()` → `push()` → `finish()` |
 | Batch | `Adapter` | After persist | `deliver(content)` |
 
-A session on a streaming adapter that also has `deliver` gets the batch path too, for the text its stream failed to show in full and the media its handle didn't send. The web adapter has none: text its stream didn't cover settles `skipped`, unsent media of a covered reply is not sent, and the tab reads the reply from history. Voice always goes after persist, through `sendVoice`.
+A session on a streaming adapter that also has `deliver` gets the batch path too, for the text its stream failed to show in full and the media its handle didn't send. The web adapter has none: text its stream didn't cover settles `skipped`, unsent media of a covered reply is not sent, and the tab is told to read the reply from history. Voice always goes after persist, through `sendVoice`.
 
 ### Error case: the turn fails
 
