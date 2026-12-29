@@ -8,7 +8,7 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 |-|-|-|
 | PostgreSQL | **18 recommended** (14+ accepted via SQL polyfill, but dev-only) | One instance shared by Cogmo and Hindsight; Temporal's databases can sit on it too. CI tests against PG 18 (`pgvector/pgvector:pg18`). PG 18 ships native, monotonic `uuidv7()`; older versions get a `plpgsql` fallback from `apps/server/scripts/init-db.sql` that is non-monotonic and lower quality — fine for local experiments, avoid in production. |
 | pgvector | latest | Postgres extension for vector storage. The `pgvector/pgvector:pg18` image bundles it. |
-| Temporal | Server 1.32.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
+| Temporal | Server 1.33.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
 | [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
 | Docker | latest | For pulling and running the image. |
@@ -305,14 +305,14 @@ HINDSIGHT_API_ENABLE_SESSIONS=false   # new in 1.3.3
 
 ### Temporal
 
-Cogmo's background work and every turn run on Temporal ([`design/orchestration-temporal.md`](design/orchestration-temporal.md)). Run the server image, `temporalio/server`, with every service role in one container. The `temporalio/auto-setup` image is deprecated; `temporalio/admin-tools` creates the schema and the namespace instead. Pin both images to the same server version, e.g. `1.32.2`.
+Cogmo's background work and every turn run on Temporal ([`design/orchestration-temporal.md`](design/orchestration-temporal.md)). Run the server image, `temporalio/server`, with every service role in one container. The `temporalio/auto-setup` image is deprecated; `temporalio/admin-tools` creates the schema and the namespace instead. Pin both images to the same server version, e.g. `1.33.0`.
 
 **Network.** The commands in this guide reach each container by name, which Docker resolves only on a network you create: `docker network create cogmo`. Attach the containers of Postgres and Hindsight to it as `postgres` and `hindsight`, or put their addresses in place of those names.
 
 **Databases.** Temporal keeps its state in two databases, `temporal` and `temporal_visibility`, which can sit on the Postgres Cogmo uses. Give them a role of their own, then create and migrate both from `admin-tools`:
 
 ```bash
-docker run --rm --network cogmo -e PGPASSWORD=<password> --entrypoint sh temporalio/admin-tools:1.32.2 -c '
+docker run --rm --network cogmo -e PGPASSWORD=<password> --entrypoint sh temporalio/admin-tools:1.33.0 -c '
   set -eu
   tool() { temporal-sql-tool --plugin postgres12 --ep postgres -p 5432 -u temporal --pw "$PGPASSWORD" "$@"; }
   tool --db temporal create
@@ -323,7 +323,7 @@ docker run --rm --network cogmo -e PGPASSWORD=<password> --entrypoint sh tempora
   tool --db temporal_visibility update-schema -d /etc/temporal/schema/postgresql/v12/visibility/versioned'
 ```
 
-Before upgrading the server, run the two `update-schema` lines with the new version's `admin-tools`.
+Before upgrading the server, stop it and run the two `update-schema` lines with the new version's `admin-tools`. Server 1.33 refuses to start on the visibility schema 1.32 leaves.
 
 Don't back these databases up, and never restore them from a dump: cogmo rebuilds what they hold from its own database ([Losing Temporal's databases](#losing-temporals-databases)), and an old copy resumes work cogmo has already finished. Back up cogmo's database and the skills repo (`COGMO_SKILLS_PATH`) together.
 
@@ -346,7 +346,7 @@ docker run -d --name temporal --network cogmo \
   -e POSTGRES_PWD=<password> \
   -e BIND_ON_IP=0.0.0.0 \
   -v ./dynamicconfig:/etc/temporal/config/dynamicconfig:ro \
-  temporalio/server:1.32.2
+  temporalio/server:1.33.0
 ```
 
 Leave `system.numConsecutiveWorkflowTaskProblemsToTriggerSearchAttribute` at its default of 5: at 0 the server doesn't report stalled workflows, and the health check warns `unsupported`.
@@ -356,7 +356,7 @@ Leave `system.numConsecutiveWorkflowTaskProblemsToTriggerSearchAttribute` at its
 **Namespace.** Create Cogmo's once the server answers, one per deployment: a second deployment in the same namespace shares its workflow ids, and each boot deletes the other's cron Schedules.
 
 ```bash
-docker run --rm --network cogmo temporalio/admin-tools:1.32.2 \
+docker run --rm --network cogmo temporalio/admin-tools:1.33.0 \
   temporal operator namespace create --address temporal:7233 --namespace cogmo --retention 720h
 ```
 
@@ -454,7 +454,7 @@ The image entrypoint dispatches based on the first arg:
 | `gen-key` | Print a fresh `COGMO_MASTER_KEY` to stdout. |
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
-| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store the one a tool server's config names. See [Replacing a secret](#replacing-a-secret). |
+| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store a new one for a skill or a tool server. See [Replacing a secret](#replacing-a-secret). |
 | `profile` | List the profiles with their tool sets (`list`), replace one's tool set (`tools <profile> <tool>...`) and mark one private (`private <profile> --yes`), org profiles included; see [Profiles](#profiles). |
 | `mcp private <server>` | Offer a tool server's tools only to private profiles that name it; see [A private tool server](#a-private-tool-server). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
@@ -482,7 +482,7 @@ docker exec -i cogmo node dist/main.js secrets set telegram_bot_token < token.tx
 docker run --rm -i --network cogmo … ghcr.io/iskhakovt/cogmo:<version> secrets set telegram_bot_token < token.txt
 ```
 
-An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
+An empty value is refused. So is a name that isn't stored, with the names that are, unless it is a new secret for [a tool server](#a-tool-servers-secret) or [a skill](#a-skills-own-secret). The value isn't checked with its provider.
 
 **Restart `serve` afterwards.** The Claude Code token, voice keys and the secrets skills read apply from their next use, but for anything else it may go on using the old value until then.
 
@@ -511,7 +511,28 @@ A tool server's password or token never has to go through chat. Name it in the c
 docker exec -i cogmo node dist/main.js secrets set mcp:mail:authorization < authorization.txt
 ```
 
-The command stores a new secret only under a name that starts with `mcp:` and that a server's config refers to.
+A new `mcp:` secret is stored only when a server's config refers to it.
+
+### A skill's own secret
+
+Store a key a skill needs as `skill:<key>`, where the key is up to 64 lower-case letters, digits, `-` and `_`, starting with a letter or digit:
+
+```bash
+docker exec -i cogmo node dist/main.js secrets set skill:weather < weather-key.txt
+```
+
+The skill lists that name under `secrets` in its `SKILL.md`. With the skills egress proxy on, add a `binding` and the skill's code never holds the key:
+
+```yaml
+secrets:
+  - name: skill:weather
+    binding:
+      destination: https://api.weather.example/*
+      location: header
+      header: "X-Api-Key: {{value}}"
+```
+
+Any skill that lists the name can use the secret, so check the secrets a deploy's message lists before you approve it. The exception is a name a [private tool server](#a-private-tool-server)'s config also uses: no skill gets that one. A mistyped name isn't caught here: the skill's run fails, naming the secret it lacks.
 
 ### Profiles
 
