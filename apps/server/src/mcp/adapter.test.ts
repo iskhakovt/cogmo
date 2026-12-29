@@ -41,7 +41,7 @@ function makeDescriptor(name = "create_pr"): McpToolDescriptor {
   };
 }
 
-function makePool(callTool: (...args: unknown[]) => Promise<unknown>, repeated = false) {
+function makePool(callTool: (...args: unknown[]) => Promise<unknown>, repeated?: boolean) {
   const conn = {
     callTool: vi.fn(async (...args: unknown[]) => ok(await callTool(...args))),
     listTools: vi.fn(),
@@ -50,7 +50,9 @@ function makePool(callTool: (...args: unknown[]) => Promise<unknown>, repeated =
     close: vi.fn(),
   };
   const pool = mock<McpConnectionPool>();
-  pool.withSession.mockImplementation(async (_serverId, _key, use) => use(conn, { repeated }));
+  pool.withSession.mockImplementation(async (_serverId, _key, use) =>
+    use(conn, { repeated: repeated === true }),
+  );
   return pool;
 }
 

@@ -21,6 +21,9 @@ import type { McpConnection } from "./client.js";
  *            connecting · live ─evict · pool_closed─► (none)
  *            live under a symbol key ─released─► (none)
  *
+ *  ended     (none) ─session_ended─► held by its calls
+ *            held ─last released · evict · pool_closed─► (none)
+ *
  *  health    ok ─MAX_CONNECT_ATTEMPTS failed connects in a row─► unhealthy
  *            unhealthy ─reset · a connect already in flight succeeds─► ok
  * ```

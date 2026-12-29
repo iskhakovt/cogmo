@@ -46,6 +46,7 @@ export class SdkMcpConnection implements McpConnection {
   #transport: Transport;
   #serverId: string;
   #closed = false;
+  #sessionEnded = false;
   #closing: Promise<void> | undefined;
   #closeListeners = new Set<() => void>();
   #toolsChangedListeners = new Set<() => void>();
@@ -116,6 +117,7 @@ export class SdkMcpConnection implements McpConnection {
       return ok(await this.#callTool(name, input, opts));
     } catch (e) {
       if (inSession && e instanceof StreamableHTTPError && e.code === 404) {
+        this.#sessionEnded = true;
         return err({ code: "session_ended", error: e });
       }
       throw e;
@@ -189,8 +191,10 @@ export class SdkMcpConnection implements McpConnection {
     // state keyed by `Mcp-Session-Id`; the DELETE tells the server to release
     // it rather than hold it until server-side expiry. Best-effort: the server
     // may answer 405 (per spec), be gone, or miss the deadline `createTransport`
-    // puts on the request. Other transports have no session to end.
-    if (this.#transport instanceof StreamableHTTPClientTransport) {
+    // puts on the request. Other transports have no session to end. One the
+    // server has ended gets none: a server that reuses ids would end whichever
+    // session has the id by now.
+    if (!this.#sessionEnded && this.#transport instanceof StreamableHTTPClientTransport) {
       try {
         await this.#transport.terminateSession();
       } catch (err) {

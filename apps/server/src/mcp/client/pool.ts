@@ -57,7 +57,7 @@ interface ConnectFailure {
  *   call reconnects; a second failed connect in a row, whoever's, leaves the
  *   server unhealthy, opening no session until `reset`.
  * - **Ended session.** A call the server answered with `session_ended` runs
- *   once more in a new session, which the conversation's other calls share.
+ *   once more in a new session, shared with the conversation's others that were.
  * - **Idle eviction.** Each live connection has a timer, closing it once it
  *   has gone `idleEvictionMs` unused.
  * - **Cap.** A server has at most `maxSessionsPerServer` sessions.
@@ -100,26 +100,32 @@ export class McpConnectionPool {
       run: { repeated: boolean },
     ) => Promise<Result<T, McpSessionEnded>>,
   ): Promise<Result<T, McpPoolError>> {
-    const first = await this.#runOnce(serverId, key, (c) => use(c, { repeated: false }));
-    if (first.isOk() || first.error.code !== "session_ended") return first;
-    return this.#runOnce(serverId, key, (c) => use(c, { repeated: true }));
+    return this.#run(serverId, key, use, { repeated: false });
   }
 
-  async #runOnce<T>(
+  async #run<T>(
     serverId: string,
     key: SessionKey,
-    use: (connection: McpConnection) => Promise<Result<T, McpSessionEnded>>,
+    use: (
+      connection: McpConnection,
+      run: { repeated: boolean },
+    ) => Promise<Result<T, McpSessionEnded>>,
+    run: { repeated: boolean },
   ): Promise<Result<T, McpPoolError>> {
     const session = await this.#getConnection(serverId, key);
     if (session.isErr()) return err(session.error);
     const connection = session.value;
     try {
-      const used = await use(connection);
-      if (used.isErr()) this.#feed(serverId, { type: "session_ended", key, connection });
-      return used;
+      const used = await use(connection, run);
+      if (used.isOk()) return used;
+      this.#feed(serverId, { type: "session_ended", key, connection });
+      if (run.repeated) return used;
     } finally {
       this.#feed(serverId, { type: "released", key, connection, at: Date.now() });
     }
+    // Nothing is awaited between the old session leaving and this asking for
+    // the new one, so no other caller takes its place at the cap.
+    return this.#run(serverId, key, use, { repeated: true });
   }
 
   /**

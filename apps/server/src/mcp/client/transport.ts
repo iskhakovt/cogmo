@@ -89,7 +89,7 @@ export async function createTransport(
 
 /**
  * Every `close()` shares one teardown, which ends once the server process has
- * exited. The SDK's own second `close()` returns at once, and its client makes
+ * exited or, if it ignored SIGTERM, been sent SIGKILL. The SDK's own second `close()` returns at once, and its client makes
  * the first itself, unawaited, when the handshake fails.
  */
 class StdioTransport extends StdioClientTransport {

@@ -341,6 +341,20 @@ describe("SdkMcpConnection", () => {
     expect(order).toEqual(["terminate", "close"]);
   });
 
+  it("sends no DELETE for a session the server has ended", async () => {
+    const { client, httpTransport } = setupHttpConn();
+    vi.spyOn(httpTransport, "sessionId", "get").mockReturnValue("s-1");
+    const terminateSession = vi.spyOn(httpTransport, "terminateSession").mockResolvedValue();
+    client.callTool.mockRejectedValue(new StreamableHTTPError(404, "gone"));
+
+    const conn = new SdkMcpConnection(client, httpTransport as unknown as Transport, SERVER_ID);
+    await conn.connect();
+    expect((await conn.callTool("x", {}, { timeoutMs: 1000 })).isErr()).toBe(true);
+    await conn.close();
+    expect(terminateSession).not.toHaveBeenCalled();
+    expect(client.close).toHaveBeenCalledOnce();
+  });
+
   it("swallows terminateSession errors so close still completes", async () => {
     const { client, httpTransport } = setupHttpConn();
     vi.spyOn(httpTransport, "terminateSession").mockRejectedValue(

@@ -363,6 +363,14 @@ describe("the pool's server machine", () => {
       }
     });
 
+    it("keeps an ended session's connection through every event but its release and the server's end", () => {
+      const ends: EventName[] = ["released", "evict", "pool_closed"];
+      for (const { stateName, eventName, before, after } of PAIRS) {
+        if (before?.ended.size !== 1 || ends.includes(eventName)) continue;
+        expect(after.entry?.ended, `${stateName} × ${eventName}`).toEqual(before.ended);
+      }
+    });
+
     it("settles every waiter exactly once", () => {
       for (const { stateName, eventName, before, after } of PAIRS) {
         const was = before?.sessions.get(KEY);

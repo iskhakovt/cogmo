@@ -201,7 +201,7 @@ describe("a session the server has ended", () => {
     const pool = makePool({ spawn });
     const call = pendingCall(pool);
     await flush();
-    call.runs[0]?.answer(err(ENDED));
+    expectDefined(call.runs[0], "run").answer(err(ENDED));
     await flush();
 
     expect(call.runs.map((r) => [r.connection, r.repeated])).toEqual([
@@ -210,7 +210,7 @@ describe("a session the server has ended", () => {
     ]);
     expect(connections[0]?.close).toHaveBeenCalledOnce();
     expect(connections[0]?.openSubscriptions()).toBe(0);
-    call.runs[1]?.answer(ok("done"));
+    expectDefined(call.runs[1], "run").answer(ok("done"));
     expect(await call.result).toEqual(ok("done"));
     expect(await connected(pool, "s1")).toBe(connections[1]);
     await pool.close();
@@ -248,9 +248,9 @@ describe("a session the server has ended", () => {
     const [early, late, slow] = [pendingCall(pool), pendingCall(pool), pendingCall(pool)];
     await flush();
 
-    early.runs[0]?.answer(err(ENDED));
+    expectDefined(early.runs[0], "run").answer(err(ENDED));
     await flush();
-    late.runs[0]?.answer(err(ENDED));
+    expectDefined(late.runs[0], "run").answer(err(ENDED));
     await flush();
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(early.runs[1]?.connection).toBe(connections[1]);
@@ -258,14 +258,14 @@ describe("a session the server has ended", () => {
 
     // Still open for the call that has not heard back.
     expect(connections[0]?.close).not.toHaveBeenCalled();
-    slow.runs[0]?.answer(ok("ran before the end"));
+    expectDefined(slow.runs[0], "run").answer(ok("ran before the end"));
     expect(await slow.result).toEqual(ok("ran before the end"));
     expect(slow.runs).toHaveLength(1);
     expect(connections[0]?.close).toHaveBeenCalledOnce();
     expect(connections[1]?.close).not.toHaveBeenCalled();
 
-    early.runs[1]?.answer(ok("a"));
-    late.runs[1]?.answer(ok("b"));
+    expectDefined(early.runs[1], "run").answer(ok("a"));
+    expectDefined(late.runs[1], "run").answer(ok("b"));
     await Promise.all([early.result, late.result]);
     await pool.close();
   });
@@ -307,13 +307,37 @@ describe("a session the server has ended", () => {
     await pool.close();
   });
 
+  it("gives the replacement the ended session's place, not another caller", async () => {
+    const { spawn } = freshRunner();
+    const pool = makePool({ spawn }, undefined, 60_000, 1);
+    const call = pendingCall(pool);
+    await flush();
+    expectDefined(call.runs[0], "run").answer(err(ENDED));
+    // Another conversation asks on every microtask of the replacement.
+    const others: Promise<McpPoolError>[] = [];
+    for (let step = 0; step < 20; step++) {
+      others.push(failure(pool, "s1", "conv-2"));
+      await null;
+    }
+    expect(new Set((await Promise.all(others)).map((e) => e.code))).toEqual(
+      new Set(["at_capacity"]),
+    );
+    await flush();
+    expectDefined(call.runs[1], "run").answer(ok("done"));
+    expect(await call.result).toEqual(ok("done"));
+    await pool.close();
+  });
+
   it.each(["evict", "close"] as const)(
     "%s waits for an ended session's connection to close, and for the replacement's",
     async (teardown) => {
       const closing = Promise.withResolvers<void>();
       const old = { ...fakeConnection(), close: vi.fn(() => closing.promise) };
       const replacement = fakeConnection();
-      const closeReplacement = vi.spyOn(replacement, "close");
+      const closingReplacement = Promise.withResolvers<void>();
+      const closeReplacement = vi
+        .spyOn(replacement, "close")
+        .mockReturnValue(closingReplacement.promise);
       const arriving = Promise.withResolvers<McpConnection>();
       const spawn = vi
         .fn<Runner["spawn"]>()
@@ -322,7 +346,7 @@ describe("a session the server has ended", () => {
       const pool = makePool({ spawn });
       const [found, held] = [pendingCall(pool), pendingCall(pool)];
       await flush();
-      found.runs[0]?.answer(err(ENDED));
+      expectDefined(found.runs[0], "run").answer(err(ENDED));
       await flush();
       expect(old.close).not.toHaveBeenCalled();
 
@@ -336,9 +360,12 @@ describe("a session the server has ended", () => {
       expect(closeReplacement).toHaveBeenCalledOnce();
       expect(done.settled).toBe(false);
       closing.resolve();
+      await flush();
+      expect(done.settled).toBe(false);
+      closingReplacement.resolve();
       await done.promise;
 
-      held.runs[0]?.fail(new Error("closed"));
+      expectDefined(held.runs[0], "run").fail(new Error("closed"));
       await expect(held.result).rejects.toThrow("closed");
       expect(old.close).toHaveBeenCalledOnce();
       await pool.close();
