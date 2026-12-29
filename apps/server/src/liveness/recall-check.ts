@@ -41,8 +41,8 @@ type RecallState =
       readonly kind: "checking";
       readonly since: number;
       readonly failedProbes: number;
-      /** The number of the first turn's failure no probe has settled; null when only probes failed. */
-      readonly recallFailure: number | null;
+      /** Whether a turn's recall failed, rather than only probes. */
+      readonly recallFailed: boolean;
     }
   | { readonly kind: "down"; readonly since: number; readonly error: string };
 
@@ -75,11 +75,11 @@ class RecallCheckImpl implements RecallCheck {
   #probing = false;
   #probedAt: number | null = null;
   /**
-   * Failures so far, of turns' recalls and probes. A recall or a probe notes
-   * it at its start: one that works says nothing of a failure numbered later,
-   * since it may have got past the fault before the fault began.
+   * Turns' recalls and probes that worked so far. Each attempt notes it at its
+   * start, and its failure counts only if it hasn't moved: a failure is
+   * evidence only when it started after the last success.
    */
-  #failures = 0;
+  #successes = 0;
 
   constructor(deps: RecallCheckDeps) {
     this.#deps = deps;
@@ -87,7 +87,7 @@ class RecallCheckImpl implements RecallCheck {
       kind: "checking",
       since: deps.monotonic(),
       failedProbes: 0,
-      recallFailure: null,
+      recallFailed: false,
     };
   }
 
@@ -105,14 +105,14 @@ class RecallCheckImpl implements RecallCheck {
       retainBatch: (...args) => memory.retainBatch(...args),
       reflect: (...args) => memory.reflect(...args),
       recall: async (bankId, query, options) => {
-        const failuresBefore = this.#failures;
+        const successesBefore = this.#successes;
         try {
           const result = await memory.recall(bankId, query, options);
-          this.#recallWorked(failuresBefore);
+          this.#recallWorked();
           return result;
         } catch (err) {
           // A recall its caller gave up on says nothing about Hindsight.
-          if (options?.signal?.aborted !== true) this.#recallFailed(err);
+          if (options?.signal?.aborted !== true) this.#recallFailed(err, successesBefore);
           throw err;
         }
       },
@@ -147,27 +147,24 @@ class RecallCheckImpl implements RecallCheck {
     return { status: "pass", observedValue: null };
   }
 
-  #recallWorked(failuresBefore: number): void {
+  #recallWorked(): void {
+    this.#successes += 1;
     this.#unexplained = 0;
-    if (this.#failures === failuresBefore) this.#state = { kind: "working" };
+    this.#state = { kind: "working" };
   }
 
-  #recallFailed(err: unknown): void {
+  #recallFailed(err: unknown, successesBefore: number): void {
+    if (this.#successes !== successesBefore) return;
     this.#lastError = describe(err);
-    this.#failures += 1;
-    const failure = this.#failures;
     this.#state = match(this.#state)
       .returnType<RecallState>()
       .with({ kind: "working" }, () => ({
         kind: "checking",
         since: this.#deps.monotonic(),
         failedProbes: 0,
-        recallFailure: failure,
+        recallFailed: true,
       }))
-      .with({ kind: "checking" }, (state) => ({
-        ...state,
-        recallFailure: state.recallFailure ?? failure,
-      }))
+      .with({ kind: "checking" }, (state) => ({ ...state, recallFailed: true }))
       .with({ kind: "down" }, (state) => state)
       .exhaustive();
   }
@@ -179,48 +176,34 @@ class RecallCheckImpl implements RecallCheck {
     if (this.#probedAt !== null && now - this.#probedAt < bounds.probeEveryMs) return;
     this.#probing = true;
     this.#probedAt = now;
-    const failuresBefore = this.#failures;
+    const successesBefore = this.#successes;
     void Promise.try(probe, AbortSignal.timeout(bounds.probeDeadlineMs))
       .then(
-        () => this.#probePassed(now, failuresBefore),
-        (err: unknown) => this.#probeFailed(err),
+        () => this.#probePassed(),
+        (err: unknown) => this.#probeFailed(err, successesBefore),
       )
       .finally(() => {
         this.#probing = false;
       });
   }
 
-  #probePassed(startedAt: number, failuresBefore: number): void {
-    // One probe runs at a time, so any failure since this one started is a turn's.
-    const settled: RecallState =
-      this.#failures === failuresBefore
-        ? { kind: "working" }
-        : {
-            kind: "checking",
-            since: startedAt,
-            failedProbes: 0,
-            recallFailure: failuresBefore + 1,
-          };
-    this.#state = match(this.#state)
-      .returnType<RecallState>()
-      .with({ kind: "checking" }, (state) => {
-        if (state.recallFailure !== null && state.recallFailure > failuresBefore) {
-          return { ...state, failedProbes: 0 };
-        }
-        if (state.recallFailure !== null) this.#unexplained += 1;
-        return settled;
+  #probePassed(): void {
+    this.#successes += 1;
+    match(this.#state)
+      .with({ kind: "checking", recallFailed: true }, () => {
+        this.#unexplained += 1;
       })
       .with({ kind: "down" }, () => {
         this.#unexplained = 0;
-        return settled;
       })
-      .with({ kind: "working" }, (state) => state)
+      .with({ kind: P.union("checking", "working") }, () => undefined)
       .exhaustive();
+    this.#state = { kind: "working" };
   }
 
-  #probeFailed(err: unknown): void {
+  #probeFailed(err: unknown, successesBefore: number): void {
+    if (this.#successes !== successesBefore) return;
     const error = describe(err);
-    this.#failures += 1;
     this.#state = match(this.#state)
       .returnType<RecallState>()
       .with({ kind: "checking" }, (state) => {
@@ -229,14 +212,9 @@ class RecallCheckImpl implements RecallCheck {
           ? { kind: "down", since: state.since, error }
           : { ...state, failedProbes };
       })
-      // A turn's recall worked while the probe ran: the next probe decides.
-      .with({ kind: "working" }, () => ({
-        kind: "checking",
-        since: this.#deps.monotonic(),
-        failedProbes: 1,
-        recallFailure: null,
-      }))
       .with({ kind: "down" }, ({ since }) => ({ kind: "down", since, error }))
+      // Only a success leads here, and it discounts this probe above.
+      .with({ kind: "working" }, (state) => state)
       .exhaustive();
   }
 }

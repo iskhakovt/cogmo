@@ -24,6 +24,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Numbers in [0, 1) that a seed repeats (mulberry32). */
+function seededRandom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 /** A check whose Hindsight a test breaks and mends, for turns and probes apart. */
 function harness() {
   const clock = { now: 0 };
@@ -228,108 +239,167 @@ describe("recallCheck", () => {
     expect(h.probe).toHaveBeenCalledTimes(2);
   });
 
-  it("settles a failure with a probe that started after it, not one already running", async () => {
+  it.each(["the recall", "the probe"] as const)(
+    "discounts the failed probes from before a recall that works, when %s ends first",
+    async (first) => {
+      const h = await working();
+      h.hindsight.turnsFail = true;
+      h.hindsight.probesFail = true;
+      await h.recall();
+      await h.ticks(5);
+      expect(h.probe).toHaveBeenCalledTimes(2);
+
+      const works = Promise.withResolvers<{ memories: [] }>();
+      vi.mocked(h.provider.recall).mockReturnValueOnce(works.promise);
+      const slow = h.recall();
+      const fails = Promise.withResolvers<void>();
+      h.probe.mockReturnValueOnce(fails.promise);
+      await h.recall();
+      const ends = [
+        async () => {
+          works.resolve({ memories: [] });
+          await slow;
+        },
+        async () => {
+          fails.reject(broken());
+          await settle();
+        },
+      ];
+      h.clock.now += BOUNDS.probeEveryMs;
+      h.check.evaluate(h.clock.now);
+      expect(h.probe).toHaveBeenCalledTimes(3);
+      for (const end of first === "the recall" ? ends : ends.toReversed()) await end();
+
+      expect(h.check.available()).toBe(true);
+      await h.ticks(20);
+      expect(h.probe).toHaveBeenCalledTimes(3);
+      expect(await h.tick()).toEqual(PASS);
+    },
+  );
+
+  it("stays up when a probe fails during every working recall, for an hour", async () => {
     const h = harness();
-    const early = Promise.withResolvers<void>();
-    h.probe.mockReturnValueOnce(early.promise);
-    await h.tick();
+    h.hindsight.probesFail = true;
+    for (let minute = 0; minute < 60; minute += 1) {
+      const works = Promise.withResolvers<{ memories: [] }>();
+      vi.mocked(h.provider.recall).mockReturnValueOnce(works.promise);
+      const slow = h.recall();
+      // Another query draws an error, so a probe is due.
+      h.hindsight.turnsFail = true;
+      await h.recall();
+      await h.tick();
+      works.resolve({ memories: [] });
+      await slow;
+      expect(h.check.available()).toBe(true);
+      expect(await h.tick()).toEqual(PASS);
+      await h.ticks(2);
+    }
+    expect(h.probe.mock.calls.length).toBeGreaterThan(50);
+  });
+
+  it("lets a recall that works settle one that failed beside it, until the next fails", async () => {
+    const h = await working();
+    const works = Promise.withResolvers<{ memories: [] }>();
+    vi.mocked(h.provider.recall).mockReturnValueOnce(works.promise);
+    const slow = h.recall();
     h.hindsight.turnsFail = true;
     h.hindsight.probesFail = true;
     await h.recall();
-    early.resolve();
-    await settle();
+    works.resolve({ memories: [] });
+    await slow;
+    await h.ticks(20);
+    expect(h.probe).not.toHaveBeenCalled();
 
-    await h.ticks(12);
-    expect(h.probe).toHaveBeenCalledTimes(4);
-    expect(h.check.available()).toBe(false);
-  });
-
-  it("counts each failure once when every probe that passes overlaps another", async () => {
-    const h = await working();
-    h.hindsight.turnsFail = true;
-    h.probe.mockImplementation(async () => {
-      await h.recall();
-    });
     await h.recall();
-    await h.ticks(7);
-    expect(await h.tick()).toEqual(PASS);
-    expect(await h.tick()).toMatchObject({ status: "warn", reason: "flapping" });
-    expect(h.check.available()).toBe(true);
-  });
-
-  it("doesn't count a failure at a probe that was already running", async () => {
-    const h = harness();
-    h.hindsight.turnsFail = true;
-    h.probe.mockImplementationOnce(async () => {
-      await h.recall();
-    });
-    await h.ticks(5);
-    await h.recall();
-    await h.ticks(5);
-    expect(h.probe).toHaveBeenCalledTimes(3);
-    expect(await h.tick()).toEqual(PASS);
-  });
-
-  it("ends an outage at a probe that passes, though a recall failed while it ran", async () => {
-    const h = await down();
-    const slow = Promise.withResolvers<void>();
-    h.probe.mockReturnValueOnce(slow.promise);
-    await h.ticks(4);
-    await h.recall();
-    slow.resolve();
-    await settle();
-    expect(h.check.available()).toBe(true);
-
-    // The failure is still open: with probes failing again, recall goes down again.
-    await h.ticks(13);
-    expect(h.check.available()).toBe(false);
-  });
-
-  it("keeps a failure open when a recall that began before it works", async () => {
-    const h = await working();
-    const early = Promise.withResolvers<{ memories: [] }>();
-    vi.mocked(h.provider.recall).mockReturnValueOnce(early.promise);
-    const first = h.recall();
-    h.hindsight.turnsFail = true;
-    h.hindsight.probesFail = true;
-    await h.recall();
-    early.resolve({ memories: [] });
-    expect(await first).toEqual({ memories: [] });
-
     await h.ticks(9);
     expect(h.check.available()).toBe(false);
   });
 
-  it("checks on when a probe fails after a recall worked beside it", async () => {
+  it("doesn't count towards flapping a failure from before a recall that worked", async () => {
     const h = await working();
     h.hindsight.turnsFail = true;
-    await h.recall();
-    const slow = Promise.withResolvers<void>();
-    h.probe.mockReturnValueOnce(slow.promise);
-    await h.tick();
-    h.hindsight.turnsFail = false;
-    await h.recall();
-    h.hindsight.probesFail = true;
-    slow.reject(broken());
-    await settle();
-
-    await h.ticks(8);
-    expect(h.check.available()).toBe(false);
+    for (let i = 0; i < 4; i += 1) {
+      await h.recall();
+      const probe = Promise.withResolvers<void>();
+      h.probe.mockReturnValueOnce(probe.promise);
+      await h.ticks(4);
+      const works = Promise.withResolvers<{ memories: [] }>();
+      vi.mocked(h.provider.recall).mockReturnValueOnce(works.promise);
+      const slow = h.recall();
+      await h.recall();
+      works.resolve({ memories: [] });
+      await slow;
+      probe.resolve();
+      await settle();
+      expect(await h.tick()).toEqual(PASS);
+    }
+    // Two more after the last working recall, each contradicted.
+    for (let i = 0; i < 2; i += 1) {
+      await h.recall();
+      await h.ticks(5);
+    }
+    expect(await h.tick()).toEqual(PASS);
   });
 
-  it("leaves a failure settled once a later recall worked, whatever the probe beside them does", async () => {
-    const h = harness();
-    const slow = Promise.withResolvers<void>();
-    h.probe.mockReturnValueOnce(slow.promise);
-    await h.tick();
-    h.hindsight.turnsFail = true;
-    await h.recall();
-    h.hindsight.turnsFail = false;
-    await h.recall();
-    slow.resolve();
-    await settle();
-    await h.ticks(20);
-    expect(h.probe).toHaveBeenCalledTimes(1);
+  it("is down exactly after three failed probes that started after the last success", async () => {
+    const seen = { down: 0, flapping: 0 };
+    for (let seed = 1; seed <= 300; seed += 1) {
+      const random = seededRandom(seed);
+      const failing = { turn: random(), probe: random() };
+      const h = harness();
+      let step = 0;
+      let lastSuccess = -1;
+      let lastTurnSuccess = -1;
+      let turnFailures: number[] = [];
+      let probeFailures: number[] = [];
+      type Pending = { startedAt: number; end: PromiseWithResolvers<void> };
+      const turns: Pending[] = [];
+      const probes: Pending[] = [];
+      const begin = (into: Pending[]) => {
+        const end = Promise.withResolvers<void>();
+        into.push({ startedAt: step, end });
+        return end.promise;
+      };
+      h.probe.mockImplementation(() => begin(probes));
+      vi.mocked(h.provider.recall).mockImplementation(async () => {
+        await begin(turns);
+        return { memories: [] };
+      });
+      for (; step < 80; step += 1) {
+        const move = random();
+        if (move < 0.35) {
+          h.clock.now += TICK_MS;
+          h.check.evaluate(h.clock.now);
+        } else if (move < 0.55) void h.recall();
+        else {
+          const kind = random() < 0.5 ? "turn" : "probe";
+          const from = kind === "turn" ? turns : probes;
+          const [ended] = from.splice(Math.floor(random() * from.length), 1);
+          if (ended === undefined) continue;
+          if (random() < failing[kind]) {
+            ended.end.reject(broken());
+            (kind === "turn" ? turnFailures : probeFailures).push(ended.startedAt);
+          } else {
+            ended.end.resolve();
+            lastSuccess = step;
+            if (kind === "turn") lastTurnSuccess = step;
+          }
+        }
+        await settle();
+        probeFailures = probeFailures.filter((at) => at > lastSuccess);
+        turnFailures = turnFailures.filter((at) => at > lastTurnSuccess);
+        const where = `seed ${seed}, step ${step}`;
+        expect(h.check.available(), where).toBe(probeFailures.length < BOUNDS.downAfterProbes);
+        const { reason } = { reason: undefined, ...h.check.evaluate(h.clock.now) };
+        if (reason === "failed") seen.down += 1;
+        if (reason === "flapping") {
+          seen.flapping += 1;
+          expect(turnFailures.length, where).toBeGreaterThanOrEqual(BOUNDS.unexplainedAfter);
+        }
+      }
+    }
+    expect(seen.down).toBeGreaterThan(100);
+    expect(seen.flapping).toBeGreaterThan(100);
   });
 
   it("hands a recall's result and its error to the caller unchanged", async () => {
