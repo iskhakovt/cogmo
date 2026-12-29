@@ -24,7 +24,7 @@ import {
   SKILL_MANIFEST_FILE,
   SKILL_TEST_FILE,
 } from "../skill-source.js";
-import type { ExecuteRegisterResult } from "../store/index.js";
+import type { ExecuteRegisterParams, ExecuteRegisterResult } from "../store/index.js";
 import type { ClassifierLog, SkillManifest, SkillSchemas, SkillTestsRecord } from "../types.js";
 import { describeWasmPackagesError, type SkillSchemaImportError } from "../worker-wasm/wasm.js";
 import { advanceMain, runDeployTx } from "./advance-main.js";
@@ -44,6 +44,7 @@ import {
   rejectedResult,
 } from "./register-result.js";
 import { registerSchemas } from "./schemas.js";
+import { specDrift } from "./spec-drift.js";
 import {
   type RegisterEgress,
   type RegisterGrant,
@@ -55,7 +56,7 @@ const NON_FAST_FORWARD = "non_fast_forward: rebase branch onto main and retry";
 const log = logger.child({ component: "skills.runner" });
 
 /** A sha that passed every check `register` makes before its transaction. */
-interface PreparedRegister {
+export interface PreparedRegister {
   manifest: SkillManifest;
   body: string;
   classifierLog: ClassifierLog;
@@ -79,7 +80,12 @@ export async function registerSkill(
   const resolved = await resolveBranch(repoPath, opts.branch);
   if (resolved.isErr()) return resolved.error;
   const branchSha = resolved.value;
-  const prepared = await prepareRegister(deps, repo, branchSha, opts.signal);
+  const prepared = await prepareRegister(
+    deps,
+    repo,
+    { sha: branchSha, approved: null },
+    opts.signal,
+  );
   // The last point an abort stops the deploy: the transaction moves main.
   // Checked ahead of the outcome, so an abort surfaces as itself, not as a
   // rejection it caused.
@@ -87,27 +93,25 @@ export async function registerSkill(
   if (prepared.isErr()) return rejectionResult(branchSha, prepared.error);
   const { manifest, body, classifierLog, lockfile, schemas } = prepared.value;
 
-  const schedule = manifest.schedule ?? null;
-  const executed = await runDeployTx(deps.runInTx, (tx) =>
-    deps.store.executeRegister(tx, {
-      name: manifest.name,
-      tier: manifest.tier,
-      riskTier: classifierLog.risk_tier,
-      effects: manifest.effects,
-      schedule,
-      scheduleNextRunAt: deps.scheduleNextRunAt(schedule),
-      branchTipSha: branchSha,
-      lockfileHash: lockfile?.hash ?? null,
-      inputs: schemas.inputs,
-      outputs: schemas.outputs,
-      classifierLog,
+  const executed = await runDeployTx(deps.runInTx, async (tx) => {
+    // One writer: the draft registers its own version. A draft opened after
+    // this snapshot isn't seen, and stops when it finds the name taken.
+    const draft = await deps.drafts.store.getOpenDraftByName(tx, manifest.name);
+    if (draft !== undefined) {
+      return {
+        kind: "rejected" as const,
+        reason: `draft_open: a draft of '${manifest.name}' is open; finish or abandon it first`,
+      };
+    }
+    return deps.store.executeRegister(tx, {
+      ...registerParams(deps, branchSha, prepared.value),
       runAs: deployRunAs(deps.defaultRunAs, opts.origin),
       applyFilesystem: async () => {
         await deps.store.markMainAdvanced(tx, branchSha);
         await advanceMain(repoPath, branchSha, { kind: "fast_forward" });
       },
-    }),
-  );
+    });
+  });
   // `main_moved`: a deploy of another skill moved main off the branch's base.
   if (executed.isErr()) return rejectedResult(branchSha, NON_FAST_FORWARD);
   const result = executed.value;
@@ -135,6 +139,28 @@ export async function registerSkill(
     lockfile,
     schemas,
   });
+}
+
+/** The deploy a checked sha makes, but for who it runs as and what puts it live. */
+export function registerParams(
+  deps: Pick<DeployDeps, "scheduleNextRunAt">,
+  sha: string,
+  { manifest, classifierLog, lockfile, schemas }: PreparedRegister,
+): Omit<ExecuteRegisterParams, "runAs" | "applyFilesystem"> {
+  const schedule = manifest.schedule ?? null;
+  return {
+    name: manifest.name,
+    tier: manifest.tier,
+    riskTier: classifierLog.risk_tier,
+    effects: manifest.effects,
+    schedule,
+    scheduleNextRunAt: deps.scheduleNextRunAt(schedule),
+    branchTipSha: sha,
+    lockfileHash: lockfile?.hash ?? null,
+    inputs: schemas.inputs,
+    outputs: schemas.outputs,
+    classifierLog,
+  };
 }
 
 async function deleteFeatureBranch(repoPath: string, branch: string): Promise<void> {
@@ -215,16 +241,18 @@ function rejectionResult(sha: string, rejection: PrepareRejection): RegisterResu
  * fast-forward, the skill it changes, its manifest and body, the
  * register-time gates and the classifier, the lockfile and its runtime pins,
  * Pyodide compatibility, the CPython checks, the schemas it puts live, and
- * the skill's tests.
+ * the skill's tests. A draft's sha is first held to `approved`, the manifest
+ * its owner approved.
  * It writes only what the checks' sessions and caches write. Errs with why it
  * refuses the sha.
  */
 export async function prepareRegister(
   deps: DeployDeps,
   repo: SkillsRepo,
-  sha: string,
+  tip: { sha: string; approved: SkillManifest | null },
   signal: AbortSignal | undefined,
 ): Promise<Result<PreparedRegister, PrepareRejection>> {
+  const { sha, approved } = tip;
   const repoPath = repo.path;
   // Boot's layout commit gives main a sha before any register runs.
   const mainSha = await getMainSha(repoPath);
@@ -268,6 +296,9 @@ export async function prepareRegister(
     );
   }
 
+  const drift = approved === null ? [] : specDrift(approved, manifest);
+  if (drift.length > 0) return err(refused(...drift));
+
   const testBody = await readOptionalSkillFile(repo, name, sha, SKILL_TEST_FILE);
   // The register-time gates, wasm-lint among them, then the classifier: no
   // body reaches the lockfile compile's sandbox session, or deploys, unless
@@ -278,7 +309,7 @@ export async function prepareRegister(
     await deps.readCapabilities(),
   );
   if (checked.isErr()) return err(bodyRejection(checked.error));
-  const tip = { name, sha, atMain: sha === mainSha, manifest, body, testBody };
+  const checkedTip = { name, sha, atMain: sha === mainSha, manifest, body, testBody };
 
   // From here on the checks start sessions, each with its egress credential
   // where the deployment has the proxy.
@@ -286,7 +317,7 @@ export async function prepareRegister(
     deps.egress,
     { skillName: name, tipSha: sha },
     egressRejection,
-    (egress) => checkInSessions(deps, repo, tip, egress, signal),
+    (egress) => checkInSessions(deps, repo, checkedTip, egress, signal),
   );
   return ran.map(({ record, tests, lockfile, schemas }) => ({
     manifest,

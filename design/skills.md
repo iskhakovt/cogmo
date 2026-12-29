@@ -168,7 +168,7 @@ A worker has one task in flight and possibly several `ctx_call`s nested inside i
 {"type": "task_invoke", "id": "run-7f3", "run": {"id": "run-7f3", "key": "skill-tool:turn-…:i0:p0:5c1e…"}, "skill": "summarize-email", "inputs": {...}}
 
 // worker → host (mid-task)
-{"type": "ctx_call", "taskId": "run-7f3", "id": "ctx-9a2", "method": "secrets.get", "args": {"name": "slack_webhook"}}
+{"type": "ctx_call", "taskId": "run-7f3", "id": "ctx-9a2", "method": "secrets.get", "args": {"name": "skill:slack_webhook"}}
 
 // host → worker (answer to ctx-9a2)
 {"type": "ctx_result", "taskId": "run-7f3", "id": "ctx-9a2", "ok": true, "value": "..."}
@@ -493,7 +493,7 @@ secrets:
       destination: "https://api.telegram.org/*"
       location: path               # or header, or query
       path: "/bot{{value}}/*"
-  - name: github_token
+  - name: skill:github_token
     binding:
       destination: "https://api.github.com/*"
       location: header
@@ -611,9 +611,9 @@ The `register` RPC, in the order its checks run:
 7. **Pending**, in the transaction: a `pending_approval` row for the skill returns `pending_deploy_exists`.
 8. **Writes** by tier, as the [Deploy lifecycle](#deploy-lifecycle-confirmed) table states; a rejection from steps 2–7 persists nothing. The outcome notification follows the commit ([Notifications and undo](#notifications-and-undo)). The result returns synchronously.
 
-**Dry run** `[confirmed]`. `checkRegisterDryRun`, which `SkillRunner.checkRegister` exposes, runs steps 3 to 5 on a sha: `prepareRegister`, which `registerSkill` calls after resolving the branch. It writes nothing that the deploy transaction or its post-commit steps write, only what the checks' sessions and caches write. It returns `passed`; `[proposed]` `blocked`, with the blocked tier's reasons; `refused`, with register's terminal rejections; `stale_base`, for a tip `main` is not an ancestor of; or `unavailable`, with the pausing rejection of a check that could not run. A skills-repo coding task runs it on its pushed tip before its PR opens, and `[proposed]` hands a refusal to a fresh execute session ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-proposed)).
+**Dry run** `[confirmed]`. `checkRegisterDryRun`, which `SkillRunner.checkRegister` exposes, runs steps 3 to 5 on a sha: `prepareRegister`, which `registerSkill` calls after resolving the branch. For a draft's commit it takes the manifest the owner approved, and refuses one that differs (`spec_drift`). It writes nothing that the deploy transaction or its post-commit steps write, only what the checks' sessions and caches write. It returns `passed`; `[proposed]` `blocked`, with the blocked tier's reasons; `refused`, with register's terminal rejections; `stale_base`, for a tip `main` is not an ancestor of; or `unavailable`, with the pausing rejection of a check that could not run. A skills-repo coding task runs it on its pushed tip before its PR opens, and `[proposed]` hands a refusal to a fresh execute session ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-proposed)).
 
-`SkillRunner` (`src/skills/runner.ts`) is the public interface: `register`, `approveDeploy`, `denyDeploy`, `rollback`, `deregister`, `enable`, `listAll` and `invoke`, and `checkRegister` (Dry run, above). Each call that can put a schedule live takes a `SkillDeployOrigin` (`src/skills/deploy/origin.ts`), which decides who the schedule runs as ([Run-as identity](#run-as-identity-confirmed)); `register`'s `signal` cancels the deploy until its transaction starts. `approveDeploy` answers its lockfile check within 240 s, the compile's exec cap plus the image wait and sandbox start. At 240 s it aborts the compile and rejects as `requirements_lock_transport_failed`, even if the compile would later succeed, and stops waiting on a sandbox still starting or tearing down; the compile deletes a session that starts late, and `cogmo skills` waits for that delete before it exits (The CLI's sandbox, below). The rejection leaves the deploy `pending_approval`, so a later approve retries it. The results:
+`SkillRunner` (`src/skills/runner.ts`) is the public interface: `register`, `approveDeploy`, `denyDeploy`, `rollback`, `deregister`, `enable`, `listAll` and `invoke`, `checkRegister` (Dry run, above), and `registerDraft`, which files the commit of a draft's task ([skill-drafts.md → The workflow](skill-drafts.md#the-workflow)). Each call that can put a schedule live takes a `SkillDeployOrigin` (`src/skills/deploy/origin.ts`), which decides who the schedule runs as ([Run-as identity](#run-as-identity-confirmed)); `register`'s `signal` cancels the deploy until its transaction starts. `approveDeploy` answers its lockfile check within 240 s, the compile's exec cap plus the image wait and sandbox start. At 240 s it aborts the compile and rejects as `requirements_lock_transport_failed`, even if the compile would later succeed, and stops waiting on a sandbox still starting or tearing down; the compile deletes a session that starts late, and `cogmo skills` waits for that delete before it exits (The CLI's sandbox, below). The rejection leaves the deploy `pending_approval`, so a later approve retries it. The results:
 
 ```typescript
 // Each variant also carries name, riskTier and gitSha.
@@ -636,7 +636,7 @@ type RegisterRejection =
   | { kind: "wasm_dependency_unavailable"; spec: string }   // a wheel failed its hash or has no pure build; a network or cache failure is schema_import_unavailable
   | { kind: "schema_import_failed"; detail: string }   // the skill did not import, or a model's schema could not be read; with missing_inputs and *_declared_twice (Contracts)
   | { kind: "runtime_package_conflict"; pins: readonly string[] }   // the lockfile pins pydantic or pydantic-core at another version, or a requirement of pydantic below its floor (Contracts)
-  | { kind: "spec_drift"; fields: readonly string[] }
+  | { kind: "spec_drift"; fields: readonly string[] }   // a draft's commit only
   | { kind: "non_fast_forward"; at: "register" | "approve" }   // approve: non_fast_forward_at_approve_time, when `main` neither fast-forwards nor takes the approve-time merge
   | { kind: "layout_violation"; paths: readonly string[] }   // root skill files after the layout commit, or Cogmo's identity or a Cogmo- trailer on an author's commit
   | { kind: "owned_paths"; paths: readonly string[] }   // a path outside one skill's own files, or a second skill (Per-skill structure)
@@ -653,7 +653,7 @@ type RegisterRejection =
   | { kind: "schema_import_unavailable"; detail: string }   // the import's child did not finish, or its packages were not fetched
   | { kind: "pending_deploy_exists"; deployId: string }   // the owner resolves it
   | { kind: "registrar_unavailable"; cause: "index" | "sandbox" | "parser" }   // parser: the register-time gates could not run
-  | { kind: "draft_open"; draftId: string }   // [proposed] any register but the draft's own, while the skill has an open draft
+  | { kind: "draft_open"; draftId: string }   // any register but the draft's own, while the skill has an open draft
   | { kind: "draft_moved" }   // [proposed] a draft's register only: the draft left `registering`, or its round, attempt or park, before the transaction; nothing written
   // ends the draft: no change to the tip can fix it
   | { kind: "spec_approval_owed" }   // [proposed] a draft's register only: its spec approval is `auto` and no panel reviewed the attempt; step 2, nothing written; the draft ends `panel_lost`
@@ -2117,7 +2117,7 @@ Skills receive a host context object as the second argument to `run()`:
 ```python
 # skill.py
 async def run(inputs, ctx):
-    webhook = await ctx.secrets.get("slack_webhook")
+    webhook = await ctx.secrets.get("skill:slack_webhook")
     await ctx.memory.remember("posted the morning digest to Slack")
     return {"posted": True}
 ```
@@ -2216,11 +2216,11 @@ Staging is per task, never per container: a warm worker serves many tasks and sk
 
    ```yaml
    secrets:
-     - slack_webhook
-     - github_token
+     - skill:slack_webhook
+     - skill:github_token
    ```
 
-2. Deploying does not check that a listed secret is stored: a raw one that isn't is refused as `secret_not_found` when the skill asks for it, and a bound one when a request needs it ([Egress proxy](#egress-proxy-proposed) → Substitution).
+2. `cogmo secrets set skill:<key>` stores a skill's own secret ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)). Deploying does not check that a listed secret is stored: a raw one that isn't is refused as `secret_not_found` when the skill asks for it, and a bound one when a request needs it ([Egress proxy](#egress-proxy-proposed) → Substitution).
 3. At runtime, `ctx.secrets.get(name)` checks the manifest, reads the encrypted `secrets` row, returns the value (for a bound secret where the egress proxy is on, a placeholder: [Egress proxy](#egress-proxy-proposed) → Substitution) and records the access, by name, in `skill_context_calls`.
 4. Rotation needs no change to skill code: the next `get` returns the new value.
 5. A run under a [private profile](agents.md#private-profiles-confirmed) is refused `ctx.memory.remember` and `ctx.files.write`. A secret a [private tool server](integrations/mcp.md#private-servers-confirmed) uses is refused, declared or not.
@@ -2506,11 +2506,11 @@ The credential rides in mockttp's metadata channel: `Proxy-Authorization: Basic 
 - **The proxy replaces the placeholder** only in that place, on a request to that destination made with one of `ctx.http`'s methods. A header must be sent once, as its template with the placeholder in the slot; a parameter must be present once, with the placeholder as its whole value; a path must match its template. The value goes into a path or a query percent-encoded, but for `:` and `@`, which both take as they are.
 - **Matching reads what the skill sent**, placeholder and all, never the value: the destination pattern, the path template and `isWriteRequest`'s `WRITE_ENDPOINTS` ([Write requests](#write-requests-confirmed-except-the-shadow-rule)), for which a path the proxy fills in counts as templated: in a shadow run every request with one, to a host that has entries, is a write. The audit row's `path` holds `{{value}}` for a placeholder, so it records neither the value nor the placeholder. A raw secret value `ctx.secrets.get` issued to the run, which the host holds for the run's life, is recorded as `{{raw}}` wherever the path contains it. `cogmo skills run` issues raw values in the CLI process, which the proxy does not see, so the `path` of such a run's requests is recorded empty.
 - **A placeholder anywhere else**, at another host, in another place or in a body, is passed through unchanged, so the destination gets an opaque string, and audited as `misuse`. One the skill encoded or split is not recognised, and is as opaque.
-- **No value to send** (the secret is not configured or cannot be read, or its value has a line break, a space at an end of the header, or a character outside printable ASCII where a header takes it, or would make a path segment `.` or `..`) refuses the request `502` as `credential_unavailable`; `ctx.secrets.get` gives the placeholder all the same. A run that then ends in an error of the skill's own ends `credential_unavailable`, naming the secrets ([Run failures](#run-failures)).
+- **No value to send** (the secret is not configured, cannot be read or became one a private tool server uses after the placeholder was issued, or its value has a line break, a space at an end of the header, or a character outside printable ASCII where a header takes it, or would make a path segment `.` or `..`) refuses the request `502` as `credential_unavailable`; `ctx.secrets.get` gives the placeholder all the same. A run that then ends in an error of the skill's own ends `credential_unavailable`, naming the secrets ([Run failures](#run-failures)).
 - A secret bound to no place keeps the pull model and classifies as `raw_secret` ([Risk tiers](#risk-tiers-without-a-human)). It is the fallback for credentials no binding can place, such as a signing key the skill computes with, or a user and password an API takes as HTTP Basic, unless the secret is stored already encoded.
 - **Residual:** a destination's path is compared as sent, so on a server that decodes `%2F` and climbs `..`, a `*` reaches other paths of the same host. An upstream can reflect the substituted value back, a query parameter or path segment echoed in an error body or a `Location` header, and the response streams to the skill unmodified, since no rule sets a response hook. Redacting it would need one, which would end streaming, so it is p3 at most.
 
-**OAuth refresh** `[proposed]`. It waits for a way to store a skill's own secret: `cogmo secrets set` replaces a stored one and `cogmo setup` writes Cogmo's own, so nothing can put a refresh token there. `exchange: oauth_refresh`, on a `header` binding, makes the proxy trade the stored refresh token for an access token at substitution time, so no long-lived credential reaches the request.
+**OAuth refresh** `[proposed]`. `exchange: oauth_refresh`, on a `header` binding, makes the proxy trade the stored refresh token for an access token at substitution time, so no long-lived credential reaches the request.
 
 - The secret's value holds the refresh token and what the exchange needs: the token endpoint, the client id and secret, and how the client authenticates. It is never given to a skill raw, nor by a binding without `exchange`. The access token is cached in process, keyed by the secret's name and its row's nonce, so updating the secret invalidates it, and used until 60 s before its expiry.
 - A refresh locks the secret's row (`SELECT … FOR UPDATE`, its transaction's first statement) across the exchange and the write-back, so it neither reads a token another refresh has spent nor overwrites one the operator just stored; the exchange's timeout bounds how long the transaction stays open. The child waits longer for this call than for its others, and a write-back finishes though the request that asked for it is gone. A request that needs the same secret waits, then uses the token the holder cached. Only the proxy holder runs exchanges.

@@ -502,7 +502,7 @@ export type SweepRunTransition =
 
 /** Outcome of {@link SkillStore.denyPendingDeploy}. */
 export type DenyDeployTransition =
-  | { kind: "transitioned" }
+  | { kind: "transitioned"; deployId: string }
   | { kind: "not_found" }
   | { kind: "not_pending"; status: SkillDeployStatus };
 
@@ -1271,7 +1271,7 @@ export class DrizzleSkillStore implements SkillStore {
         and(eq(skillDeploys.id, params.pendingId), eq(skillDeploys.status, "pending_approval")),
       )
       .returning({ id: skillDeploys.id });
-    if (denied.length > 0) return { kind: "transitioned" };
+    if (denied[0]) return { kind: "transitioned", deployId: denied[0].id };
 
     const current = await tx
       .select({ status: skillDeploys.status })
