@@ -2016,10 +2016,10 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside the call's `toolCall` activity → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)). A schedule croner can't read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)). One with no occurrence after the tick fires its last occurrence and keeps it as `next_run_at`; with that one fired, the tick passes over it | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)). A schedule croner can't read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)). One with no occurrence after the tick fires its last occurrence and keeps it as `next_run_at`; with that one fired, the tick passes over it | Dispatcher → worker. What a successful run returns is sent to its run-as user ([Scheduled results](#scheduled-results-proposed)) |
 | **Event-driven** (future) | Event subscription | Same path as cron |
 
-Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. Cron invocations are fire-and-forget; skill output is whatever side effects the skill itself emits.
+Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. A cron invocation has no caller waiting: its result goes to the user as a message ([Scheduled results](#scheduled-results-proposed)).
 
 ### Run-as identity `[confirmed]`
 
@@ -2109,6 +2109,66 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 | Two ticks at once | one row per key | the Schedule's overlap `SKIP`, `SKIP LOCKED` and the unique key |
 | A deploy, disable or schedule change between the tick and the dispatch | `skipped` with its reason, or `dispatched` at the sha the run reads | the reason is a column, not a log line |
 | A run in flight across the deploy that ships the table | the handler inserts the row from its event | the dispatch row's guard |
+
+### Scheduled results `[proposed]`
+
+What a successful scheduled run returns reaches its run-as user as a message, with no model turn. The run record keeps the output whatever happens to the message.
+
+**Nothing to report.** A run that returns nothing sends nothing, so a skill that runs often returns something only when there is news. One rule decides (`hasResult`): `null`, a blank string, and a list or object whose values are all nothing, are nothing. `0` and `false` are something. With an `Output` model of nullable fields, a run with no news leaves them all null.
+
+**Unit.** A `skill_run_messages` row, one per run (unique `run_id`), whose status is `skill_run_message_status`.
+
+```
+result owed ──deliver──▶ sending ──a chat took it──▶ sent
+                 │          └──no chat took it, or the outcome is lost──▶ failed
+                 └──no reachable chat──▶ skipped
+```
+
+| Transition | By | Guard | Writes |
+|-|-|-|-|
+| the result is owed | `finishRun`, in the transaction that finishes the run | the finish won its transition; the run succeeded, its trigger is `cron`, it is no shadow run, and `hasResult` | the owed event `skills/run.returned` `{ skillId, runId }`, id `skill-run-returned-<runId>` ([owed-events.md](owed-events.md)) |
+| insert → `sending` | `deliverSkillResult`, once the text is built | keyed on `run_id`; a chat is reachable | `conversation_id`, `text`; for an idle chat, the rotation too |
+| insert → `skipped` | the same | keyed on `run_id`; no chat is reachable | `reason = 'no_reachable_channel'` |
+| `sending` → `sent` | the same, after the send | `status = 'sending'` | – |
+| `sending` → `failed` | the same, after the send | `status = 'sending'` | `reason`: `no_open_chat` (no active session could show it) or `post_failed` |
+| `sending` → `failed: outcome_lost` | an attempt that finds the row `sending` | `status = 'sending'` | the reason. It sends nothing |
+| shown | the preparation of the conversation's next chat turn, in the transaction that stores its turn context | `shown_message_id IS NULL` | `shown_message_id`, the turn's user row |
+
+**Delivery.** `skill-run-returned` (`transport/`) is triggered by the event, on a lane of one per skill, so a skill's results arrive in the order its runs ended. Its workflow runs one activity, `deliverSkillResult`. The row is committed as `sending` before anything is sent, and only the attempt that inserted it sends, so a run has at most one send however often the activity, the event or the process is repeated. The price is a send whose outcome is lost: it isn't tried again, since the chat may have it.
+
+**Where it goes.** The conversation a scheduled task's fire would land in, by the same code: [scheduling.md → Admission](scheduling.md#admission) step 3 for the run's `run_as` user and profile, rotation included. That conversation runs the run's own profile, and a chat on another profile's conversation is rotated onto a fresh one, so a private profile's result never enters a conversation of another profile. The message goes to every active session of the conversation, as a reply does.
+
+**With no reachable chat** the row is `skipped` and logged, and nothing is sent later: a result is news of its moment. `cogmo skills runs` shows the output.
+
+**The text** (`renderSkillResult`), built once and stored. A string is sent as it is. An object is one `name: value` line for each field that isn't nothing, or the value alone when one field is left; any other value inside is JSON. The channel puts the skill's name above it.
+
+- **Secrets.** Before anything is stored, the value of every secret the manifest declares at the run's sha is masked, in each string of the output and again in the finished text, and so is anything `redactSecretsInText` recognises. A secret that can't be read fails the attempt.
+- **Length.** The stored text is cut at 20,000 characters, after masking. A chat applies its own limit: Telegram cuts to one message with `fitTelegramMessage`, as its other notices do.
+- **Untrusted.** Every channel shows it as plain text: Telegram sends no parse mode and breaks up `/command` with a word joiner, and the Web UI renders text nodes. No tap or command is read from it.
+
+**The next question.** The conversation's next chat turn carries each result not yet shown, in its [turn context](prompt-caching.md#turn-context-confirmed): the skill, the time, whether it was sent or may not have arrived, and the text as [content from outside](agents.md#security-content-from-outside-confirmed). The ten newest are shown, each cut at 4,000 characters, with a count of the rest. The block stays in the transcript, so later turns read it too. A placed result counts as activity on a conversation that has messages, so an answer to it finds the conversation still open; one that holds only results never goes idle, as an empty one doesn't. The Observer reads messages, so a result is not extracted into memory.
+
+**The Web UI** has no send to repeat: an open tab gets the message on its stream, and a conversation's history lists its results among its messages by time, so a tab opened later shows them.
+
+**Failures.** S12's notice of a failed run ([Run failures](#run-failures) → Events) is the same unit: a run either returns or fails, so `run_id` stays the key, and `skills/run.failed` drives the same delivery with another text.
+
+| Failure mode | State left | Why it is safe, or the residual |
+|-|-|-|
+| The process dies before the finish commits | the run `executed` or earlier, no event | the finish and the event commit together; the attempt that finishes the run owes it |
+| It dies after the finish, before the event is published | the event owed | the relay publishes it |
+| The event is delivered twice | one row | the second delivery finds the row settled, or `sending` as below |
+| The activity dies before its insert commits | no row | the retry starts over |
+| It dies after the insert, before, during or after the send | `sending` | the retry settles it `failed: outcome_lost`. **Residual:** a crash in that window can lose the message; the run has the output and the next turn is told the user may not have it |
+| The activity's attempts run out before the insert (database, or a secret that can't be read) | no row | **Residual:** no message. The lane reports `flow/function.failed`, and the run has the output |
+| The attempts run out after it | `sending` | shown to the next turn as `failed` is |
+| The chat refuses the message, or its service is down | `failed: post_failed` | logged; as above, not tried again |
+| Two chats share the conversation and one refuses | `sent` | one of them has it; the refusal is logged |
+| The chat moves to another conversation between the insert and the send | `failed: no_open_chat`, or sent to the sessions still there | the row stays with the conversation it was placed in |
+| A turn is being prepared as the row is inserted | `shown_message_id` null | the turn after shows it |
+| Preparation is retried after its commit | the ids of the stored context | the first attempt's context is kept, and only what it names is marked |
+| A turn that carried a result fails | shown | its user row and context stay in the transcript |
+| The skill is disabled, or its secret changed, between the run and the send | as without it | the run's own sha names the secrets. **Residual:** a secret's old value is no longer known, so only a recognisable shape is masked |
+| Temporal's database is lost | no row, or `sending` | **Residual:** an event already published is not published again |
 
 ## Host context (`ctx`) `[confirmed]`
 
@@ -3038,6 +3098,17 @@ skill_cron_fires (
   UNIQUE (skill_id, scheduled_for, attempt)  -- written through ON CONFLICT DO UPDATE with a no-op SET
 )
 
+skill_run_messages (
+  id               UUID v7 PK,
+  run_id           UUID NOT NULL UNIQUE REFERENCES skill_runs(id),  -- written through ON CONFLICT DO UPDATE with a no-op SET
+  status           skill_run_message_status NOT NULL,     -- 'sending', 'sent', 'failed', 'skipped'
+  reason           skill_run_message_reason,              -- nullable: 'no_reachable_channel' iff skipped; 'no_open_chat', 'post_failed' or 'outcome_lost' iff failed (CHECK)
+  conversation_id  UUID REFERENCES conversations(id),     -- nullable: null iff skipped (CHECK)
+  text             TEXT,                                  -- nullable: null iff skipped (CHECK); what was sent, masked and cut
+  shown_message_id UUID REFERENCES messages(id),          -- nullable: the user row whose turn context carried it; null until then, and when skipped (CHECK)
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+)
+
 egress_ca_generations (
   id          UUID v7 PK,
   generation  INT NOT NULL UNIQUE,
@@ -3214,6 +3285,7 @@ Where a section specifies a choice, the row links it; a rationale appears only w
 | Skill discovery | Progressive disclosure | [Skill discovery](#skill-discovery-at-llm-time) |
 | Resource budgets | Declared in `SKILL.md`, within tier ceilings | [Resource budgets](#resource-budgets-proposed) |
 | Cost | Measured per run; budget enforcement unbuilt | [Cost tracking](#cost-tracking-proposed) |
+| A scheduled run's result `[proposed]` | Sent as a message by Cogmo, on by default, with "nothing" as the way to stay quiet | The skill's author already decides what `run` returns. **A manifest field** that turns sending on adds a second answer to the same question, and a skill that forgets it is silent again. **A model turn** to word the result costs a call on every run, and reads outside text with tools at hand. **A row in `messages`** would put outside text in the assistant's own voice |
 | Cron failure handling | `error_kind` classes | [Run failures](#run-failures) |
 | Wasm-tier boundary | Pyodide in a forked, permission-restricted child | [Wasm-tier boundary](#wasm-tier-boundary-confirmed) |
 | Contracts | pydantic `Input` / `Output`; one `cogmo_ctx`, its types generated from the Zod contract | [Contracts](#contracts-proposed) |
