@@ -39,13 +39,16 @@ export interface FetchTaskTipDeps extends RepoIdentityDeps {
   skillsRepoPath: string;
 }
 
+/** The ref that keeps a draft task's published commit in the skills repo. */
+export function draftTipRef(taskId: string): string {
+  return `refs/cogmo-draft/${taskId}`;
+}
+
 /**
  * The task's `published_commit`, by sha, under `refs/cogmo-draft/<taskId>`:
  * outside `refs/heads/`, where no `cogmo skills register --branch` can name
  * it. A ref that already names the commit is returned without the remote. An
  * aborted call throws `signal`'s reason.
- *
- * @public The skill draft's workflow calls it (todo.md → S10).
  */
 export async function fetchTaskTip(
   deps: FetchTaskTipDeps,
@@ -56,7 +59,7 @@ export async function fetchTaskTip(
   // A draft asks only for a task that published.
   if (task.publishedCommit === null) throw new Error(`coding task ${task.id} published nothing`);
   const sha = task.publishedCommit.commitSha;
-  const ref = `refs/cogmo-draft/${task.id}`;
+  const ref = draftTipRef(task.id);
   const held = await revParse(deps.skillsRepoPath, ref);
   signal.throwIfAborted();
   if (held.isOk() && held.value === sha) return ok(sha);

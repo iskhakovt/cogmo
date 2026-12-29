@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -32,6 +32,9 @@ export type SkillDraftTarget =
       state: Extract<SkillDraftState, { status: "blocked" }>;
       blockedReason: SkillDraftBlockedReason;
     };
+
+/** What a transition writes beyond where the draft goes. */
+type SkillDraftWrites = { spec: SkillSpec; idempotencyKey: string } | { attempt: number };
 
 /** What a transition's caller read, which the row must still be at. */
 export type SkillDraftAt = Pick<SkillDraftRow, "id" | "status" | "parkSeq" | "attempt">;
@@ -73,6 +76,11 @@ export interface SkillDraftStore {
   findNameHolder(tx: Transaction, skillName: string): Promise<"went_live" | "pending" | undefined>;
   /** `ownerUserId`'s drafts that have not ended, by name. */
   listOpenDrafts(tx: Transaction, ownerUserId: string): Promise<readonly SkillDraftRow[]>;
+  /** Every draft that has not ended, of those created before `createdBefore` where it is given. */
+  listOpenDraftIds(
+    tx: Transaction,
+    bound?: { createdBefore: Date },
+  ): Promise<ReadonlyArray<string>>;
   /** The draft that waits on `deployId`'s approval; at most one. */
   getDraftAwaiting(tx: Transaction, deployId: string): Promise<SkillDraftRow | undefined>;
   /**
@@ -87,13 +95,14 @@ export interface SkillDraftStore {
   stampDraftCard(tx: Transaction, parked: ParkedSkillDraft, postedAt: Date): Promise<boolean>;
   /**
    * One conditional UPDATE from what the caller read, `park_seq` growing where
-   * `to` is parked. A revision passes the new spec with its call's key.
+   * `to` is parked. A revision also writes the new spec with its call's key,
+   * and the admission of a task the draft's `attempt`.
    */
   transitionDraft(
     tx: Transaction,
     from: SkillDraftAt,
     to: SkillDraftTarget,
-    revision?: { spec: SkillSpec; idempotencyKey: string },
+    also?: SkillDraftWrites,
   ): Promise<SkillDraftTransition>;
 }
 
@@ -195,6 +204,23 @@ export class DrizzleSkillDraftStore implements SkillDraftStore {
       .orderBy(asc(skillDrafts.skillName));
   }
 
+  async listOpenDraftIds(
+    tx: Transaction,
+    bound?: { createdBefore: Date },
+  ): Promise<ReadonlyArray<string>> {
+    const rows = await tx
+      .select({ id: skillDrafts.id })
+      .from(skillDrafts)
+      .where(
+        and(
+          notInArray(skillDrafts.status, ["live", "abandoned"]),
+          bound && lt(skillDrafts.createdAt, bound.createdBefore),
+        ),
+      )
+      .orderBy(asc(skillDrafts.id));
+    return rows.map(({ id }) => id);
+  }
+
   async getDraftAwaiting(tx: Transaction, deployId: string): Promise<SkillDraftRow | undefined> {
     const rows = await tx
       .select()
@@ -235,7 +261,7 @@ export class DrizzleSkillDraftStore implements SkillDraftStore {
     tx: Transaction,
     from: SkillDraftAt,
     to: SkillDraftTarget,
-    revision?: { spec: SkillSpec; idempotencyKey: string },
+    also?: SkillDraftWrites,
   ): Promise<SkillDraftTransition> {
     const rows = await tx
       .update(skillDrafts)
@@ -245,7 +271,7 @@ export class DrizzleSkillDraftStore implements SkillDraftStore {
         blockedReason: "blockedReason" in to ? to.blockedReason : null,
         transitionedAt: new Date(),
         ...(isParked(to.state.status) && { parkSeq: from.parkSeq + 1 }),
-        ...revision,
+        ...also,
       })
       .where(isAt(from))
       .returning();

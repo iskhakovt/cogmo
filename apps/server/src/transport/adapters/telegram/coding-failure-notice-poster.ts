@@ -39,7 +39,7 @@ const FINDINGS_DETAIL: Readonly<Record<CodingTaskFailureReason, boolean>> = {
 };
 
 /** `detail`'s end within `room` characters: output and errors end where they failed. */
-function fitTail(detail: string, room: number): string {
+export function fitTail(detail: string, room: number): string {
   if (detail.length <= room) return detail;
   const points = Array.from(detail);
   let kept = "";

@@ -1286,7 +1286,7 @@ A UUIDv7's first 48 bits are its millisecond, so names cut to them can be shared
 - `{ kind: "user", conversationId }`
 - `{ kind: "skill_draft", draftId, seed }`, which requires the idempotency key; `seed` is null, or `from` and the findings one by one ([The seed](#the-seed-confirmed))
 
-`[proposed]` `startDraftTask` calls it and moves the draft in the same transaction ([skill-drafts.md](skill-drafts.md#transitions)). A refusal is the value `rejected`: the transaction writes nothing and the draft stays without a task. After the commit the caller does what `delegate` does: wakes the relay, and logs a refused owed event. Before the transaction it checks that a coding sandbox is configured, and parks at `sandbox_unavailable` when none is.
+`startDraftTask` calls it and moves the draft in the same transaction ([skill-drafts.md](skill-drafts.md#transitions)). A refusal is the value `rejected`: the transaction writes nothing and the draft stays without a task. After the commit the caller does what `delegate` does: wakes the relay, and logs a refused owed event. Before the transaction it checks that a coding sandbox is configured, and parks at `sandbox_unavailable` when none is.
 
 ### The seed `[confirmed]`
 
@@ -1326,7 +1326,7 @@ Every git command that writes files in a seeded clone reads none of the host's c
 
 The auto-register also fetches a task's branch into the local skills repo, and the pre-submit deletes the ref it fetches into and proceeds when that fetch fails. So a draft fetches its own: `fetchTaskTip(deps, { taskId }, signal)` fetches the row's `published_commit` by sha from `remote_url` into `refs/cogmo-draft/<taskId>` of the bare repo, outside `refs/heads/`, where no `cogmo skills register --branch` can name it. It returns the sha, or `auth_failed`, `credentials_unavailable` or `unreachable`, a sha the remote no longer has, or one git fetches but won't keep, included. When the ref already names the sha it fetches nothing, so a repeat works while the remote is down. The fetch is ended at 60 seconds, as `unreachable`, or at the activity's cancellation, whose reason it throws; either ends git's process group, by force after 2 seconds, so no transport helper outlives it. Only an HTTPS remote is given the identity's PAT, and only at the remote's own origin: a redirect elsewhere goes without it. A task that published nothing is a caller's bug, and throws.
 
-`[proposed]` The draft calls it twice: in `registerDraft`, before anything reads the commit, and in `startDraftTask`, before the admission's transaction, for the commit the seed names. A failure parks at `commit_unavailable`. The ref holds the commit through an approval's wait; the draft deletes its tasks' refs when it ends, best effort, since by then a deployed commit is on `main`.
+The draft calls it twice: in `registerDraft`, before anything reads the commit, and in `startDraftTask`, before the admission's transaction, for the commit the seed names. A failure parks at `commit_unavailable`. The ref holds the commit through an approval's wait; the draft deletes its tasks' refs when it ends, best effort, since by then a deployed commit is on `main`.
 
 ### Closing a PR `[confirmed]`
 
@@ -1368,7 +1368,7 @@ A call still running nine minutes after the command started is ended: the toolch
 - The task holds its repo's slot through the wait. Another skills task would meet the same index.
 - A cancel writes the row at once and frees the slot; the run sees it at its next create, so the worktree goes up to two hours later.
 
-After the last wait a draft parks at `task_failed`, and Retry buys a new task `[proposed]`. A user's task is announced (`ANNOUNCED` in `announce-task-failure.ts`), as `install_failed` is.
+After the last wait a draft parks at `task_failed`, and Retry buys a new task. A user's task is announced (`ANNOUNCED` in `announce-task-failure.ts`), as `install_failed` is.
 
 **Residuals.** An index that answers for PyYAML and not for the skill's package is charged to the author, as is an outage that ends between the failure and the control. A toolchain that can never be fetched, a fault of the release, is waited for like an outage.
 
