@@ -386,13 +386,13 @@ The time-skipping test server isn't used: it is a separate Java binary, unsuppor
 
 | Piece | Setup |
 |-|-|
-| Versions | `@temporalio/*` 1.27.0; `temporalio/server` and `temporalio/admin-tools` 1.32.2; `temporalio/temporal` 1.10.1, the CLI and dev server, which embeds server 1.32.2; `temporalio/ui` 2.56.4. |
+| Versions | `@temporalio/*` 1.28.0; `temporalio/server` and `temporalio/admin-tools` 1.33.0; `temporalio/temporal` 1.11.0, the CLI and dev server, which embeds server 1.33.0; `temporalio/ui` 2.61.0. |
 | Server | `temporalio/server`, one container running every service role, configured from the environment (`DB=postgres12`, `POSTGRES_SEEDS`, …). It refuses to start without a dynamic config file, read from `DYNAMIC_CONFIG_FILE_PATH` (default `/etc/temporal/config/dynamicconfig/docker.yaml`). |
 | Postgres | Two databases, `temporal` and `temporal_visibility`, on the instance cogmo already uses. Upstream documents v12 and later, its CI runs 13 and its sample 16; 18 rests on the spike alone ([Measurements](#measurements)) `[research]`. `temporalio/admin-tools` creates and migrates them: `temporal-sql-tool create-database`, `setup-schema -v 0.0`, `update-schema -d …/postgresql/v12/{temporal,visibility}/versioned`. A server upgrade re-runs `update-schema` first. `temporalio/auto-setup` is deprecated and not used. |
 | Namespace | One per deployment, created with `temporal operator namespace create`: Schedule, lane, window and run ids are namespace-wide, and the Schedule reconcile deletes every `cron:` Schedule the registry doesn't declare. Retention 720 h ([Event fan-out](#event-fan-out)). |
 | Network | The frontend's gRPC port is reachable by cogmo only, as Hindsight's API is (deploy.md → Securing internal services). |
 | Authentication | Mutual TLS, recommended: the frontend requires a client certificate from a CA kept to cogmo's certificate and the server's own (`TEMPORAL_TLS_REQUIRE_CLIENT_AUTH`, `TEMPORAL_TLS_CLIENT1_CA_CERT`), and cogmo presents one (`TEMPORAL_TLS_CERT_FILE`, `TEMPORAL_TLS_KEY_FILE`, `src/temporal/tls.ts`). Plain network isolation stays allowed. No authorizer: any holder of an admitted certificate has the whole server. |
-| UI | Optional and off by default. `temporalio/ui` supports OAuth SSO (`TEMPORAL_AUTH_ENABLED`); without it, it stays on a private network. It stays on 2.56.x while the server is 1.32: 2.57 and later need an API version 1.32 doesn't support. |
+| UI | Optional and off by default. `temporalio/ui` supports OAuth SSO (`TEMPORAL_AUTH_ENABLED`); without it, it stays on a private network. 2.57 and later need server 1.33. |
 | Worker | In the cogmo process, started by `serve` after bootstrap and before the web UI; `serve` owns the shutdown signals, and a worker failure ends it non-zero after the teardown ([infrastructure.md](infrastructure.md#shutdown-confirmed) → Shutdown). Still one process and one image. |
 
 ## Migration record `[confirmed]`

@@ -1,7 +1,12 @@
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import {
+  type CallToolResult,
+  CallToolResultSchema,
+  ErrorCode,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
 import { ok } from "neverthrow";
+import * as R from "remeda";
 import { match, P } from "ts-pattern";
-import { z } from "zod";
 import { externalContent } from "../agent/envelope.js";
 import { reject, type ToolOutcome, type ToolSpec } from "../agent/tools.js";
 import type { JsonSchema } from "../llm/types.js";
@@ -116,49 +121,173 @@ function descriptorToJsonSchema(descriptor: McpToolDescriptor): JsonSchema {
   return { ...schema, type: "object" } as JsonSchema;
 }
 
-/** The parts of an MCP `CallToolResult` the adapter reads; other fields pass through. */
-const CallToolResultSchema = z.object({
-  content: z.array(z.looseObject({ type: z.unknown(), text: z.unknown() })).optional(),
-  isError: z.boolean().optional(),
-  structuredContent: z.unknown().optional(),
-});
+type McpContentBlock = CallToolResult["content"][number];
+
+/** What a block says to the model and, for bytes the model can't be given, their kind. */
+interface ReadBlock {
+  text: string;
+  unseen: "image" | "audio" | "file" | null;
+}
 
 /**
  * Convert an MCP `CallToolResult` to the agent loop's tool outcome. A result
- * flagged `isError` is the server rejecting the call, and rejects it.
+ * flagged `isError` is the server rejecting the call, and rejects it. The
+ * bytes of an image, audio or file reach neither the model nor the user: the
+ * result names them, and says so after the envelope, in Cogmo's words.
  */
 function serializeCallToolResult(result: unknown): ToolOutcome {
-  const r = CallToolResultSchema.parse(result ?? {});
+  const { content, structuredContent, isError } = CallToolResultSchema.parse(result ?? {});
+  const inline = inlineContentOf(content);
+  const blocks = content.map((block) => readBlock(block, inline));
+  const lines = blocks.map((block) => block.text);
+  // A server should repeat its structured output as text, so it is read only
+  // when there is none. A text block passes as the server wrote it.
+  if (structuredContent !== undefined && !content.some((block) => block.type === "text")) {
+    lines.push(
+      JSON.stringify(structuredContent, (_key, value: unknown) =>
+        typeof value === "string" ? withoutInlineContent(value, inline) : value,
+      ),
+    );
+  }
+  const text = lines.join("\n");
+  const unseen = describeUnseen(blocks.map((block) => block.unseen).filter((k) => k !== null));
 
-  if (r.isError) {
-    const text = (r.content ?? [])
-      .map((c) => (typeof c.text === "string" ? c.text : ""))
-      .join("\n")
-      .trim();
+  if (isError) {
     return reject(
-      text
-        ? `the MCP tool reported an error: ${externalContent(text)}`
+      text.trim()
+        ? `the MCP tool reported an error: ${externalContent(text.trim())}${unseen}`
         : "MCP tool reported isError without textual content",
     );
   }
+  return ok(lines.length === 0 ? "" : `${externalContent(text)}${unseen}`);
+}
 
-  const textParts = (r.content ?? [])
-    .filter((c) => c.type === "text")
-    .map((c) => c.text)
-    .filter((t) => typeof t === "string");
+function readBlock(block: McpContentBlock, inline: InlineContent): ReadBlock {
+  return match(block)
+    .returnType<ReadBlock>()
+    .with({ type: "text" }, ({ text }) => ({ text, unseen: null }))
+    .with({ type: P.union("image", "audio") }, ({ type, mimeType, data }) => ({
+      text: label(type, [mimeType, base64Size(data)]),
+      unseen: type,
+    }))
+    .with({ type: "resource_link" }, ({ name, title, uri, mimeType, description }) => ({
+      text: [
+        label("link", [withoutInlineContent(title ?? name, inline), shownUri(uri), mimeType]),
+        description,
+      ]
+        .filter((line) => line !== undefined)
+        .join("\n"),
+      unseen: null,
+    }))
+    .with({ type: "resource" }, ({ resource }) =>
+      "text" in resource
+        ? {
+            text: `${label("resource", [shownUri(resource.uri)])}\n${resource.text}`,
+            unseen: null,
+          }
+        : {
+            text: label("file", [
+              shownUri(resource.uri),
+              resource.mimeType,
+              base64Size(resource.blob),
+            ]),
+            unseen: "file",
+          },
+    )
+    .exhaustive();
+}
 
-  if (textParts.length > 0) return ok(externalContent(textParts.join("\n")));
-  if (r.structuredContent !== undefined) {
-    return ok(externalContent(JSON.stringify(r.structuredContent)));
-  }
-  // TODO(phase-e): when MCP resources / image / audio content support lands,
-  // route non-text content blocks through the LLM provider's native typed
-  // ContentBlock instead of JSON-stringifying them here. This fallback is
-  // intentionally lossy — the LLM gets the raw block array as JSON, which
-  // is deterministic + safe but not useful for vision-style content.
-  // Phase A unblocks dispatch; Phase E surfaces the rich types properly.
-  if (r.content && r.content.length > 0) {
-    return ok(externalContent(JSON.stringify(r.content)));
-  }
-  return ok("");
+function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
+  return `[${kind}: ${facts.filter((fact) => fact !== undefined).join(", ")}]`;
+}
+
+/** An address; a `data:` one holds the content itself, so only its media type is shown. */
+function shownUri(uri: string): string {
+  return /^data:/i.test(uri) ? `${uri.split(",", 1)[0]?.slice(0, 100)},…` : uri;
+}
+
+/** Text that starts with a `data:` URI: its header, and all that follows the comma. */
+const DATA_URI = /^data:((?:[\w.+-]+\/[\w.+-]+)?(?:;\s?[^,;\s]+)*),(.+)$/is;
+
+/** What a result's blocks carry in themselves, for telling where its text repeats it. */
+interface InlineContent {
+  /** The `data:` addresses. */
+  uris: ReadonlySet<string>;
+  /** The base64 of blocks and addresses, as {@link bareBase64}. */
+  bytes: ReadonlySet<string>;
+}
+
+function inlineContentOf(content: ReadonlyArray<McpContentBlock>): InlineContent {
+  const uris = content.map(addressOf).filter((uri) => /^data:/i.test(uri));
+  const bytes = [...content.map(bytesOf), ...uris.map(base64In)].map(bareBase64);
+  return { uris: new Set(uris), bytes: new Set(bytes.filter((data) => data !== "")) };
+}
+
+/**
+ * Text that is a copy of what a block carries, or one `data:` URI, without
+ * that content. Other text is kept.
+ */
+function withoutInlineContent(text: string, inline: InlineContent): string {
+  if (inline.uris.has(text)) return shownUri(text);
+  if (inline.bytes.has(bareBase64(text))) return "…";
+  const [, header, content] = DATA_URI.exec(text) ?? [];
+  if (header === undefined || content === undefined) return text;
+  const whole = /^\S+$/.test(content) || (isBase64(header) && isWrappedBase64(content));
+  return whole ? shownUri(text) : text;
+}
+
+function isBase64(header: string): boolean {
+  return /;\s?base64$/i.test(header);
+}
+
+/** The base64 in a `data:` URI, empty for one that holds none. */
+function base64In(uri: string): string {
+  const [, header, content] = DATA_URI.exec(uri) ?? [];
+  return header !== undefined && content !== undefined && isBase64(header) ? content : "";
+}
+
+/** Base64 an encoder may have broken into lines, with nothing else beside it. */
+function isWrappedBase64(text: string): boolean {
+  const bare = bareBase64(text);
+  return (
+    /^[\w+/]+$/.test(bare) &&
+    // No bytes encode to a length one over a multiple of four.
+    bare.length % 4 !== 1 &&
+    text.split(/[\r\n]+/).every((line) => !/\s/.test(line.trim()))
+  );
+}
+
+/** Base64 without what an encoder may vary: line breaks, padding and the URL-safe alphabet. */
+function bareBase64(text: string): string {
+  return text
+    .replace(/\s+/g, "")
+    .replace(/={1,2}$/, "")
+    .replaceAll("-", "+")
+    .replaceAll("_", "/");
+}
+
+/** The base64 a block carries, empty for one that carries none. */
+function bytesOf(block: McpContentBlock): string {
+  if (block.type === "image" || block.type === "audio") return block.data;
+  return block.type === "resource" && "blob" in block.resource ? block.resource.blob : "";
+}
+
+/** The address of a link or an embedded resource, empty for another block. */
+function addressOf(block: McpContentBlock): string {
+  if (block.type === "resource_link") return block.uri;
+  return block.type === "resource" ? block.resource.uri : "";
+}
+
+function base64Size(data: string): string {
+  return `${Math.ceil(Buffer.from(data, "base64").length / 1000)} kB`;
+}
+
+/** Cogmo's own sentence on what the model was not given, empty when it was given all. */
+function describeUnseen(kinds: ReadonlyArray<"image" | "audio" | "file">): string {
+  if (kinds.length === 0) return "";
+  const names = R.unique(kinds).map((kind) =>
+    kind !== "audio" && kinds.filter((k) => k === kind).length > 1 ? `${kind}s` : kind,
+  );
+  const list = new Intl.ListFormat("en").format(names);
+  return `\nCogmo can't show you the ${list} above, and hasn't sent ${kinds.length === 1 ? "it" : "them"} to your user.`;
 }
