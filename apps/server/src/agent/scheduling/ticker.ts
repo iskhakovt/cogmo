@@ -27,6 +27,8 @@
  *     past it is written `skipped: expired` and owes nothing.
  *   - A recurring row whose cron or timezone does not parse fires nothing
  *     and is disabled, logged at error after the commit; the rest advance.
+ *     A one-off task written with the disable tells its owner
+ *     (`unreadable-schedule.ts`).
  */
 
 import { Result } from "neverthrow";
@@ -45,6 +47,7 @@ import {
   type ScheduledTask,
 } from "../store/index.js";
 import { countRuns, latestRun, nextOccurrence } from "./cron.js";
+import { tellUnreadableSchedule } from "./unreadable-schedule.js";
 
 /**
  * Hard cap on rows picked per tick. Personal-scale single-user usage is
@@ -76,6 +79,8 @@ export interface SchedulingTickerDeps {
     | "lockDueScheduledTasks"
     | "advanceScheduledTask"
     | "disableScheduledTask"
+    | "getScheduledTaskByIdempotencyKey"
+    | "createOrRecoverScheduledTask"
     | "insertOrRecoverFire"
     | "expireOwedFires"
     | "pruneResolvedFires"
@@ -109,7 +114,7 @@ type RowPlan =
       nextRunAt: Date;
       disable: boolean;
     }
-  | { kind: "unparseable"; message: string };
+  | { kind: "unparseable"; cron: string; message: string };
 
 /**
  * Lock the due rows, write and owe their fires and advance them: one
@@ -145,8 +150,20 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
             .with({ kind: "recovered" }, () => undefined)
             .exhaustive();
         })
-        .with({ kind: "unparseable" }, async ({ message }) => {
+        .with({ kind: "unparseable" }, async ({ cron, message }) => {
           await deps.store.disableScheduledTask(tx, row.id);
+          await tellUnreadableSchedule(
+            deps.store,
+            tx,
+            {
+              subject: { kind: "task", id: row.id, prompt: row.prompt, slot: row.nextRunAt },
+              owner: { userId: row.userId, profileId: row.profileId },
+              cron,
+              timezone: row.timezone,
+              reason: message,
+            },
+            now,
+          );
           unparseable.push({ taskId: row.id, message });
         })
         .exhaustive();
@@ -250,7 +267,7 @@ function planRow(row: ScheduledTask, now: Date): RowPlan {
   });
   return plan.match(
     (fire) => fire,
-    (error): RowPlan => ({ kind: "unparseable", message: error.message }),
+    (error): RowPlan => ({ kind: "unparseable", cron, message: error.message }),
   );
 }
 

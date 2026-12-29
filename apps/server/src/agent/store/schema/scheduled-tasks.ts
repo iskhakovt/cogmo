@@ -27,7 +27,8 @@ export type ScheduleKindValue = (typeof scheduleKind.enumValues)[number];
 
 /**
  * `scheduled_tasks.source` — authorship of the row. `agent` = an LLM tool
- * call (`schedule_task`); `wizard` = setup wizard's recurring-tasks step;
+ * call (`schedule_task`), or a message a tick has the agent send about an
+ * unreadable schedule; `wizard` = setup wizard's recurring-tasks step;
  * `manual` = direct psql / admin CLI insert. Used for audit, rate limits
  * per source, and UI grouping in `/schedules`.
  */

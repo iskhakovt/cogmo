@@ -2016,7 +2016,7 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside the call's `toolCall` activity → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)) | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)). A schedule croner can't read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)). One with no occurrence after the tick fires its last occurrence and keeps it as `next_run_at`; with that one fired, the tick passes over it | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
 | **Event-driven** (future) | Event subscription | Same path as cron |
 
 Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. Cron invocations are fire-and-forget; skill output is whatever side effects the skill itself emits.
@@ -2094,7 +2094,7 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 - A fire left `dispatched` when its run reaches `executed` and the host stops before the finish.
 - Run-as, sha and schedule read in transactions separate from the claim, across a deploy or rollback.
 - Supersession after a deploy rewrites `next_run_at`: a task's guard is its highest dispatched slot on the task row ([scheduling.md → Admission](scheduling.md#admission)).
-- A schedule with no later occurrence, and a changed `USER_TIMEZONE` against a stored `next_run_at`.
+- A status that shows a schedule with no later occurrence as finished, and a changed `USER_TIMEZONE` against a stored `next_run_at`.
 
 **Per-state data.** `run_id` is set iff `dispatched` or `completed`, `skip_reason` iff `skipped`, `resolved_at` iff `skipped` or `completed` (CHECKs); `retry_owed` occurs only at attempt 1. Single fields, so they keep their natural types. `skills.last_fired_at` keeps recording the tick; the fire's own record is the row, so "why didn't the 09:00 digest run" is a query.
 

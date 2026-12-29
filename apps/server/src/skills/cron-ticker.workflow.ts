@@ -8,7 +8,7 @@ const { advanceDueSkillSchedules } = proxyActivities<SkillCronTickerActivities>(
   startToCloseTimeout: "1m",
   // An attempt that threw rolled back, so re-locking is safe; one that
   // committed owed its fires in the same transaction, so a retry after a
-  // lost result finds nothing due and succeeds. A run in retry backoff holds
+  // lost result owes nothing more and succeeds. A run in retry backoff holds
   // the Schedule's single flight, so later ticks are skipped meanwhile and
   // the retry locks every row due by then.
   retry: { maximumAttempts: 4 },

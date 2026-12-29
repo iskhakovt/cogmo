@@ -186,7 +186,7 @@ export function createScheduling(deps: TransportContext): SchedulingNamespace {
  * A recurring task that fired its final slot: no occurrence after `now`, and
  * the cursor a slot already fired. An unfired slot, past or not, is left to
  * the tick, as is a schedule that does not parse, which the tick disables
- * again and logs.
+ * again.
  */
 function exhausted(row: ScheduledTask, now: Date): boolean {
   if (row.cron === null || !cursorFired(row)) return false;
