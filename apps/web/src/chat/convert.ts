@@ -264,10 +264,22 @@ export function applyStreamEvent(reply: LiveReply, event: StreamEvent): LiveRepl
   }
 }
 
-/** The reply with a notice that its turn stopped, set as the stored one is: as text of the step it cut off, or of a new one. */
+/**
+ * The reply with a notice that its turn stopped. As in the stored rows, it ends
+ * the text it cut off, or stands apart when the step had gone on to its tools.
+ */
 export function endWithNotice(reply: LiveReply, message: string): LiveReply {
-  const apart = reply.stepEnded || reply.current.text === "" ? "" : "\n\n";
-  return applyStreamEvent(reply, { type: "text_delta", text: `${apart}⚠️ ${message}` });
+  const { earlier, current } = reply;
+  const text = `⚠️ ${message}`;
+  if (current.text === "") return { ...reply, current: { ...current, text } };
+  if (!reply.stepEnded && current.tools.every((tool) => tool.result !== undefined)) {
+    return { ...reply, current: { ...current, text: `${current.text}\n\n${text}` } };
+  }
+  return {
+    ...reply,
+    earlier: [...earlier, current],
+    current: { ...replyBubble(reply.turn, earlier.length + 1), text },
+  };
 }
 
 /** Convert the SPA model into the shape assistant-ui renders. */

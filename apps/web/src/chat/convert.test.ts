@@ -144,12 +144,15 @@ describe("applyStreamEvent", () => {
 });
 
 describe("endWithNotice", () => {
-  it("adds to the step it cut off, and stands apart after a finished one", () => {
+  it("ends the text it cut off, and stands apart once the step's tools run or are done", () => {
     const step = [delta("One"), call("t1", "a")];
-    expect(live(endWithNotice(stream(step), "Stopped."))).toEqual([["One\n\n⚠️ Stopped.", "t1…"]]);
-    expect(live(endWithNotice(stream([...step, answer("a")]), "Stopped."))).toEqual([
+    const stopped = (events: StreamEvent[]) => live(endWithNotice(stream(events), "Stopped."));
+    expect(stopped([delta("One")])).toEqual([["One\n\n⚠️ Stopped."]]);
+    expect(stopped(step)).toEqual([["One", "t1…"], ["⚠️ Stopped."]]);
+    expect(stopped([...step, answer("a")])).toEqual([["One", "t1"], ["⚠️ Stopped."]]);
+    expect(stopped([...step, answer("a"), delta("Two")])).toEqual([
       ["One", "t1"],
-      ["⚠️ Stopped."],
+      ["Two\n\n⚠️ Stopped."],
     ]);
   });
 });

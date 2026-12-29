@@ -210,6 +210,17 @@ describe("useChat and a reply", () => {
     await expect.poll(texts).toEqual(["hi", "half\n\n⚠️ It broke.", "⚠️ It broke."]);
   });
 
+  it("notes a turn that stopped at its tools apart from the step before", async () => {
+    const { receive, texts } = await openChat();
+    await receive(start("t-1"));
+    await receive(delta("My notes."));
+    await receive({
+      data: JSON.stringify({ type: "tool_start", id: "c-1", name: "read", input: {} }),
+    });
+    await receive({ event: "turn-abort", data: JSON.stringify({ message: "It broke." }) });
+    await expect.poll(texts).toEqual(["hi", "My notes.[tool-call]", "⚠️ It broke."]);
+  });
+
   it("reads history again when a load fails", async () => {
     const { receive, texts } = await openChat();
     await expect.poll(texts).toEqual(["hi"]);
