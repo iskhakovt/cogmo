@@ -7,7 +7,7 @@
 | PostgreSQL | 18+ recommended (14+ supported via SQL polyfill) | Application state (Drizzle) + Hindsight server storage (pgvector). PG 18 ships native `uuidv7()`; older versions get a `plpgsql` fallback from `scripts/init-db.sql` that is non-monotonic and lower quality — fine for dev, avoid in production. |
 | pgvector | latest | PostgreSQL extension for vector storage. Dev/test uses the `pgvector/pgvector:pg18` image. |
 | Hindsight | latest | Self-hosted memory server (`ghcr.io/vectorize-io/hindsight`), HTTP API on port 8888 |
-| Temporal | Server 1.32.2 | Durable orchestration ([orchestration-temporal.md](orchestration-temporal.md)). `temporalio/server` on its own `temporal` and `temporal_visibility` databases in production, the CLI's dev server (`temporalio/temporal`) in dev and tests. The in-process worker's native bridge is a prebuilt glibc binary for x64 or arm64 Linux |
+| Temporal | Server 1.33.0 | Durable orchestration ([orchestration-temporal.md](orchestration-temporal.md)). `temporalio/server` on its own `temporal` and `temporal_visibility` databases in production, the CLI's dev server (`temporalio/temporal`) in dev and tests. The in-process worker's native bridge is a prebuilt glibc binary for x64 or arm64 Linux |
 | Node.js | 26+ (LTS Lithium) | Runtime |
 | Docker Engine | 25+ (API 1.44) | Local-Docker sandbox backend. The Docker API proxy reads every route with API 1.44 semantics and denies an older version prefix, and a request with no version prefix gets the daemon's own ([sandbox.md → Proxy Design](sandbox.md#proxy-design)) |
 
