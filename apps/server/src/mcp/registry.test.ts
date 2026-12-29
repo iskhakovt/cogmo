@@ -407,6 +407,7 @@ describe("McpRegistryImpl.resolveTools", () => {
 describe("McpRegistryImpl sessions", () => {
   /** A browser-like server: what a session's calls set is that session's alone. */
   function statefulRunner() {
+    const close = vi.fn(async () => {});
     const spawn = vi.fn<Runner["spawn"]>(async () => {
       let cookie = "none";
       return {
@@ -422,10 +423,10 @@ describe("McpRegistryImpl sessions", () => {
         ],
         onToolsChanged: () => () => {},
         onClose: () => () => {},
-        close: async () => {},
+        close,
       };
     });
-    return { spawn };
+    return { spawn, close };
   }
 
   async function cookieTool(runner: Runner) {
@@ -455,10 +456,11 @@ describe("McpRegistryImpl sessions", () => {
     await reg.stop();
   });
 
-  it("lists tools for approval in a session no conversation gets", async () => {
+  it("lists tools for approval in a session no conversation gets, closed by its return", async () => {
     const runner = statefulRunner();
     const { reg, call } = await cookieTool(runner);
     expect(runner.spawn).toHaveBeenCalledOnce();
+    expect(runner.close).toHaveBeenCalledOnce();
     await call("conv-a", {});
     expect(runner.spawn).toHaveBeenCalledTimes(2);
     await reg.stop();
