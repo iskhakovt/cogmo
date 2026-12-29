@@ -60,7 +60,7 @@ Register checks `test_skill.py` as it checks `skill.py`: at most 1000 lines and 
 - `tier` (required): one of `wasm`, `container`. `wasm` runs in Pyodide and installs only pure-Python wheels.
 - `isolation`: one of `subinterpreter`, `recycle`. Container tier only.
 - `triggers`: a list of `manual`, `cron`, `event`; default `["manual"]`.
-- `schedule`: a string. A cron expression; required with the `cron` trigger.
+- `schedule`: a string. A cron expression; required with the `cron` trigger. The user is sent what each scheduled run returns, as text. A run that returns nothing, as `null`, an empty string or only empty fields, sends nothing.
 - `inputs`: an object with `type`, `properties`, `required`. Only for a skill without an `Input` model, which is otherwise the one source.
 - `outputs`: an object. Only for a skill without an `Output` model, which is otherwise the one source.
 - `effects`: a list of effects; default `[]`. Every effect the code has, from the list below.

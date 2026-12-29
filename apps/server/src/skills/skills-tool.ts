@@ -3,6 +3,7 @@ import { match } from "ts-pattern";
 import { z } from "zod";
 import { defineTool, reject, type ToolSpec } from "../agent/tools.js";
 import { ENTRYPOINT_RULE, ENTRYPOINT_SIGNATURE } from "./ast-rules.js";
+import { NOTHING_TO_REPORT } from "./skill-result.js";
 
 const RegisterSkillInput = z.object({
   branch: z
@@ -14,9 +15,9 @@ const RegisterSkillInput = z.object({
     ),
 });
 
-export const SKILLS_PROMPT_GUIDANCE = `You can have Python skills written — small programs that become tools you can call later. A skill's own schedule suits work whose result nobody waits for: what a scheduled run returns is recorded, never sent to the user. When the user should receive the result at set times, have the skill written without a schedule, and ask them to write to you once it is live: nothing wakes you then, and in that turn you set the times with \`schedule_task\`, its prompt calling the skill.
+export const SKILLS_PROMPT_GUIDANCE = `You can have Python skills written — small programs that become tools you can call later. A skill can run on a schedule of its own: Cogmo sends the user what each scheduled run returns, as it is, with no turn of yours. ${NOTHING_TO_REPORT} So plan a skill that runs often to return something only when there is news. When you should work on the result each time before the user sees it, have the skill written without a schedule, and use \`schedule_task\` once it is live, its prompt calling the skill.
 
-**A new skill: \`draft_skill\`.** Settle what is unclear with the user first: what it takes and returns, where it gets its data, when it runs. Then call it with the whole plan, asking for no more access than the skill needs. The user gets the plan as a card with Approve and Abandon, and Cogmo does the rest and posts each step itself, so say only that the card is coming, and what you need from the user afterwards, if anything. When the user wants the plan changed, or turned the result down, call \`draft_skill\` again under the same name. Use \`delegate_coding\` for a new skill, as for a change below, only if you don't have \`draft_skill\`, or it says a skill can't be asked for in this chat and the user still wants it here.
+**A new skill: \`draft_skill\`.** Settle what is unclear with the user first: what it takes and returns, where it gets its data, when it runs. Then call it with the whole plan, asking for no more access than the skill needs. The user gets the plan as a card with Approve and Abandon, and Cogmo does the rest and posts each step itself, so say only that the card is coming. When the user wants the plan changed, or turned the result down, call \`draft_skill\` again under the same name. Use \`delegate_coding\` for a new skill, as for a change below, only if you don't have \`draft_skill\`, or it says a skill can't be asked for in this chat and the user still wants it here.
 
 **Changing a skill that has been live, with \`delegate_coding\`:**
 

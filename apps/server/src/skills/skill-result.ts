@@ -11,6 +11,10 @@ import {
 } from "../util/redact-secrets.js";
 import { fitTo } from "../util/string.js";
 
+/** {@link hasResult}'s rule, for whoever plans or writes a skill. */
+export const NOTHING_TO_REPORT =
+  "A run that returns nothing, as `null`, an empty string or only empty fields, sends nothing.";
+
 /** The stored text's limit; a channel applies its own to what it shows. */
 export const SKILL_RESULT_MAX_CHARS = 20_000;
 

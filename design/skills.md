@@ -2016,10 +2016,10 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside the call's `toolCall` activity → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)). A schedule croner can't read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)). One with no occurrence after the tick fires its last occurrence and keeps it as `next_run_at`; with that one fired, the tick passes over it | Dispatcher → worker. What a successful run returns is sent to its run-as user ([Scheduled results](#scheduled-results-proposed)) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)). A schedule croner can't read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)). One with no occurrence after the tick fires its last occurrence and keeps it as `next_run_at`; with that one fired, the tick passes over it | Dispatcher → worker. What a successful run returns is sent to its run-as user ([Scheduled results](#scheduled-results-confirmed)) |
 | **Event-driven** (future) | Event subscription | Same path as cron |
 
-Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. A cron invocation has no caller waiting: its result goes to the user as a message ([Scheduled results](#scheduled-results-proposed)).
+Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. A cron invocation has no caller waiting: its result goes to the user as a message ([Scheduled results](#scheduled-results-confirmed)).
 
 ### Run-as identity `[confirmed]`
 
@@ -2110,7 +2110,7 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 | A deploy, disable or schedule change between the tick and the dispatch | `skipped` with its reason, or `dispatched` at the sha the run reads | the reason is a column, not a log line |
 | A run in flight across the deploy that ships the table | the handler inserts the row from its event | the dispatch row's guard |
 
-### Scheduled results `[proposed]`
+### Scheduled results `[confirmed]`
 
 What a successful scheduled run returns reaches its run-as user as a message, with no model turn. The run record keeps the output whatever happens to the message.
 
@@ -2139,11 +2139,11 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 
 **Where it goes.** The conversation a scheduled task's fire would land in, by the same code (`agent/scheduling/destination.ts`): [scheduling.md → Admission](scheduling.md#admission) step 3 for the run's `run_as` user and profile, rotation included. That conversation runs the run's own profile, and a chat that is on another profile's conversation is not reachable, so a private profile's result never enters a conversation or a chat of another profile. The message goes to every active session of the conversation, as a reply does.
 
-**With no reachable chat**, which includes a user whose only chat is on another profile, the row is `skipped` and logged, and nothing is sent later: a result is news of its moment, and a reminder is skipped there too. `cogmo skills runs` shows the output.
+**With no reachable chat**, which includes a user whose only chat is on another profile, the row is `skipped` and logged, and nothing is sent later: a result is news of its moment, and a reminder is skipped there too. The output stays in `skill_runs`, which S12's `cogmo skills runs` will show.
 
-**The text** (`renderSkillResult`), built once and stored. A string is sent as it is. An object is one `name: value` line for each field that isn't nothing, or the value alone when one field is left; any other value inside is JSON. The channel puts the skill's name above it.
+**The text** (`renderSkillResult`), built once and stored. A string is sent as it is. A list is one line for each item that isn't nothing. An object is one `name: value` line for each such field, or the value alone when one field is left. A list or object inside those is JSON. The channel puts the skill's name above it.
 
-- **Secrets.** Before anything is stored, the value of every secret the manifest declares at the run's sha is masked, in each string of the output and again in the finished text, and so is anything `redactSecretsInText` recognises. A declared secret that isn't stored masks nothing; one that can't be read or decrypted fails the attempt. **Residual:** a value the skill derived from a secret passes unless it has a shape `redactSecretsInText` knows.
+- **Secrets.** Before anything is stored, the value of every secret the manifest declares at the run's sha is masked, in each string and field name of the output and again in the finished text, and so is anything `redactSecretsInText` recognises. A declared secret that isn't stored masks nothing; one that can't be read or decrypted fails the attempt. **Residual:** a value the skill derived from a secret passes unless it has a shape `redactSecretsInText` knows.
 - **Length.** The stored text is cut at 20,000 characters, after masking. A chat applies its own limit: Telegram cuts to one message with `fitTelegramMessage`, as its other notices do.
 - **Untrusted.** Every channel shows it as plain text: Telegram sends no parse mode and breaks up `/command` with a word joiner, and the Web UI renders text nodes. No tap or command is read from it.
 

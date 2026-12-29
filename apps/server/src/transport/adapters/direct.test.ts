@@ -193,6 +193,15 @@ describe("direct adapter posting a scheduled skill's result", () => {
     });
   });
 
+  it("answers a failed write as failed, without a throw", async () => {
+    const { adapter, transport } = await setupAdapter();
+    vi.mocked(transport.directReplies.write).mockRejectedValue(new Error("40001"));
+
+    expect(await expectDefined(adapter.act, "act")(post(CLIENT_SESSION))).toMatchObject({
+      outcome: "post_failed",
+    });
+  });
+
   it("has nowhere to write it for a session no client reads", async () => {
     const { adapter, transport } = await setupAdapter();
     expect(await expectDefined(adapter.act, "act")(post(UNPREFIXED_SESSION))).toEqual({

@@ -8,6 +8,7 @@ import {
   SKILL_BODY_MAX_LINES,
 } from "./ast-rules.js";
 import { RUNTIME_PACKAGES } from "./runtime-packages.js";
+import { NOTHING_TO_REPORT } from "./skill-result.js";
 import { PYYAML_VERSION, SKILLS_CHECK_COMMAND } from "./toolchain.js";
 import { SKILL_EFFECTS, SkillManifestSchema } from "./types.js";
 
@@ -214,7 +215,7 @@ const FIELD_NOTES: Readonly<Record<string, string>> = {
   description: "The model reads it to choose the skill.",
   tier: "`wasm` runs in Pyodide and installs only pure-Python wheels.",
   isolation: "Container tier only.",
-  schedule: "A cron expression; required with the `cron` trigger.",
+  schedule: `A cron expression; required with the \`cron\` trigger. The user is sent what each scheduled run returns, as text. ${NOTHING_TO_REPORT}`,
   inputs: "Only for a skill without an `Input` model, which is otherwise the one source.",
   outputs: "Only for a skill without an `Output` model, which is otherwise the one source.",
   effects: "Every effect the code has, from the list below.",

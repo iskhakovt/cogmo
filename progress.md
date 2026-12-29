@@ -153,6 +153,7 @@ The agent drafts a skill, which goes live after automated checks and either a re
 - [x] Bound secrets at the proxy (S8) — `ctx.secrets.get` returns a placeholder, which the proxy substitutes only at the secret's bound destination
 - [ ] OAuth refresh for bound secrets (S8) — the proxy trades a stored refresh token for the access token it sends
 - [x] Skill drafts, first version (S9, S10) — `draft_skill`, spec approval, a coding task, approval of the result ([skill-drafts.md](design/skill-drafts.md))
+- [x] Scheduled results — what a scheduled run returns is sent to its user, and the conversation's next turn knows it ([skills.md](design/skills.md) → Scheduled results)
 - [ ] Skill drafts, verify stage and automatic rounds (S10b)
 - [ ] Review stage (S11) — Claude Code and Codex reviewers in a read-only sandbox
 - [ ] Failure handling (S12) — notifications for failed cron and event runs, one re-fire of a cron run that ended in a pausing failure, auto-disable on repeated defects, and audit views

@@ -1,6 +1,7 @@
 import { match } from "ts-pattern";
 import type { JsonValue } from "type-fest";
 import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
 import {
   type AdapterDeps,
   type AdapterModule,
@@ -60,10 +61,16 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
           logUnread("text");
           return { kind: "unsupported" };
         }
-        const written = await transport.directReplies.write(platformAddress, {
-          kind: "notice",
-          text,
-        });
+        const written = await transport.directReplies
+          .write(platformAddress, { kind: "notice", text })
+          .catch((err: unknown) => {
+            logger.warn(
+              { err: loggableError(err), skillRunMessageId: action.messageId },
+              "direct: failed to write a scheduled skill's result",
+            );
+            return null;
+          });
+        if (written === null) return { kind: "performed", action: kind, outcome: "post_failed" };
         logUnwritten(written, "notice");
         const outcome = match(written)
           .with({ kind: "appended" }, { kind: "exists" }, () => "posted" as const)

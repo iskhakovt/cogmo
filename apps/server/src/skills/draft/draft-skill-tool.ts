@@ -39,7 +39,7 @@ const DraftSkillInput = z.strictObject({
       .string()
       .optional()
       .describe(
-        "Only to run by itself, with its result sent to nobody: a five-field cron expression in the user's timezone.",
+        "Only to run by itself, each run's result sent to the user: a five-field cron expression in the user's timezone.",
       ),
     effects: SkillEffectsSchema.describe("Everything it does beyond computing its answer."),
     network: z
