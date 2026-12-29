@@ -204,6 +204,14 @@ def _alive(pid: int) -> bool:
     return stat[stat.rindex(")") + 2] != "Z"
 
 
+def _await_death(pid: int) -> None:
+    """Wait for a process whose killer doesn't wait for it."""
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not _alive(pid)
+
+
 # Writes a task_result and a ctx_call behind it in one write, bypassing
 # the runner (whose `ctx` would refuse the call), then stays alive.
 _FRAME_AFTER_RESULT = """
@@ -558,7 +566,7 @@ class TestEgressBridge:
         assert bridged.sup.run_task("t-signal", _SIGNAL, {"pid": bridge, "signal": int(sent)})["ok"] is True
         assert bridged.sup.frames_until_exit() == []
         assert bridged.sup.proc.wait(timeout=5) == 1
-        assert not _alive(bridge)
+        _await_death(bridge)
 
     def test_a_bridge_that_died_between_tasks_ends_the_worker_after_the_next(self, bridged: _Bridged) -> None:
         os.kill(bridged.ready(), signal.SIGKILL)
@@ -578,20 +586,14 @@ class TestEgressBridge:
         finally:
             os.kill(bridge, signal.SIGCONT)
         # Its supervisor gone, the bridge ends too.
-        deadline = time.monotonic() + 5
-        while _alive(bridge) and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert not _alive(bridge)
+        _await_death(bridge)
 
     def test_ends_when_its_supervisor_is_killed_and_a_relay_lives_on(self, bridged: _Bridged) -> None:
         bridge = bridged.ready()
         others = [pid for pid in _await_descendants(bridged.sup.proc.pid, 3) if pid != bridge]
         bridged.sup.proc.kill()
         try:
-            deadline = time.monotonic() + 5
-            while _alive(bridge) and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert not _alive(bridge)
+            _await_death(bridge)
             assert all(_alive(pid) for pid in others)
         finally:
             for pid in others:
@@ -601,7 +603,7 @@ class TestEgressBridge:
         bridge = bridged.ready()
         bridged.sup.close()
         assert bridged.sup.proc.returncode == 0
-        assert not _alive(bridge)
+        _await_death(bridge)
 
     def test_a_bridge_that_cannot_listen_fails_the_handshake(
         self, bridged: _Bridged, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck
