@@ -7,7 +7,7 @@ import { truncate } from "../../util/string.js";
 import { previewInboundText } from "../conversation/inbound-content.js";
 import { type AliasTaken, inSavepoint, uniqueViolationAs } from "./errors.js";
 import type { VoiceMode } from "./profiles.js";
-import { aliases, type CooldownState, conversations, messages, profiles } from "./schema.js";
+import { aliases, type CooldownState, conversations, messages, profiles, users } from "./schema.js";
 
 export interface ConversationSummary {
   id: string;
@@ -87,17 +87,6 @@ export interface ConversationStore {
     mode: VoiceMode | null,
   ): Promise<void>;
 
-  /**
-   * Most recent private conversation for `(userId, profileId)` and the
-   * timestamp of its last message (`null` when the conversation has no
-   * messages yet, `undefined` when no such conversation exists).
-   */
-  findMostRecentConversationForUserProfile(
-    tx: Transaction,
-    userId: string,
-    profileId: string,
-  ): Promise<{ id: string; lastMessageAt: Date | null } | undefined>;
-
   // --- Conversation admin (Transport-facing) ---
 
   /** List private conversations owned by a user with last-message preview + alias + profile name. */
@@ -105,6 +94,34 @@ export interface ConversationStore {
     tx: Transaction,
     userId: string,
   ): Promise<ReadonlyArray<ConversationSummary>>;
+
+  /** The user's newest private conversation, one with no message yet included. */
+  findNewestPrivateConversation(
+    tx: Transaction,
+    userId: string,
+  ): Promise<{ id: string; profileId: string; createdAt: Date } | undefined>;
+
+  /**
+   * Take the user's turn to open a private conversation, before
+   * {@link createConversation} and any session lock: a write of the user's
+   * row unchanged. Of two at once the second fails with `40001`, and so does a
+   * {@link lockNewestConversation} over the same snapshot. The one opener that
+   * doesn't is a first message at an address (`create-session.ts`).
+   */
+  claimNewestConversation(tx: Transaction, userId: string): Promise<void>;
+
+  /**
+   * Keep the user's newest private conversation the newest until this
+   * transaction ends: a {@link claimNewestConversation} waits, and one
+   * committed since the snapshot raises `40001`.
+   */
+  lockNewestConversation(tx: Transaction, userId: string): Promise<void>;
+
+  /**
+   * Keep the conversation as this transaction read it, its profile above all,
+   * until it ends: a change waits, and one committed since raises `40001`.
+   */
+  lockConversation(tx: Transaction, conversationId: string): Promise<void>;
 
   /** Update a conversation's active profile. Takes effect on the next turn (current in-flight turn keeps its snapshot). */
   setConversationProfile(tx: Transaction, conversationId: string, profileId: string): Promise<void>;
@@ -257,38 +274,6 @@ export class DrizzleConversationStore implements ConversationStore {
       .where(eq(conversations.id, conversationId));
   }
 
-  async findMostRecentConversationForUserProfile(
-    tx: Transaction,
-    userId: string,
-    profileId: string,
-  ): Promise<{ id: string; lastMessageAt: Date | null } | undefined> {
-    // Two queries instead of a correlated subquery: under PGlite,
-    // Drizzle wraps the FROM in a sub-select for the trailing LIMIT and
-    // the inner reference to `conversations.id` loses correlation.
-    const convRows = await tx
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(
-        and(
-          eq(conversations.userId, userId),
-          eq(conversations.profileId, profileId),
-          eq(conversations.isPrivate, true),
-        ),
-      )
-      .orderBy(desc(conversations.id))
-      .limit(1);
-    const conv = convRows[0];
-    if (!conv) return undefined;
-
-    const msgRows = await tx
-      .select({ createdAt: messages.createdAt })
-      .from(messages)
-      .where(eq(messages.conversationId, conv.id))
-      .orderBy(desc(messages.id))
-      .limit(1);
-    return { id: conv.id, lastMessageAt: msgRows[0]?.createdAt ?? null };
-  }
-
   // --- Conversation admin ---
 
   async listConversationsForUser(
@@ -339,6 +324,39 @@ export class DrizzleConversationStore implements ConversationStore {
           lastMessageAt,
         };
       });
+  }
+
+  async findNewestPrivateConversation(
+    tx: Transaction,
+    userId: string,
+  ): Promise<{ id: string; profileId: string; createdAt: Date } | undefined> {
+    const [newest] = await tx
+      .select({
+        id: conversations.id,
+        profileId: conversations.profileId,
+        createdAt: conversations.createdAt,
+      })
+      .from(conversations)
+      .where(and(eq(conversations.userId, userId), eq(conversations.isPrivate, true)))
+      .orderBy(desc(conversations.id))
+      .limit(1);
+    return newest;
+  }
+
+  async claimNewestConversation(tx: Transaction, userId: string): Promise<void> {
+    await tx.update(users).set({ createdAt: users.createdAt }).where(eq(users.id, userId));
+  }
+
+  async lockNewestConversation(tx: Transaction, userId: string): Promise<void> {
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("share");
+  }
+
+  async lockConversation(tx: Transaction, conversationId: string): Promise<void> {
+    await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .for("share");
   }
 
   async setConversationProfile(

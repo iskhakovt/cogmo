@@ -84,6 +84,7 @@ async function openWebUi() {
     profileId,
     conversationId,
     router,
+    isTabOpen: (tab: string) => registry.has(tab),
     /** A tab showing `conversationId`: what its stream wrote, and its disconnect. */
     async openTab(tab: string) {
       const res = mock<ServerResponse>({ destroyed: false, writableEnded: false });
@@ -145,6 +146,7 @@ async function fireReminder(user: {
   userId: string;
   profileId: string;
   conversationId: string;
+  isTabOpen: (tab: string) => boolean;
 }): Promise<string> {
   const { userId, profileId, conversationId } = user;
   const scheduledFor = new Date("2026-05-14T09:00:00.000Z");
@@ -192,6 +194,7 @@ async function fireReminder(user: {
       agentStore,
       transportStore,
       owedEvents: new DrizzleOwedEventStore(),
+      isTabOpen: user.isTabOpen,
       idleTimeoutMs: 0,
       clock: () => new Date(),
     },
@@ -257,5 +260,14 @@ describe("a system move, for a user whose only channel is the Web UI", () => {
     const moved = await fireReminder(web);
 
     expect(await web.sessionOf("tab-1")).toMatchObject({ conversationId: moved });
+  });
+
+  it("opens no session at a closed tab", async () => {
+    const web = await openWebUi();
+    await (await web.openTab("tab-1")).disconnect();
+
+    await fireReminder(web);
+
+    expect(await web.sessionOf("tab-1")).toBeUndefined();
   });
 });

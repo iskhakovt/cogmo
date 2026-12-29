@@ -70,6 +70,11 @@ export class WebStreamRegistry {
     return conn.send(frame);
   }
 
+  /** Whether a tab holds a live connection at `platformAddress`. */
+  has(platformAddress: string): boolean {
+    return this.#connections.has(platformAddress);
+  }
+
   /** Number of live connections — for diagnostics and tests. */
   get size(): number {
     return this.#connections.size;

@@ -875,6 +875,15 @@ describe("DrizzleTransportStore", () => {
         })
         .returning({ id: csTable.id });
 
+      // A Telegram group's — should NOT appear
+      await db.insert(csTable).values({
+        channelId: await seedChannel("telegram"),
+        platformAddress: "-100",
+        conversationId,
+        status: "active",
+        receive: "all",
+      });
+
       const result = await tx((trx) => store.getReceiveAllSessions(trx, conversationId));
       expect(result).toHaveLength(1);
       expect(result[0]?.id).toBe(allSession!.id);
@@ -1374,7 +1383,13 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result).toEqual([
-        { channelId, channelType: "direct", platformAddress: "addr-1", receive: "routed" },
+        {
+          channelId,
+          channelType: "direct",
+          platformAddress: "addr-1",
+          receive: "routed",
+          current: { sessionId: expect.any(String), conversationId, openedAt: expect.any(Date) },
+        },
       ]);
     });
 
@@ -1400,7 +1415,69 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result).toHaveLength(1);
-      expect(result[0]?.channelId).toBe(channelId);
+      expect(result[0]).toMatchObject({ channelId, current: null });
+    });
+
+    it("returns the active session of an address whose closed one has the higher id", async () => {
+      // The database's clock stepped back between the two.
+      const { userId, profileId, conversationId } = await seedConversation();
+      const channelId = await seedChannel();
+      const active = await seedSession(channelId, conversationId);
+      await db.insert(channelSessions).values({
+        id: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+        channelId,
+        platformAddress: "addr-1",
+        conversationId,
+        receive: "routed",
+        status: "closed",
+      });
+
+      const result = await tx((trx) =>
+        store.findReachableChannelsForUserProfile(trx, userId, profileId),
+      );
+      expect(result).toMatchObject([{ current: { sessionId: active } }]);
+    });
+
+    it("leaves out a chat on a group's conversation, even one with an older private one", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const channelId = await seedChannel("telegram");
+      const { id: group } = await tx((trx) =>
+        agentStore.createConversation(trx, { userId, profileId, isPrivate: false }),
+      );
+      await seedSession(channelId, conversationId, "42");
+      const old = await seedSession(channelId, conversationId, "43");
+      await tx((trx) => store.closeSession(trx, old));
+      await seedSession(channelId, group, "43");
+
+      const result = await tx((trx) =>
+        store.findReachableChannelsForUserProfile(trx, userId, profileId),
+      );
+      expect(result.map((channel) => channel.platformAddress)).toEqual(["42"]);
+    });
+
+    it("leaves out a Telegram group whose conversation is marked private, open or closed", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const telegram = await seedChannel("telegram");
+      const direct = await seedChannel();
+      const dm = await seedSession(telegram, conversationId, "42");
+      const group = await seedSession(telegram, conversationId, "-100");
+      const closed = await seedSession(telegram, conversationId, "-200");
+      await tx((trx) => store.closeSession(trx, closed));
+      await seedSession(direct, conversationId, "-300");
+
+      const result = await tx((trx) =>
+        store.findReachableChannelsForUserProfile(trx, userId, profileId),
+      );
+      expect(result.map((channel) => channel.platformAddress).sort()).toEqual(["-300", "42"]);
+
+      // What is sent on the conversation leaves the group out too.
+      const active = await tx((trx) => store.getActiveSessionsForConversation(trx, conversationId));
+      expect(active.map((session) => session.platformAddress).sort()).toEqual(["-300", "42"]);
+      expect(await tx((trx) => store.getReplySession(trx, group))).toBeUndefined();
+      await tx((trx) => store.closeSession(trx, dm));
+      expect(await tx((trx) => store.getActiveChannelTypes(trx, conversationId))).toEqual([
+        "direct",
+      ]);
     });
 
     it("leaves out a revoked Direct client's addresses and keeps an active one's", async () => {
@@ -1473,7 +1550,13 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result).toEqual([
-        { channelId, channelType: "direct", platformAddress: "shared-addr", receive: "routed" },
+        {
+          channelId,
+          channelType: "direct",
+          platformAddress: "shared-addr",
+          receive: "routed",
+          current: { sessionId: expect.any(String), conversationId, openedAt: expect.any(Date) },
+        },
       ]);
     });
 

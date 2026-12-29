@@ -229,6 +229,7 @@ export function createConversations(
       return runInTx(async (tx) => {
         const identity = await transportStore.resolveUser(tx, channelId, platformUserHandle);
         if (!identity) return err({ code: "identity_rejected" as const });
+        if (opts.isPrivate) await agentStore.claimNewestConversation(tx, identity.userId);
         const opened = await openConversation({ transportStore, agentStore }, tx, {
           channelId,
           platformAddress,

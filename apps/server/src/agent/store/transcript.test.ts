@@ -1158,6 +1158,30 @@ describe("DrizzleTranscriptStore", () => {
       expect(time).toBeInstanceOf(Date);
     });
 
+    it("getLastMessageTimes returns each conversation's, leaving out one with no messages", async () => {
+      const { conversationId: silent, userId, profileId, stamp } = await seedConversation(tx);
+      const { id: conversationId } = await tx((trx) =>
+        conversationStore.createConversation(trx, { userId, profileId, isPrivate: true }),
+      );
+      for (const content of ["first", "second"]) {
+        await tx((trx) =>
+          store.insertMessage(trx, {
+            conversationId,
+            role: "user",
+            content,
+            lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
+            firstInboundMessageId: null,
+            ...stamp,
+          }),
+        );
+      }
+
+      const last = await tx((trx) => store.getLastMessageTime(trx, conversationId));
+      const times = await tx((trx) => store.getLastMessageTimes(trx, [conversationId, silent]));
+      expect([...times]).toEqual([[conversationId, last]]);
+      expect(await tx((trx) => store.getLastMessageTimes(trx, []))).toEqual(new Map());
+    });
+
     it("returns undefined for conversation with no messages", async () => {
       const { conversationId } = await seedConversation(tx);
       const time = await tx((trx) => store.getLastMessageTime(trx, conversationId));

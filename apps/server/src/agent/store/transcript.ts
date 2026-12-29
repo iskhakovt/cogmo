@@ -23,6 +23,7 @@ import type { TranscriptHead } from "../transcript-head.js";
 import type { TurnContext } from "../turn-context.js";
 import {
   conversationSummaries,
+  conversations,
   type MessageRole,
   messages,
   type SummarySourceValue,
@@ -362,6 +363,12 @@ export interface TranscriptStore {
 
   /** Get the timestamp of the most recent message in a conversation (any role). `undefined` when no messages. */
   getLastMessageTime(tx: Transaction, conversationId: string): Promise<Date | undefined>;
+
+  /** {@link getLastMessageTime} of each conversation, one with no messages left out. */
+  getLastMessageTimes(
+    tx: Transaction,
+    conversationIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, Date>>;
 
   /**
    * Get `{ inputTokens, outputTokens }` from the most recent assistant
@@ -860,6 +867,26 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .orderBy(desc(messages.id))
       .limit(1);
     return rows[0]?.createdAt;
+  }
+
+  async getLastMessageTimes(
+    tx: Transaction,
+    conversationIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, Date>> {
+    // One index entry per conversation, however long it is.
+    const last = tx
+      .select({ createdAt: messages.createdAt })
+      .from(messages)
+      .where(eq(messages.conversationId, conversations.id))
+      .orderBy(desc(messages.id))
+      .limit(1)
+      .as("last");
+    const rows = await tx
+      .select({ conversationId: conversations.id, createdAt: last.createdAt })
+      .from(conversations)
+      .crossJoinLateral(last)
+      .where(inArray(conversations.id, [...conversationIds]));
+    return new Map(rows.map((row) => [row.conversationId, row.createdAt]));
   }
 
   async getLastTokens(

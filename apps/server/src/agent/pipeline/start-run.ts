@@ -35,7 +35,7 @@ export interface StartPipelineRunDeps {
     PipelineRunStore,
     "createRun" | "getRunByIdempotencyKey" | "getRunWithDefinition" | "insertOrRecoverRun"
   >;
-  agentStore: Pick<AgentStore, "createConversation" | "getTurn">;
+  agentStore: Pick<AgentStore, "claimNewestConversation" | "createConversation" | "getTurn">;
   transportStore: Pick<
     TransportStore,
     "findLeftChats" | "findReachableChannelsForUserProfile" | "moveSession"
@@ -155,6 +155,7 @@ export async function startPipelineRun(
         );
       }
 
+      await deps.agentStore.claimNewestConversation(tx, args.userId);
       const conversation = await deps.agentStore.createConversation(tx, {
         userId: args.userId,
         profileId: args.profileId,

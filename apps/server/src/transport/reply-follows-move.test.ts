@@ -159,6 +159,7 @@ async function askFromChat(opts: { address?: string; isPrivate?: boolean } = {})
           runInTx: tx,
           ...stores,
           owedEvents: new DrizzleOwedEventStore(),
+          isTabOpen: () => false,
           idleTimeoutMs: 0,
           clock: () => new Date(),
         },
