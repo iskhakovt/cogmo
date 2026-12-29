@@ -1,0 +1,1 @@
+**Registering a skill draft's code.** Register can now file the commit a draft's coding task published: it must declare exactly the manifest its owner approved, it always waits for the owner's Approve, and the draft moves in the same transaction as the deploy. While a skill has an open draft, any other register of it is refused (`draft_open`). Nothing opens a draft yet.
