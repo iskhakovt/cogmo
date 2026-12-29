@@ -10,6 +10,7 @@ import {
   pendingRegisterResult,
 } from "../test/skills-fixtures.js";
 import { ENTRYPOINT_RULE } from "./ast-rules.js";
+import { NOTHING_TO_REPORT } from "./skill-result.js";
 import type { SkillsService } from "./skills-service.js";
 import { registerSkillTool, SKILLS_PROMPT_GUIDANCE } from "./skills-tool.js";
 
@@ -152,9 +153,9 @@ describe("SKILLS_PROMPT_GUIDANCE", () => {
     expect(SKILLS_PROMPT_GUIDANCE).not.toMatch(/stub|one-line notification/);
   });
 
-  it("keeps a result the user should receive out of a skill's own schedule", () => {
-    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/recorded, never sent to the user/);
-    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/ask them to write to you once it is live/);
+  it("says a scheduled run's result is sent, and when nothing is", () => {
+    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/sends the user what each scheduled run returns/);
+    expect(SKILLS_PROMPT_GUIDANCE).toContain(NOTHING_TO_REPORT);
   });
 
   it("sends a new skill to draft_skill, and a change to delegate_coding", () => {

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  appendSkillResult,
   applyStreamEvent,
   convertMessage,
   historyToUi,
   splitForwarded,
   type UiMessage,
+  withHistory,
 } from "./convert.js";
 
 const assistant: UiMessage = { id: "a1", role: "assistant", text: "", tools: [] };
@@ -251,5 +253,20 @@ describe("splitForwarded", () => {
     ],
   ])("leaves %s as plain text", (_label, text) => {
     expect(splitForwarded(text)).toEqual([{ kind: "text", text, at: 0 }]);
+  });
+});
+
+describe("a scheduled skill's result", () => {
+  const text = (id: string): UiMessage => ({ id, role: "assistant", text: id, tools: [] });
+
+  it("lands at the end once, however often its frame or history brings it", () => {
+    const once = appendSkillResult([text("m1")], { id: "r1", text: "EUR 1.09" });
+    expect(once.map((m) => m.text)).toEqual(["m1", "EUR 1.09"]);
+    expect(appendSkillResult(once, { id: "r1", text: "EUR 1.09" })).toBe(once);
+  });
+
+  it("stays when the history that loads after it doesn't list it", () => {
+    const merged = withHistory([text("m1"), text("r1")], [text("r1"), text("r2")]);
+    expect(merged.map((m) => m.id)).toEqual(["m1", "r1", "r2"]);
   });
 });

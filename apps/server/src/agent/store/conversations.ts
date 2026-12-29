@@ -3,6 +3,7 @@ import { ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import { skillRunMessages, skillRuns, skills } from "../../skills/store/schema.js";
 import { truncate } from "../../util/string.js";
 import { previewInboundText } from "../conversation/inbound-content.js";
 import { type AliasTaken, inSavepoint, uniqueViolationAs } from "./errors.js";
@@ -309,21 +310,37 @@ export class DrizzleConversationStore implements ConversationStore {
       .where(and(eq(conversations.userId, userId), eq(conversations.isPrivate, true)))
       .orderBy(desc(conversations.id));
 
-    return rows
-      .filter((r) => r.lastMessageAt != null) // skip conversations with no messages yet
-      .map((r) => {
-        // Correlated subquery loses the Drizzle column type mapper — driver returns either
-        // a Date (postgres-js) or an ISO string (PGlite); normalize.
-        const raw = r.lastMessageAt as Date | string;
-        const lastMessageAt = raw instanceof Date ? raw : new Date(raw);
-        return {
-          id: r.id,
-          profileName: r.profileName,
-          alias: r.alias,
-          lastMessagePreview: previewFromContent(r.content),
-          lastMessageAt,
-        };
-      });
+    // The newest scheduled skill's result in each, which the user reads as a message.
+    // Its preview is the skill's name: the text is from outside, and the list is every profile's.
+    const results = await tx
+      .selectDistinctOn([skillRunMessages.conversationId], {
+        conversationId: skillRunMessages.conversationId,
+        skillName: skills.name,
+        createdAt: skillRunMessages.createdAt,
+      })
+      .from(skillRunMessages)
+      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
+      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
+      .innerJoin(conversations, eq(conversations.id, skillRunMessages.conversationId))
+      .where(and(eq(conversations.userId, userId), eq(conversations.isPrivate, true)))
+      .orderBy(skillRunMessages.conversationId, desc(skillRunMessages.id));
+    const resultOf = new Map(results.map((result) => [result.conversationId, result]));
+
+    return rows.flatMap((r) => {
+      // Correlated subquery loses the Drizzle column type mapper — driver returns either
+      // a Date (postgres-js) or an ISO string (PGlite); normalize.
+      const messageAt = r.lastMessageAt === null ? null : new Date(r.lastMessageAt);
+      const result = resultOf.get(r.id);
+      const summary = { id: r.id, profileName: r.profileName, alias: r.alias };
+      if (result !== undefined && (messageAt === null || result.createdAt > messageAt)) {
+        const lastMessagePreview = `⏰ ${result.skillName}`;
+        return [{ ...summary, lastMessagePreview, lastMessageAt: result.createdAt }];
+      }
+      // Nothing to show in a conversation that holds neither.
+      if (messageAt === null) return [];
+      const lastMessagePreview = previewFromContent(r.content);
+      return [{ ...summary, lastMessagePreview, lastMessageAt: messageAt }];
+    });
   }
 
   async findNewestPrivateConversation(

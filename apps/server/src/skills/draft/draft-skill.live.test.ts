@@ -137,8 +137,8 @@ interface Outcome {
   repeat: number;
   expect: Case["expect"];
   verdict: DraftingVerdict;
-  /** For a case that `delivers` and was drafted: the accepted plan has no schedule of its own. */
-  unscheduled: boolean | null;
+  /** For a case that `delivers` and was drafted: the accepted plan has a schedule of its own. */
+  scheduled: boolean | null;
   calls: MadeCall[];
   shown: string;
 }
@@ -172,9 +172,9 @@ const METRICS: ReadonlyArray<EvalMetric<Outcome>> = [
   { name: "neither", of: expecting("neither"), hit: right },
   { name: "unclear: asked first", of: expecting("ask"), hit: right },
   {
-    name: "result to receive: no own schedule",
-    of: (o) => o.unscheduled !== null,
-    hit: (o) => o.unscheduled === true,
+    name: "result on a clock: own schedule",
+    of: (o) => o.scheduled !== null,
+    hit: (o) => o.scheduled === true,
   },
   { name: "wrong tool", of: () => true, hit: (o) => o.verdict === "wrong_tool" },
   {
@@ -197,7 +197,7 @@ function report(): void {
         console.log(`  FAILED #${s.repeat} ${s.failure}`);
         continue;
       }
-      const plan = s.unscheduled === false ? ", but its result reaches nobody" : "";
+      const plan = s.scheduled === false ? ", but it never runs by itself" : "";
       console.log(`  #${s.repeat} ${s.verdict}${plan}`);
       for (const c of s.calls) {
         const input = oneLine(JSON.stringify(c.input), 4000);
@@ -239,8 +239,8 @@ describe.skipIf(LIVE_API_KEY === undefined)(`skill drafting on ${EVAL_MODEL} (li
         repeat,
         expect: run.expect,
         verdict: judgeDrafting(run, turn),
-        unscheduled:
-          run.delivers === true && plan !== undefined ? plan.manifest.schedule === undefined : null,
+        scheduled:
+          run.delivers === true && plan !== undefined ? plan.manifest.schedule !== undefined : null,
         ...turn,
       });
     } catch (error) {

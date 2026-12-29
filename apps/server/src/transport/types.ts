@@ -177,6 +177,18 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     skillName: z.string(),
     card: SkillDraftCardSchema,
   }),
+  /**
+   * Post what a scheduled skill returned (design/skills.md → Scheduled
+   * results). `text` is from outside: an adapter shows it as plain text.
+   */
+  z.object({
+    kind: z.literal("post_skill_result"),
+    platformAddress: z.string(),
+    /** The `skill_run_messages` row, the message's id in the Web UI. */
+    messageId: z.string(),
+    conversationId: z.string(),
+    text: z.string(),
+  }),
 ]);
 
 export type ChannelAction = z.infer<typeof ChannelActionSchema>;
@@ -191,6 +203,7 @@ export interface ChannelActionOutcomes {
   post_coding_failure: "posted" | "post_failed";
   post_skill_deploy_outcome: "posted" | "post_failed";
   post_skill_draft_card: "posted" | "post_failed";
+  post_skill_result: "posted" | "post_failed";
 }
 
 type Performed = {

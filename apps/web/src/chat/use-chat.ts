@@ -1,9 +1,16 @@
 import { type AppendMessage, useExternalStoreRuntime } from "@assistant-ui/react";
-import type { StreamEvent } from "@cogmo/contracts";
+import type { ChatHistoryMessage, SkillResultFrame, StreamEvent } from "@cogmo/contracts";
 import { createEventSource } from "eventsource-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../orpc.js";
-import { applyStreamEvent, convertMessage, historyToUi, type UiMessage } from "./convert.js";
+import {
+  appendSkillResult,
+  applyStreamEvent,
+  convertMessage,
+  historyToUi,
+  type UiMessage,
+  withHistory,
+} from "./convert.js";
 
 let seq = 0;
 function localId(prefix: string): string {
@@ -26,7 +33,12 @@ const SSE_BASE = import.meta.env.VITE_SSE_BASE_URL ?? "";
  * lifecycle (create on the first event of a turn, finalize on `turn-end`);
  * `onNew` only appends the user turn and sends it.
  */
-export function useChat(conversationId: string, tab: string) {
+export function useChat(
+  conversationId: string,
+  tab: string,
+  /** The server moved the tab to this conversation; a send to the old one would be refused. */
+  onMoved: (conversationId: string) => void,
+) {
   const [messages, setMessages] = useState<readonly UiMessage[]>([]);
   const [isRunning, setIsRunning] = useState(false);
   // Id of the assistant message currently being streamed (null between turns).
@@ -42,23 +54,36 @@ export function useChat(conversationId: string, tab: string) {
     setIsRunning(false);
     setMessages([]);
 
-    void api.conversations
-      .getMessages({ conversationId })
-      .then((history) => {
-        // Only seed history if nothing local has happened yet. A late fetch must
-        // not clobber an optimistic user send or an already-streaming turn —
-        // neither is in `history` yet, so a replace would drop them. Side effect
-        // (Phase 2b): on a mid-stream refresh an early delta also suppresses the
-        // *prior* history for this session (it returns on the next reload). Since
-        // history ids (DB UUID) and live ids (localId) are disjoint, 2b can
-        // prepend history instead of suppressing it.
-        if (!cancelled && !touched.current) {
-          setMessages(history.map(historyToUi));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setMessages([]);
-      });
+    // What the first load listed: a later one adds only the results placed since.
+    let listed: ReadonlySet<string> | null = null;
+    const seed = (history: readonly ChatHistoryMessage[]): void => {
+      if (cancelled) return;
+      const known = listed;
+      listed ??= new Set(history.map((m) => m.id));
+      // Only seed history if nothing local has happened yet. A late fetch must
+      // not clobber an optimistic user send or an already-streaming turn —
+      // neither is in `history` yet, so a replace would drop them. Side effect
+      // (Phase 2b): on a mid-stream refresh an early delta also suppresses the
+      // *prior* history for this session (it returns on the next reload). Since
+      // history ids (DB UUID) and live ids (localId) are disjoint, 2b can
+      // prepend history instead of suppressing it.
+      if (!touched.current) {
+        setMessages((prev) => withHistory(history.map(historyToUi), prev));
+      } else if (known !== null) {
+        const placed = history.filter((m) => m.skillResult === true && !known.has(m.id));
+        setMessages((prev) => placed.reduce(appendSkillResult, prev));
+      }
+    };
+    // One load at a time, so their answers come in the order they were read.
+    let loads = Promise.resolve();
+    const loadHistory = (): void => {
+      loads = loads
+        .then(() => api.conversations.getMessages({ conversationId }))
+        .then(seed)
+        // With no history the chat opens on what has arrived.
+        .catch(() => undefined);
+    };
+    loadHistory();
 
     const onStreamEvent = (event: StreamEvent): void => {
       touched.current = true;
@@ -82,7 +107,11 @@ export function useChat(conversationId: string, tab: string) {
       url: `${SSE_BASE}/api/chat/${conversationId}/stream?tab=${encodeURIComponent(tab)}`,
       fetch: credentialed,
       onMessage: (msg) => {
-        if (msg.event === "ready") return;
+        if (msg.event === "ready") {
+          // Again, for a skill's result placed after the first load and before the stream opened.
+          loadHistory();
+          return;
+        }
         if (msg.event === "turn-end") {
           streamingId.current = null;
           setIsRunning(false);
@@ -95,6 +124,16 @@ export function useChat(conversationId: string, tab: string) {
         try {
           data = JSON.parse(msg.data);
         } catch {
+          return;
+        }
+        if (msg.event === "skill-result") {
+          // Outside any turn: it leaves the streaming message and `touched` alone.
+          const result = data as SkillResultFrame;
+          if (result.conversationId === conversationId) {
+            setMessages((prev) => appendSkillResult(prev, result));
+          } else {
+            onMoved(result.conversationId);
+          }
           return;
         }
         if (msg.event === "turn-abort") {
@@ -124,7 +163,7 @@ export function useChat(conversationId: string, tab: string) {
       cancelled = true;
       es.close();
     };
-  }, [conversationId, tab]);
+  }, [conversationId, tab, onMoved]);
 
   const onNew = useCallback(
     async (message: AppendMessage): Promise<void> => {

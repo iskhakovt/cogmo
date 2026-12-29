@@ -1,8 +1,11 @@
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import { extractText, isHarnessPrompt } from "../../llm/content.js";
 import type { TextBlock } from "../../llm/types.js";
+import { skillResultMessage } from "../../skills/skill-result-message.js";
 import type { ChatHistoryAttachment, ChatHistoryMessage } from "../store/index.js";
 import type { StoredContentBlock, StoredMessage } from "../stored-content.js";
+import type { SkillResult } from "../turn-context.js";
 
 /**
  * Project a conversation's stored messages onto the history a chat surface
@@ -27,6 +30,26 @@ export function toChatHistory(
       ? [{ id: m.id, role: m.role, text, attachments }]
       : [];
   });
+}
+
+/**
+ * `history` with the conversation's scheduled skill results in it, each at the
+ * time it was placed: both ids are UUIDv7.
+ */
+export function withSkillResults(
+  history: ReadonlyArray<ChatHistoryMessage>,
+  results: ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>,
+): ChatHistoryMessage[] {
+  const placed = results.map(
+    (result): ChatHistoryMessage => ({
+      id: result.id,
+      role: "assistant",
+      text: skillResultMessage(result),
+      attachments: [],
+      skillResult: true,
+    }),
+  );
+  return R.sortBy([...history, ...placed], (message) => message.id);
 }
 
 function toAttachment(block: StoredContentBlock): ChatHistoryAttachment[] {

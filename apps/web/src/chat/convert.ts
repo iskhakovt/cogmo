@@ -1,5 +1,10 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
-import type { ChatHistoryAttachment, ChatHistoryMessage, StreamEvent } from "@cogmo/contracts";
+import type {
+  ChatHistoryAttachment,
+  ChatHistoryMessage,
+  SkillResultFrame,
+  StreamEvent,
+} from "@cogmo/contracts";
 
 /** A tool call accumulated from `tool_start` (+ a later `tool_result`) during a turn. */
 export interface UiToolCall {
@@ -82,6 +87,24 @@ export function historyToUi(message: ChatHistoryMessage): UiMessage {
     .filter((line) => line !== "")
     .join("\n");
   return { id: message.id, role: message.role, text, tools: [] };
+}
+
+/** `messages` with a scheduled skill's result at the end, unless history already listed it. */
+export function appendSkillResult(
+  messages: readonly UiMessage[],
+  { id, text }: Pick<SkillResultFrame, "id" | "text">,
+): readonly UiMessage[] {
+  if (messages.some((m) => m.id === id)) return messages;
+  return [...messages, { id, role: "assistant", text, tools: [] }];
+}
+
+/** The loaded history, then what arrived while it loaded and it doesn't list. */
+export function withHistory(
+  history: readonly UiMessage[],
+  arrived: readonly UiMessage[],
+): readonly UiMessage[] {
+  const listed = new Set(history.map((m) => m.id));
+  return [...history, ...arrived.filter((m) => !listed.has(m.id))];
 }
 
 function attachmentLine(attachment: ChatHistoryAttachment): string {

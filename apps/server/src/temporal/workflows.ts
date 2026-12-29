@@ -39,6 +39,7 @@ export { codingProgressWorkflow } from "../transport/coding-progress.workflow.js
 export { directReplySweepWorkflow } from "../transport/direct/reply-sweep.workflow.js";
 export { pipelineGatePromptWorkflow } from "../transport/pipeline-gate-prompt.workflow.js";
 export { skillDeployOutcomeWorkflow } from "../transport/skill-deploy-outcome.workflow.js";
+export { skillRunReturnedWorkflow } from "../transport/skill-run-returned.workflow.js";
 export { cronTickWorkflow } from "./flow/cron.workflow.js";
 export { laneWorkflow } from "./flow/lane.workflow.js";
 export { debounceWindowWorkflow } from "./flow/window.workflow.js";

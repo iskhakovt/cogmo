@@ -8,6 +8,7 @@ import {
   inArray,
   isNull,
   lt,
+  max,
   ne,
   not,
   or,
@@ -17,15 +18,17 @@ import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { NOT_TURN_ROW_JSONPATH } from "../../llm/content.js";
+import { skillRunMessages, skillRuns, skills } from "../../skills/store/schema.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
-import type { TurnContext } from "../turn-context.js";
+import type { SkillResult, TurnContext } from "../turn-context.js";
 import {
   conversationSummaries,
   conversations,
   type MessageRole,
   messages,
+  profiles,
   type SummarySourceValue,
   type SystemPromptEpochReason,
   systemPromptSnapshots,
@@ -127,6 +130,8 @@ export interface ChatHistoryMessage {
   role: MessageRole;
   text: string;
   attachments: readonly ChatHistoryAttachment[];
+  /** A scheduled skill's result, which no turn wrote; absent on a message. */
+  skillResult?: true;
 }
 
 /**
@@ -361,7 +366,11 @@ export interface TranscriptStore {
     afterMessageId: string,
   ): Promise<ReadonlyArray<TranscriptRow>>;
 
-  /** Get the timestamp of the most recent message in a conversation (any role). `undefined` when no messages. */
+  /**
+   * When the conversation last moved: its newest message of any role or, when
+   * later, the newest scheduled skill's result in it, which the user may be
+   * about to answer. `undefined` when it has no messages, whatever results it holds.
+   */
   getLastMessageTime(tx: Transaction, conversationId: string): Promise<Date | undefined>;
 
   /** {@link getLastMessageTime} of each conversation, one with no messages left out. */
@@ -369,6 +378,30 @@ export interface TranscriptStore {
     tx: Transaction,
     conversationIds: ReadonlyArray<string>,
   ): Promise<ReadonlyMap<string, Date>>;
+
+  /**
+   * The scheduled skills' results in the conversation that no turn has shown,
+   * or that the turn of user row `turnRowId` has, oldest first. One still being
+   * sent waits for a later turn, which knows how the send ended. A private
+   * profile's result is for a turn of that profile alone: the conversation can
+   * change its profile while a turn of another is prepared.
+   */
+  listUnshownSkillResults(
+    tx: Transaction,
+    params: { conversationId: string; turnRowId: string; profileId: string },
+  ): Promise<SkillResult[]>;
+
+  /** Record that the turn of user row `messageId` shows these results; one another turn has stays its. */
+  markSkillResultsShown(
+    tx: Transaction,
+    params: { ids: ReadonlyArray<string>; messageId: string },
+  ): Promise<void>;
+
+  /** Every scheduled skill's result in the conversation, oldest first. */
+  listSkillResults(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>>;
 
   /**
    * Get `{ inputTokens, outputTokens }` from the most recent assistant
@@ -860,13 +893,79 @@ export class DrizzleTranscriptStore implements TranscriptStore {
   }
 
   async getLastMessageTime(tx: Transaction, conversationId: string): Promise<Date | undefined> {
+    return (await this.getLastMessageTimes(tx, [conversationId])).get(conversationId);
+  }
+
+  async listUnshownSkillResults(
+    tx: Transaction,
+    params: { conversationId: string; turnRowId: string; profileId: string },
+  ): Promise<SkillResult[]> {
     const rows = await tx
-      .select({ createdAt: messages.createdAt })
-      .from(messages)
-      .where(eq(messages.conversationId, conversationId))
-      .orderBy(desc(messages.id))
-      .limit(1);
-    return rows[0]?.createdAt;
+      .select({
+        id: skillRunMessages.id,
+        skillName: skills.name,
+        text: skillRunMessages.text,
+        status: skillRunMessages.status,
+        createdAt: skillRunMessages.createdAt,
+      })
+      .from(skillRunMessages)
+      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
+      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
+      .innerJoin(profiles, eq(profiles.id, skillRuns.runAsProfileId))
+      .where(
+        and(
+          eq(skillRunMessages.conversationId, params.conversationId),
+          inArray(skillRunMessages.status, ["sent", "failed"]),
+          or(eq(profiles.id, params.profileId), eq(profiles.private, false)),
+          or(
+            isNull(skillRunMessages.shownMessageId),
+            eq(skillRunMessages.shownMessageId, params.turnRowId),
+          ),
+        ),
+      )
+      .orderBy(asc(skillRunMessages.id));
+    return rows.map(({ status, text, ...row }) => ({
+      ...row,
+      text: placedText(row.id, text),
+      delivered: status === "sent",
+    }));
+  }
+
+  async markSkillResultsShown(
+    tx: Transaction,
+    params: { ids: ReadonlyArray<string>; messageId: string },
+  ): Promise<void> {
+    // Each id is a parameter of the statement, which takes 65,535.
+    for (const ids of R.chunk([...params.ids], 1_000)) {
+      await tx
+        .update(skillRunMessages)
+        .set({ shownMessageId: params.messageId })
+        .where(
+          and(
+            inArray(skillRunMessages.id, ids),
+            inArray(skillRunMessages.status, ["sent", "failed"]),
+            isNull(skillRunMessages.shownMessageId),
+          ),
+        );
+    }
+  }
+
+  async listSkillResults(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>> {
+    const rows = await tx
+      .select({
+        id: skillRunMessages.id,
+        skillName: skills.name,
+        text: skillRunMessages.text,
+      })
+      .from(skillRunMessages)
+      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
+      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
+      .where(eq(skillRunMessages.conversationId, conversationId))
+      .orderBy(asc(skillRunMessages.id));
+    return rows.map((row) => ({ ...row, text: placedText(row.id, row.text) }));
   }
 
   async getLastMessageTimes(
@@ -886,7 +985,21 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .from(conversations)
       .crossJoinLateral(last)
       .where(inArray(conversations.id, [...conversationIds]));
-    return new Map(rows.map((row) => [row.conversationId, row.createdAt]));
+    const results = await tx
+      .select({
+        conversationId: skillRunMessages.conversationId,
+        createdAt: max(skillRunMessages.createdAt),
+      })
+      .from(skillRunMessages)
+      .where(inArray(skillRunMessages.conversationId, [...conversationIds]))
+      .groupBy(skillRunMessages.conversationId);
+    const lastResult = new Map(results.map((row) => [row.conversationId, row.createdAt]));
+    return new Map(
+      rows.map(({ conversationId, createdAt }) => {
+        const result = lastResult.get(conversationId);
+        return [conversationId, result && result > createdAt ? result : createdAt];
+      }),
+    );
   }
 
   async getLastTokens(
@@ -910,4 +1023,10 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .limit(1);
     return rows[0];
   }
+}
+
+/** The text of a result that is in a conversation (`chk_skill_run_messages_placed`). */
+function placedText(id: string, text: string | null): string {
+  if (text === null) throw new Error(`skill run message ${id} is placed with no text`);
+  return text;
 }

@@ -12,7 +12,7 @@ export interface ResolveSessionDeps {
 export interface ResolveSessionArgs {
   channelId: string;
   platformAddress: string;
-  /** Idle window after the later of the session's opening and the conversation's last message; `0` disables rotation. */
+  /** Idle window after the later of the session's opening and the conversation's last message or skill result; `0` disables rotation. */
   idleTimeoutMs: number;
 }
 

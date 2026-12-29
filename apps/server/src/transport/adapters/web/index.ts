@@ -1,9 +1,16 @@
+import type { SkillResultFrame } from "@cogmo/contracts";
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { StreamEvent } from "../../../llm/types.js";
 import type { AdapterModule } from "../../adapter-module.js";
 import { isReplyContent } from "../../reply-content.js";
-import type { StreamHandle, StreamingAdapter } from "../../types.js";
+import type {
+  ChannelAction,
+  ChannelActionKind,
+  ChannelActionVerdict,
+  StreamHandle,
+  StreamingAdapter,
+} from "../../types.js";
 import type { WebStreamRegistry } from "./stream-registry.js";
 
 /** SSE `event:` names for the non-data lifecycle frames (stream events use the default event). */
@@ -11,6 +18,8 @@ const TURN_END = "turn-end";
 /** Bound on remembered finished (runId, address) keys — see WebUiAdapter.#finished. */
 const FINISHED_RUNS_CAP = 1_000;
 const TURN_ABORT = "turn-abort";
+/** A scheduled skill's result, outside any turn. */
+const SKILL_RESULT = "skill-result";
 
 /**
  * Per-turn stream handle for one tab. Writes each `StreamEvent` as a default
@@ -164,6 +173,24 @@ class WebUiAdapter implements StreamingAdapter {
       const oldest = this.#finished.values().next().value;
       if (oldest !== undefined) this.#finished.delete(oldest);
     }
+  }
+
+  /**
+   * A scheduled skill's result is posted whether or not a tab is connected:
+   * the conversation's history lists it (design/skills.md → Scheduled results).
+   */
+  async act(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>> {
+    if (action.kind !== "post_skill_result") return { kind: "unsupported" };
+    const frame: SkillResultFrame = {
+      id: action.messageId,
+      conversationId: action.conversationId,
+      text: action.text,
+    };
+    this.#registry.send(action.platformAddress, {
+      event: SKILL_RESULT,
+      data: JSON.stringify(frame),
+    });
+    return { kind: "performed", action: action.kind, outcome: "posted" };
   }
 
   async stop(): Promise<void> {

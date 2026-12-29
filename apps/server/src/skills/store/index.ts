@@ -475,7 +475,9 @@ export type ExecuteRunTransition =
 
 /** Outcome of {@link SkillStore.transitionToFinished}. */
 export type FinishRunTransition =
-  { kind: "transitioned" } | { kind: "already_finished"; row: SkillRunRow };
+  /** By this call; `run` is what the finish may owe a message for. */
+  | { kind: "transitioned"; run: Pick<SkillRunRow, "skillId" | "trigger" | "shadow"> }
+  | { kind: "already_finished"; row: SkillRunRow };
 
 /**
  * A run in flight past its bound: `started` and never dispatched, or
@@ -1828,8 +1830,13 @@ export class DrizzleSkillStore implements SkillStore {
       .update(skillRuns)
       .set({ ...verdictColumns, recoveryPoint: "finished" })
       .where(and(eq(skillRuns.id, params.id), eq(skillRuns.recoveryPoint, "executed")))
-      .returning({ id: skillRuns.id });
-    if (updated.length > 0) return { kind: "transitioned" };
+      .returning({
+        skillId: skillRuns.skillId,
+        trigger: skillRuns.trigger,
+        shadow: skillRuns.shadow,
+      });
+    const [run] = updated;
+    if (run !== undefined) return { kind: "transitioned", run };
     const current = await this.getRun(tx, params.id);
     if (current?.recoveryPoint === "finished") return { kind: "already_finished", row: current };
     throw new Error(

@@ -41,6 +41,7 @@ import { type LockfileCompiler, makeSandboxLockfileCompiler } from "./deps.js";
 import { confinedSandbox } from "./egress/confined-sandbox.js";
 import type { RunEgress } from "./egress/run-egress.js";
 import { type InvokeDeps, invokeSkill } from "./invoke/invoke.js";
+import { type LoadedRunResult, loadRunResult } from "./invoke/load-run-result.js";
 import type { SkillRunResult } from "./invoke/run-result.js";
 import { mapManifestResourceLimits } from "./invoke/runtime.js";
 import { LazyWarmPool, type WarmPoolSizing } from "./invoke/warm-pool.js";
@@ -173,6 +174,8 @@ export interface SkillRunner {
   }): Promise<Result<RolledBack, RollbackDeployError>>;
   /** What deploy `deployId`'s message shows, or null when it has none to post. */
   loadDeployOutcome(deployId: string): Promise<DeployOutcome | null>;
+  /** What a scheduled run returned, as its message says it, and who it ran for. */
+  loadRunResult(runId: string): Promise<LoadedRunResult>;
   /**
    * How the skills remote stands to local `main`, or null when the skills
    * repo has no `origin` (design/skills.md → Repo location → Mirror state).
@@ -562,6 +565,7 @@ export class SkillRunnerImpl implements SkillRunner {
     this.#invoke = {
       store: opts.store,
       runInTx: opts.runInTx,
+      owedEvents: opts.drafts.owedEvents,
       secretsStore: opts.secretsStore,
       mcpStore: opts.mcpStore,
       userTimezone: opts.userTimezone,
@@ -628,6 +632,10 @@ export class SkillRunnerImpl implements SkillRunner {
 
   loadDeployOutcome(deployId: string): Promise<DeployOutcome | null> {
     return loadDeployOutcome(this.#deploy, deployId);
+  }
+
+  loadRunResult(runId: string): Promise<LoadedRunResult> {
+    return loadRunResult(this.#deploy, runId);
   }
 
   async rollback(opts: {

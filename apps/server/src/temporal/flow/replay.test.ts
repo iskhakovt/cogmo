@@ -109,6 +109,8 @@ const EXPECTED = [
   "skill-draft",
   "skill-draft-parked",
   "skill-draft-sweep",
+  "skill-run-returned",
+  "skill-run-returned-unplaced",
   "skill-runs-sweeper",
   "skill-venvs-reaper",
   "skills-mirror-reconcile",

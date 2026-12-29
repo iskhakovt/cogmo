@@ -9,6 +9,7 @@ import { memoryRecallFailures, promptServerMismatches } from "../../metrics.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockMemoryProvider, mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import {
   admitScheduledTurn,
   OVER_BUDGET,
@@ -1266,5 +1267,61 @@ describe("prepareTurn when memory recall doesn't work", () => {
     expect(expectDefined(stored, "the turn's context").context).not.toHaveProperty(
       "recallUnavailable",
     );
+  });
+});
+
+describe("prepareTurn after a scheduled skill's result", () => {
+  const SENT = { status: "sent" } as const;
+
+  async function placing() {
+    const prep = await turnPreparation(tx);
+    const conversation = expectDefined(
+      await tx((trx) => store.getConversation(trx, prep.conversationId)),
+      "conversation",
+    );
+    const place = (text: string) =>
+      seedSkillResult(tx, {
+        userId: conversation.userId,
+        profileId: conversation.profileId,
+        conversationId: prep.conversationId,
+        text,
+        outcome: SENT,
+      });
+    const prepare = async (question: string) => {
+      const turnId = await admitScheduledTurn(db, tx, prep.conversationId, question);
+      expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+      return turnId;
+    };
+    return { prep, place, prepare };
+  }
+
+  it("tells the next turn what the user was sent, and no later one again", async () => {
+    const { prep, place, prepare } = await placing();
+    const id = await place("USD 1.17 for 1 GBP");
+
+    const turnId = await prepare("and in euros?");
+
+    const bytes = await rebuiltBytes(prep, turnId);
+    expect(bytes).toContain("USD 1.17 for 1 GBP");
+    expect(bytes).toContain("and in euros?");
+    const [stored] = await db.select().from(turnContexts);
+    expect(expectDefined(stored, "the turn's context").context.skillResultIds).toEqual([id]);
+
+    await completeTurn(prep, turnId);
+    const later = await prepare("thanks");
+    expect((await rebuiltBytes(prep, later)).split("USD 1.17 for 1 GBP")).toHaveLength(2);
+  });
+
+  it("prepares the same bytes again when the turn's preparation is retried", async () => {
+    const { prep, place, prepare } = await placing();
+    await place("USD 1.17");
+    const turnId = await prepare("and in euros?");
+    const first = await rebuiltBytes(prep, turnId);
+    // One that lands between the attempts waits for the next turn.
+    await place("USD 1.18");
+
+    expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+
+    expect(await rebuiltBytes(prep, turnId)).toBe(first);
   });
 });

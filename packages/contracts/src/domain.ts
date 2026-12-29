@@ -102,6 +102,8 @@ export interface ChatHistoryMessage {
   role: "user" | "assistant";
   text: string;
   attachments: readonly ChatHistoryAttachment[];
+  /** A scheduled skill's result, which no turn wrote; absent on a message. */
+  skillResult?: true;
 }
 
 export interface ScheduledTaskSummary {

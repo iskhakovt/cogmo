@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toChatHistory } from "./to-chat-history.js";
+import { toChatHistory, withSkillResults } from "./to-chat-history.js";
 
 describe("toChatHistory", () => {
   it("flattens content to text and drops tool-only turns", () => {
@@ -98,6 +98,28 @@ describe("toChatHistory", () => {
           { kind: "placeholder", text: "[photo: too large]" },
         ],
       },
+    ]);
+  });
+});
+
+describe("withSkillResults", () => {
+  it("puts each result where it was sent, named by its skill", () => {
+    const message = (id: string, text: string) => ({
+      id,
+      role: "user" as const,
+      text,
+      attachments: [],
+    });
+    const history = withSkillResults(
+      [message("01-a", "hi"), message("03-c", "and in euros?")],
+      [{ id: "02-b", skillName: "rates", text: "USD 1.17" }],
+    );
+    // A reconnecting tab finds the results it missed by the mark.
+    expect(history.map(({ skillResult }) => skillResult)).toEqual([undefined, true, undefined]);
+    expect(history.map(({ role, text }) => [role, text])).toEqual([
+      ["user", "hi"],
+      ["assistant", "⏰ rates\n\nUSD 1.17"],
+      ["user", "and in euros?"],
     ]);
   });
 });

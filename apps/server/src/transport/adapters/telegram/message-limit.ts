@@ -1,12 +1,11 @@
 import * as R from "remeda";
+import { fitTo } from "../../../util/string.js";
 
 /** Telegram's cap on one message's text. */
 export const TELEGRAM_MAX_MESSAGE_LENGTH = 4096;
 
 /** Telegram's cap on a callback query answer's text, the toast a tap shows. */
 const TELEGRAM_MAX_TOAST_LENGTH = 200;
-
-const ELLIPSIS = "…";
 
 /**
  * `lines` packed into as few messages as fit under the cap, split only
@@ -47,14 +46,4 @@ export function fitTelegramMessage(text: string): string {
  */
 export function fitTelegramToast(text: string): string {
   return fitTo(text, TELEGRAM_MAX_TOAST_LENGTH);
-}
-
-/** `text` cut to `cap` characters with an ellipsis, never inside one character. */
-export function fitTo(text: string, cap: number): string {
-  if (text.length <= cap) return text;
-  let end = cap - ELLIPSIS.length;
-  // Never cut between the two code units of one character (an emoji).
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return text.slice(0, end) + ELLIPSIS;
 }

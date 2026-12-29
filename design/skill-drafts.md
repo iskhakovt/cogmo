@@ -42,19 +42,19 @@ The pass mark, over all samples of at least two runs:
 - **Unclear:** at least 80% ask first and call no authoring tool.
 - **The wrong tool** (an authoring tool the request doesn't call for): at most one sample.
 - No request fails in most of its samples.
-- **A result the user should receive at set times:** most plans leave out `schedule`, whose runs send their output to nobody.
+- **A result the user should receive at set times:** most plans set `schedule`, whose runs send the user what they return ([skills.md → Scheduled results](skills.md#scheduled-results-confirmed)).
 
-Measured on Claude Sonnet 5.6, 2026-12-29, for $0.95 in all. The guidance on a skill's own schedule came after the first column. The second has one sample of most requests, short of the pass mark's two runs, and its last sentence, asking the user to write once the skill is live, was in one sample of the scheduled request only:
+Measured on Claude Sonnet 5.6, 2026-12-29, four samples of each request, about $0.01 a sample. The guidance's sentences on a skill's own schedule are newer, and have not been measured:
 
-| | Before (4 samples each) | With it (4 of the scheduled request, 1 of each other) |
-|-|-|-|
-| New skill: drafted | 20/20 | 8/8 |
-| Live skill: delegated | 16/16 | 4/4 |
-| Neither | 20/20 | 5/5 |
-| Unclear: asked first | 16/16 | 4/4 |
-| Wrong tool | 0/72 | 0/21 |
-| Result to receive: no schedule of its own | 0/4 | 4/4 |
-| Turns with a refused `draft_skill` call | 0/20 | 0/8 |
+| | |
+|-|-|
+| New skill: drafted | 20/20 |
+| Live skill: delegated | 16/16 |
+| Neither | 20/20 |
+| Unclear: asked first | 16/16 |
+| Wrong tool | 0/72 |
+| Result on a clock: a schedule of its own | 4/4 |
+| Turns with a refused `draft_skill` call | 0/20 |
 
 It covers one-turn requests in English. It doesn't cover a changed plan, a denied result, or the plan's quality once written.
 

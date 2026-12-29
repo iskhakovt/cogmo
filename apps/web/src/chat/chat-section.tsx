@@ -1,6 +1,6 @@
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useApp } from "../app-context.js";
 import { api } from "../orpc.js";
 import { createConversation } from "./chat-api.js";
@@ -52,7 +52,12 @@ export function ChatSection() {
 }
 
 function Chat({ conversationId, tab }: { conversationId: string; tab: string }) {
-  const runtime = useChat(conversationId, tab);
+  const navigate = useNavigate();
+  const onMoved = useCallback(
+    (id: string) => void navigate({ to: "/chat/$conversationId", params: { conversationId: id } }),
+    [navigate],
+  );
+  const runtime = useChat(conversationId, tab, onMoved);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <Thread />

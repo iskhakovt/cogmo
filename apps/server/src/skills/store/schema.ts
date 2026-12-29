@@ -12,7 +12,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { profiles, users } from "../../agent/store/schema.js";
+import { conversations, messages, profiles, users } from "../../agent/store/schema.js";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
 import { userIdentities } from "../../transport/store/schema.js";
 import { SkillSpecSchema } from "../draft/spec.js";
@@ -675,6 +675,65 @@ export const skillDrafts = pgTable(
     check(
       "chk_skill_drafts_blocked_reason",
       sql`(${t.status} = 'blocked') = (${t.blockedReason} IS NOT NULL)`,
+    ),
+  ],
+);
+
+// --- skill_run_messages ---
+
+/** Where a scheduled run's message is (design/skills.md → Scheduled results). */
+export const skillRunMessageStatus = pgEnum("skill_run_message_status", [
+  "sending",
+  "sent",
+  "failed",
+  "skipped",
+]);
+
+export const skillRunMessageReason = pgEnum("skill_run_message_reason", [
+  // `skipped`: never placed in a conversation.
+  "no_reachable_channel",
+  "not_placed",
+  // `failed`: placed, and the user may not have it.
+  "no_open_chat",
+  "post_failed",
+  "outcome_lost",
+]);
+
+/**
+ * The message a scheduled run's result is sent as, one per run
+ * (`transport/deliver-skill-result.ts`). `text` is what was sent: masked and cut.
+ */
+export const skillRunMessages = pgTable(
+  "skill_run_messages",
+  {
+    id: pk(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => skillRuns.id),
+    status: skillRunMessageStatus("status").notNull(),
+    /** Set iff `failed` or `skipped` (`chk_skill_run_messages_reason`). */
+    reason: skillRunMessageReason("reason"),
+    /** Null iff `skipped`, as `text` is (`chk_skill_run_messages_placed`). */
+    conversationId: uuid("conversation_id").references(() => conversations.id),
+    text: text("text"),
+    /** The user row whose turn context told the agent of it; null until one has. */
+    shownMessageId: uuid("shown_message_id").references(() => messages.id),
+    createdAt: ts(),
+  },
+  (t) => [
+    unique("uniq_skill_run_messages_run_id").on(t.runId),
+    index("idx_skill_run_messages_conversation_id").on(t.conversationId),
+    check(
+      "chk_skill_run_messages_reason",
+      sql`CASE ${t.status} WHEN 'skipped' THEN (${t.reason} IN ('no_reachable_channel', 'not_placed')) IS TRUE WHEN 'failed' THEN (${t.reason} IN ('no_open_chat', 'post_failed', 'outcome_lost')) IS TRUE ELSE ${t.reason} IS NULL END`,
+    ),
+    check(
+      "chk_skill_run_messages_placed",
+      sql`(${t.status} = 'skipped') = (${t.conversationId} IS NULL) AND (${t.status} = 'skipped') = (${t.text} IS NULL)`,
+    ),
+    check(
+      "chk_skill_run_messages_shown",
+      sql`${t.shownMessageId} IS NULL OR ${t.status} IN ('sent', 'failed')`,
     ),
   ],
 );
