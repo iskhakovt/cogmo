@@ -1,6 +1,6 @@
 /**
  * The `memory:operations` entry (design/liveness.md → Stuck operations): a
- * Hindsight operation left in `processing` holds its bank's consolidation
+ * Hindsight consolidation left in `processing` holds its bank's later ones
  * while retain and recall go on working. Reads the operations workers hold
  * under `CachedRead`'s rules and warns `wedged` once one hasn't moved for the
  * threshold, or `stale` when no read has succeeded for too long.

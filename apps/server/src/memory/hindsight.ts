@@ -389,10 +389,10 @@ export interface ProcessingOperation {
   movedAt: Date;
 }
 
-/** The fields of the operations list that every version in `hindsightCompat` returns. */
 /** What a turn renders of a recall's reply. */
 const RecallReplySchema = z.object({ results: z.array(z.object({ text: z.string() })) });
 
+/** The fields of the operations list that every version in `hindsightCompat` returns. */
 const ProcessingOperationsSchema = z.object({
   operations: z.array(
     z

@@ -22,7 +22,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 | Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-confirmed)) |
 | Temporal workflows | Yes: the server retries a failing workflow task indefinitely, and every job behind the workflow waits | `workflows:stalled`, one entry ([Stalled workflows](#stalled-workflows-confirmed)) |
 | Skills egress proxy | Yes: a proxy that is down fails every skill's requests, and its listener retries by itself | `skills:egress`, one entry where the proxy is on ([Skills egress listener](#skills-egress-listener-confirmed)) |
-| Hindsight | Yes: a turn goes on without memories when recall fails, and an operation stuck in `processing` stops its bank's consolidation | `memory:recall` and `memory:operations`, one entry each ([Memory](#memory-confirmed)) |
+| Hindsight | Yes: a turn goes on without memories when recall fails, and a consolidation stuck in `processing` stops its bank's later ones | `memory:recall` and `memory:operations`, one entry each ([Memory](#memory-confirmed)) |
 | Skill drafts `[proposed]` | Yes: a draft whose workflow keeps ending is restarted by the hourly sweep, so nothing else shows it | `drafts:restarting`: warns while an open draft has four or more starts ([skills.md → The wake](skills.md#the-wake)) |
 | Direct and web adapters | No loop: both are routes on the server that answers `/health`; direct writes its replies to a feed, web to the SSE registry | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
@@ -448,8 +448,9 @@ An outage therefore warns about two to three minutes after the first failed turn
 | c | Some calls fail, others work | `checking` and `working` in turn | Passes: a working recall closes the episode, unless something failed since it began, when the next probe does. The counter still shows the rate. |
 | d | One query draws a 4xx | `checking`, then `working` at the next probe | One unexplained failure, cleared by the next recall that works. |
 | e | A probe hangs | `checking` or `down` | Its deadline fails it; one runs at a time. |
-| f | Recall takes longer than 30 s but works | `down` | By choice: 30 s is a probe's deadline, so three timeouts in a row, with no recall working between, skip the auto-recalls after them. It doesn't bound a turn's own recall. |
+| f | Recall takes longer than 30 s but works | `down` | By choice: 30 s is a probe's deadline, so three timeouts in a row, with no recall that began after the last of them working, skip the auto-recalls after them. It doesn't bound a turn's own recall. |
 | f′ | A proxy answers 200 with a body that isn't a recall | `checking`, then `down` | A reply that isn't a list of memories fails a recall and a probe alike. |
+| f″ | A recall works, but a turn's recall or a probe failed after it began | `checking` or `down`, unchanged | Residual: the state waits for the next probe, and failed probes from before that recall still count towards three, so recall can go down one or two probes early. If a probe fails during every working recall, `down` holds until a probe passes or a recall works with no failure beside it. A probe running at the time can also count a failure the recall had settled as unexplained, so `flapping` can come one failure early. |
 | g | The owner's bank doesn't exist yet | `working` | Hindsight's 404 for it is an empty memory, so the probe passes: there is nothing to recall. Residual: that hides a broken embeddings provider until the first retain. |
 | h | A pipeline stage, a skill | — | A stage runs no auto-recall; a skill's recalls aren't watched and still try. |
 
@@ -457,7 +458,7 @@ An outage therefore warns about two to three minutes after the first failed turn
 
 ### Stuck operations
 
-Hindsight runs consolidation and retains as operations, one consolidation per bank at a time. A consolidation left in `processing` by a worker that died holds its bank, and nothing is consolidated after it, while retain and recall go on working. Another stuck operation, such as a retain, loses only its own work.
+Hindsight runs consolidation and retains as operations, one consolidation per bank at a time. A consolidation left in `processing` by a worker that died holds its bank, and nothing is consolidated after it, while retain and recall go on working. A stuck retain of one document holds later retains of the same document, and a stuck mental-model refresh later ones of that model.
 
 **Signal.** `GET /v1/default/banks/{bank}/operations?status=processing` lists them over HTTP at both ends of `hindsightCompat` (read from the 1.3.0 and 1.4.1 servers), each with its id, type and `updated_at`. The worker moves `updated_at` at every claim and after every batch, so its age, not the operation's, tells a long consolidation from a stuck one (`started_at` is missing from 1.3.0). Parent batches are left out: no worker runs one, so theirs doesn't move. Each tick starts one read under `CachedRead`'s rules with a 10 s deadline. A bank that doesn't exist has no operations.
 
