@@ -411,6 +411,17 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     });
   });
 
+  it("fires the last occurrence of a schedule whose earlier one it already fired", async () => {
+    const early = new Date("2026-06-01T08:00:00Z");
+    const row = await seedScheduled({ schedule: "0 0 8,9 1 6 * 2026", scheduleNextRunAt: early });
+    await db.update(skills).set({ lastFiredAt: early }).where(eq(skills.id, row.id));
+
+    expect(await tickAt(NOW)).toEqual([
+      { skillId: row.id, gitSha: SHA, scheduledFor: "2026-06-01T09:00:00.000Z" },
+    ]);
+    expect(await tickAt(new Date("2026-06-01T09:01:00Z"))).toEqual([]);
+  });
+
   it("reports a schedule whose date never comes, and doesn't fire it", async () => {
     await seedScheduled({
       schedule: "0 8 31 2 *",
@@ -425,14 +436,16 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
 
   it("quotes no more than a part of a very long schedule", async () => {
     await seedScheduled({
-      schedule: `0 25 ${"1,".repeat(5000)}1 * *`,
+      schedule: `0 9 ${"1,".repeat(5000)}77 * *`,
       scheduleNextRunAt: new Date("2026-06-01T07:00:00Z"),
     });
 
     await tickAt(NOW);
 
     const [notice] = await db.select().from(scheduledTasks);
-    expect(expectDefined(notice, "notice").prompt.length).toBeLessThan(4_000);
+    const { prompt } = expectDefined(notice, "notice");
+    expect(prompt.length).toBeLessThan(4_000);
+    expect(prompt).toContain('1,77 * *" (shortened)');
   });
 
   it("fires the last slot of a schedule that has run out once, and tells nobody", async () => {

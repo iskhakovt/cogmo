@@ -28,8 +28,8 @@
  *     fires at the first tick that can read it. A one-off scheduled task tells
  *     the owner, once per registered version (design/scheduling.md →
  *     Unreadable schedules).
- *   - One with no occurrence after `now()` fires its last slot and keeps it as
- *     `next_run_at`. Once that slot is its `last_fired_at`, it is passed over.
+ *   - One with no occurrence after `now()` fires its last one and keeps it as
+ *     `next_run_at`. With that one fired, it is passed over.
  *
  * Parallel to `src/agent/scheduling/ticker.ts` which serves the
  * `scheduled_tasks` table. Shared design: same FOR UPDATE SKIP LOCKED
@@ -96,7 +96,7 @@ export function createSkillCronTickerActivities(
 
 /** What the advance does with one due row. */
 type RowPlan =
-  | { kind: "fire"; nextRunAt: Date }
+  | { kind: "fire"; slot: Date; nextRunAt: Date }
   | { kind: "exhausted" }
   | { kind: "unparseable"; message: string };
 
@@ -123,10 +123,10 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
       for (const row of due) {
         assertScheduledRow(row);
         await match(planRow(row, now, deps.userTimezone))
-          .with({ kind: "fire" }, async ({ nextRunAt }) => {
-            fires.push(firePayload(row));
+          .with({ kind: "fire" }, async ({ slot, nextRunAt }) => {
+            fires.push(firePayload(row, slot));
             await deps.store.advanceSkillSchedule(tx, row.id, {
-              lastFiredAt: row.nextRunAt,
+              lastFiredAt: slot,
               nextRunAt,
             });
           })
@@ -199,14 +199,14 @@ function assertScheduledRow(row: SkillRow): asserts row is ScheduledSkillRow {
   }
 }
 
-function firePayload(row: SkillRow & { nextRunAt: Date }): SkillCronFireData {
+function firePayload(row: SkillRow, slot: Date): SkillCronFireData {
   return {
     skillId: row.id,
     gitSha: row.gitSha,
-    // The scheduled-for ts is the row's ORIGINAL fire time, not now() —
-    // operators reading skill_runs can see "this fire was 3 days late" by
-    // comparing scheduledFor against the run's created_at.
-    scheduledFor: row.nextRunAt.toISOString(),
+    // The scheduled-for ts is the slot's, not now() — operators reading
+    // skill_runs can see "this fire was 3 days late" by comparing
+    // scheduledFor against the run's created_at.
+    scheduledFor: slot.toISOString(),
   };
 }
 
@@ -220,13 +220,13 @@ function planRow(row: ScheduledSkillRow, now: Date, userTimezone: string): RowPl
     latestRun(row.schedule, userTimezone, now),
   ]).match(
     ([next, latest]): RowPlan => {
-      if (next !== null) return { kind: "fire", nextRunAt: next };
+      if (next !== null) return { kind: "fire", slot: row.nextRunAt, nextRunAt: next };
       if (latest === null)
         return { kind: "unparseable", message: "it names a date that never comes" };
-      // The slot is the last: it fires once and stays as the cursor.
-      return row.lastFiredAt?.getTime() === row.nextRunAt.getTime()
+      // The last occurrence fires once and stays as the cursor.
+      return row.lastFiredAt !== null && row.lastFiredAt.getTime() >= latest.getTime()
         ? { kind: "exhausted" }
-        : { kind: "fire", nextRunAt: row.nextRunAt };
+        : { kind: "fire", slot: latest, nextRunAt: latest };
     },
     ({ message }) => ({ kind: "unparseable", message }),
   );

@@ -37,7 +37,12 @@ function subjectLines(subject: UnreadableScheduleSubject): readonly string[] {
     .exhaustive();
 }
 
-const quote = (text: string) => JSON.stringify(text.slice(0, QUOTE_CHARS));
+/** Both ends of a long text: croner explains the fault after repeating the field. */
+function quote(text: string): string {
+  if (text.length <= QUOTE_CHARS) return JSON.stringify(text);
+  const end = QUOTE_CHARS / 2;
+  return `${JSON.stringify(`${text.slice(0, end)} […] ${text.slice(-end)}`)} (shortened)`;
+}
 
 /** The prompt of the message that tells the owner about an unreadable schedule. */
 export function unreadableSchedulePrompt(schedule: UnreadableSchedule, now: Date): string {
