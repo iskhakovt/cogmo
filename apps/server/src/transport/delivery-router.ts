@@ -19,7 +19,13 @@ import {
   type StreamEnding,
 } from "./fenced-streams.js";
 import type { Session, TransportStore } from "./store/index.js";
-import type { Adapter, DeliveryContext, StreamingAdapter, StreamOpts } from "./types.js";
+import {
+  type Adapter,
+  type DeliveryContext,
+  isStreamingAdapter,
+  type StreamingAdapter,
+  type StreamOpts,
+} from "./types.js";
 
 /**
  * How a turn's primary target sessions are picked. `reply` is source routing:
@@ -129,6 +135,8 @@ export interface DeliveryRouter {
    * @public `finishStream` ends the turn's stream and decides coverage with it.
    */
   closeStream(streamKey: string, ending: StreamEnding): Promise<ClosedStream>;
+  /** The conversation's history has a new reply: tell each adapter whose clients read it. */
+  replyStored(conversationId: string): void;
   notifyConversation(conversationId: string, text: string): Promise<void>;
   /**
    * `notifyConversation` for a notice about one turn: it also reaches the
@@ -257,6 +265,12 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     prepareAppend: fenced.prepareAppend,
     quietStream: fenced.quietStream,
     closeStream: fenced.closeStream,
+
+    replyStored(conversationId) {
+      for (const { adapter } of adapters.values()) {
+        if (isStreamingAdapter(adapter)) adapter.replyStored?.(conversationId);
+      }
+    },
 
     async resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>> {
       const sessions = await resolveSessions(ctx);

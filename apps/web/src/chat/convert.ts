@@ -18,6 +18,15 @@ export interface UiMessage {
   tools: UiToolCall[];
 }
 
+/** A message the tab made itself: one the user sent, a reply it is streamed, or a note. */
+export interface LocalMessage {
+  message: UiMessage;
+  /** On a send the server accepted, the id of its inbound message. */
+  inboundId?: string;
+  /** On a reply, the stream key of its turn. */
+  turn?: string;
+}
+
 /**
  * A run of a user message's text: the user's own, or a message they forwarded.
  * `at` is where the run starts in the text, a stable key.
@@ -84,34 +93,32 @@ export function historyToUi(message: ChatHistoryMessage): UiMessage {
   return { id: message.id, role: message.role, text, tools: [] };
 }
 
-/** `messages` with a scheduled skill's result at the end, unless it is there already. */
-export function appendSkillResult(
-  messages: readonly UiMessage[],
-  result: ChatHistoryMessage,
-): readonly UiMessage[] {
-  if (messages.some((m) => m.id === result.id)) return messages;
-  return [...messages, historyToUi(result)];
-}
-
 /**
- * The loaded history, then what is on screen and not in it: a reply that isn't
- * in `ended`, and a message the user sent that no turn has taken, told by its
- * text among the rows `known` doesn't have.
+ * The chat: history, and the tab's own messages it doesn't have yet. A send is
+ * in history once a turn's user row holds it, a reply once a row of its turn
+ * is there, which then takes the tool cards the tab saw. A message history
+ * lacks goes before the tab's next one that it has, or at the end.
  */
-export function withHistory(
+export function mergeChat(
   history: readonly ChatHistoryMessage[],
-  onScreen: readonly UiMessage[],
-  { ended, known }: { ended: ReadonlySet<string>; known: ReadonlySet<string> },
+  local: readonly LocalMessage[],
 ): readonly UiMessage[] {
-  const listed = new Set(history.map((m) => m.id));
-  const taken = history.filter((m) => m.role === "user" && !known.has(m.id));
-  const kept = onScreen.filter(
-    (m) =>
-      !listed.has(m.id) &&
-      !ended.has(m.id) &&
-      (m.role !== "user" || !taken.some(({ text }) => text.includes(m.text))),
-  );
-  return [...history.map(historyToUi), ...kept];
+  const merged = history.map(historyToUi);
+  let at = merged.length;
+  for (const { message, inboundId, turn } of [...local].reverse()) {
+    const row =
+      message.role === "user"
+        ? history.findIndex((m) => inboundId !== undefined && m.inboundIds?.includes(inboundId))
+        : history.findLastIndex((m) => turn !== undefined && m.turn === turn);
+    const stored = history[row];
+    if (stored === undefined) {
+      merged.splice(at, 0, message);
+      continue;
+    }
+    at = merged.findIndex((m) => m.id === stored.id);
+    merged[at] = { ...historyToUi(stored), tools: message.tools };
+  }
+  return merged;
 }
 
 function attachmentLine(attachment: ChatHistoryAttachment): string {

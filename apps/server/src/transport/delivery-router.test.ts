@@ -90,6 +90,25 @@ describe("createDeliveryRouter", () => {
     });
   });
 
+  describe("replyStored", () => {
+    it("tells each streaming adapter that listens, and leaves the others alone", () => {
+      const replyStored = vi.fn();
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([
+          ["ch-batch", { adapter: mockAdapter() }],
+          ["ch-stream", { adapter: mockStreamingAdapter() }],
+          ["ch-web", { adapter: { ...mockStreamingAdapter(), replyStored } }],
+        ]),
+        transportStore: mockTransportStore(),
+      });
+
+      router.replyStored("conv-1");
+
+      expect(replyStored).toHaveBeenCalledExactlyOnceWith("conv-1");
+    });
+  });
+
   describe("resolveReplyTargets", () => {
     /** A router over one batch channel, `ch-1`, whose store holds these sessions. */
     function targetsRouter(sessions: {

@@ -262,7 +262,10 @@ export function createConversations(
             reason: "conversation not owned by caller",
           });
         }
-        const history = toChatHistory(await agentStore.listMessages(tx, conversationId));
+        const history = toChatHistory(
+          await agentStore.listMessages(tx, conversationId),
+          await agentStore.listTurnRequests(tx, conversationId),
+        );
         const results = await agentStore.listSkillResults(tx, conversationId);
         return ok(withSkillResults(history, results));
       });

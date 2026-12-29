@@ -50,13 +50,6 @@ interface OpenTurn {
 }
 
 /**
- * Tells a tab that a reply it wasn't shown in full is in its conversation's
- * history. The data is the bare conversation id: every client skips a named
- * frame whose data isn't JSON unless it knows the name.
- */
-const REPLY_STORED = "reply-stored";
-
-/**
  * Maps a per-tab `platformAddress` to its currently-live stream. A tab
  * reconnecting replaces its entry (last writer wins); the stale stream's
  * deregister is a no-op because it only removes the entry if it still owns it.
@@ -64,8 +57,6 @@ const REPLY_STORED = "reply-stored";
 export class WebStreamRegistry {
   readonly #streams = new Map<string, TabStream>();
   readonly #turns = new Set<OpenTurn>();
-  /** The latest turn each stream showed from start to end. */
-  readonly #shown = new WeakMap<TabStream, string>();
 
   /**
    * Register `connection` as the live stream of `conversationId` for
@@ -110,18 +101,9 @@ export class WebStreamRegistry {
     );
   }
 
-  /** `stream` showed the whole of the turn that streams under `streamKey`. */
-  markShown(stream: TabStream, streamKey: string): void {
-    this.#shown.set(stream, streamKey);
-  }
-
-  /** The turn's reply is in history: tell the conversation's tabs that weren't shown all of it. */
-  replyStored(reply: { conversationId: string; streamKey: string }): void {
-    for (const stream of this.#streams.values()) {
-      if (stream.conversationId !== reply.conversationId) continue;
-      if (this.#shown.get(stream) === reply.streamKey) continue;
-      stream.connection.send({ event: REPLY_STORED, data: reply.conversationId });
-    }
+  /** The live streams of `conversationId`, one per tab on it. */
+  streamsOf(conversationId: string): ReadonlyArray<TabStream> {
+    return [...this.#streams.values()].filter((stream) => stream.conversationId === conversationId);
   }
 
   /** Whether a tab holds a live connection at `platformAddress`. */

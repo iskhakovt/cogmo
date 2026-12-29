@@ -128,7 +128,6 @@ async function boundTurn(...script: Step[]) {
     owedEvents: mock<TurnActivityDeps["owedEvents"]>(),
     stageRuns: mock<TurnActivityDeps["stageRuns"]>(),
     relay: mock<TurnActivityDeps["relay"]>(),
-    replyStored: vi.fn(),
     admitTurn: vi.fn(),
     failTurn: vi.fn(),
   };

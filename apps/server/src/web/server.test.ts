@@ -574,6 +574,7 @@ describe("web chat routes", () => {
       body: JSON.stringify({ text: "hello" }),
     });
     expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ inboundId: "inbound-1" });
     expect(transport.emit).toHaveBeenCalledWith("sess-1", "hello", expect.any(Date));
   });
 

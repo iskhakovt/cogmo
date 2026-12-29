@@ -488,7 +488,7 @@ The fence reads, in a transaction of its own, the turn `open` and the row `open`
 
 **`resolveReplyTargets(turn)`** (`resolve-reply-targets.ts`) reads the turn, its conversation and `turn_inputs` and asks the router for the routing's targets, each with its parts and whether its adapter has a batch `deliver`; it writes nothing.
 
-**`persistTurn(turn, targets, streamed)`** (`persist-turn-rows.ts`) is Complete (`turn/complete-turn.ts`). The messages it writes are the kept messages and a degraded turn's apology, each assistant row with its head over the rebuilt view (`compacted` when `pins.viewRewrite` is set), the usage summed over the drained responses. A degraded turn without its apology is a bug. A pipeline turn's Complete also ends its stage: `stage` is `ended`, `failed` when the ending is degraded or truncated and the run failed with it, or `run_moved` ([stage-workflow.md → Run ownership](stage-workflow.md#run-ownership)).
+**`persistTurn(turn, targets, streamed)`** (`persist-turn-rows.ts`) is Complete (`turn/complete-turn.ts`). The messages it writes are the kept messages and a degraded turn's apology, each assistant row with its head over the rebuilt view (`compacted` when `pins.viewRewrite` is set), the usage summed over the drained responses. A degraded turn without its apology is a bug. A pipeline turn's Complete also ends its stage: `stage` is `ended`, `failed` when the ending is degraded or truncated and the run failed with it, or `run_moved` ([stage-workflow.md → Run ownership](stage-workflow.md#run-ownership)). After the commit it calls `DeliveryRouter.replyStored`, so the Web UI's tabs read the reply from history; a retry repeats the call, which costs a tab one more read.
 
 | Write | Guard | What a stale attempt can still do |
 |-|-|-|

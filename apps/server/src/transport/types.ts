@@ -267,6 +267,11 @@ export interface StreamingAdapter {
     /** The conversation the stream's text belongs to. */
     conversationId: string,
   ): Promise<StreamHandle>;
+  /**
+   * Tell the clients showing the conversation that its history has a new
+   * reply. For a channel whose clients read history; it must not throw.
+   */
+  replyStored?(conversationId: string): void;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
   sendVoice?(
     platformAddress: string,

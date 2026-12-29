@@ -25,3 +25,8 @@ export interface ReadyFrame {
   conversationId: string;
   running: boolean;
 }
+
+/** What the send route answers: the id of the inbound message it stored. */
+export interface SentMessage {
+  inboundId: string;
+}

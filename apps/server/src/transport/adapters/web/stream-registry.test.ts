@@ -27,6 +27,13 @@ describe("WebStreamRegistry", () => {
     expect(reg.streamFor("missing", "c-1")).toBeUndefined();
   });
 
+  it("finds no stream for a conversation other than the one it was opened for", () => {
+    const reg = new WebStreamRegistry();
+    reg.register("tab-1", "c-1", recorder());
+    expect(reg.streamFor("tab-1", "c-2")).toBeUndefined();
+    expect(reg.streamAt("tab-1")?.conversationId).toBe("c-1");
+  });
+
   it("deregister removes the connection", () => {
     const reg = new WebStreamRegistry();
     const off = reg.register("tab-1", "c-1", recorder());

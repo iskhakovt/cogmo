@@ -89,6 +89,7 @@ interface StreamingAdapter {
     opts: StreamOpts | undefined,
     conversationId: string,  // whose text the stream carries
   ): Promise<StreamHandle>;
+  replyStored?(conversationId: string): void;  // the conversation's history has a new reply
   // and the optional sendVoice and act, as on Adapter (adapters.md → Adapter Interface)
 }
 
@@ -144,7 +145,7 @@ A turn, a chat message's or a pipeline stage's, streams from its activities: eac
 
 **`response/ready` is a notification, not a delivery trigger.** It signals that a chat turn's response is persisted, for the idle timer.
 
-**A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`, when it has one. The web adapter has none: once the reply is stored, a tab that missed any of it is told to read it from history ([web-ui.md → Chat path](../web-ui.md#chat-path)). The web handle's pushes never fail (SSE is best effort); its `finish` errs unless one stream, still the tab's, took all the content, so a tab that switched chats or reconnected isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
+**A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`, when it has one. The web adapter has none: once the reply is stored, each tab on the conversation is told to read it from history ([web-ui.md → Chat path](../web-ui.md#chat-path)). The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed part of the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
 
 **Crash behavior:** a process that dies mid-stream leaves the iteration unstored, so the retry runs it again under a larger lease and streams it from the top; a stored iteration is read back and streams nothing. See Retry Deduplication below.
 

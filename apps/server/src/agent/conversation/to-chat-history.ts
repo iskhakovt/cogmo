@@ -4,6 +4,7 @@ import { extractText, isHarnessPrompt } from "../../llm/content.js";
 import type { TextBlock } from "../../llm/types.js";
 import { skillResultMessage } from "../../skills/skill-result-message.js";
 import type { ChatHistoryAttachment, ChatHistoryMessage } from "../store/index.js";
+import type { TurnRequest } from "../store/turns.js";
 import type { StoredContentBlock, StoredMessage } from "../stored-content.js";
 import type { SkillResult } from "../turn-context.js";
 
@@ -12,22 +13,33 @@ import type { SkillResult } from "../turn-context.js";
  * displays: each turn's prose and its attachments. Image labels and the
  * loop's harness prompts are dropped; an arrival placeholder is an attachment
  * note, apart from the user's words. Turns with neither prose nor attachments
- * (tool roundtrips, the continuation prompt) are dropped.
+ * (tool roundtrips, the continuation prompt) are dropped. A turn's rows follow
+ * its user row, which `turns` names: that row carries the inbound messages it
+ * holds, and each reply row after it the turn.
  */
 export function toChatHistory(
   rows: ReadonlyArray<StoredMessage & { id: string }>,
+  turns: ReadonlyArray<TurnRequest>,
 ): ChatHistoryMessage[] {
+  const requests = new Map(turns.map((turn) => [turn.userMessageId, turn]));
+  let current: TurnRequest | undefined;
   return rows.flatMap((m) => {
+    const request = requests.get(m.id);
+    current = request ?? current;
+    const ofTurn = {
+      ...(request && { inboundIds: [...request.inboundIds] }),
+      ...(m.role === "assistant" && current && { turn: current.executionKey }),
+    };
     if (typeof m.content === "string") {
       return m.content.length > 0
-        ? [{ id: m.id, role: m.role, text: m.content, attachments: [] }]
+        ? [{ id: m.id, role: m.role, text: m.content, attachments: [], ...ofTurn }]
         : [];
     }
     const blocks = m.content.filter((b) => !isHarnessPrompt(b));
     const text = extractText(blocks.filter(isProse));
     const attachments = blocks.flatMap(toAttachment);
     return text.length > 0 || attachments.length > 0
-      ? [{ id: m.id, role: m.role, text, attachments }]
+      ? [{ id: m.id, role: m.role, text, attachments, ...ofTurn }]
       : [];
   });
 }

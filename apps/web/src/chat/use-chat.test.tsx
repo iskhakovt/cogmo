@@ -14,7 +14,12 @@ interface Frame {
   data: string;
 }
 
-const turn = (id: string, text: string) => ({ id, role: "user", text, attachments: [] });
+const row = (id: string, role: "user" | "assistant", text: string) => ({
+  id,
+  role,
+  text,
+  attachments: [],
+});
 
 async function openChat() {
   const onMoved = vi.fn();
@@ -41,26 +46,29 @@ const ready = (running: boolean): Frame => ({
 });
 const delta = (text: string): Frame => ({ data: JSON.stringify({ type: "text_delta", text }) });
 const TURN_END: Frame = { event: "turn-end", data: "{}" };
-const reply = (id: string, text: string) => ({ ...turn(id, text), role: "assistant" });
-const result = { ...reply("r-1", "EUR 1.09"), skillResult: true };
+const start = (turn: string): Frame => ({ event: "turn-start", data: turn });
+const STORED: Frame = { event: "reply-stored", data: "c-1" };
+const HI = row("m-1", "user", "hi");
+const result = { ...row("r-1", "assistant", "EUR 1.09"), skillResult: true };
+const reply = (id: string, turn: string, text: string) => ({ ...row(id, "assistant", text), turn });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  createEventSource.mockReturnValue({ close: vi.fn() });
+  getMessages.mockResolvedValue([HI]);
+});
 
 describe("useChat and a scheduled skill's result", () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    createEventSource.mockReturnValue({ close: vi.fn() });
-    getMessages.mockResolvedValue([turn("m-1", "hi")]);
-  });
-
   it("shows one that arrives for the open conversation, beside the live turn", async () => {
-    const { onMoved, receive, ids, texts } = await openChat();
-    await expect.poll(ids).toEqual(["m-1"]);
+    const { onMoved, receive, texts } = await openChat();
+    await receive(start("t-1"));
     await receive({
-      data: JSON.stringify({ type: "tool_start", id: "t-1", name: "search", input: {} }),
+      data: JSON.stringify({ type: "tool_start", id: "c-1", name: "search", input: {} }),
     });
-    await receive(TURN_END);
-    getMessages.mockResolvedValue([turn("m-1", "hi"), result]);
+    await expect.poll(texts).toEqual(["hi", "[tool-call]"]);
+    getMessages.mockResolvedValue([HI, result]);
     await receive({ event: "skill-result", data: "c-1" });
-    await expect.poll(texts).toEqual(["hi", "[tool-call]", "EUR 1.09"]);
+    await expect.poll(texts).toEqual(["hi", "EUR 1.09", "[tool-call]"]);
     expect(onMoved).not.toHaveBeenCalled();
   });
 
@@ -72,53 +80,17 @@ describe("useChat and a scheduled skill's result", () => {
     expect(ids()).toEqual(["m-1"]);
   });
 
-  it("finds one placed before the stream opened", async () => {
-    const { receive, ids } = await openChat();
-    await expect.poll(ids).toEqual(["m-1"]);
-    getMessages.mockResolvedValue([turn("m-1", "hi"), turn("r-1", "EUR 1.09")]);
-    await receive(ready(false));
-    await expect.poll(ids).toEqual(["m-1", "r-1"]);
-  });
-
-  it("finds one placed between the opening loads, though a turn starts and the first answers last", async () => {
+  it("finds one placed before the stream opened, though the first load answers last", async () => {
     const first = Promise.withResolvers<unknown[]>();
-    getMessages.mockReturnValueOnce(first.promise);
-    getMessages.mockResolvedValue([
-      turn("m-1", "hi"),
-      { ...turn("r-1", "EUR 1.09"), role: "assistant", skillResult: true },
-    ]);
-    const { receive, texts } = await openChat();
-    await receive(ready(false));
-    await receive(delta("hello"));
-    first.resolve([turn("m-1", "hi")]);
-    await expect.poll(texts).toEqual(["hi", "EUR 1.09", "hello"]);
-  });
-
-  it("finds one placed while the stream was down, after a turn", async () => {
+    getMessages.mockReturnValueOnce(first.promise).mockResolvedValue([HI, result]);
     const { receive, ids } = await openChat();
-    await expect.poll(ids).toEqual(["m-1"]);
-    await receive({ data: JSON.stringify({ type: "text_delta", text: "hello" }) });
-    await receive({ event: "turn-end", data: "{}" });
-    await expect.poll(ids).toHaveLength(2);
-    getMessages.mockResolvedValue([
-      turn("m-1", "hi"),
-      turn("m-2", "hello"),
-      { ...turn("r-1", "EUR 1.09"), role: "assistant", skillResult: true },
-    ]);
     await receive(ready(false));
-    await expect.poll(() => ids().at(-1)).toBe("r-1");
-    // The turn is on screen under its local id, and isn't repeated.
-    expect(ids()).toHaveLength(3);
+    first.resolve([HI]);
+    await expect.poll(ids).toEqual(["m-1", "r-1"]);
   });
 });
 
-describe("useChat and a reply the tab was away for", () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    createEventSource.mockReturnValue({ close: vi.fn() });
-    getMessages.mockResolvedValue([turn("m-1", "hi")]);
-  });
-
+describe("useChat and a reply", () => {
   it("shows the turn running from the stream's opening to its end", async () => {
     const { receive, isRunning } = await openChat();
     await receive(ready(true));
@@ -131,47 +103,88 @@ describe("useChat and a reply the tab was away for", () => {
     const { receive, isRunning } = await openChat();
     await receive(ready(false));
     expect(isRunning()).toBe(false);
+    await receive(start("t-1"));
     await receive(delta("rest"));
     expect(isRunning()).toBe(true);
   });
 
-  it("keeps the earlier history beside the part it sees, then shows the stored reply in its place", async () => {
+  it("keeps the part the tab saw until the stored reply takes its place", async () => {
     const { receive, texts } = await openChat();
     await receive(ready(true));
+    await receive(start("t-1"));
     await receive(delta("rest"));
-    await expect.poll(texts).toEqual(["hi", "rest"]);
     await receive(TURN_END);
-    getMessages.mockResolvedValue([turn("m-1", "hi"), reply("m-2", "all the rest")]);
-    await receive({ event: "reply-stored", data: "c-1" });
+    await receive(ready(false));
+    await expect.poll(() => getMessages.mock.calls.length).toBe(3);
+    await expect.poll(texts).toEqual(["hi", "rest"]);
+    getMessages.mockResolvedValue([HI, reply("m-2", "t-1", "all the rest")]);
+    await receive(STORED);
     await expect.poll(texts).toEqual(["hi", "all the rest"]);
   });
 
-  it("drops a turn that ended while the stream was down, once history has it", async () => {
-    const { receive, texts, isRunning } = await openChat();
-    await receive(ready(false));
+  it("shows a reply once when a load that started before its end answers with it stored", async () => {
+    const { receive, texts } = await openChat();
+    await receive(start("t-1"));
+    await receive(delta("whole"));
+    const late = Promise.withResolvers<unknown[]>();
+    getMessages.mockReturnValueOnce(late.promise);
+    await receive(ready(true));
+    await receive(TURN_END);
+    late.resolve([HI, reply("m-2", "t-1", "whole")]);
+    await expect.poll(texts).toEqual(["hi", "whole"]);
+  });
+
+  it("starts the next turn's reply apart from one whose end it missed", async () => {
+    const { receive, texts } = await openChat();
+    await receive(start("t-1"));
     await receive(delta("half"));
-    await expect.poll(texts).toEqual(["hi", "half"]);
-    getMessages.mockResolvedValue([turn("m-1", "hi"), reply("m-2", "half and half")]);
-    await receive(ready(false));
-    await expect.poll(texts).toEqual(["hi", "half and half"]);
+    getMessages.mockResolvedValue([HI, reply("m-2", "t-1", "half and half")]);
+    await receive(ready(true));
+    await receive(start("t-2"));
+    await receive(delta("next"));
+    await expect.poll(texts).toEqual(["hi", "half and half", "next"]);
+  });
+
+  it("notes a turn that failed after some text, and one that failed before any", async () => {
+    const { receive, texts, isRunning } = await openChat();
+    const abort = { event: "turn-abort", data: JSON.stringify({ message: "It broke." }) };
+    await receive(start("t-1"));
+    await receive(delta("half"));
+    await receive(abort);
     expect(isRunning()).toBe(false);
+    await receive(start("t-2"));
+    await receive(abort);
+    await receive(STORED);
+    await expect.poll(texts).toEqual(["hi", "half\n\n⚠️ It broke.", "⚠️ It broke."]);
+  });
+
+  it("reads history again when a load fails", async () => {
+    const { receive, texts } = await openChat();
+    await expect.poll(texts).toEqual(["hi"]);
+    getMessages.mockRejectedValueOnce(new Error("offline"));
+    getMessages.mockResolvedValue([HI, reply("m-2", "t-1", "answer")]);
+    await receive(STORED);
+    await expect.poll(texts, { timeout: 3_000 }).toEqual(["hi", "answer"]);
   });
 
   it("keeps a message no turn has taken, and not one the stored turn did", async () => {
     const { receive, send, texts } = await openChat();
     await expect.poll(texts).toEqual(["hi"]);
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 202 })));
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
     onTestFinished(() => void vi.unstubAllGlobals());
-    await send("first");
+    fetch.mockResolvedValueOnce(Response.json({ inboundId: "i-1" }, { status: 202 }));
+    await send("book a flight");
     await receive(TURN_END);
-    await send("second");
+    fetch.mockResolvedValueOnce(Response.json({ inboundId: "i-2" }, { status: 202 }));
+    await send("book");
     getMessages.mockResolvedValue([
-      turn("m-1", "hi"),
-      turn("m-2", "first"),
-      reply("m-3", "answer"),
+      HI,
+      { ...row("m-2", "user", "book a flight"), inboundIds: ["i-1"] },
+      reply("m-3", "t-1", "answer"),
     ]);
-    await receive({ event: "reply-stored", data: "c-1" });
+    await receive(STORED);
     // The last is assistant-ui's own placeholder for the answer it waits for.
-    await expect.poll(texts).toEqual(["hi", "first", "answer", "second", ""]);
+    await expect.poll(texts).toEqual(["hi", "book a flight", "answer", "book", ""]);
   });
 });

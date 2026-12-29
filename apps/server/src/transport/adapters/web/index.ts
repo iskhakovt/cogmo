@@ -14,7 +14,7 @@ import type {
   StreamingAdapter,
   StreamOpts,
 } from "../../types.js";
-import type { TabStream, WebStreamRegistry } from "./stream-registry.js";
+import type { SseFrame, TabStream, WebStreamRegistry } from "./stream-registry.js";
 
 /** SSE `event:` names for the non-data lifecycle frames (stream events use the default event). */
 const TURN_END = "turn-end";
@@ -22,11 +22,16 @@ const TURN_END = "turn-end";
 const FINISHED_RUNS_CAP = 1_000;
 const TURN_ABORT = "turn-abort";
 /**
- * These two carry a bare conversation id, not JSON (see `REPLY_STORED` in
- * `stream-registry.ts`): a scheduled skill's result is in the history of the
- * tab's conversation, and a system move took the tab to another one.
+ * The rest carry a bare id. It isn't JSON, so a client that doesn't know the
+ * name skips the frame.
  */
+/** The turn, by its stream key, that the events after it belong to. */
+const TURN_START = "turn-start";
+/** The tab's conversation has a turn's stored reply in its history. */
+const REPLY_STORED = "reply-stored";
+/** The tab's conversation has a scheduled skill's result in its history. */
 const SKILL_RESULT = "skill-result";
+/** A system move took the tab to this conversation. */
 const MOVED = "moved";
 
 /** One turn's stream at one tab. */
@@ -39,16 +44,17 @@ interface TurnAtTab {
 /**
  * Per-turn stream handle for one tab. Writes each `StreamEvent` as a default
  * ("message") SSE frame to the tab's live stream, if that is on the turn's
- * conversation; turn completion and failure are distinct named frames. It never closes the
- * connection — the SSE socket is long-lived per tab and carries every turn, so
- * `finish`/`abort` only mark the turn boundary and release the dedup slot.
+ * conversation, naming the turn to each stream first; turn completion and
+ * failure are distinct named frames. It never closes the connection — the SSE
+ * socket is long-lived per tab and carries every turn, so `finish`/`abort`
+ * only mark the turn boundary and release the dedup slot.
  *
  * A tab that isn't on the conversation gets nothing (Phase 2a has no replay
- * buffer): once the reply is stored, a tab back on it is told to read history
- * (`WebStreamRegistry.replyStored`). Phase 2b adds `id:` + `Last-Event-ID`
- * replay. A dropped push stays ok; content that didn't all reach one stream,
- * still live at the end, fails `finish`, so the tab doesn't count as having
- * seen the reply: a new stream means a chat that was rebuilt. A tool's result
+ * buffer): it reads the reply from history once that is stored. Phase 2b adds
+ * `id:` + `Last-Event-ID` replay.
+ *
+ * A dropped push stays ok; a content frame the tab didn't get fails `finish`,
+ * so the tab doesn't count as having seen the reply stream. A tool's result
  * counts as received only after the tab received its tool's start: the
  * browser pairs a result with a pending tool of its name and drops it
  * otherwise.
@@ -58,9 +64,9 @@ class WebStreamHandle implements StreamHandle {
   readonly #tab: TurnAtTab;
   readonly #onClose: () => void;
   readonly #finishTurn: () => void;
-  /** The stream that took the reply's content so far; null before any. */
-  #shownOn: TabStream | null = null;
-  /** A content frame reached no stream, or another than the one before it. */
+  /** The stream the turn was named to last; null before any. */
+  #namedTo: TabStream | null = null;
+  /** A content frame reached no stream. */
   #dropped = false;
   /** The tools whose start the tab received and whose result it hasn't, in order. */
   #pendingTools: Array<{ id: string; name: string }> = [];
@@ -78,16 +84,21 @@ class WebStreamHandle implements StreamHandle {
   }
 
   async push(event: StreamEvent): Promise<Result<void, string>> {
-    const stream = this.#stream();
-    const received = stream?.connection.send({ data: JSON.stringify(event) }) ?? false;
+    const received = this.#send({ data: JSON.stringify(event) });
     const shown = received && this.#track(event);
-    if (!isReplyContent(event)) return ok(undefined);
-    if (stream === undefined || !shown || (this.#shownOn ?? stream) !== stream) {
-      this.#dropped = true;
-    } else {
-      this.#shownOn = stream;
-    }
+    if (!shown && isReplyContent(event)) this.#dropped = true;
     return ok(undefined);
+  }
+
+  /** Write a frame to the tab's stream, naming the turn first on one it hasn't been named to. */
+  #send(frame: SseFrame): boolean {
+    const stream = this.#stream();
+    if (stream === undefined) return false;
+    if (stream !== this.#namedTo) {
+      if (!stream.connection.send({ event: TURN_START, data: this.#tab.runId })) return false;
+      this.#namedTo = stream;
+    }
+    return stream.connection.send(frame);
   }
 
   #stream(): TabStream | undefined {
@@ -124,18 +135,11 @@ class WebStreamHandle implements StreamHandle {
     // the tab's UI.
     this.#finishTurn();
     this.#onClose();
-    if (this.#dropped || (this.#shownOn !== null && this.#stream() !== this.#shownOn)) {
-      return err("the tab was not shown all of the reply");
-    }
-    if (this.#shownOn !== null) this.#registry.markShown(this.#shownOn, this.#tab.runId);
-    return ok(undefined);
+    return this.#dropped ? err("a content frame reached no connection") : ok(undefined);
   }
 
   async abort(error: string): Promise<Result<void, string>> {
-    this.#stream()?.connection.send({
-      event: TURN_ABORT,
-      data: JSON.stringify({ message: error }),
-    });
+    this.#send({ event: TURN_ABORT, data: JSON.stringify({ message: error }) });
     this.#onClose();
     return ok(undefined);
   }
@@ -252,6 +256,12 @@ class WebUiAdapter implements StreamingAdapter {
       .streamFor(platformAddress, conversationId)
       ?.connection.send({ event: SKILL_RESULT, data: conversationId });
     return { kind: "performed", action: action.kind, outcome: "posted" };
+  }
+
+  replyStored(conversationId: string): void {
+    for (const { connection } of this.#registry.streamsOf(conversationId)) {
+      connection.send({ event: REPLY_STORED, data: conversationId });
+    }
   }
 
   async stop(): Promise<void> {

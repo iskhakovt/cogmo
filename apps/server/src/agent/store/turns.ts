@@ -183,6 +183,13 @@ export interface NewPipelineTurn {
  * row may be gone, since removing a channel deletes its inbound rows whatever
  * their status; a turn's transitions and reads work on the rows that are left.
  */
+/** A turn's user row and the inbound messages it was made of. */
+export interface TurnRequest {
+  executionKey: string;
+  userMessageId: string;
+  inboundIds: ReadonlyArray<string>;
+}
+
 export interface TurnStore {
   /**
    * The conversation write: an UPDATE with a no-op SET of a non-key column,
@@ -209,6 +216,9 @@ export interface TurnStore {
 
   /** The conversation's held turn, `open` or `paused`, if any: at most one (`uq_turns_open`). */
   findHeldTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined>;
+
+  /** What each of the conversation's turns answers, for those that have their user row. */
+  listTurnRequests(tx: Transaction, conversationId: string): Promise<ReadonlyArray<TurnRequest>>;
 
   /**
    * The turn whose interrupt request is the `inbound/ready` `wakeEventId`
@@ -526,6 +536,23 @@ export class DrizzleTurnStore implements TurnStore {
       .from(turns)
       .where(and(eq(turns.conversationId, conversationId), inArray(turns.status, [...HELD])));
     return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
+  }
+
+  async listTurnRequests(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<ReadonlyArray<TurnRequest>> {
+    const rows = await tx
+      .select({
+        executionKey: turns.executionKey,
+        userMessageId: turns.userMessageId,
+        inboundIds: turns.inboundIds,
+      })
+      .from(turns)
+      .where(eq(turns.conversationId, conversationId));
+    return rows.flatMap(({ userMessageId, ...row }) =>
+      userMessageId === null ? [] : [{ ...row, userMessageId }],
+    );
   }
 
   async findTurnByInterruptWake(tx: Transaction, wakeEventId: string): Promise<Turn | undefined> {

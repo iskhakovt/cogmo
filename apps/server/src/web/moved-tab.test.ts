@@ -93,8 +93,6 @@ async function openWebUi() {
         conversationId: conversation,
         text: "EUR 1.09",
       }),
-    replyStored: (conversation: string) =>
-      registry.replyStored({ conversationId: conversation, streamKey: "turn-1" }),
     isTabOpen: (tab: string) => registry.has(tab),
     /** A tab opening a conversation's stream: what the stream wrote, and its disconnect. */
     async openTab(tab: string, shown: string = conversationId) {
@@ -277,9 +275,15 @@ describe("a tab that switches chats while a reply is written", () => {
     expect(back.written()).toContain('"running":true');
     await reply.push({ type: "text_delta", text: "third" });
     await web.router.closeStream("turn-1", { kind: "finish" });
-    web.replyStored(web.conversationId);
+    web.router.replyStored(web.conversationId);
 
-    expect(eventsOf(back.written())).toEqual(["ready", "message", "turn-end", "reply-stored"]);
+    expect(eventsOf(back.written())).toEqual([
+      "ready",
+      "turn-start",
+      "message",
+      "turn-end",
+      "reply-stored",
+    ]);
   });
 
   it("is told of no running reply when it comes back after the end, and still of the stored one", async () => {
@@ -291,7 +295,7 @@ describe("a tab that switches chats while a reply is written", () => {
 
     const back = await web.openTab("tab-1");
     expect(back.written()).toContain('"running":false');
-    web.replyStored(web.conversationId);
+    web.router.replyStored(web.conversationId);
     expect(eventsOf(back.written())).toEqual(["ready", "reply-stored"]);
   });
 
@@ -304,9 +308,14 @@ describe("a tab that switches chats while a reply is written", () => {
     await web.openTab("tab-1", await anotherConversation(web));
     await reply.push({ type: "text_delta", text: "second half" });
     await web.router.closeStream("turn-1", { kind: "finish" });
-    web.replyStored(web.conversationId);
 
-    expect(eventsOf(second.written())).toEqual(["ready", "message", "message", "turn-end"]);
+    expect(eventsOf(second.written())).toEqual([
+      "ready",
+      "turn-start",
+      "message",
+      "message",
+      "turn-end",
+    ]);
   });
 
   it("is not sent back by a skill's result for the conversation it left", async () => {

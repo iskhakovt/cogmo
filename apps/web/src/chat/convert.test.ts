@@ -1,16 +1,14 @@
 import type { ChatHistoryMessage } from "@cogmo/contracts";
 import { describe, expect, it } from "vitest";
 import {
-  appendSkillResult,
   applyStreamEvent,
   convertMessage,
   historyToUi,
+  type LocalMessage,
+  mergeChat,
   splitForwarded,
   type UiMessage,
-  withHistory,
 } from "./convert.js";
-
-const text = (id: string): UiMessage => ({ id, role: "assistant", text: id, tools: [] });
 
 const row = (id: string, role: "user" | "assistant", text: string): ChatHistoryMessage => ({
   id,
@@ -266,35 +264,49 @@ describe("splitForwarded", () => {
   });
 });
 
-describe("a scheduled skill's result", () => {
-  it("lands at the end once, however often its frame or history brings it", () => {
-    const result = row("r1", "assistant", "EUR 1.09");
-    const once = appendSkillResult([text("m1")], result);
-    expect(once.map((m) => m.text)).toEqual(["m1", "EUR 1.09"]);
-    expect(appendSkillResult(once, result)).toBe(once);
+describe("mergeChat", () => {
+  const reply = (turn: string, tools: UiMessage["tools"] = []): LocalMessage => ({
+    turn,
+    message: { id: `reply-${turn}`, role: "assistant", text: `live ${turn}`, tools },
   });
-});
+  const sent = (text: string, inboundId?: string): LocalMessage => ({
+    message: { id: `sent-${text}`, role: "user", text, tools: [] },
+    ...(inboundId !== undefined && { inboundId }),
+  });
+  const textsOf = (messages: readonly UiMessage[]) => messages.map((m) => m.text);
 
-describe("withHistory", () => {
-  const none = { ended: new Set<string>(), known: new Set<string>() };
-
-  it("keeps what is on screen and not listed, after the history", () => {
-    const history = [row("m1", "user", "m1"), row("r1", "assistant", "r1")];
-    const merged = withHistory(history, [text("r1"), text("r2")], none);
-    expect(merged.map((m) => m.id)).toEqual(["m1", "r1", "r2"]);
+  it("shows a reply's rows in place of the live one, which leaves its tool cards on the last", () => {
+    const tools = [{ id: "t1", name: "search", args: {}, result: "found" }];
+    const history = [
+      { ...row("m1", "user", "find it"), inboundIds: ["i1"] },
+      { ...row("m2", "assistant", "looking"), turn: "t-1" },
+      { ...row("m3", "assistant", "found it"), turn: "t-1" },
+    ];
+    const merged = mergeChat(history, [sent("find it", "i1"), reply("t-1", tools)]);
+    expect(textsOf(merged)).toEqual(["find it", "looking", "found it"]);
+    expect(merged.map((m) => m.tools)).toEqual([[], [], tools]);
   });
 
-  it("drops an ended reply and keeps the one still streaming", () => {
-    const merged = withHistory([], [text("a1"), text("a2")], { ...none, ended: new Set(["a1"]) });
-    expect(merged.map((m) => m.id)).toEqual(["a2"]);
+  it("keeps a reply and a send history doesn't have, in the order they came", () => {
+    const history = [{ ...row("m1", "user", "a"), inboundIds: ["i1"] }];
+    const local = [sent("a", "i1"), reply("t-1"), sent("b", "i2"), sent("c")];
+    expect(textsOf(mergeChat(history, local))).toEqual(["a", "live t-1", "b", "c"]);
+    expect(textsOf(mergeChat([], local))).toEqual(["a", "live t-1", "b", "c"]);
   });
 
-  it("drops a sent message a new row holds, not one only an earlier row matches", () => {
-    const sent: UiMessage = { id: "u1", role: "user", text: "ok", tools: [] };
-    const history = [row("m1", "user", "ok")];
-    expect(withHistory(history, [sent], none).map((m) => m.id)).toEqual(["m1"]);
-    expect(
-      withHistory(history, [sent], { ...none, known: new Set(["m1"]) }).map((m) => m.id),
-    ).toEqual(["m1", "u1"]);
+  it("tells a send by its inbound message, not its words", () => {
+    const history = [{ ...row("m1", "user", "book a flight"), inboundIds: ["i1"] }];
+    const local = [sent("book a flight", "i1"), sent("book", "i2")];
+    expect(textsOf(mergeChat(history, local))).toEqual(["book a flight", "book"]);
+  });
+
+  it("puts what history will never have before the tab's next message it has", () => {
+    const history = [
+      { ...row("m1", "user", "a"), inboundIds: ["i1"] },
+      { ...row("m2", "user", "b"), inboundIds: ["i2"] },
+      { ...row("m3", "assistant", "answer"), turn: "t-2" },
+    ];
+    const local = [sent("a", "i1"), reply("t-1"), sent("b", "i2"), reply("t-2")];
+    expect(textsOf(mergeChat(history, local))).toEqual(["a", "live t-1", "b", "answer"]);
   });
 });

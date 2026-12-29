@@ -1,4 +1,5 @@
 import { match } from "ts-pattern";
+import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { type PersistTurnRowsDeps, persistTurnRows } from "./persist-turn-rows.js";
 import type { PersistTurnArgs, PersistTurnVerdict } from "./turn-activities.js";
@@ -6,8 +7,7 @@ import type { PersistTurnArgs, PersistTurnVerdict } from "./turn-activities.js";
 export interface PersistTurnDeps extends PersistTurnRowsDeps {
   transportStore: PersistTurnRowsDeps["transportStore"] &
     Pick<TransportStore, "listOwedReplyDeliveries">;
-  /** Tells the Web UI's tabs that the turn's reply is in history: `WebStreamRegistry.replyStored`. */
-  replyStored: (reply: { conversationId: string; streamKey: string }) => void;
+  deliveryRouter: Pick<DeliveryRouter, "replyStored">;
 }
 
 /**
@@ -15,7 +15,8 @@ export interface PersistTurnDeps extends PersistTurnRowsDeps {
  * {@link persistTurnRows}, then the reply's delivery rows still `owed`, in
  * the order the workflow delivers them, read on a replay of a committed
  * Complete too, so a retry after a lost result still delivers what the
- * first attempt owed. The Web UI is told of the stored reply each time.
+ * first attempt owed. Each time the
+ * router tells the channels that show history that the reply is in it.
  */
 export async function persistTurn(
   deps: PersistTurnDeps,
@@ -30,7 +31,7 @@ export async function persistTurn(
         turn: await deps.agentStore.getTurn(tx, args.turnId),
       }));
       if (turn === undefined) throw new Error(`persistTurn: no turn ${args.turnId}`);
-      deps.replyStored({ conversationId: turn.conversationId, streamKey: turn.executionKey });
+      deps.deliveryRouter.replyStored(turn.conversationId);
       return {
         kind: "persisted",
         replyMessageId,

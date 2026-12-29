@@ -51,7 +51,7 @@ async function persistable() {
     owedEvents: mock<PersistTurnDeps["owedEvents"]>(),
     stageRuns: mock<PersistTurnDeps["stageRuns"]>(),
     relay: mock<PersistTurnDeps["relay"]>(),
-    replyStored: vi.fn(),
+    deliveryRouter: { replyStored: vi.fn() },
   };
   return { ...ended, deps, deliveries: deliveries.rows };
 }
@@ -80,11 +80,20 @@ describe("persistTurn", () => {
       stage: null,
     });
     expect(replay).toEqual(first);
-    const stored = {
-      conversationId: ended.prep.conversationId,
-      streamKey: ended.turn.executionKey,
-    };
-    expect(vi.mocked(ended.deps.replyStored).mock.calls).toEqual([[stored], [stored]]);
+  });
+
+  it("tells the router of the stored reply, on a replay too", async () => {
+    const ended = await persistable();
+    const { conversationId } = ended.prep;
+    const args = { turnId: ended.turnId, targets: TARGETS, streamed: [] };
+
+    await persistTurn(ended.deps, args);
+    await persistTurn(ended.deps, args);
+
+    expect(vi.mocked(ended.deps.deliveryRouter.replyStored).mock.calls).toEqual([
+      [conversationId],
+      [conversationId],
+    ]);
   });
 
   it("returns turn_failed and lists nothing for a turn that failed first", async () => {
@@ -103,7 +112,7 @@ describe("persistTurn", () => {
     ).toEqual({
       kind: "turn_failed",
     });
-    expect(ended.deps.replyStored).not.toHaveBeenCalled();
     expect(ended.deps.transportStore.listOwedReplyDeliveries).not.toHaveBeenCalled();
+    expect(ended.deps.deliveryRouter.replyStored).not.toHaveBeenCalled();
   });
 });

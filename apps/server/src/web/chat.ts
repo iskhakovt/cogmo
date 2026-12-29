@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { ReadyFrame } from "@cogmo/contracts";
+import type { ReadyFrame, SentMessage } from "@cogmo/contracts";
 import { z } from "zod";
 import { logger } from "../logger.js";
 import type {
@@ -317,5 +317,6 @@ async function handleSend(
     sendText(res, transportErrorStatus(result.error), result.error.code);
     return;
   }
-  sendJson(res, 202, { ok: true });
+  const sent: SentMessage = { inboundId: result.value.inboundMessageId };
+  sendJson(res, 202, sent);
 }

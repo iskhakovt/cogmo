@@ -130,6 +130,10 @@ export interface ChatHistoryMessage {
   role: MessageRole;
   text: string;
   attachments: readonly ChatHistoryAttachment[];
+  /** On a user's row, the inbound messages (`emit`'s ids) its turn answers. */
+  inboundIds?: readonly string[];
+  /** On a reply's row, the stream key of the turn that wrote it. */
+  turn?: string;
   /** A scheduled skill's result, which no turn wrote; absent on a message. */
   skillResult?: true;
 }

@@ -215,7 +215,7 @@ describe("emit", () => {
 
     const result = await sessions.emit("session-1", "hello", new Date("2026-01-01"));
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toEqual({ inboundMessageId: "inbound-1" });
 
     expect(ts.persistInbound).toHaveBeenCalledWith(expect.anything(), {
       channelSessionId: "session-1",

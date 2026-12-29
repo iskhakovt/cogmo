@@ -1,14 +1,14 @@
 import { type AppendMessage, useExternalStoreRuntime } from "@assistant-ui/react";
-import type { ReadyFrame, StreamEvent } from "@cogmo/contracts";
+import type { ChatHistoryMessage, ReadyFrame, SentMessage, StreamEvent } from "@cogmo/contracts";
 import { createEventSource } from "eventsource-client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../orpc.js";
 import {
-  appendSkillResult,
   applyStreamEvent,
   convertMessage,
+  type LocalMessage,
+  mergeChat,
   type UiMessage,
-  withHistory,
 } from "./convert.js";
 
 let seq = 0;
@@ -25,12 +25,37 @@ const credentialed = (input: RequestInfo | URL, init?: RequestInit): Promise<Res
 // the backend (VITE_SSE_BASE_URL). Empty in prod, where the SPA is same-origin.
 const SSE_BASE = import.meta.env.VITE_SSE_BASE_URL ?? "";
 
+/** The waits before a failed history load is tried again. */
+const LOAD_RETRY_MS = [1_000, 5_000];
+
+/** `local` with the reply of `turn` put through `update`, starting it if it isn't there. */
+function updateReply(
+  local: readonly LocalMessage[],
+  turn: string,
+  update: (message: UiMessage) => UiMessage,
+): readonly LocalMessage[] {
+  const id = `reply-${turn}`;
+  if (!local.some(({ message }) => message.id === id)) {
+    return [...local, { turn, message: update({ id, role: "assistant", text: "", tools: [] }) }];
+  }
+  // O(n) array rebuild per delta — fine at proof scale (assistant-ui only
+  // re-converts the changed message). Track the in-flight message apart
+  // from the settled list if long turns make the allocation churn matter.
+  return local.map((entry) =>
+    entry.message.id === id ? { ...entry, message: update(entry.message) } : entry,
+  );
+}
+
+function note(text: string): LocalMessage {
+  return { message: { id: localId("a"), role: "assistant", text: `⚠️ ${text}`, tools: [] } };
+}
+
 /**
- * Chat runtime for one conversation over the web SSE + inbound routes. Maintains
- * the message list, loads history on open, streams the assistant turn from the
- * SSE connection, and posts user turns. The SSE owns the assistant message
- * lifecycle (create on the first event of a turn, finalize on `turn-end`);
- * `onNew` only appends the user turn and sends it.
+ * Chat runtime for one conversation over the web SSE + inbound routes: the
+ * conversation's history, read each time the server says it grew, and the
+ * tab's own messages, which `mergeChat` shows until history has them. The SSE
+ * streams each reply under the turn its `turn-start` names; `onNew` appends
+ * the user's message and sends it.
  */
 export function useChat(
   conversationId: string,
@@ -38,90 +63,54 @@ export function useChat(
   /** The server moved the tab to this conversation; a send to the old one would be refused. */
   onMoved: (conversationId: string) => void,
 ) {
-  const [messages, setMessages] = useState<readonly UiMessage[]>([]);
+  const [history, setHistory] = useState<readonly ChatHistoryMessage[]>([]);
+  const [local, setLocal] = useState<readonly LocalMessage[]>([]);
   const [isRunning, setIsRunning] = useState(false);
-  // Id of the assistant message currently being streamed (null between turns).
-  const streamingId = useRef<string | null>(null);
-  // The streamed messages whose turn has ended: once stored, history lists them under its own ids.
-  const ended = useRef(new Set<string>());
 
   useEffect(() => {
     let cancelled = false;
-    streamingId.current = null;
-    ended.current = new Set();
+    // The turn whose events the stream carries, by its stream key.
+    let turn: string | null = null;
     setIsRunning(false);
-    setMessages([]);
+    setHistory([]);
+    setLocal([]);
 
-    const endTurn = (): void => {
-      if (streamingId.current !== null) ended.current.add(streamingId.current);
-      streamingId.current = null;
-      setIsRunning(false);
-    };
-
-    // What the first load listed: everything on screen besides it came later.
-    let known: ReadonlySet<string> | null = null;
-    // One load at a time, so their answers come in the order they were read.
-    let loads = Promise.resolve();
-    /**
-     * Read history again: `all` rebuilds the chat from it, `results` only adds
-     * the scheduled skills' results, so the live turns keep their tool cards.
-     */
-    const loadHistory = (take: "all" | "results"): void => {
-      loads = loads
-        .then(async () => {
-          const endedBefore = new Set(ended.current);
-          const history = await api.conversations.getMessages({ conversationId });
-          if (cancelled) return;
-          const earlier = known;
-          known ??= new Set(history.map((m) => m.id));
-          setMessages((prev) =>
-            take === "all" || earlier === null
-              ? withHistory(history, prev, { ended: endedBefore, known: earlier ?? new Set() })
-              : history
-                  .filter((m) => m.skillResult === true && !earlier.has(m.id))
-                  .reduce(appendSkillResult, prev),
-          );
-        })
-        // With no history the chat opens on what has arrived.
-        .catch(() => undefined);
-    };
-    loadHistory("all");
-
-    const onStreamEvent = (event: StreamEvent): void => {
-      // A tab that opened mid-turn learns of it from the turn's next event.
-      setIsRunning(true);
-      const current = streamingId.current;
-      if (current === null) {
-        const id = localId("a");
-        streamingId.current = id;
-        setMessages((prev) => [
-          ...prev,
-          applyStreamEvent({ id, role: "assistant", text: "", tools: [] }, event),
-        ]);
-      } else {
-        // O(n) array rebuild per delta — fine at proof scale (assistant-ui only
-        // re-converts the changed message). Track the in-flight message apart
-        // from the settled list if long turns make the allocation churn matter.
-        setMessages((prev) => prev.map((m) => (m.id === current ? applyStreamEvent(m, event) : m)));
+    const readHistory = async (): Promise<void> => {
+      for (let attempt = 0; !cancelled; attempt++) {
+        try {
+          const read = await api.conversations.getMessages({ conversationId });
+          if (!cancelled) setHistory(read);
+          return;
+        } catch {
+          const wait = LOAD_RETRY_MS[attempt];
+          // The chat stays on what it has; the server's next frame reads again.
+          if (wait === undefined) return;
+          await new Promise((resolve) => setTimeout(resolve, wait));
+        }
       }
     };
+    // One load at a time, so their answers come in the order they were read.
+    let loads = Promise.resolve();
+    const loadHistory = (): void => {
+      loads = loads.then(readHistory);
+    };
+    loadHistory();
 
     const es = createEventSource({
       url: `${SSE_BASE}/api/chat/${conversationId}/stream?tab=${encodeURIComponent(tab)}`,
       fetch: credentialed,
       onMessage: (msg) => {
         if (cancelled) return;
+        if (msg.event === "turn-start") {
+          turn = msg.data;
+          return;
+        }
         if (msg.event === "turn-end") {
-          endTurn();
+          setIsRunning(false);
           return;
         }
-        // Part of the reply streamed while this tab was elsewhere.
-        if (msg.event === "reply-stored") {
-          loadHistory("all");
-          return;
-        }
-        if (msg.event === "skill-result") {
-          loadHistory("results");
+        if (msg.event === "reply-stored" || msg.event === "skill-result") {
+          loadHistory();
           return;
         }
         if (msg.event === "moved") {
@@ -140,30 +129,29 @@ export function useChat(
         if (msg.event === "ready") {
           // The stream opened, for the first time or again: a turn may have
           // started or ended, and history grown, while there was none.
-          if ((data as ReadyFrame).running) setIsRunning(true);
-          else endTurn();
-          loadHistory("all");
+          setIsRunning((data as ReadyFrame).running);
+          loadHistory();
           return;
         }
+        // The server names the turn before anything of it.
+        const of = turn;
+        if (of === null) return;
         if (msg.event === "turn-abort") {
           const { message } = data as { message: string };
-          const id = streamingId.current;
-          if (id) {
-            setMessages((prev) =>
-              prev.map((m) => (m.id === id ? { ...m, text: `${m.text}\n\n⚠️ ${message}` } : m)),
-            );
-          } else {
-            // Aborted before any delta — no in-flight message to annotate, so
-            // surface a fresh one rather than clearing the spinner silently.
-            setMessages((prev) => [
-              ...prev,
-              { id: localId("a"), role: "assistant", text: `⚠️ ${message}`, tools: [] },
-            ]);
-          }
-          endTurn();
+          setLocal((prev) =>
+            updateReply(prev, of, (reply) => ({
+              ...reply,
+              text: [reply.text, `⚠️ ${message}`].filter((part) => part !== "").join("\n\n"),
+            })),
+          );
+          setIsRunning(false);
           return;
         }
-        onStreamEvent(data as StreamEvent);
+        // A tab that opened mid-turn learns of it from the turn's next event.
+        setIsRunning(true);
+        setLocal((prev) =>
+          updateReply(prev, of, (reply) => applyStreamEvent(reply, data as StreamEvent)),
+        );
       },
     });
     return () => {
@@ -180,7 +168,8 @@ export function useChat(
         .join("")
         .trim();
       if (text.length === 0) return;
-      setMessages((prev) => [...prev, { id: localId("u"), role: "user", text, tools: [] }]);
+      const id = localId("u");
+      setLocal((prev) => [...prev, { message: { id, role: "user", text, tools: [] } }]);
       setIsRunning(true);
       try {
         const res = await credentialed(
@@ -192,19 +181,19 @@ export function useChat(
           },
         );
         if (!res.ok) throw new Error(`send failed (${res.status})`);
+        const { inboundId } = (await res.json()) as SentMessage;
+        setLocal((prev) => prev.map((m) => (m.message.id === id ? { ...m, inboundId } : m)));
         // On success the turn streams back over the SSE, which clears isRunning
         // at `turn-end`. On failure no events arrive, so clear it here and
         // surface the error instead of leaving the UI stuck "thinking".
       } catch {
         setIsRunning(false);
-        setMessages((prev) => [
-          ...prev,
-          { id: localId("a"), role: "assistant", text: "⚠️ Couldn't send your message.", tools: [] },
-        ]);
+        setLocal((prev) => [...prev, note("Couldn't send your message.")]);
       }
     },
     [conversationId, tab],
   );
 
+  const messages = useMemo(() => mergeChat(history, local), [history, local]);
   return useExternalStoreRuntime({ messages, isRunning, onNew, convertMessage });
 }

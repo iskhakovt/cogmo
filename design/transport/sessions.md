@@ -231,7 +231,9 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 
 **A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so its next send still finds its conversation, and a closed tab gets no session back. `start_pipeline`'s answer names the run's page (`/chat/<conversation id>`); a fire's opens the next time `/chat` loads while it is the newest.
 
-The exception is a user no other channel reaches, whose tabs a rotation still takes, so a fire or a pipeline start has somewhere to deliver. A fire takes the open ones and leaves the closed ([scheduling.md](../scheduling.md#synthetic-conversation-turn)); a pipeline start takes every tab the user has had. Such a tab's stream stays on the old conversation, and takes what is still owed there, until something is written for the new one: the stream refuses that, and the tab is told to open the new conversation. The web adapter tells it only when the address's active session is on the new conversation, read after the stream, so a tab whose user has switched chats since isn't taken back. Until it moves, its next send answers 409, and its disconnect closes only the session its stream opened, not the one the rotation did.
+The exception is a user no other channel reaches, whose tabs a rotation still takes, so a fire or a pipeline start has somewhere to deliver. A fire takes the open ones and leaves the closed ([scheduling.md](../scheduling.md#synthetic-conversation-turn)); a pipeline start takes every tab the user has had.
+
+Such a tab's stream stays on the old conversation, and takes what is still owed there. When something is written for the new one, the stream refuses it, and the tab is told to open the new conversation. The web adapter tells it only when the address's active session is on the new conversation, read after the stream, so a tab whose user has switched chats since isn't taken back. Until it moves, its next send answers 409, and its disconnect closes only the session its stream opened, not the one the rotation did.
 
 ## Reachability Lookups
 
