@@ -24,6 +24,7 @@ import {
   pipelineStageDue,
   scheduledTaskFire,
   skillCronFire,
+  skillDraftWake,
   turnResumeRequested,
   turnWake,
 } from "../events.js";
@@ -46,6 +47,7 @@ export const OWED_EVENT_TYPES = [
   pipelineGatePending,
   pipelineGateSettled,
   pipelineStageDue,
+  skillDraftWake,
 ] as const;
 
 type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
@@ -78,6 +80,7 @@ export const OwedEventSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal(pipelineGatePending.name), data: pipelineGatePending.schema }),
   z.object({ name: z.literal(pipelineGateSettled.name), data: pipelineGateSettled.schema }),
   z.object({ name: z.literal(pipelineStageDue.name), data: pipelineStageDue.schema }),
+  z.object({ name: z.literal(skillDraftWake.name), data: skillDraftWake.schema }),
 ]);
 
 export type OwedEventBody = z.infer<typeof OwedEventSchema>;
