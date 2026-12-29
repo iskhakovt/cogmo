@@ -20,6 +20,16 @@ const DURATION_RE =
  */
 const MISSING_TEST_FILE_RE =
   /\n*(?:(ERROR: file or directory not found: \S+?\.py)\n*(no tests ran in [\d.]+m?s)|(no tests ran in [\d.]+m?s)\n*(ERROR: file or directory not found: \S+?\.py))\n*/g;
+/**
+ * pyrefly's ` INFO 1 error (2 suppressed)` in the output of the skills repo's
+ * `.cogmo/verify`. It goes to stderr, while the headings, pyrefly's
+ * diagnostics and pytest's report go to stdout, so it can land anywhere from
+ * its own heading to the end of that skill's pytest section, inside a line
+ * included. It is one write ending in its newline, so taking both out restores
+ * the stdout text.
+ */
+const PYREFLY_SUMMARY_RE =
+  /^(verify: (\S+): pyrefly\n)((?:(?!^verify: (?!\2: pytest$))[\s\S])*?)( INFO \d+ (?:error|diagnostic)s?(?: \([^()\n]*\))?\n)/gm;
 /** Python's `<AsyncMock spec='Ctx' id='131263608348960'>` and `<Ctx object at 0x7f61a2b3c4d0>`. */
 const MOCK_ID_RE = /(<\w*Mock\b[^<>\n]* id=')\d+(?='>)/g;
 const ADDRESS_RE = /(<[^<>\n]* at )0x[0-9a-f]+(?=>)/g;
@@ -28,6 +38,7 @@ export function normalizeCodingTask(text: string): string {
   return text
     .replace(TASK_BRANCH_RE, "$1/[BRANCH]")
     .replace(PLAN_FILE_LOCATED_RE, "")
+    .replace(PYREFLY_SUMMARY_RE, "$1$4$3")
     .replace(MISSING_TEST_FILE_RE, "\n$1$4\n$2$3\n")
     .replace(DURATION_RE, "$1 in [TIME]")
     .replace(MOCK_ID_RE, "$1[ID]")
