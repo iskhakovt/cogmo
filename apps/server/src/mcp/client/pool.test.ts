@@ -1,11 +1,12 @@
 import { getEventListeners } from "node:events";
+import { err, ok, type Result } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import type { McpServer } from "../config.js";
-import type { McpPoolError } from "../errors.js";
+import type { McpPoolError, McpSessionEnded } from "../errors.js";
 import type { McpStore } from "../store/index.js";
 import type { McpConnection } from "./client.js";
 import { McpConnectionPool } from "./pool.js";
@@ -121,7 +122,7 @@ async function connected(
   serverId: string,
   key: SessionKey = CONV,
 ): Promise<McpConnection> {
-  const result = await pool.withSession(serverId, key, async (connection) => connection);
+  const result = await pool.withSession(serverId, key, async (connection) => ok(connection));
   if (result.isErr()) throw new Error(`expected a connection, got ${result.error.code}`);
   return result.value;
 }
@@ -132,7 +133,7 @@ async function failure(
   serverId: string,
   key: SessionKey = CONV,
 ): Promise<McpPoolError> {
-  const result = await pool.withSession(serverId, key, async () => {});
+  const result = await pool.withSession(serverId, key, async () => ok(undefined));
   if (result.isOk()) throw new Error("expected withSession to fail");
   return result.error;
 }
@@ -143,7 +144,7 @@ async function holding(pool: McpConnectionPool, serverId: string, key: SessionKe
   const given = Promise.withResolvers<McpConnection>();
   const done = pool.withSession(serverId, key, (connection) => {
     given.resolve(connection);
-    return held.promise;
+    return held.promise.then(() => ok(undefined));
   });
   return {
     connection: await given.promise,
@@ -174,6 +175,175 @@ function freshRunner() {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("a session the server has ended", () => {
+  const ENDED: McpSessionEnded = { code: "session_ended", error: new Error("404") };
+
+  /** A call that is answered when the test says, on each connection it is given. */
+  function pendingCall(pool: McpConnectionPool, key: SessionKey = CONV) {
+    const runs: Array<{
+      connection: McpConnection;
+      repeated: boolean;
+      answer: (result: Result<string, McpSessionEnded>) => void;
+      fail: (e: Error) => void;
+    }> = [];
+    const result = pool.withSession("s1", key, (connection, { repeated }) => {
+      const { promise, resolve, reject } = Promise.withResolvers<Result<string, McpSessionEnded>>();
+      runs.push({ connection, repeated, answer: resolve, fail: reject });
+      return promise;
+    });
+    return { runs, result };
+  }
+
+  it("runs the call that found out once more, in a new session, and closes the old one", async () => {
+    const { spawn, connections } = freshRunner();
+    const pool = makePool({ spawn });
+    const call = pendingCall(pool);
+    await flush();
+    call.runs[0]?.answer(err(ENDED));
+    await flush();
+
+    expect(call.runs.map((r) => [r.connection, r.repeated])).toEqual([
+      [connections[0], false],
+      [connections[1], true],
+    ]);
+    expect(connections[0]?.close).toHaveBeenCalledOnce();
+    expect(connections[0]?.openSubscriptions()).toBe(0);
+    call.runs[1]?.answer(ok("done"));
+    expect(await call.result).toEqual(ok("done"));
+    expect(await connected(pool, "s1")).toBe(connections[1]);
+    await pool.close();
+  });
+
+  it("repeats a call once only, and ends the second session too", async () => {
+    const { spawn, connections } = freshRunner();
+    const pool = makePool({ spawn });
+    const use = vi.fn(async () => err(ENDED));
+
+    expect(await pool.withSession("s1", CONV, use)).toEqual(err(ENDED));
+    expect(use).toHaveBeenCalledTimes(2);
+    await flush();
+    for (const connection of connections) expect(connection.close).toHaveBeenCalledOnce();
+    // Neither marks the server: nothing failed to connect.
+    expect(pool.__getEntryState("s1")).toBeUndefined();
+    await pool.close();
+  });
+
+  it("does not repeat a call that throws", async () => {
+    const { spawn } = freshRunner();
+    const pool = makePool({ spawn });
+    const use = vi.fn(async () => {
+      throw new Error("timed out");
+    });
+    await expect(pool.withSession("s1", CONV, use)).rejects.toThrow("timed out");
+    expect(use).toHaveBeenCalledOnce();
+    expect(sessionKind(pool, "s1")).toBe("live");
+    await pool.close();
+  });
+
+  it("opens one new session for calls that find out one after another", async () => {
+    const { spawn, connections } = freshRunner();
+    const pool = makePool({ spawn });
+    const [early, late, slow] = [pendingCall(pool), pendingCall(pool), pendingCall(pool)];
+    await flush();
+
+    early.runs[0]?.answer(err(ENDED));
+    await flush();
+    late.runs[0]?.answer(err(ENDED));
+    await flush();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(early.runs[1]?.connection).toBe(connections[1]);
+    expect(late.runs[1]?.connection).toBe(connections[1]);
+
+    // Still open for the call that has not heard back.
+    expect(connections[0]?.close).not.toHaveBeenCalled();
+    slow.runs[0]?.answer(ok("ran before the end"));
+    expect(await slow.result).toEqual(ok("ran before the end"));
+    expect(slow.runs).toHaveLength(1);
+    expect(connections[0]?.close).toHaveBeenCalledOnce();
+    expect(connections[1]?.close).not.toHaveBeenCalled();
+
+    early.runs[1]?.answer(ok("a"));
+    late.runs[1]?.answer(ok("b"));
+    await Promise.all([early.result, late.result]);
+    await pool.close();
+  });
+
+  it("leaves another conversation's session alone", async () => {
+    const { spawn } = freshRunner();
+    const pool = makePool({ spawn });
+    const other = await connected(pool, "s1", "conv-2");
+    await pool.withSession("s1", CONV, async () => err(ENDED));
+    expect(await connected(pool, "s1", "conv-2")).toBe(other);
+    await pool.close();
+  });
+
+  it("fails the call when the reconnect fails, counting it as any failed connect", async () => {
+    const spawn = vi
+      .fn<Runner["spawn"]>()
+      .mockResolvedValueOnce(fakeConnection())
+      .mockRejectedValueOnce(new Error("refused"));
+    const pool = makePool({ spawn });
+    const use = vi.fn(async () => err(ENDED));
+    expect(await pool.withSession("s1", CONV, use)).toEqual(
+      err({ code: "connect_failed", error: new Error("refused") }),
+    );
+    expect(use).toHaveBeenCalledOnce();
+    expect(pool.__getEntryState("s1")?.health).toEqual({ kind: "ok", failedAttempts: 1 });
+    await pool.close();
+  });
+
+  it("replaces the session within a cap of one", async () => {
+    const { spawn, connections } = freshRunner();
+    const pool = makePool({ spawn }, undefined, 60_000, 1);
+    const use = vi
+      .fn<() => Promise<Result<string, McpSessionEnded>>>()
+      .mockResolvedValueOnce(err(ENDED))
+      .mockResolvedValueOnce(ok("done"));
+    expect(await pool.withSession("s1", CONV, use)).toEqual(ok("done"));
+    expect(connections).toHaveLength(2);
+    expect(pool.__getEntryState("s1")?.sessions.size).toBe(1);
+    await pool.close();
+  });
+
+  it.each(["evict", "close"] as const)(
+    "%s waits for an ended session's connection to close, and for the replacement's",
+    async (teardown) => {
+      const closing = Promise.withResolvers<void>();
+      const old = { ...fakeConnection(), close: vi.fn(() => closing.promise) };
+      const replacement = fakeConnection();
+      const closeReplacement = vi.spyOn(replacement, "close");
+      const arriving = Promise.withResolvers<McpConnection>();
+      const spawn = vi
+        .fn<Runner["spawn"]>()
+        .mockResolvedValueOnce(old)
+        .mockReturnValueOnce(arriving.promise);
+      const pool = makePool({ spawn });
+      const [found, held] = [pendingCall(pool), pendingCall(pool)];
+      await flush();
+      found.runs[0]?.answer(err(ENDED));
+      await flush();
+      expect(old.close).not.toHaveBeenCalled();
+
+      const done = settledFlag(teardown === "evict" ? pool.evict("s1") : pool.close());
+      expect(old.close).toHaveBeenCalledOnce();
+      expect(await found.result).toEqual(
+        err({ code: teardown === "evict" ? "evicted" : "pool_closed" }),
+      );
+      arriving.resolve(replacement);
+      await flush();
+      expect(closeReplacement).toHaveBeenCalledOnce();
+      expect(done.settled).toBe(false);
+      closing.resolve();
+      await done.promise;
+
+      held.runs[0]?.fail(new Error("closed"));
+      await expect(held.result).rejects.toThrow("closed");
+      expect(old.close).toHaveBeenCalledOnce();
+      await pool.close();
+    },
+  );
 });
 
 describe("McpConnectionPool.withSession", () => {

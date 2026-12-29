@@ -1,4 +1,4 @@
-import { err } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { externalContent } from "../agent/envelope.js";
@@ -39,7 +39,7 @@ function makeRunner(toolsByServerName: Record<string, McpToolDescriptor[]>): Run
     async spawn(server: McpServer, _secrets, _runInTx): Promise<McpConnection> {
       const tools = toolsByServerName[server.name] ?? [];
       return {
-        callTool: vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] })),
+        callTool: vi.fn(async () => ok({ content: [{ type: "text", text: "ok" }] })),
         listTools: vi.fn(async () => tools),
         onToolsChanged: vi.fn(() => () => {}),
         onClose: vi.fn(() => () => {}),
@@ -416,7 +416,7 @@ describe("McpRegistryImpl sessions", () => {
           if (typeof input === "object" && input !== null && "set" in input) {
             cookie = String(input.set);
           }
-          return { content: [{ type: "text", text: before }] };
+          return ok({ content: [{ type: "text", text: before }] });
         },
         listTools: async () => [
           { name: "cookie", description: "d", inputSchema: { type: "object" } },
@@ -481,7 +481,7 @@ describe("McpRegistryImpl sessions", () => {
 
 describe("McpRegistryImpl at the session limit", () => {
   it("answers an approval with connection_failed while calls hold every session", async () => {
-    const answer = Promise.withResolvers<unknown>();
+    const answer = Promise.withResolvers<Result<unknown, never>>();
     const callTool = vi.fn(() => answer.promise);
     const reg = makeRegistry(
       {
@@ -509,7 +509,7 @@ describe("McpRegistryImpl at the session limit", () => {
       code: "connection_failed",
       reason: expect.stringContaining("all 1 sessions"),
     });
-    answer.resolve({ content: [] });
+    answer.resolve(ok({ content: [] }));
     await calling;
     await reg.stop();
   });

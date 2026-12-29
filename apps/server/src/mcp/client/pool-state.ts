@@ -6,7 +6,8 @@ import type { McpConnection } from "./client.js";
 
 /**
  * One MCP server's entry in the connection pool, as a pure state machine: the
- * server's health, and its open sessions by {@link SessionKey}. `transition`
+ * server's health, its open sessions by {@link SessionKey}, and the connections
+ * of sessions the server has ended while calls hold them. `transition`
  * takes every event in every state and returns the next entry and the effects
  * to carry out; `McpConnectionPool` feeds it, supplying the controller a
  * connect runs under, and carries them out. No entry (`undefined`) is a
@@ -16,7 +17,7 @@ import type { McpConnection } from "./client.js";
  * ```
  *  session   (none) ─get─► connecting ─spawned─► live
  *            connecting ─spawn_failed─► (none)
- *            live ─transport_closed · idle · another key's get at the cap─► (none)
+ *            live ─transport_closed · session_ended · idle · another key's get at the cap─► (none)
  *            connecting · live ─evict · pool_closed─► (none)
  *            live under a symbol key ─released─► (none)
  *
@@ -32,6 +33,7 @@ import type { McpConnection } from "./client.js";
  *    closed on arrival;
  *  - a live connection is closed as it leaves the entry, by the connect that
  *    replaces it at the cap, unless its own transport closing is why it left;
+ *    one whose session the server ended leaves once its last call lets go;
  *  - neither idling nor the cap closes a session with a call in flight;
  *  - every waiter is settled exactly once;
  *  - a session's controller is aborted when the session leaves, except when
@@ -88,6 +90,12 @@ export type Session =
 export interface ServerEntry {
   readonly health: Health;
   readonly sessions: ReadonlyMap<SessionKey, Session>;
+  /**
+   * The connections of sessions the server ended, with how many calls still
+   * hold each: closing one sooner would leave its other calls not knowing
+   * whether they ran. No call is given one, and none counts toward the cap.
+   */
+  readonly ended: ReadonlyMap<McpConnection, number>;
 }
 
 type LiveSession = Extract<Session, { kind: "live" }>;
@@ -128,6 +136,8 @@ export type PoolEvent =
       spent: boolean;
     }
   | { type: "transport_closed"; key: SessionKey; connection: McpConnection }
+  /** The server told a call holding `connection` that it has ended the session. */
+  | { type: "session_ended"; key: SessionKey; connection: McpConnection }
   /** The server was removed. */
   | { type: "evict" }
   /** The operator asked to retry an unhealthy server. */
@@ -181,7 +191,7 @@ function healthy(): Health {
 }
 
 function nothingOpen(): ServerEntry {
-  return { health: healthy(), sessions: new Map() };
+  return { health: healthy(), sessions: new Map(), ended: new Map() };
 }
 
 /** Take in an event: the next entry and its effects. */
@@ -193,6 +203,7 @@ export function transition(current: ServerEntry | undefined, event: PoolEvent): 
     .with({ type: "spawned" }, (e) => onSpawned(entry, e))
     .with({ type: "spawn_failed" }, (e) => onSpawnFailed(entry, e))
     .with({ type: "transport_closed" }, (e) => onTransportClosed(entry, e))
+    .with({ type: "session_ended" }, (e) => onSessionEnded(entry, e))
     .with({ type: "evict" }, () => endAll(entry, "evicted"))
     .with({ type: "reset" }, () => onReset(entry))
     .with({ type: "idle" }, (e) => onIdle(entry, e))
@@ -266,11 +277,21 @@ function leastRecentlyUsed(
   return R.firstBy(unused, ({ session }) => session.lastUsedAt);
 }
 
-/** A caller let go of its connection; one that has left the entry is ignored. */
+/**
+ * A caller let go of its connection; one that has left the entry is ignored.
+ * The last to let go of an ended session's closes it.
+ */
 function onReleased(
   entry: ServerEntry,
   { key, connection, at }: Extract<PoolEvent, { type: "released" }>,
 ): Transition {
+  const holding = entry.ended.get(connection);
+  if (holding !== undefined) {
+    const ended = new Map(entry.ended);
+    if (holding > 1) return step({ ...entry, ended: ended.set(connection, holding - 1) }, []);
+    ended.delete(connection);
+    return step({ ...entry, ended }, [{ type: "close", connection }]);
+  }
   const session = liveOn(entry, key, connection);
   if (session === undefined) return step(entry, []);
   if (typeof key === "symbol") return step(withoutSession(entry, key), closeLive(session));
@@ -348,6 +369,24 @@ function onTransportClosed(
   return step(withoutSession(entry, key), [abortEffect(session.abort)]);
 }
 
+/**
+ * The session leaves, so the key's next `get` connects; its connection stays
+ * for the calls holding it, the one that found out included. A second call to
+ * find out changes nothing, whatever session the key has by then.
+ */
+function onSessionEnded(
+  entry: ServerEntry,
+  { key, connection }: Extract<PoolEvent, { type: "session_ended" }>,
+): Transition {
+  const session = liveOn(entry, key, connection);
+  if (session === undefined) return step(entry, []);
+  const ended = new Map(entry.ended).set(connection, session.calls);
+  return step({ ...withoutSession(entry, key), ended }, [
+    abortEffect(session.abort),
+    logEffect("the MCP server has ended a session"),
+  ]);
+}
+
 function onReset(entry: ServerEntry): Transition {
   return match<Health, Transition>(entry.health)
     .with({ kind: "unhealthy" }, () => step({ ...entry, health: healthy() }, []))
@@ -381,7 +420,7 @@ function onIdle(
 
 /**
  * Forget the entry: every in-flight connect is aborted and its waiters fail
- * with `code`; every live connection is closed.
+ * with `code`; every live connection, and every ended session's, is closed.
  */
 function endAll(entry: ServerEntry, code: "evicted" | "pool_closed"): Transition {
   const effects = [...entry.sessions.values()].flatMap((session) =>
@@ -390,7 +429,10 @@ function endAll(entry: ServerEntry, code: "evicted" | "pool_closed"): Transition
       .with({ kind: "live" }, closeLive)
       .exhaustive(),
   );
-  return step(nothingOpen(), effects);
+  const closes = [...entry.ended.keys()].map(
+    (connection): PoolEffect => ({ type: "close", connection }),
+  );
+  return step(nothingOpen(), [...effects, ...closes]);
 }
 
 // --- helpers ---
@@ -441,6 +483,9 @@ function logEffect(message: string): PoolEffect {
 /** An entry with nothing open and no failures is no entry. */
 function step(entry: ServerEntry, effects: ReadonlyArray<PoolEffect>): Transition {
   const blank =
-    entry.sessions.size === 0 && entry.health.kind === "ok" && entry.health.failedAttempts === 0;
+    entry.sessions.size === 0 &&
+    entry.ended.size === 0 &&
+    entry.health.kind === "ok" &&
+    entry.health.failedAttempts === 0;
   return { entry: blank ? undefined : entry, effects };
 }

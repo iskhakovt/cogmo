@@ -1,11 +1,15 @@
 import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolRequestSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { captureLogLines } from "../../test/log-lines.js";
@@ -278,6 +282,31 @@ describe("SdkMcpConnection", () => {
     ).toBe(true);
     expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
     await conn.close();
+  });
+
+  /** What a call resolves to when its request fails with `error`, in a session or in none. */
+  async function failingCall(error: Error, sessionId: string | undefined) {
+    const callTool = vi.fn().mockRejectedValue(error);
+    const client = Object.assign(fakeClient(), { callTool }) as unknown as Client;
+    const transport = Object.assign(fakeTransport(), sessionId !== undefined && { sessionId });
+    const conn = new SdkMcpConnection(client, transport, SERVER_ID);
+    await conn.connect();
+    return conn.callTool("x", {}, { timeoutMs: 1000 });
+  }
+
+  it("reads a 404 to a session's request as the session ended", async () => {
+    const error = new StreamableHTTPError(404, "gone");
+    expect(await failingCall(error, "s-1")).toEqual(err({ code: "session_ended", error }));
+  });
+
+  it.each([
+    ["a 404 without a session", new StreamableHTTPError(404, "no such page"), undefined],
+    ["a 400", new StreamableHTTPError(400, "Session not found"), "s-1"],
+    ["a 500", new StreamableHTTPError(500, "oops"), "s-1"],
+    ["a refused connection", new TypeError("fetch failed"), "s-1"],
+    ["a timeout", new McpError(ErrorCode.RequestTimeout, "timed out"), "s-1"],
+  ])("throws %s", async (_name, error, sessionId) => {
+    await expect(failingCall(error, sessionId)).rejects.toBe(error);
   });
 
   it("rejects callTool / listTools after close", async () => {

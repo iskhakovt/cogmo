@@ -55,8 +55,14 @@ const LIVE_SESSION: Session = {
 const IN_USE: Session = { ...LIVE_SESSION, calls: 1 };
 
 function server(health: Health, session?: Session): ServerEntry {
-  return { health, sessions: new Map(session === undefined ? [] : [[KEY, session]]) };
+  return {
+    health,
+    sessions: new Map(session === undefined ? [] : [[KEY, session]]),
+    ended: new Map(),
+  };
 }
+
+const ENDED: ServerEntry = { ...server(OK), ended: new Map([[LIVE, 1]]) };
 
 const STATES = {
   none: undefined,
@@ -69,6 +75,10 @@ const STATES = {
   live: server(OK, LIVE_SESSION),
   in_use: server(OK, IN_USE),
   live_unhealthy: server(UNHEALTHY, LIVE_SESSION),
+  /** The server ended the session, which one call still holds. */
+  ended: ENDED,
+  /** As `ended`, with the replacement connecting. */
+  ended_connecting: { ...ENDED, sessions: new Map([[KEY, CONNECTING]]) },
 } satisfies Record<string, ServerEntry | undefined>;
 
 const EVENTS = {
@@ -94,6 +104,8 @@ const EVENTS = {
   },
   transport_closed_own: { type: "transport_closed", key: KEY, connection: LIVE },
   transport_closed_other: { type: "transport_closed", key: KEY, connection: ARRIVING },
+  session_ended_own: { type: "session_ended", key: KEY, connection: LIVE },
+  session_ended_other: { type: "session_ended", key: KEY, connection: ARRIVING },
   evict: { type: "evict" },
   reset: { type: "reset" },
   idle_expired: { type: "idle", key: KEY, connection: LIVE, at: NOW, idleMs: 50 },
@@ -134,6 +146,8 @@ function ignores(health: HealthName, session: SessionName) {
     failed_stale: stay,
     transport_closed_own: stay,
     transport_closed_other: stay,
+    session_ended_own: stay,
+    session_ended_other: stay,
     evict: ["ok", "none", []],
     reset: stay,
     idle_expired: stay,
@@ -189,6 +203,7 @@ const TABLE: Record<StateName, Record<EventName, Row>> = {
     ...ignores("ok", "live"),
     get: ["ok", "in_use", ["settle"]],
     transport_closed_own: ["ok", "none", ["abort"]],
+    session_ended_own: ["ok", "none", ["abort", "log"]],
     evict: ENDS_LIVE,
     idle_expired: ["ok", "none", ["abort", "close", "log"]],
     idle_used: ["ok", "live", ["arm_idle"]],
@@ -199,6 +214,7 @@ const TABLE: Record<StateName, Record<EventName, Row>> = {
     get: ["ok", "in_use", ["settle"]],
     released: ["ok", "live", []],
     transport_closed_own: ["ok", "none", ["abort"]],
+    session_ended_own: ["ok", "none", ["abort", "log"]],
     evict: ENDS_LIVE,
     idle_expired: ["ok", "in_use", ["arm_idle"]],
     idle_used: ["ok", "in_use", ["arm_idle"]],
@@ -208,11 +224,29 @@ const TABLE: Record<StateName, Record<EventName, Row>> = {
     ...ignores("unhealthy", "live"),
     get: ["unhealthy", "in_use", ["settle"]],
     transport_closed_own: ["unhealthy", "none", ["abort"]],
+    session_ended_own: ["unhealthy", "none", ["abort", "log"]],
     evict: ENDS_LIVE,
     reset: ["ok", "live", []],
     idle_expired: ["unhealthy", "none", ["abort", "close", "log"]],
     idle_used: ["unhealthy", "live", ["arm_idle"]],
     pool_closed: ENDS_LIVE,
+  },
+  ended: {
+    ...ignores("ok", "none"),
+    get: ["ok", "connecting", ["connect"]],
+    released: ["ok", "none", ["close"]],
+    evict: ["ok", "none", ["close"]],
+    pool_closed: ["ok", "none", ["close"]],
+  },
+  ended_connecting: {
+    ...ignores("ok", "connecting"),
+    get: ["ok", "connecting", []],
+    released: ["ok", "connecting", ["close"]],
+    spawned_own: GOES_LIVE,
+    failed_own: ["failed_once", "none", ["settle", "record_error"]],
+    failed_own_unspent: ["ok", "none", ["settle"]],
+    evict: ["ok", "none", ["abort", "settle", "close"]],
+    pool_closed: ["ok", "none", ["abort", "settle", "close"]],
   },
 };
 
@@ -225,8 +259,14 @@ interface Pair {
 
 const PAIRS: Pair[] = R.keys(STATES).flatMap((stateName) =>
   R.keys(EVENTS)
-    // A release follows a hand-out, so a live session no call holds never sees one.
-    .filter((eventName) => !(eventName === "released" && stateName.startsWith("live")))
+    // A call holds the session it releases or finds ended, so one no call holds sees neither.
+    .filter(
+      (eventName) =>
+        !(
+          (eventName === "released" || eventName === "session_ended_own") &&
+          stateName.startsWith("live")
+        ),
+    )
     .map((eventName) => ({
       stateName,
       eventName,
@@ -276,7 +316,10 @@ describe("the pool's server machine", () => {
   describe("invariants over every pair", () => {
     it("keeps no entry for a healthy server with nothing open", () => {
       for (const { stateName, eventName, after } of PAIRS) {
-        const blank = healthName(after.entry) === "ok" && sessionName(after.entry) === "none";
+        const blank =
+          healthName(after.entry) === "ok" &&
+          sessionName(after.entry) === "none" &&
+          (after.entry?.ended.size ?? 0) === 0;
         expect(after.entry === undefined, `${stateName} × ${eventName}`).toBe(blank);
       }
     });
@@ -287,6 +330,7 @@ describe("the pool's server machine", () => {
         const after = transition(
           {
             health: before?.health ?? OK,
+            ended: before?.ended ?? new Map(),
             sessions: new Map<SessionKey, Session>([
               [OTHER_KEY, other],
               ...(before?.sessions ?? []),
@@ -429,11 +473,22 @@ describe("the pool's server machine", () => {
       expect(entry?.sessions.get(KEY)).toEqual({ ...LIVE_SESSION, lastUsedAt: NOW });
     });
 
+    it("keeps an ended session's connection until its last call lets go, handing it to none", () => {
+      const held = server(OK, { ...LIVE_SESSION, calls: 2 });
+      const ended = transition(held, EVENTS.session_ended_own);
+      expect(ended.entry).toEqual({ ...server(OK), ended: new Map([[LIVE, 2]]) });
+      const one = transition(ended.entry, EVENTS.released);
+      expect(one.effects).toEqual([]);
+      expect(effectsOf(transition(one.entry, EVENTS.get), "connect")).toHaveLength(1);
+      const none = transition(one.entry, EVENTS.released);
+      expect(none).toEqual({ entry: undefined, effects: [{ type: "close", connection: LIVE }] });
+    });
+
     it("closes a symbol's session on release", () => {
       const key = Symbol("one caller");
       const session = live(USED_AT, 1);
       const { entry, effects } = transition(
-        { health: OK, sessions: new Map([[key, session]]) },
+        { health: OK, sessions: new Map([[key, session]]), ended: new Map() },
         { type: "released", key, connection: session.connection, at: NOW },
       );
       expect(entry).toBeUndefined();
@@ -447,11 +502,17 @@ describe("the pool's server machine", () => {
   describe("at the cap", () => {
     const get: PoolEvent = { ...EVENTS.get, maxSessions: 3 };
 
+    it("doesn't count an ended session a call still holds", () => {
+      const after = transition(STATES.ended, { ...EVENTS.get, maxSessions: 1 });
+      expect(after.effects.map((e) => e.type)).toEqual(["connect"]);
+    });
+
     it("replaces the least recently used session no call holds", () => {
       const [held, newer, older] = [live(1, 1), live(30, 0), live(20, 0)];
       const { entry, effects } = transition(
         {
           health: OK,
+          ended: new Map(),
           sessions: new Map([
             ["held", held],
             ["newer", newer],
@@ -471,6 +532,7 @@ describe("the pool's server machine", () => {
     it("fails the caller when every session is held or connecting", () => {
       const full: ServerEntry = {
         health: OK,
+        ended: new Map(),
         sessions: new Map<SessionKey, Session>([
           ["a", live(1, 1)],
           ["b", live(2, 1)],
@@ -487,6 +549,7 @@ describe("the pool's server machine", () => {
     it("closes nothing for a caller an unhealthy server fails", () => {
       const full: ServerEntry = {
         health: UNHEALTHY,
+        ended: new Map(),
         sessions: new Map([
           ["a", live(1, 0)],
           ["b", live(2, 0)],

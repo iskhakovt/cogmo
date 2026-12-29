@@ -1,7 +1,7 @@
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { describeError } from "../util/describe-error.js";
 
-/** Why the connection pool gave a caller no connection. */
+/** Why the connection pool ran no call for a caller. */
 export type McpPoolError =
   | { code: "server_not_found" }
   /** The last connects in a row failed; no session opens until `reset`. */
@@ -12,7 +12,17 @@ export type McpPoolError =
   | { code: "evicted" }
   | { code: "pool_closed" }
   /** Looking the server up, or spawning and handshaking with it, failed. */
-  | { code: "connect_failed"; error: Error };
+  | { code: "connect_failed"; error: Error }
+  | McpSessionEnded;
+
+/**
+ * An HTTP server answered a request with 404: it has ended the session, and
+ * did not run the request.
+ */
+export interface McpSessionEnded {
+  code: "session_ended";
+  error: Error;
+}
 
 /** Why `addServer` created no server. */
 export type McpAddServerError =
@@ -35,6 +45,6 @@ export function describeMcpPoolError(error: McpPoolError): string {
     )
     .with({ code: "evicted" }, () => "MCP server was removed")
     .with({ code: "pool_closed" }, () => "MCP connection pool is closed")
-    .with({ code: "connect_failed" }, (e) => describeError(e.error))
+    .with({ code: P.union("connect_failed", "session_ended") }, (e) => describeError(e.error))
     .exhaustive();
 }
