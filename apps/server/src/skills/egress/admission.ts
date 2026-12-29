@@ -56,6 +56,7 @@ function admittedInstall(subject: EgressSubject): EgressAdmission {
     allow: PACKAGE_INDEX_HOSTS,
     limits: "populate",
     shadow: false,
+    bound: [],
   };
 }
 
@@ -98,8 +99,8 @@ async function admitRun(
       match(subject.class)
         .returnType<Promise<EgressAdmission>>()
         .with("run", async () => {
-          const { allow, tier } = await deps.loadPolicy(skillName, gitSha);
-          return { kind: "admitted", subject, allow, limits: RUN_LIMITS[tier], shadow };
+          const { allow, tier, bound } = await deps.loadPolicy(skillName, gitSha);
+          return { kind: "admitted", subject, allow, limits: RUN_LIMITS[tier], shadow, bound };
         })
         .with("populate", async () => admittedInstall(subject))
         .exhaustive(),

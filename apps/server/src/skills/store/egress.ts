@@ -1,7 +1,9 @@
 import { and, asc, eq, gt, inArray, lt, max, ne, sql } from "drizzle-orm";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import type { EgressBindings } from "../egress/secret-placement.js";
 import { STARTED_RUN_BOUND_MS } from "../wall-clock.js";
 import {
   egressCaGenerations,
@@ -31,6 +33,8 @@ export type EgressRequestRow = EgressRowSubject & {
   origin: string;
   path: string;
   requestBytes: number;
+  /** Null when the request named no bound secret. */
+  bindings: EgressBindings | null;
 };
 
 /** How a request ended, as the columns `chk_skill_egress_*` pin. */
@@ -119,6 +123,8 @@ export interface SkillEgressStore {
   completeEgress(tx: Transaction, id: string, end: EgressEnd): Promise<boolean>;
   /** Insert a request the proxy answered itself. */
   insertEndedEgress(tx: Transaction, request: EgressRequestRow, end: EgressEnd): Promise<void>;
+  /** The bound secrets the run's requests were refused `credential_unavailable` for, by name. */
+  listUnavailableSecrets(tx: Transaction, runId: string): Promise<string[]>;
   /**
    * Every `pending` row → `failed: process_lost`; returns how many. The caller
    * holds the proxy lock and forwards nothing yet, so their holder is gone.
@@ -256,6 +262,20 @@ export class DrizzleSkillEgressStore implements SkillEgressStore {
     end: EgressEnd,
   ): Promise<void> {
     await tx.insert(skillEgress).values({ ...request, ...end });
+  }
+
+  async listUnavailableSecrets(tx: Transaction, runId: string): Promise<string[]> {
+    const rows = await tx
+      .selectDistinct({ bindings: skillEgress.bindings })
+      .from(skillEgress)
+      .where(
+        and(eq(skillEgress.runId, runId), eq(skillEgress.failureReason, "credential_unavailable")),
+      );
+    const names = rows
+      .flatMap(({ bindings }) => bindings ?? [])
+      .filter(({ use }) => use === "unavailable")
+      .map(({ name }) => name);
+    return R.unique(names).toSorted();
   }
 
   async failLostEgress(tx: Transaction): Promise<number> {

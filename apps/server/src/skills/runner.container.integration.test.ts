@@ -37,7 +37,7 @@ import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
 import { daemonSocketPath } from "../test/daemon-socket.js";
 import { everyLimits } from "../test/egress-limits.js";
-import { mockFilesService } from "../test/factories.js";
+import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
@@ -726,6 +726,7 @@ describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (runc on a rootless daem
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -761,6 +762,7 @@ describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (runc on a rootless daem
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -806,6 +808,7 @@ resources:
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -867,6 +870,7 @@ async def run(inputs, ctx):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -996,6 +1000,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1029,6 +1034,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1074,6 +1080,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1104,6 +1111,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1148,6 +1156,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1199,6 +1208,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1232,6 +1242,7 @@ class Input(BaseModel):
       runInTx: tx,
       store: skillStore,
       secretsStore: stubSecrets(),
+      mcpStore: mockMcpStore(),
       sandbox,
       containerImage: SKILLS_IMAGE,
       userTimezone: "UTC",
@@ -1491,6 +1502,7 @@ class Input(BaseModel):
               allow: [origin],
               limits: "container_run",
               shadow: false,
+              bound: [],
             };
           },
         }),
@@ -1580,7 +1592,7 @@ class Input(BaseModel):
           {
             runInTx: tx,
             store: egressStore,
-            loadPolicy: async () => ({ allow: [origin], tier: "container" }),
+            loadPolicy: async () => ({ allow: [origin], tier: "container", bound: [] }),
           },
           subject,
         ),
@@ -1782,6 +1794,7 @@ class Input(BaseModel):
             runInTx: tx,
             store: skillStore,
             secretsStore: stubSecrets(),
+            mcpStore: mockMcpStore(),
             registerSandbox: client,
             containerImage: SKILLS_IMAGE,
             skillsRepoPath,
@@ -1789,6 +1802,7 @@ class Input(BaseModel):
               socketPath,
               credentialKey,
               issued: new IssuedSecrets(),
+              unavailableSecrets: async () => [],
               registerSessions: egressStore,
               listenerId: async () => "listener",
               // It answers the check before the register, and stops once the
@@ -1905,6 +1919,7 @@ async function behindEgressProxy(
       ca,
       upstreamCas: [served.cert],
       credentialKey,
+      secrets: async () => new Map(),
       gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
       tunnel: {
         limits: everyLimits({ responseBytes: 16 * 1024 * 1024, connectionMs: 30_000 }),

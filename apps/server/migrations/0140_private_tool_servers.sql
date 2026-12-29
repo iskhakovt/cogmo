@@ -1,0 +1,1 @@
+ALTER TABLE "mcp_servers" ADD COLUMN "private" boolean DEFAULT false NOT NULL;

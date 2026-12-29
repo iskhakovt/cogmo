@@ -19,6 +19,7 @@ await runOnEgressChild(child, {
   socketPath,
   ca: { key, cert },
   credentialKey: new Uint8Array(32),
+  secrets: async () => new Map(),
   gate: { connections: 10, connectionsPerCredential: 5, unauthenticatedMs: 5_000 },
   tunnel: {
     limits: everyLimits({ responseBytes: 1_000, connectionMs: 1_000 }),

@@ -2148,6 +2148,7 @@ describe("TelegramAdapter", () => {
         transport,
         attachments,
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+        linkPreviewsOff: async () => false,
       });
       return { adapter: result.adapter as unknown as StreamingAdapter, attachments };
     }
@@ -2604,6 +2605,7 @@ describe("TelegramAdapter", () => {
         transport,
         attachments,
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+        linkPreviewsOff: async () => false,
       });
       return { adapter: result.adapter as unknown as StreamingAdapter, attachments };
     }

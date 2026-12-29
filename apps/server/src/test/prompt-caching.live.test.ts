@@ -196,6 +196,7 @@ async function converse(params: {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
     },
     rules: [],
     coreMemory: {

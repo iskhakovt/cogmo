@@ -19,6 +19,7 @@ function stdioServer(command: string, args: string[]): McpServer {
     config: { transport: "stdio", command, args, env: {} },
     enabled: true,
     approvalStatus: "approved",
+    private: false,
     lastConnectedAt: null,
     lastError: null,
     createdAt: new Date(),

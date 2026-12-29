@@ -21,7 +21,7 @@ Three things keep a prompt prefix from repeating across requests.
 | Recalled memories | Nearly every turn: the default `heuristic` recall mode skips only messages under four characters, greetings, acknowledgements and continuation phrases (`src/agent/recall-gate.ts`) | Turn Context |
 | Reply modality (voice or text) | When a conversation alternates voice and text turns | Turn Context |
 | `# User` (core memory blocks) | When the agent edits core memory | System prompt, changes announced in the Turn Context ([System Prompt Snapshot](#system-prompt-snapshot-confirmed)) |
-| `# Rules`, `# Tools`, `# Capabilities` | When steering rules, the tool catalog or service guidance change | System prompt (System Prompt Snapshot) |
+| `# Rules`, `# Tools`, `# Capabilities`, `# Private profile` | When steering rules, the tool catalog or service guidance change, or the profile is marked private | System prompt (System Prompt Snapshot) |
 
 The last two look like configuration but aren't all rare: the agent edits core memory during ordinary turns, and channel sessions come and go. Pipeline runs add another source: stage turns send a narrower `tools` array and their own `# Tools` section in the same conversation as chat turns.
 

@@ -34,6 +34,7 @@ function mkProfile(overrides: Partial<Profile> & { id: string; name: string }): 
     streamChunkChars: 4000,
     streamEdits: true,
     codingAutoapproveMode: "off",
+    private: false,
     ...overrides,
   };
 }

@@ -54,6 +54,9 @@ function rejection(error: CoreMemoryWriteError) {
     .with({ code: "core_memory_unavailable" }, () =>
       reject("Core memory isn't available in this profile."),
     )
+    .with({ code: "private_profile" }, () =>
+      reject("This profile is private: core memory is shared, so it can only be read here."),
+    )
     .with({ code: "invalid_key" }, ({ key }) =>
       reject(`Core memory block key ${JSON.stringify(key)} is invalid. ${BLOCK_KEY_RULE}`),
     )
