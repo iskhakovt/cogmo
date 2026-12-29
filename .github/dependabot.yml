@@ -39,6 +39,10 @@ updates:
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "pyodide"
         update-types: ["version-update:semver-major"]
+      # From 11.2 croner refuses a stepped range that ends past its field's
+      # largest value (`0 9-24/2 * * *`), which a stored schedule may hold.
+      - dependency-name: "croner"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     # Group updates so the lockfile only has one merge state to validate
     # at a time. Multiple overlapping PRs touching pnpm-lock.yaml can
     # produce a corrupted lockfile because GitHub's textual auto-rebase
