@@ -115,8 +115,8 @@ export interface ReachableChannel {
   channelType: string;
   platformAddress: string;
   receive: ChannelSessionReceive;
-  /** The conversation the chat is on and when its session opened; null with no active session. */
-  current: { conversationId: string; openedAt: Date } | null;
+  /** The chat's active session: its conversation and when it opened; null with none. */
+  current: { sessionId: string; conversationId: string; openedAt: Date } | null;
 }
 
 export type { BufferedInboundEntry };
@@ -227,7 +227,8 @@ export interface TransportStore
    * A session row under a share lock. A close that commits after this
    * transaction's snapshot raises `40001` here instead of going unseen, so
    * the transactor's retry reads the closed row — `emit`'s guard against
-   * writing an inbound past a swap or rotation.
+   * writing an inbound past a swap or rotation, and a scheduled fire's against
+   * posting to a conversation its chat has left.
    */
   lockSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
@@ -1605,6 +1606,7 @@ export class DrizzleTransportStore implements TransportStore {
     const otherConv = alias(conversations, "other_conv");
     const newest = await tx
       .selectDistinctOn([channelSessions.channelId, channelSessions.platformAddress], {
+        sessionId: channelSessions.id,
         channelId: channelSessions.channelId,
         channelType: channels.type,
         platformAddress: channelSessions.platformAddress,
@@ -1646,9 +1648,9 @@ export class DrizzleTransportStore implements TransportStore {
       );
     const reachable = newest
       .filter((row) => row.isPrivate)
-      .map(({ status, conversationId, openedAt, isPrivate: _isPrivate, ...chat }) => ({
+      .map(({ status, sessionId, conversationId, openedAt, isPrivate: _isPrivate, ...chat }) => ({
         ...chat,
-        current: status === "active" ? { conversationId, openedAt } : null,
+        current: status === "active" ? { sessionId, conversationId, openedAt } : null,
       }));
     const notTabs = reachable.filter((channel) => channel.receive !== "all");
     return notTabs.some(hasReader) ? notTabs : reachable;

@@ -20,8 +20,9 @@ import { owedEvents } from "../../temporal/store/schema.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
-import { inboundMessages } from "../../transport/store/schema.js";
+import { channelSessions, inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { messages } from "../store/schema.js";
 import { type AdmitScheduledFireDeps, admitScheduledFire } from "./admit-scheduled-fire.js";
 import { discardScheduledFire } from "./discard-scheduled-fire.js";
 
@@ -118,6 +119,9 @@ async function seedClosedTab() {
       return taskId;
     };
     return {
+      userId,
+      profileId,
+      channelId: channel.id,
       old: old.id,
       tab: `tab-${tag}`,
       first: await owedTask("stretch"),
@@ -198,12 +202,19 @@ async function race<W, L>(
   const { won, outcome } = await drizzle(winnerSql, { schema }).transaction(
     async (trx) => {
       const won = await winner((cb) => cb(trx));
-      const outcome = loser(counted).then(
-        (value) => ({ kind: "fulfilled" as const, value }),
-        (error: unknown) => ({ kind: "rejected" as const, error }),
-      );
+      let settled = false;
+      const outcome = loser(counted)
+        .then(
+          (value) => ({ kind: "fulfilled" as const, value }),
+          (error: unknown) => ({ kind: "rejected" as const, error }),
+        )
+        .finally(() => {
+          settled = true;
+        });
       await vi.waitFor(
         async () => {
+          // A loser that waits for nothing has decided on its stale snapshot; its verdict shows it.
+          if (settled) return;
           const [activity] = await observerSql<{ wait: string | null }[]>`
             SELECT wait_event_type AS wait FROM pg_stat_activity WHERE pid = ${loserPid}`;
           expect(activity?.wait).toBe("Lock");
@@ -296,6 +307,70 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
     );
 
     assertDispatched(won);
+    expect(lost).toMatchObject({
+      kind: "fulfilled",
+      value: { kind: "dispatched", conversationId: won.conversationId },
+    });
+    expect(attempts).toBe(2);
+  });
+
+  it("the chat resumes another conversation first: the fire retries onto that one", async () => {
+    const { channelId, tab: address, old, first, userId, profileId } = await seedClosedTab();
+    const resumed = await observer(async (tx) => {
+      const { id } = await agentStore.createConversation(tx, {
+        userId,
+        profileId,
+        isPrivate: true,
+      });
+      await transportStore.swapSession(tx, channelId, address, {
+        conversationId: old,
+        receive: "routed",
+      });
+      return id;
+    });
+    const { lost, attempts } = await race(
+      (runInTx) =>
+        runInTx((tx) =>
+          transportStore.swapSession(tx, channelId, address, {
+            conversationId: resumed,
+            receive: "routed",
+          }),
+        ),
+      (runInTx) => admitScheduledFire(deps(runInTx, new Date()), admitArgs(first, SLOT)),
+    );
+
+    expect(lost).toMatchObject({
+      kind: "fulfilled",
+      value: { kind: "dispatched", conversationId: resumed },
+    });
+    expect(attempts).toBe(2);
+  });
+
+  it("the only open tab, idle on an older conversation, closes between two fires: the second leaves the newest for the first's", async () => {
+    const { old, tab, first, second, userId, profileId } = await seedClosedTab();
+    const newest = await observer(async (tx) => {
+      const anHourAgo = new Date(Date.now() - 60 * 60_000);
+      await tx
+        .update(messages)
+        .set({ createdAt: anHourAgo })
+        .where(eq(messages.conversationId, old));
+      await tx
+        .update(channelSessions)
+        .set({ createdAt: anHourAgo })
+        .where(eq(channelSessions.conversationId, old));
+      return agentStore.createConversation(tx, { userId, profileId, isPrivate: true });
+    });
+    const { won, lost, attempts } = await race(
+      (runInTx) =>
+        admitScheduledFire(
+          { ...deps(runInTx, new Date()), isTabOpen: (address) => address === tab },
+          admitArgs(first, SLOT),
+        ),
+      (runInTx) => admitScheduledFire(deps(runInTx, new Date()), admitArgs(second, SLOT)),
+    );
+
+    assertDispatched(won);
+    expect([old, newest.id]).not.toContain(won.conversationId);
     expect(lost).toMatchObject({
       kind: "fulfilled",
       value: { kind: "dispatched", conversationId: won.conversationId },

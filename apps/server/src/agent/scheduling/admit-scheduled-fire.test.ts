@@ -162,6 +162,7 @@ function deps(w: World): AdmitScheduledFireDeps {
           w.conversation === undefined
             ? null
             : {
+                sessionId: "session-1",
                 conversationId: w.conversation.id,
                 openedAt: new Date(NOW.getTime() - 24 * 60 * 60_000),
               };
@@ -173,6 +174,10 @@ function deps(w: World): AdmitScheduledFireDeps {
         return inbound === undefined
           ? undefined
           : { id: inbound.id, conversationId: inbound.conversationId };
+      },
+      lockSession: async () => {
+        log("lockSession");
+        return undefined;
       },
       moveSession: async (_tx, channelId, platformAddress, args) => {
         log("moveSession");

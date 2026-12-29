@@ -1342,7 +1342,7 @@ describe("DrizzleTransportStore", () => {
           channelType: "direct",
           platformAddress: "addr-1",
           receive: "routed",
-          current: { conversationId, openedAt: expect.any(Date) },
+          current: { sessionId: expect.any(String), conversationId, openedAt: expect.any(Date) },
         },
       ]);
     });
@@ -1489,7 +1489,7 @@ describe("DrizzleTransportStore", () => {
           channelType: "direct",
           platformAddress: "shared-addr",
           receive: "routed",
-          current: { conversationId, openedAt: expect.any(Date) },
+          current: { sessionId: expect.any(String), conversationId, openedAt: expect.any(Date) },
         },
       ]);
     });

@@ -58,6 +58,7 @@ export interface AdmitScheduledFireDeps {
     TransportStore,
     | "findReachableChannelsForUserProfile"
     | "findInboundByIdempotencyKey"
+    | "lockSession"
     | "moveSession"
     | "persistInbound"
   >;
@@ -81,13 +82,16 @@ export type AdmissionVerdict =
   | { kind: "not_found" };
 
 /**
- * Where a dispatch lands. A `rotate` moves `channels`, none when every tab is
+ * Where a dispatch lands, and the row it was decided on, which the dispatch
+ * locks or writes so that a change to it since makes the fire decide again. A
+ * `reuse` holds the session the chat is on, or with every tab closed (`null`)
+ * the conversation itself. A `rotate` moves `channels`, none when every tab is
  * closed. For a user with only the Web UI it is `after` their newest
  * conversation, whose row it writes: a second fire that read the same one
  * decides again, whichever tabs each saw open.
  */
 type Destination =
-  | { kind: "reuse"; conversationId: string }
+  | { kind: "reuse"; conversationId: string; sessionId: string | null }
   | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel>; after: string | null }
   | { kind: "none" };
 
@@ -194,7 +198,7 @@ async function readDestination(
           .map((channel) => channel.current)
           .filter((current) => current !== null)
       : newest.profileId === task.profileId
-        ? [{ conversationId: newest.id, openedAt: newest.createdAt }]
+        ? [{ sessionId: null, conversationId: newest.id, openedAt: newest.createdAt }]
         : [];
   // The newest session on each conversation: the chats sharing one share its last message.
   const opened = R.pipe(
@@ -206,9 +210,10 @@ async function readDestination(
     tx,
     opened.map((current) => current.conversationId),
   );
-  const candidates = opened.map(({ conversationId, openedAt }) => {
+  const candidates = opened.map(({ sessionId, conversationId, openedAt }) => {
     const lastMessageAt = lastMessages.get(conversationId);
     return {
+      sessionId,
       conversationId,
       lastActiveMs: Math.max(openedAt.getTime(), lastMessageAt?.getTime() ?? 0),
       empty: lastMessageAt === undefined,
@@ -217,7 +222,11 @@ async function readDestination(
   const latest = R.firstBy(candidates, [R.prop("lastActiveMs"), "desc"]);
   return (now) => {
     if (latest && (latest.empty || now.getTime() - latest.lastActiveMs < deps.idleTimeoutMs)) {
-      return { kind: "reuse", conversationId: latest.conversationId };
+      return {
+        kind: "reuse",
+        conversationId: latest.conversationId,
+        sessionId: latest.sessionId,
+      };
     }
     return { kind: "rotate", channels, after: newest?.id ?? null };
   };
@@ -241,7 +250,11 @@ async function writeDispatch(
   assertTransitioned(await deps.agentStore.claimFire(tx, fire.id, args.now), fire.id);
 
   const conversationId = await match(args.destination)
-    .with({ kind: "reuse" }, ({ conversationId }) => Promise.resolve(conversationId))
+    .with({ kind: "reuse" }, async ({ conversationId, sessionId }) => {
+      if (sessionId === null) await deps.agentStore.claimConversation(tx, conversationId);
+      else await deps.transportStore.lockSession(tx, sessionId);
+      return conversationId;
+    })
     .with({ kind: "rotate" }, async ({ channels, after }) => {
       if (after !== null) await deps.agentStore.claimConversation(tx, after);
       const created = await deps.agentStore.createConversation(tx, {

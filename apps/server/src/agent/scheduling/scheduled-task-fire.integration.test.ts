@@ -63,6 +63,7 @@ beforeAll(async () => {
             transportStore.findReachableChannelsForUserProfile(tx, userId, profileId),
           findInboundByIdempotencyKey: (tx, key) =>
             transportStore.findInboundByIdempotencyKey(tx, key),
+          lockSession: (tx, sessionId) => transportStore.lockSession(tx, sessionId),
           moveSession: (tx, channelId, address, session) =>
             transportStore.moveSession(tx, channelId, address, session),
           persistInbound: async (tx, params) => {
