@@ -141,6 +141,7 @@ export function createSkillFunctions(
   const skillCronTicker = createSkillCronTickerActivities({
     runInTx: core.runInTx,
     store: core.skillStore,
+    agentStore: core.agentStore,
     owedEvents: core.owedEventStore,
     relay: owedRelay,
     userTimezone: env.USER_TIMEZONE,

@@ -1,6 +1,17 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from "vitest";
 import { mock } from "vitest-mock-extended";
-import { profiles, users } from "../agent/store/schema.js";
+import { DrizzleAgentStore } from "../agent/store/index.js";
+import { profiles, scheduledTasks, users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { OwedEvent } from "../temporal/owed/events.js";
@@ -73,13 +84,15 @@ async function seedScheduled(overrides: Partial<InsertSkillParams> = {}) {
 
 const owedStore = new DrizzleOwedEventStore();
 
-/** One tick's activity over `deps`. */
-function advanceDueSkillSchedules(deps: SkillCronTickerDeps) {
-  return createSkillCronTickerActivities(deps).advanceDueSkillSchedules();
+const agentStore = new DrizzleAgentStore();
+
+/** One tick's activity over `deps` and the agent store. */
+function advanceDueSkillSchedules(deps: Omit<SkillCronTickerDeps, "agentStore">) {
+  return createSkillCronTickerActivities({ ...deps, agentStore }).advanceDueSkillSchedules();
 }
 
 /** One tick over `deps` with the owed-event store and a relay; resolves to the fires it owed, in order. */
-async function tick(deps: Omit<SkillCronTickerDeps, "owedEvents" | "relay">) {
+async function tick(deps: Omit<SkillCronTickerDeps, "agentStore" | "owedEvents" | "relay">) {
   const owed: OwedEvent[] = [];
   const relay = mock<Pick<OwedEventRelay, "wake">>();
   relay.wake.mockResolvedValue(undefined);
@@ -256,6 +269,92 @@ describe("advanceDueSkillSchedules", () => {
       }),
     ).rejects.toThrow(/invariant violated/);
     expect(fakeStore.advanceSkillSchedule).not.toHaveBeenCalled();
+  });
+});
+
+describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
+  const NOW = new Date("2026-06-01T09:00:00Z");
+  /** One tick at `now` over the real stores. */
+  const tickAt = (now: Date) => tick({ runInTx: tx, store, userTimezone: "UTC", now: () => now });
+
+  let error: MockInstance<typeof logger.error>;
+  beforeEach(() => {
+    error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    error.mockRestore();
+  });
+
+  it("fires the other skills, and leaves the unreadable one due", async () => {
+    const broken = await seedScheduled({
+      name: "broken",
+      schedule: "0 25 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+    const other = await seedScheduled({
+      name: "other",
+      schedule: "0 8 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+
+    expect(await tickAt(NOW)).toEqual([
+      { skillId: other.id, gitSha: SHA, scheduledFor: "2026-06-01T08:00:00.000Z" },
+    ]);
+
+    expect(await tx((trx) => store.getSkillById(trx, broken.id))).toMatchObject({
+      nextRunAt: new Date("2026-06-01T07:00:00Z"),
+      lastFiredAt: null,
+    });
+    expect(await tx((trx) => store.getSkillById(trx, other.id))).toMatchObject({
+      nextRunAt: new Date("2026-06-02T08:00:00Z"),
+    });
+  });
+
+  it("tells the owner once which schedule it is and why, however many ticks find it", async () => {
+    const broken = await seedScheduled({
+      name: "broken",
+      schedule: "0 25 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+
+    await tickAt(NOW);
+    await tickAt(new Date("2026-06-01T09:01:00Z"));
+
+    const notices = await db.select().from(scheduledTasks);
+    expect(notices).toEqual([
+      expect.objectContaining({
+        userId: runAs.userId,
+        profileId: runAs.profileId,
+        kind: "one_off",
+        enabled: true,
+        nextRunAt: NOW,
+        lateness: { kind: "none" },
+      }),
+    ]);
+    const { prompt } = expectDefined(notices[0], "notice");
+    expect(prompt).toContain('The skill "broken" no longer starts on its schedule');
+    expect(prompt).toContain('The schedule is "0 25 * * *" (UTC)');
+    expect(prompt).toMatch(/The reason: ".*25.*"/);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      { skillId: broken.id, err: expect.stringContaining("25") },
+      "skill's schedule does not parse; it does not fire",
+    );
+  });
+
+  it("fires the last slot of a schedule that has run out once, and tells nobody", async () => {
+    const spent = await seedScheduled({
+      schedule: "0 0 8 1 6 * 2026",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+
+    expect(await tickAt(NOW)).toEqual([
+      { skillId: spent.id, gitSha: SHA, scheduledFor: "2026-06-01T08:00:00.000Z" },
+    ]);
+    expect(await tickAt(new Date("2026-06-01T09:01:00Z"))).toEqual([]);
+
+    expect(await db.select().from(scheduledTasks)).toEqual([]);
+    expect(error).not.toHaveBeenCalled();
   });
 });
 
