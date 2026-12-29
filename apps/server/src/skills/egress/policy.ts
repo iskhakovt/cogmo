@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
-import { isWriteRequest } from "../ast-rules.js";
+import { isWriteRequest, type RequestPath } from "../ast-rules.js";
 import {
   type Destination,
   defaultPort,
@@ -8,9 +8,17 @@ import {
   parseHttpUrl,
   portOf,
 } from "../http-destination.js";
+import type { BoundSecret } from "../secret-binding.js";
 import type { EgressSubject } from "./credential.js";
 import type { EgressLimitsKey } from "./pin-tunnel.js";
 import type { RecordedRefusalReason } from "./reasons.js";
+import {
+  type EgressBindings,
+  placeSecrets,
+  type SecretSite,
+  usesOf,
+  withoutPlaceholders,
+} from "./secret-placement.js";
 
 /**
  * What the egress proxy does with one request: a pure function of the request
@@ -32,6 +40,8 @@ export type EgressAdmission =
       limits: EgressLimitsKey;
       /** A shadow run's writes are recorded and answered, never sent. */
       shadow: boolean;
+      /** The secrets the proxy fills in; only a run has any. */
+      bound: ReadonlyArray<BoundSecret>;
     }
   /** Every request to an allowed host is recorded and answered, none sent. */
   | { kind: "shadow_only"; subject: EgressSubject; allow: ReadonlyArray<string> };
@@ -43,8 +53,8 @@ export interface EgressRequest {
   /** Where the wire layer would connect: an absolute URL's destination, else the tunnel's. */
   destination: Destination;
   headers: ReadonlyArray<readonly [name: string, value: string]>;
-  /** Body bytes held; zero when the body passed the cap and was dropped. */
-  heldBodyBytes: number;
+  /** The body held; empty when it passed the cap and was dropped. */
+  body: Uint8Array;
 }
 
 /** What the audit records of a request's target: no query, no userinfo. */
@@ -61,8 +71,16 @@ export type EgressDecision =
       reason: RecordedRefusalReason;
       subject: EgressSubject;
       target: EgressTarget;
+      /** What the audit says of the bound secrets it named. */
+      bindings: EgressBindings;
     }
-  | { kind: "shadow"; subject: EgressSubject; target: EgressTarget }
+  | {
+      kind: "shadow";
+      subject: EgressSubject;
+      target: EgressTarget;
+      /** What the audit says of the bound secrets it named. */
+      bindings: EgressBindings;
+    }
   | {
       kind: "forward";
       subject: EgressSubject;
@@ -70,6 +88,10 @@ export type EgressDecision =
       /** The URL that was checked, which is the one to send. */
       url: string;
       limits: EgressLimitsKey;
+      /** Where bound secrets' values go before it is sent. */
+      sites: ReadonlyArray<SecretSite>;
+      /** The bound secrets whose placeholder is anywhere else, which it is sent with. */
+      misused: ReadonlyArray<string>;
     };
 
 /** One host, one spelling: lower case, no trailing dot, no IPv6 brackets. */
@@ -95,6 +117,7 @@ export function decideEgress(
   request: EgressRequest,
   admission: EgressAdmission,
   requestCapBytes: number,
+  placeholderOf: (subject: EgressSubject, secret: string) => string,
 ): EgressDecision {
   return match(admission)
     .returnType<EgressDecision>()
@@ -104,12 +127,30 @@ export function decideEgress(
       reason: "credential_revoked",
       subject,
       target: egressTarget(request.method, request.url),
+      bindings: [],
     }))
     .with({ kind: P.union("admitted", "shadow_only") }, (known) => {
       const url = checkedUrl(request.url);
+      const held =
+        known.kind === "admitted"
+          ? known.bound.map((secret) => ({
+              ...secret,
+              placeholder: placeholderOf(known.subject, secret.name),
+            }))
+          : [];
+      const { sites, misused } = url
+        .map((checked) => placeSecrets({ ...request, url: checked }, held))
+        .unwrapOr({ sites: [], misused: [] });
+      const bindings = [
+        ...usesOf(
+          "withheld",
+          sites.map(({ name }) => name),
+        ),
+        ...usesOf("misuse", misused),
+      ];
       const target = egressTarget(request.method, request.url);
       const refuse = (reason: RecordedRefusalReason) =>
-        ({ kind: "refuse", reason, subject: known.subject, target }) as const;
+        ({ kind: "refuse", reason, subject: known.subject, target, bindings }) as const;
       if (url.isErr()) return refuse("not_http");
       if (overCap(request, requestCapBytes)) return refuse("too_large");
       const host = normalizeHost(url.value.hostname);
@@ -121,10 +162,15 @@ export function decideEgress(
       ) {
         return refuse("host_not_allowed");
       }
-      if (known.kind === "shadow_only") return { kind: "shadow", subject: known.subject, target };
-      const path = { kind: "literal", path: url.value.pathname } as const;
+      if (known.kind === "shadow_only") {
+        return { kind: "shadow", subject: known.subject, target, bindings };
+      }
+      // A value could make the path any endpoint, and none is read here.
+      const path: RequestPath = sites.some(({ at }) => at.kind === "path")
+        ? { kind: "templated" }
+        : { kind: "literal", path: url.value.pathname };
       if (known.shadow && isWriteRequest(request.method, host, path)) {
-        return { kind: "shadow", subject: known.subject, target };
+        return { kind: "shadow", subject: known.subject, target, bindings };
       }
       return {
         kind: "forward",
@@ -132,6 +178,8 @@ export function decideEgress(
         target,
         url: url.value.href,
         limits: known.limits,
+        sites,
+        misused,
       };
     })
     .exhaustive();
@@ -153,7 +201,7 @@ function checkedUrl(url: string): Result<URL, "not_http"> {
 /** What the audit records of a request, whose url may be no absolute one. */
 export function egressTarget(method: string, url: string): EgressTarget {
   return checkedUrl(url).match(
-    ({ origin, pathname }) => ({ method, origin, path: pathname }),
+    ({ origin, pathname }) => ({ method, origin, path: withoutPlaceholders(pathname) }),
     () => ({ method, origin: "", path: "" }),
   );
 }
@@ -181,5 +229,5 @@ function overCap(request: EgressRequest, capBytes: number): boolean {
     request.headers.find(([name]) => name.toLowerCase() === wanted)?.[1];
   const declared = Number(header("content-length") ?? 0);
   const announced = declared !== 0 || header("transfer-encoding") !== undefined;
-  return declared > capBytes || (announced && request.heldBodyBytes === 0);
+  return declared > capBytes || (announced && request.body.byteLength === 0);
 }

@@ -128,7 +128,7 @@ A session's `receive` mode is the channel's, set when its transport is built: `a
 
 Profiles have two scopes:
 
-- **Org profiles** (`profiles.user_id IS NULL`) — managed out-of-band (psql, wizard, future admin UI). Visible to all users via `list`/`switch`, but `update`/`delete` always reject with `access_denied` from Transport. Use case: shared "default", "compliance-bot", anything an admin wants centrally curated and centrally evolved.
+- **Org profiles** (`profiles.user_id IS NULL`) — managed out-of-band (the wizard, `cogmo profile`). Visible to all users via `list`/`switch`, but `update`/`delete` always reject with `access_denied` from Transport. Use case: shared "default", "compliance-bot", anything an admin wants centrally curated and centrally evolved.
 - **User profiles** (`profiles.user_id = <userId>`) — owned by one user. That user can update/delete; other users cannot see or touch them.
 
 Methods:

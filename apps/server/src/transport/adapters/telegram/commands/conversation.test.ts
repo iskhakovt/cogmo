@@ -473,6 +473,7 @@ describe("handleStatus", () => {
               streamChunkChars: 4000,
               streamEdits: true,
               codingAutoapproveMode: "off",
+              private: false,
               voiceMode: "auto",
             },
             voiceMode: null,

@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { profiles } from "../agent/store/schema.js";
 import { bootstrapLock } from "../db/bootstrap-lock.js";
 import { db, transactor } from "../db/index.js";
+import { DrizzleMcpStore } from "../mcp/store/index.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import { DrizzleServeStore } from "../serve/store/index.js";
 import type { EgressListener } from "../skills/egress/listener.js";
@@ -104,6 +105,7 @@ beforeAll(async () => {
     await createSkillEgress(
       {
         bootstrapLock: bootstrapLock(db.$client),
+        mcpStore: new DrizzleMcpStore(),
         runInTx,
         secretsStore: new DrizzleSecretsStore(new Uint8Array(32)),
         serveStore,

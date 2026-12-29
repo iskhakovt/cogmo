@@ -7,6 +7,7 @@ import { mockAttachmentStore, mockTransport, mockTransportDeep } from "../../../
 import {
   botApiError,
   botLifecycle,
+  callThroughTransformers,
   deliverUpdate,
   mockBotApi,
   resetGrammyMock,
@@ -37,12 +38,29 @@ function setupOn(transport: Transport, credentials: Credentials) {
     transport,
     attachments: mockAttachmentStore(),
     boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+    linkPreviewsOff: async () => false,
   });
 }
 
 describe("setup", () => {
   beforeEach(() => {
     resetGrammyMock();
+  });
+
+  it("turns link previews off when the check says so", async () => {
+    await setup({
+      channelId: "tg-ch",
+      credentials: { token: "fake" },
+      transport: mockTransport(),
+      attachments: mockAttachmentStore(),
+      boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
+      linkPreviewsOff: async () => true,
+    });
+    const answer = vi.fn().mockResolvedValue({ ok: true });
+
+    await callThroughTransformers("sendMessage", answer);
+
+    expect(answer).toHaveBeenCalledWith({ link_preview_options: { is_disabled: true } });
   });
 
   it("refuses credentials without a bot token, before building a bot", async () => {

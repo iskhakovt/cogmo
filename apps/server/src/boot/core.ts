@@ -6,6 +6,7 @@
 
 import { checkImageRuntime } from "../agent/attachments/image-runtime.js";
 import { normalizeImage } from "../agent/attachments/normalize-image.js";
+import { createPrivateProfileCheck } from "../agent/profile/private-profile-check.js";
 import type { DrizzleAgentStore } from "../agent/store/index.js";
 import { bootstrapLock } from "../db/bootstrap-lock.js";
 import { db, type Transactor, transactor } from "../db/index.js";
@@ -72,7 +73,10 @@ export async function bootstrapCore(opts: BootstrapOptions = {}): Promise<CoreDe
     opts,
   );
 
-  const storage = createObjectStorage(masterKey);
+  const storage = createObjectStorage(
+    masterKey,
+    createPrivateProfileCheck({ runInTx: tx, agentStore: stores.agentStore }),
+  );
 
   // Tool credentials: DB first (wizard-configured), env fallback (dev convenience).
   const { tavilyKey, openrouterKey } = await resolveToolKeys(
