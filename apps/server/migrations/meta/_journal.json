@@ -995,6 +995,13 @@
       "when": 1798298488920,
       "tag": "0141_skill_egress_bindings",
       "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1798303155957,
+      "tag": "0142_skill_drafts",
+      "breakpoints": true
     }
   ]
 }

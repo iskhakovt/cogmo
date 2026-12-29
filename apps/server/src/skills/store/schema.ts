@@ -15,6 +15,8 @@ import {
 import { profiles, users } from "../../agent/store/schema.js";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
 import { userIdentities } from "../../transport/store/schema.js";
+import { SkillSpecSchema } from "../draft/spec.js";
+import { SkillDraftStateSchema } from "../draft/state.js";
 import { EgressBindingsSchema } from "../egress/secret-placement.js";
 import {
   ClassifierLogSchema,
@@ -601,5 +603,78 @@ export const egressCaGenerations = pgTable(
   (t) => [
     uniqueIndex("uq_egress_ca_generations_active").on(t.status).where(sql`status = 'active'`),
     uniqueIndex("uq_egress_ca_generations_retiring").on(t.status).where(sql`status = 'retiring'`),
+  ],
+);
+
+// --- Skill drafts (design/skill-drafts.md) ---
+
+export const skillDraftStatus = pgEnum("skill_draft_status", [
+  "specifying",
+  "authoring",
+  "registering",
+  "awaiting_approval",
+  "blocked",
+  "live",
+  "abandoned",
+]);
+
+export const skillDraftBlockedReason = pgEnum("skill_draft_blocked_reason", [
+  "checks_refused",
+  "task_failed",
+  "task_cancelled",
+  "main_moved",
+  "denied",
+  "repo_unconfigured",
+  "sandbox_unavailable",
+  "commit_unavailable",
+  "register_unavailable",
+  "skill_exists",
+  "internal",
+]);
+
+/** Predicate of `uq_skill_drafts_open_name`, which the keyed insert names as its `targetWhere`. */
+export const OPEN_SKILL_DRAFT = sql`status NOT IN ('live', 'abandoned')`;
+
+/**
+ * One request for one new skill, from its spec card to its end
+ * (design/skill-drafts.md → The unit). A draft's coding tasks are the
+ * `coding_tasks` rows with its id in `trigger_ref`.
+ */
+export const skillDrafts = pgTable(
+  "skill_drafts",
+  {
+    id: pk(),
+    skillName: text("skill_name").notNull(),
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id),
+    /** With `platform_address`, the chat it was asked for in. A `channels.type` with no FK, since setup replaces the row. */
+    channelType: text("channel_type").notNull(),
+    platformAddress: text("platform_address").notNull(),
+    status: skillDraftStatus("status").notNull(),
+    /** Coding tasks started. */
+    attempt: integer("attempt").notNull(),
+    /** Grows on every entry to a parked state, so a card of an earlier park matches no row. */
+    parkSeq: integer("park_seq").notNull(),
+    spec: jsonbZod("spec", SkillSpecSchema).notNull(),
+    state: jsonbZod("state", SkillDraftStateSchema).notNull(),
+    /** Null unless `status` is `blocked`. */
+    blockedReason: skillDraftBlockedReason("blocked_reason"),
+    /** The `draft_skill` call that wrote `spec`. */
+    idempotencyKey: text("idempotency_key").notNull().unique("uq_skill_drafts_idempotency_key"),
+    transitionedAt: timestamp("transitioned_at", { withTimezone: true }).notNull(),
+    createdAt: ts(),
+  },
+  (t) => [
+    uniqueIndex("uq_skill_drafts_open_name").on(t.skillName).where(OPEN_SKILL_DRAFT),
+    // `IS NOT DISTINCT FROM`, since a bare `=` is NULL on a missing key, which a CHECK accepts.
+    check(
+      "chk_skill_drafts_state_status",
+      sql`${t.state}->>'status' IS NOT DISTINCT FROM ${t.status}::text`,
+    ),
+    check(
+      "chk_skill_drafts_blocked_reason",
+      sql`(${t.status} = 'blocked') = (${t.blockedReason} IS NOT NULL)`,
+    ),
   ],
 );

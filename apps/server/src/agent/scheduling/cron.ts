@@ -57,7 +57,8 @@ export type CronValidationError =
  *   1. Field count must be exactly 5.
  *   2. Timezone must be accepted by `Intl.DateTimeFormat`.
  *   3. Expression must parse under croner.
- *   4. Period between the next two fires must be >= `MIN_CRON_INTERVAL_SECONDS`.
+ *   4. It must repeat.
+ *   5. Period between the next two fires must be >= `MIN_CRON_INTERVAL_SECONDS`.
  */
 export function validateCron(
   expression: string,
@@ -86,15 +87,15 @@ export function validateCron(
     return err({ kind: "no_next_occurrence" });
   }
   const second = cron.nextRun(first);
-  if (second) {
-    const periodSeconds = (second.getTime() - first.getTime()) / 1000;
-    if (periodSeconds < MIN_CRON_INTERVAL_SECONDS) {
-      return err({
-        kind: "interval_too_short",
-        periodSeconds,
-        minSeconds: MIN_CRON_INTERVAL_SECONDS,
-      });
-    }
+  // croner also reads a date, which can be spelled in five words.
+  if (!second) return err({ kind: "malformed", message: "a single date, not a cron expression" });
+  const periodSeconds = (second.getTime() - first.getTime()) / 1000;
+  if (periodSeconds < MIN_CRON_INTERVAL_SECONDS) {
+    return err({
+      kind: "interval_too_short",
+      periodSeconds,
+      minSeconds: MIN_CRON_INTERVAL_SECONDS,
+    });
   }
 
   return ok(undefined);
