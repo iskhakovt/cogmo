@@ -94,21 +94,30 @@ describe("normalizeCodingTask", () => {
     it.each([
       " INFO 0 errors\n",
       " INFO 1 error\n",
+      " INFO 1,200 errors\n",
       " INFO 0 errors (1 suppressed)\n",
       " INFO 1 diagnostic (1 suppressed)\n",
       " INFO 0 errors (1 suppressed, 2 warnings not shown, use `--min-severity=warn` to see them)\n",
-    ])("keys %j the same wherever it lands among the stdout lines", (summary) => {
-      const keys = [
-        `verify: a: pyrefly\n${summary}${DIAGNOSTIC}verify: a: pytest\n..  [100%]\n2 passed in 0.01s\n`,
-        `verify: a: pyrefly\n${DIAGNOSTIC}${summary}verify: a: pytest\n..  [100%]\n2 passed in 0.01s\n`,
-        `verify: a: pyrefly\n${DIAGNOSTIC}verify: a: pytest\n${summary}..  [100%]\n2 passed in 0.01s\n`,
-        `verify: a: pyrefly\n${DIAGNOSTIC}verify: a: pytest\n.${summary}.  [100%]\n2 passed in 0.01s\n`,
-        `verify: a: pyrefly\n${DIAGNOSTIC}verify: a: pytest\n..  [100%]\n2 passed in 0.01s\n${summary}`,
-      ].map((output) => normalizeCodingTask(`${output}verify: a failed pyrefly\n`));
+      "No Python files matched pattern `/repo/skills/a`\n",
+    ])("keys %j the same wherever it lands among the stdout lines", (outcome) => {
+      const stdout = [
+        "verify: a: format\n",
+        "verify: a: pyrefly\n",
+        DIAGNOSTIC,
+        "verify: a: pytest\n",
+        ".",
+        ".  [100%]\n",
+        "2 passed in 0.01s\n",
+      ];
+      const keys = stdout.map((_, i) =>
+        normalizeCodingTask(
+          `${stdout.toSpliced(i + 1, 0, outcome).join("")}verify: a failed pyrefly\n`,
+        ),
+      );
 
       expect(new Set(keys)).toEqual(
         new Set([
-          `verify: a: pyrefly\n${summary}${DIAGNOSTIC}verify: a: pytest\n..  [100%]\n2 passed in [TIME]\nverify: a failed pyrefly\n`,
+          `verify: a: format\nverify: a: pyrefly\n${outcome}${DIAGNOSTIC}verify: a: pytest\n..  [100%]\n2 passed in [TIME]\nverify: a failed pyrefly\n`,
         ]),
       );
     });
@@ -119,6 +128,7 @@ describe("normalizeCodingTask", () => {
         `${summary}verify: a: pytest\n${MISSING}\nno tests ran in 0.00s\n`,
         `verify: a: pytest\n${summary}${MISSING}\nno tests ran in 0.00s\n`,
         `verify: a: pytest\n\nno tests ran in 0.00s\n${summary}${MISSING}`,
+        `${summary}${MISSING}verify: a: pytest\n\nno tests ran in 0.00s\n`,
       ].map((output) =>
         normalizeCodingTask(`verify: a: pyrefly\n${output}verify: a failed pytest\n`),
       );
@@ -152,9 +162,17 @@ describe("normalizeCodingTask", () => {
       expect(normalizeCodingTask(output(a))).not.toBe(normalizeCodingTask(output(b)));
     });
 
-    it("leaves the same words outside a skill's pyrefly and pytest sections alone", () => {
+    it("tells pyrefly's summary from the same words a test prints", () => {
+      const a =
+        "verify: a: pyrefly\n INFO 0 errors\nverify: a: pytest\n INFO 0 errors (1 suppressed)\n";
+      const b =
+        "verify: a: pyrefly\nverify: a: pytest\n INFO 0 errors\n INFO 0 errors (1 suppressed)\n";
+      expect(normalizeCodingTask(a)).not.toBe(normalizeCodingTask(b));
+    });
+
+    it("leaves the same words outside a skill's section alone", () => {
       const text =
-        "verify: a: ruff\n INFO 0 errors\nverify: a: pyrefly\nverify: a: pytest\nverify: a failed pyrefly\n INFO 0 errors\n";
+        " INFO 0 errors\nverify: a: pyrefly\nverify: a: pytest\nverify: a failed pyrefly\n INFO 0 errors\n";
       expect(normalizeCodingTask(text)).toBe(text);
     });
   });
