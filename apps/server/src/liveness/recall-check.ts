@@ -12,7 +12,7 @@ import { ageSeconds, type CheckReading, type LivenessCheck } from "./check.js";
 export interface RecallCheckBounds {
   /** Time between the starts of two probes. */
   probeEveryMs: number;
-  /** Deadline on one probe, and so the slowest recall a turn is made to wait for once probed. */
+  /** Deadline on one probe. */
   probeDeadlineMs: number;
   /** Failed probes in a row at which recall is down. */
   downAfterProbes: number;
@@ -41,8 +41,8 @@ type RecallState =
       readonly kind: "checking";
       readonly since: number;
       readonly failedProbes: number;
-      /** Whether a turn's recall failed, rather than the process having just started. */
-      readonly recallFailed: boolean;
+      /** The number of the first turn's failure no probe has settled; null when only probes failed. */
+      readonly recallFailure: number | null;
     }
   | { readonly kind: "down"; readonly since: number; readonly error: string };
 
@@ -74,8 +74,12 @@ class RecallCheckImpl implements RecallCheck {
   #lastError: string | null = null;
   #probing = false;
   #probedAt: number | null = null;
-  /** A recall failed since the last probe started, so that probe passing says nothing of it. */
-  #failedSinceProbe = false;
+  /**
+   * Failures so far, of turns' recalls and probes. A recall or a probe notes
+   * it at its start: one that works says nothing of a failure numbered later,
+   * since it may have got past the fault before the fault began.
+   */
+  #failures = 0;
 
   constructor(deps: RecallCheckDeps) {
     this.#deps = deps;
@@ -83,7 +87,7 @@ class RecallCheckImpl implements RecallCheck {
       kind: "checking",
       since: deps.monotonic(),
       failedProbes: 0,
-      recallFailed: false,
+      recallFailure: null,
     };
   }
 
@@ -101,9 +105,10 @@ class RecallCheckImpl implements RecallCheck {
       retainBatch: (...args) => memory.retainBatch(...args),
       reflect: (...args) => memory.reflect(...args),
       recall: async (bankId, query, options) => {
+        const failuresBefore = this.#failures;
         try {
           const result = await memory.recall(bankId, query, options);
-          this.#recallWorked();
+          this.#recallWorked(failuresBefore);
           return result;
         } catch (err) {
           // A recall its caller gave up on says nothing about Hindsight.
@@ -142,23 +147,27 @@ class RecallCheckImpl implements RecallCheck {
     return { status: "pass", observedValue: null };
   }
 
-  #recallWorked(): void {
-    this.#state = { kind: "working" };
+  #recallWorked(failuresBefore: number): void {
     this.#unexplained = 0;
+    if (this.#failures === failuresBefore) this.#state = { kind: "working" };
   }
 
   #recallFailed(err: unknown): void {
     this.#lastError = describe(err);
-    this.#failedSinceProbe = true;
+    this.#failures += 1;
+    const failure = this.#failures;
     this.#state = match(this.#state)
       .returnType<RecallState>()
       .with({ kind: "working" }, () => ({
         kind: "checking",
         since: this.#deps.monotonic(),
         failedProbes: 0,
-        recallFailed: true,
+        recallFailure: failure,
       }))
-      .with({ kind: "checking" }, (state) => ({ ...state, recallFailed: true }))
+      .with({ kind: "checking" }, (state) => ({
+        ...state,
+        recallFailure: state.recallFailure ?? failure,
+      }))
       .with({ kind: "down" }, (state) => state)
       .exhaustive();
   }
@@ -170,10 +179,10 @@ class RecallCheckImpl implements RecallCheck {
     if (this.#probedAt !== null && now - this.#probedAt < bounds.probeEveryMs) return;
     this.#probing = true;
     this.#probedAt = now;
-    this.#failedSinceProbe = false;
+    const failuresBefore = this.#failures;
     void Promise.try(probe, AbortSignal.timeout(bounds.probeDeadlineMs))
       .then(
-        () => this.#probePassed(),
+        () => this.#probePassed(now, failuresBefore),
         (err: unknown) => this.#probeFailed(err),
       )
       .finally(() => {
@@ -181,26 +190,37 @@ class RecallCheckImpl implements RecallCheck {
       });
   }
 
-  #probePassed(): void {
-    if (this.#failedSinceProbe) {
-      // The next probe settles the failure; the failed ones before this are not in a row with it.
-      if (this.#state.kind === "checking") this.#state = { ...this.#state, failedProbes: 0 };
-      return;
-    }
-    match(this.#state)
-      .with({ kind: "checking", recallFailed: true }, () => {
-        this.#unexplained += 1;
+  #probePassed(startedAt: number, failuresBefore: number): void {
+    // One probe runs at a time, so any failure since this one started is a turn's.
+    const settled: RecallState =
+      this.#failures === failuresBefore
+        ? { kind: "working" }
+        : {
+            kind: "checking",
+            since: startedAt,
+            failedProbes: 0,
+            recallFailure: failuresBefore + 1,
+          };
+    this.#state = match(this.#state)
+      .returnType<RecallState>()
+      .with({ kind: "checking" }, (state) => {
+        if (state.recallFailure !== null && state.recallFailure > failuresBefore) {
+          return { ...state, failedProbes: 0 };
+        }
+        if (state.recallFailure !== null) this.#unexplained += 1;
+        return settled;
       })
       .with({ kind: "down" }, () => {
         this.#unexplained = 0;
+        return settled;
       })
-      .with({ kind: P.union("checking", "working") }, () => undefined)
+      .with({ kind: "working" }, (state) => state)
       .exhaustive();
-    this.#state = { kind: "working" };
   }
 
   #probeFailed(err: unknown): void {
     const error = describe(err);
+    this.#failures += 1;
     this.#state = match(this.#state)
       .returnType<RecallState>()
       .with({ kind: "checking" }, (state) => {
@@ -209,8 +229,13 @@ class RecallCheckImpl implements RecallCheck {
           ? { kind: "down", since: state.since, error }
           : { ...state, failedProbes };
       })
-      // A turn's recall worked while the probe ran.
-      .with({ kind: "working" }, (state) => state)
+      // A turn's recall worked while the probe ran: the next probe decides.
+      .with({ kind: "working" }, () => ({
+        kind: "checking",
+        since: this.#deps.monotonic(),
+        failedProbes: 1,
+        recallFailure: null,
+      }))
       .with({ kind: "down" }, ({ since }) => ({ kind: "down", since, error }))
       .exhaustive();
   }

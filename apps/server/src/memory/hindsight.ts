@@ -345,8 +345,8 @@ export class HindsightMemoryProvider implements MemoryProvider {
       throw requestError("recall", status, res.error);
     }
     // A proxy's 200 with another body, such as a maintenance page, is no recall.
-    if (!Array.isArray(res.data?.results)) {
-      throw new UpstreamError("recall: the reply holds no results", {
+    if (res.data === undefined || !RecallReplySchema.safeParse(res.data).success) {
+      throw new UpstreamError("recall: the reply is not a list of memories", {
         httpStatus: res.response?.status,
       });
     }
@@ -390,6 +390,9 @@ export interface ProcessingOperation {
 }
 
 /** The fields of the operations list that every version in `hindsightCompat` returns. */
+/** What a turn renders of a recall's reply. */
+const RecallReplySchema = z.object({ results: z.array(z.object({ text: z.string() })) });
+
 const ProcessingOperationsSchema = z.object({
   operations: z.array(
     z

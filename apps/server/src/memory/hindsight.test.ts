@@ -485,8 +485,14 @@ describe("HindsightMemoryProvider", () => {
     });
   });
 
-  it.each([{}, "<html>down for maintenance</html>", undefined])(
-    "fails recall and probeRecall alike on a 200 without results: %j",
+  it.each([
+    {},
+    "<html>down for maintenance</html>",
+    undefined,
+    { results: [null] },
+    { results: [{}] },
+  ])(
+    "fails recall and probeRecall alike on a 200 that is no list of memories: %j",
     async (data) => {
       vi.stubEnv("RETRY_DISABLED", "true");
       onTestFinished(() => {
@@ -494,7 +500,7 @@ describe("HindsightMemoryProvider", () => {
       });
       const provider = createProvider();
       mockRecallMemories.mockResolvedValue({ data, error: undefined, response: { status: 200 } });
-      const message = "recall: the reply holds no results";
+      const message = "recall: the reply is not a list of memories";
       await expect(provider.recall("bank-1", "q")).rejects.toThrow(message);
       await expect(provider.probeRecall("bank-1", new AbortController().signal)).rejects.toThrow(
         message,

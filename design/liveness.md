@@ -419,14 +419,15 @@ The unit is this process's view of Hindsight, held in memory: a restart checks a
 | From | To | By | Writes |
 |-|-|-|-|
 | — | `checking` | The process starts | — |
-| `working` | `checking` | A turn's recall fails | `since`, the error |
+| `working` | `checking` | A turn's recall fails, or a probe does that a working recall overtook | `since`, the error, the probe count |
 | `checking` | `checking` | A turn's recall fails, or the first or second probe in a row does | That a turn's recall failed; the probe count |
 | `checking` | `down` | The third probe in a row fails | The error |
 | `checking` | `working` | A probe passes | One more unexplained failure, if a turn's recall had failed |
-| any | `working` | A turn's recall works | No unexplained failures |
 | `down` | `working` | A probe passes | No unexplained failures |
+| `checking`, `down` | `checking` | A probe passes, and a turn's recall failed while it ran | As the two rows above for the failures before the probe; the newer one stays open, and the probe count restarts |
+| any | `working` | A turn's recall works, and nothing failed since it began | No unexplained failures |
 
-A probe that passes after a turn's recall failed while it ran settles nothing: it may have got past the fault before it began, so the state stays, the probe count restarts and the next probe decides. A failed recall in `down` otherwise changes nothing, nor does a probe's failure that lands in `working`. A recall its caller aborted is no evidence. A kind of failure isn't judged: a 4xx that hits one query and a 401 that hits all both open `checking`, and the probe tells them apart.
+Failures are numbered, and a probe or a recall that works settles only those from before it started: it may have got past a fault before the fault began. A recall that works after a newer failure resets the unexplained count and leaves the state to the next probe. A failed recall in `down` changes nothing. A recall its caller aborted is no evidence. A kind of failure isn't judged: a 4xx that hits one query and a 401 that hits all both open `checking`, and the probe tells them apart.
 
 | Condition | Status | `reason` | `output` |
 |-|-|-|-|
@@ -444,11 +445,11 @@ An outage therefore warns about two to three minutes after the first failed turn
 |-|-|-|-|
 | a | No traffic for hours | As probes leave it | Probes, not turns, carry an outage to its verdict and its end. An outage that starts and ends unseen is not reported. Residual: one that starts in a quiet spell shows only after the next turn or restart. |
 | b | A restart while recall is broken | `checking` | Warns after three probes. With Hindsight unreachable the boot checks refuse to start at all. |
-| c | Some calls fail, others work | `checking` and `working` in turn | Passes: any working recall closes the episode. The counter still shows the rate. |
+| c | Some calls fail, others work | `checking` and `working` in turn | Passes: a working recall closes the episode, unless something failed since it began, when the next probe does. The counter still shows the rate. |
 | d | One query draws a 4xx | `checking`, then `working` at the next probe | One unexplained failure, cleared by the next recall that works. |
 | e | A probe hangs | `checking` or `down` | Its deadline fails it; one runs at a time. |
-| f | Recall takes longer than 30 s but works | `down` | By choice: 30 s is the longest a reply is held for memories once probes run. A turn sets no deadline of its own on a recall that is still running. |
-| f′ | A proxy answers 200 with a body that isn't a recall | `checking`, then `down` | A reply without results fails a recall and a probe alike. |
+| f | Recall takes longer than 30 s but works | `down` | By choice: 30 s is a probe's deadline, so three timeouts in a row, with no recall working between, skip the auto-recalls after them. It doesn't bound a turn's own recall. |
+| f′ | A proxy answers 200 with a body that isn't a recall | `checking`, then `down` | A reply that isn't a list of memories fails a recall and a probe alike. |
 | g | The owner's bank doesn't exist yet | `working` | Hindsight's 404 for it is an empty memory, so the probe passes: there is nothing to recall. Residual: that hides a broken embeddings provider until the first retain. |
 | h | A pipeline stage, a skill | — | A stage runs no auto-recall; a skill's recalls aren't watched and still try. |
 
