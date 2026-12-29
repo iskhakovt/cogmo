@@ -52,6 +52,22 @@ describe("normalizeTurnContext", () => {
     expect(normalizeTurnContext(text)).toBe(`${KEY}hi`);
   });
 
+  it("keys a turn whose recall failed as one that recalled nothing", () => {
+    const failed = renderTurnContext({
+      handledAt: new Date("2026-09-25T08:14:00Z"),
+      timezone: "UTC",
+      context: {
+        recalledMemories: [],
+        recallUnavailable: true,
+        voiceMode: false,
+        channelTypes: [],
+        announcedCoreMemoryBlocks: [],
+      },
+      coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
+    });
+    expect(normalizeTurnContext(failed)).toBe(KEY);
+  });
+
   it("keeps the reply modality in the key", () => {
     expect(normalizeTurnContext(rendered("2026-09-25T08:14:00Z", [], true))).not.toBe(
       normalizeTurnContext(rendered("2026-09-25T08:14:00Z", [], false)),

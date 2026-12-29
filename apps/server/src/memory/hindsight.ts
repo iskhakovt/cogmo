@@ -6,6 +6,7 @@ import {
   type HindsightClient,
   HindsightError,
   type MemoryItemInput,
+  type RecallResponse,
   sdk,
 } from "@vectorize-io/hindsight-client";
 import { getEncoding, type Tiktoken } from "js-tiktoken";
@@ -252,39 +253,22 @@ export class HindsightMemoryProvider implements MemoryProvider {
       async (span) => {
         try {
           const response = await withRetry(
-            async () => {
-              const res = await sdk.recallMemories({
-                client: this.#sdkClient,
-                path: { bank_id: bankId },
-                body: buildRecallBody(bounded, options),
-                ...(options?.signal !== undefined && { signal: options.signal }),
-              });
-              if (res.error !== undefined) {
-                const status = res.response?.status;
-                // A bank comes into being with its first retain, so a user who
-                // has nothing retained yet has no bank to recall from. That is
-                // an empty memory, not a failure.
-                if (isMissingBank(status, res.error, bankId)) return { results: [] };
-                const failure = requestError("recall", status, res.error);
-                // Hindsight 4xx is deterministic — bad request, malformed bank,
-                // etc. Retrying just burns latency before failing the same way.
-                // Surface as AbortError so withRetry stops, and let the caller
-                // decide whether to fail-soft (auto-recall) or propagate (LLM
-                // tool, skill).
-                if (isClientError(status)) throw new AbortError(failure);
-                throw failure;
-              }
-              return res.data;
-            },
+            () => this.#requestRecall(bankId, buildRecallBody(bounded, options), options?.signal),
             {
               retries: 2,
               maxRetryTimeMs: 5000,
               context: `hindsight.recall[${bankId}]`,
+              // Hindsight 4xx is deterministic — bad request, malformed bank,
+              // etc. Retrying just burns latency before failing the same way.
+              // The caller decides whether to fail-soft (auto-recall) or
+              // propagate (LLM tool, skill).
+              shouldRetry: (err) =>
+                !(err instanceof UpstreamError && isClientError(err.httpStatus)),
               ...(options?.signal !== undefined && { signal: options.signal }),
             },
           );
 
-          const memories: Memory[] = (response?.results ?? []).map((r) => {
+          const memories: Memory[] = response.results.map((r) => {
             const memory: Memory = { content: r.text, type: r.type ?? "unknown" };
             if (r.metadata) memory.metadata = r.metadata;
             return memory;
@@ -304,6 +288,63 @@ export class HindsightMemoryProvider implements MemoryProvider {
         }
       },
     );
+  }
+
+  /**
+   * Whether recall works at all: one recall of a fixed query, through the
+   * embeddings and the reranker a turn's recall needs. Rejects as `recall`
+   * does. Makes exactly one request: the liveness check owns the interval and
+   * the deadline (design/liveness.md → Recall).
+   */
+  async probeRecall(bankId: string, signal: AbortSignal): Promise<void> {
+    const body: RecallBody = { query: "recall probe", types: [...ALL_FACT_TYPES], budget: "low" };
+    await this.#requestRecall(bankId, body, signal);
+  }
+
+  /**
+   * The bank's operations a worker holds, the newest 100 of them; none for a
+   * bank that was never created. Parent batches are left out: no worker runs
+   * one, so theirs shows no progress.
+   */
+  async listProcessingOperations(
+    bankId: string,
+    signal: AbortSignal,
+  ): Promise<ReadonlyArray<ProcessingOperation>> {
+    const res = await sdk.listOperations({
+      client: this.#sdkClient,
+      path: { bank_id: bankId },
+      query: { status: "processing", exclude_parents: true, limit: 100 },
+      signal,
+    });
+    if (res.error !== undefined) {
+      const status = res.response?.status;
+      if (isMissingBank(status, res.error, bankId)) return [];
+      throw requestError("list operations", status, res.error);
+    }
+    return ProcessingOperationsSchema.parse(res.data).operations;
+  }
+
+  /** One recall request. A bank that was never created recalls nothing. */
+  async #requestRecall(
+    bankId: string,
+    body: RecallBody,
+    signal: AbortSignal | undefined,
+  ): Promise<Pick<RecallResponse, "results">> {
+    const res = await sdk.recallMemories({
+      client: this.#sdkClient,
+      path: { bank_id: bankId },
+      body,
+      ...(signal !== undefined && { signal }),
+    });
+    if (res.error !== undefined) {
+      const status = res.response?.status;
+      // A bank comes into being with its first retain, so a user who
+      // has nothing retained yet has no bank to recall from. That is
+      // an empty memory, not a failure.
+      if (isMissingBank(status, res.error, bankId)) return { results: [] };
+      throw requestError("recall", status, res.error);
+    }
+    return res.data;
   }
 
   async reflect(bankId: string, query: string, options?: ReflectOptions): Promise<ReflectResult> {
@@ -333,6 +374,34 @@ export class HindsightMemoryProvider implements MemoryProvider {
     return { answer: response?.text ?? "" };
   }
 }
+
+/** An operation a Hindsight worker holds. */
+export interface ProcessingOperation {
+  id: string;
+  type: string;
+  /** When the worker last claimed it or finished a batch of it. */
+  movedAt: Date;
+}
+
+/** The fields of the operations list that every version in `hindsightCompat` returns. */
+const ProcessingOperationsSchema = z.object({
+  operations: z.array(
+    z
+      .object({
+        id: z.string(),
+        task_type: z.string(),
+        created_at: z.iso.datetime({ offset: true }),
+        updated_at: z.iso.datetime({ offset: true }).nullish(),
+      })
+      .transform(
+        (op): ProcessingOperation => ({
+          id: op.id,
+          type: op.task_type,
+          movedAt: new Date(op.updated_at ?? op.created_at),
+        }),
+      ),
+  ),
+});
 
 type RecallBody = Parameters<typeof sdk.recallMemories>[0]["body"];
 type ReflectBody = Parameters<typeof sdk.reflect>[0]["body"];

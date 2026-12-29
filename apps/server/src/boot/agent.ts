@@ -36,6 +36,7 @@ import {
   temporalTurnControl,
 } from "../agent/turn/send-turn-control.js";
 import { env } from "../env.js";
+import type { RecallCheck } from "../liveness/recall-check.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
@@ -122,6 +123,8 @@ export interface AgentFunctionWiring {
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
   owedRelay: Pick<OwedEventRelay, "wake">;
+  /** Watches the turns' recalls, and says when auto-recall isn't worth trying. */
+  recall: Pick<RecallCheck, "available" | "observe">;
   /**
    * What the turn reconciler and the retention sweep ask about a row's owner
    * workflow, and what `resume-paused-turn` sends a turn's workflow its update through.
@@ -143,6 +146,7 @@ export function createAgentFunctions(
     skillRunner,
     mcpRegistry,
     owedRelay,
+    recall,
     temporal,
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
@@ -158,7 +162,8 @@ export function createAgentFunctions(
     resolveProvider: core.resolveProvider,
     tools,
     imageToolsLoader,
-    memory: core.memory,
+    memory: recall.observe(core.memory),
+    recallAvailable: () => recall.available(),
     promptSource,
     fileWorkspace: core.fileWorkspace,
     attachmentReader: agentTools.attachmentReader,

@@ -85,6 +85,7 @@ Per-turn state is a **turn context block** on each turn-starting user message: a
 |-|-|
 | Time | `messages.created_at` of the user row, formatted in the configured user timezone (`USER_TIMEZONE`) |
 | Recalled memories | auto-recall in the turn's preparation (`assembleTurnContext`), deduplicated (below), inside the untrusted-context envelope |
+| Recall unavailable | one line, only when the turn's auto-recall failed or was skipped because recall is down ([liveness.md → Recall](liveness.md#recall)); it explains itself, so the system prompt has no guidance for it |
 | Reply modality | `voice` or `text`, from the per-turn voice decision frozen with the turn's inputs — data only; the voice-style guidance is a standing section of the system prompt that applies when the modality is `voice` |
 | Delivery channels | the channel types of the conversation's active sessions, in name order, and in a chat turn those of a chat that asked and has been [moved](transport/sessions.md#replies-follow-a-move-confirmed); read by `loadSystemPrompt` in a chat turn and while rendering in a stage turn — data only; the rules for each channel stay in the system prompt |
 | Core-memory changes | blocks changed since the snapshot and not yet announced, with their current content (see [System Prompt Snapshot](#system-prompt-snapshot-confirmed)) |

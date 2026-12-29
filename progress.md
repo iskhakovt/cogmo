@@ -23,6 +23,7 @@ These items record the setup as it was built. Temporal has since replaced Innges
 - [x] Basic health check endpoint (HTTP) — `GET /health` with IETF `application/health+json` body, bound to `0.0.0.0:9090`, liveness-only
 - [x] Liveness checks ([design/liveness.md](design/liveness.md), Rollout step 2) — the check registry, `/health`'s `warn` status with `checks` for a valid web session, the `cogmo.check.status` gauge, verdict log lines, and the Telegram receive loop's sub-state
 - [x] Cron heartbeats ([design/liveness.md](design/liveness.md), Rollout step 3) — a `crons:heartbeat` entry per scheduled function, read from its Temporal Schedule and last completed run
+- [x] Memory health ([design/liveness.md](design/liveness.md) → Memory) — `memory:recall`, whose probe also ends the skipping of auto-recall during an outage, and `memory:operations` for a Hindsight operation stuck in `processing`
 
 ## Phase 1: MVP — Conversation + Memory
 

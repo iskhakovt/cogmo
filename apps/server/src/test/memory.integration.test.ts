@@ -136,4 +136,22 @@ describe("hindsight memory", () => {
     const result = await memory.recall(`test-uncreated-long-${Date.now()}`, longQuery);
     expect(result.memories).toEqual([]);
   });
+
+  // What the `memory:operations` liveness entry reads (design/liveness.md →
+  // Stuck operations): the retains above gave the bank operations, so the
+  // server's own rows go through the parser whichever are still running.
+  it("lists the operations workers hold, and none for a bank never created", async () => {
+    const signal = AbortSignal.timeout(10_000);
+    const held = await memory.listProcessingOperations(BANK_ID, signal);
+    for (const op of held) expect(op.movedAt.getTime()).toBeLessThanOrEqual(Date.now() + 60_000);
+    await expect(
+      memory.listProcessingOperations(`test-uncreated-ops-${Date.now()}`, signal),
+    ).resolves.toEqual([]);
+  });
+
+  it("probes a bank never created without an error", async () => {
+    await expect(
+      memory.probeRecall(`test-uncreated-probe-${Date.now()}`, AbortSignal.timeout(10_000)),
+    ).resolves.toBeUndefined();
+  });
 });

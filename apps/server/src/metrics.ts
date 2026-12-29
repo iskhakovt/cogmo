@@ -41,7 +41,8 @@ function instruments(): Instruments {
       description: "LLM call iterations per agent loop turn",
     }),
     memoryRecallFailures: meter.createCounter("cogmo.memory.recall.failures", {
-      description: "Auto-recall calls that failed and left the turn without recalled context",
+      description:
+        "Turns left without recalled context by an auto-recall that failed or was skipped as down",
       unit: "{failure}",
     }),
     coreMemoryEdits: meter.createCounter("cogmo.core_memory.edits", {
@@ -108,7 +109,8 @@ export const agentIterations = {
 };
 
 /**
- * Auto-recall failures, labeled by `bank_id`. The turn degrades to a turn
+ * Turns that went on without memories because auto-recall failed, or was
+ * skipped while recall is down, labeled by `bank_id`. The turn degrades to a turn
  * context with no recalled memories rather than failing, so a memory outage
  * otherwise shows up only as an agent that seems to have forgotten things.
  *

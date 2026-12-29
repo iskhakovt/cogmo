@@ -115,6 +115,7 @@ export async function turnPreparation(
     images: mockImages(),
     deliveryRouter,
     userTimezone: "UTC",
+    recallAvailable: () => true,
     prefixViolation: TEST_PREFIX_VIOLATION,
     owedEvents: new DrizzleOwedEventStore(),
     relay: { wake: async () => undefined },

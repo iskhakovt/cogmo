@@ -36,8 +36,13 @@ import {
   egressListenerCheck,
 } from "../liveness/egress-listener-check.js";
 import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
+import {
+  MEMORY_OPERATIONS_CHECK_BOUNDS,
+  memoryOperationsCheck,
+} from "../liveness/memory-operations-check.js";
 import { OPEN_TURN_CHECK_BOUNDS, openTurnCheck } from "../liveness/open-turn-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
+import { RECALL_CHECK_BOUNDS, recallCheck } from "../liveness/recall-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import {
   STALLED_WORKFLOWS_CHECK_BOUNDS,
@@ -255,6 +260,13 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
+  // The owner's bank, the only one a deployment has.
+  const bankId = core.user.id;
+  const recall = recallCheck({
+    probe: (signal) => core.memory.probeRecall(bankId, signal),
+    monotonic: () => SYSTEM_CLOCK.monotonic(),
+    bounds: RECALL_CHECK_BOUNDS,
+  });
   const agent = createAgentFunctions(
     core,
     {
@@ -266,6 +278,7 @@ export async function bootstrapRuntime(
       skillRunner,
       mcpRegistry,
       owedRelay,
+      recall,
       temporal: orchestration.temporal,
     },
     opts,
@@ -297,6 +310,11 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: STALLED_WORKFLOWS_CHECK_BOUNDS,
   });
+  const memoryOperations = memoryOperationsCheck({
+    read: (signal) => core.memory.listProcessingOperations(bankId, signal),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: MEMORY_OPERATIONS_CHECK_BOUNDS,
+  });
   // Before the worker's boot reconciles the Schedules, which the check's grace covers.
   const crons = scheduledFunctions(orchestration.registry);
   const cronHeartbeats = cronChecks({
@@ -312,6 +330,8 @@ export async function bootstrapRuntime(
       firesUnresolved,
       openTurns,
       stalledWorkflows,
+      recall,
+      memoryOperations,
       ...cronHeartbeats,
       ...(egressListener === null
         ? []

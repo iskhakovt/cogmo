@@ -24,6 +24,7 @@ import {
   shownMemories,
   type TurnContextAuthority,
 } from "../turn-context.js";
+import type { TurnRecall } from "./assemble-turn-context.js";
 import type { TurnSystemPromptArgs } from "./freeze-turn-inputs.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
 import type { TurnView } from "./render-turn-view.js";
@@ -48,7 +49,7 @@ export interface FinalizeTurnContextArgs {
   /** The frozen tool definitions every request of the turn sends. */
   toolDefs: ReadonlyArray<ToolDefinition>;
   systemPromptArgs: TurnSystemPromptArgs;
-  recalledMemories: ReadonlyArray<string>;
+  recall: TurnRecall;
   handledAt: Date;
   voiceMode: boolean;
   authority: TurnContextAuthority;
@@ -120,12 +121,13 @@ export async function finalizeTurnContext(
       timezone: args.timezone,
       context: {
         recalledMemories: newMemories(
-          args.recalledMemories,
+          args.recall.memories,
           shownMemories(earlierInView, sentHistory),
         ),
         voiceMode: args.voiceMode,
         channelTypes: args.loadedSystemPrompt.channelTypes,
         authority: args.authority,
+        ...(args.recall.unavailable && { recallUnavailable: true }),
       },
       coreMemoryUpdates: { scope: args.coreMemoryScope, blocks: announced },
     },
