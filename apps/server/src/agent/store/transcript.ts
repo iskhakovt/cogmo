@@ -141,6 +141,12 @@ export interface ChatHistoryMessage {
   turn?: string;
   /** On a user's row, its turn still owes the reply. */
   running?: true;
+  /**
+   * On a turn's reply rows, the ids of the tool calls whose cards stand with
+   * its text: its own, and those of the turn's textless rows after it, or
+   * before it when it is the turn's first with text.
+   */
+  toolUseIds?: readonly string[];
 }
 
 /**

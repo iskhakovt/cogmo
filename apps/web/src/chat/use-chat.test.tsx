@@ -164,6 +164,28 @@ describe("useChat and a reply", () => {
     await expect.poll(texts).toEqual(["hi", "whole"]);
   });
 
+  it("streams each step in a bubble of its own, as the stored rows then show it", async () => {
+    const { receive, texts, isRunning } = await openChat();
+    const event = (data: object): Frame => ({ data: JSON.stringify(data) });
+    await receive(start("t-1"));
+    await receive(delta("My notes."));
+    await receive(event({ type: "tool_start", id: "c-1", name: "read", input: {} }));
+    await receive(event({ type: "tool_result", name: "read", output: "none" }));
+    await receive(delta("All done."));
+    const shown = ["hi", "My notes.[tool-call]", "All done."];
+    await expect.poll(texts).toEqual(shown);
+    expect(isRunning()).toBe(true);
+    await receive(TURN_END);
+    getMessages.mockResolvedValue([
+      HI,
+      { ...reply("m-2", "t-1", "My notes."), toolUseIds: ["c-1"] },
+      { ...reply("m-3", "t-1", "All done."), toolUseIds: [] },
+    ]);
+    await receive(CHANGED);
+    await expect.poll(() => getMessages.mock.calls.length).toBe(2);
+    await expect.poll(texts).toEqual(shown);
+  });
+
   it("starts the next turn's reply apart from one whose end it missed", async () => {
     const { receive, texts } = await openChat();
     await receive(start("t-1"));
@@ -186,6 +208,17 @@ describe("useChat and a reply", () => {
     await receive(abort);
     await receive(CHANGED);
     await expect.poll(texts).toEqual(["hi", "half\n\n⚠️ It broke.", "⚠️ It broke."]);
+  });
+
+  it("notes a turn that stopped at its tools apart from the step before", async () => {
+    const { receive, texts } = await openChat();
+    await receive(start("t-1"));
+    await receive(delta("My notes."));
+    await receive({
+      data: JSON.stringify({ type: "tool_start", id: "c-1", name: "read", input: {} }),
+    });
+    await receive({ event: "turn-abort", data: JSON.stringify({ message: "It broke." }) });
+    await expect.poll(texts).toEqual(["hi", "My notes.[tool-call]", "⚠️ It broke."]);
   });
 
   it("reads history again when a load fails", async () => {

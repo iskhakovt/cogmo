@@ -1,0 +1,1 @@
+**A Web UI reply with several tool steps looks the same while it is written and after.** Each step's text gets its own bubble from the start, with the step's tool cards under it. Before, all the text ran together above the cards, and both moved when the reply finished. The end of a reply is also typed out like the rest instead of appearing at once.
