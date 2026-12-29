@@ -7,8 +7,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { createRegistry } from "../temporal/flow/define.js";
+import { createDispatcher } from "../temporal/flow/dispatcher.js";
 import { windowStateQuery } from "../temporal/flow/messages.js";
-import type { FlowEvent } from "../temporal/flow/types.js";
+import type { FlowCaps, FlowEvent } from "../temporal/flow/types.js";
 import {
   type FlowHarness,
   recordHistory,
@@ -26,6 +28,16 @@ const MAX_WAIT_MS = 1_200;
 
 /** Signals a window run takes before it continues as new. */
 const SIGNALS_PER_RUN = 20;
+
+const CAPS: FlowCaps = {
+  lane: {
+    jobsPerRun: 200,
+    signalsPerRun: 2_000,
+    backlogAlarm: 1_000,
+    carryLimitBytes: 1_500_000,
+  },
+  window: { signalsPerRun: SIGNALS_PER_RUN },
+};
 
 /** A run's id as its window names it: the chain's first run id and the fire's count. */
 const RUN_ID = /^debounce-router:[0-9a-f-]{36}:\d+$/;
@@ -57,15 +69,7 @@ beforeAll(async () => {
   );
   flow = await startFlowHarness(
     [debounceRouterFunction({ idleTimeoutMs: IDLE_MS, maxWaitMs: MAX_WAIT_MS })],
-    {
-      lane: {
-        jobsPerRun: 200,
-        signalsPerRun: 2_000,
-        backlogAlarm: 1_000,
-        carryLimitBytes: 1_500_000,
-      },
-      window: { signalsPerRun: SIGNALS_PER_RUN },
-    },
+    CAPS,
     { activities: { ...createDebounceRouterActivities({ runInTx: fakeRunInTx, transportStore }) } },
   );
 });
@@ -75,9 +79,13 @@ afterAll(async () => {
 });
 
 /** Commit an inbound, then announce it. */
-async function arrive(conversationId: string, inboundMessageId: string): Promise<void> {
+async function arrive(
+  conversationId: string,
+  inboundMessageId: string,
+  dispatcher = flow.dispatcher,
+): Promise<void> {
   newestInbound.set(conversationId, inboundMessageId);
-  const result = await flow.dispatcher.emit([arrived(conversationId, inboundMessageId)]);
+  const result = await dispatcher.emit([arrived(conversationId, inboundMessageId)]);
   expect(result.isOk()).toBe(true);
 }
 
@@ -144,16 +152,28 @@ describe("debounce router", () => {
     );
   });
 
-  it("fires at the ceiling while inbounds keep arriving", async () => {
+  it("fires at the ceiling while inbounds keep arriving", async ({ signal }) => {
+    // A quiet period longer than the test can last, so that only the ceiling
+    // can wake the conversation, however long the runner stalls between two
+    // arrivals. A stall can also leave an arrival after the first wake, which
+    // rightly gets a wake of its own, so the count is not asserted.
+    const router = debounceRouterFunction({ idleTimeoutMs: IDLE_MS, maxWaitMs: MAX_WAIT_MS });
+    const debounce = { ...expectDefined(router.debounce, "debounce"), periodMs: 60 * 60_000 };
+    const dispatcher = createDispatcher({
+      client: flow.temporal.client.workflow,
+      taskQueue: flow.taskQueue,
+      registry: createRegistry([{ ...router, debounce }]),
+      caps: CAPS,
+    });
     const conv = randomUUID();
     const startedAt = Date.now();
-    while (wakes(conv).length === 0 && Date.now() - startedAt < MAX_WAIT_MS * 3) {
-      await arrive(conv, nextId());
+    // Without a ceiling this lasts until the test times out.
+    while (wakes(conv).length === 0 && !signal.aborted) {
+      await arrive(conv, nextId(), dispatcher);
       await wait(IDLE_MS / 2);
     }
 
-    expect(wakes(conv)).toHaveLength(1);
-    expect(Date.now() - startedAt).toBeLessThan(MAX_WAIT_MS + IDLE_MS * 2);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(MAX_WAIT_MS - 60);
   });
 
   it("wakes with the conversation's newest inbound when a late arrival opens the window", async () => {
