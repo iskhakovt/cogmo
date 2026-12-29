@@ -11,9 +11,9 @@
  *      open; with nothing but closed ones, the newest conversation does.
  *   4. Sample the clock, then decide, the first match winning: `expired`;
  *      `superseded` at or below the task's highest dispatched slot;
- *      `no_reachable_channel`; otherwise `dispatched`. Hold a conversation
- *      the fire keeps as step 3 read it; if it was kept for a tab that has
- *      closed since, go back to step 3.
+ *      `no_reachable_channel`; otherwise `dispatched`. Hold the rows a
+ *      dispatch was decided on; if a tab it counted has closed since, end the
+ *      transaction, nothing written, and start again.
  *   5. Write: for a dispatch, the task's `last_dispatched_for`, the fire's
  *      claim, the rotation, the inbound and its owed `inbound/arrived`, in
  *      that order; for a skip, the fire alone.
@@ -23,7 +23,7 @@
  */
 
 import * as R from "remeda";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
@@ -54,6 +54,8 @@ export interface AdmitScheduledFireDeps {
     | "getLastMessageTimes"
     | "findNewestPrivateConversation"
     | "claimNewestConversation"
+    | "lockConversation"
+    | "lockNewestConversation"
     | "createConversation"
   >;
   transportStore: Pick<
@@ -83,18 +85,23 @@ export type AdmissionVerdict =
   | { kind: "skipped"; reason: ScheduledTaskFireSkipReason }
   | { kind: "not_found" };
 
+/** A tab a dispatch was decided on closed before its writes. */
+const TAB_CLOSED = { kind: "tab_closed" } as const;
+
 /**
- * Where a dispatch lands. A `reuse` keeps the conversation `chat` is on or,
- * with every tab closed (`null`), the user's newest. A `rotate` opens a fresh
- * one and moves `channels` there, none when every tab is closed.
+ * Where a dispatch lands, and the `chats` it counted on. A `reuse` keeps the
+ * conversation a chat is on in `sessionId` or, with every tab closed (`null`),
+ * the user's newest. A `rotate` opens a fresh one and moves `chats` there,
+ * none when every tab is closed.
  */
 type Destination =
   | {
       kind: "reuse";
       conversationId: string;
-      chat: ({ sessionId: string } & Pick<ReachableChannel, "receive" | "platformAddress">) | null;
+      sessionId: string | null;
+      chats: ReadonlyArray<ReachableChannel>;
     }
-  | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel> }
+  | { kind: "rotate"; chats: ReadonlyArray<ReachableChannel> }
   | { kind: "none" };
 
 type Landing = Exclude<Destination, { kind: "none" }>;
@@ -121,10 +128,23 @@ export async function admitScheduledFire(
     throw new Error(`fire of task ${args.taskId}: slot ${args.scheduledFor} is no instant`);
   }
 
-  return deps.runInTx(async (tx): Promise<AdmissionVerdict> => {
-    const task = await deps.agentStore.lockScheduledTask(tx, args.taskId);
+  let outcome: AdmissionVerdict | typeof TAB_CLOSED;
+  do {
+    outcome = await admitOnce(deps, args.taskId, scheduledFor);
+  } while (outcome.kind === "tab_closed");
+  return outcome;
+}
+
+/** One admission transaction. */
+async function admitOnce(
+  deps: AdmitScheduledFireDeps,
+  taskId: string,
+  scheduledFor: Date,
+): Promise<AdmissionVerdict | typeof TAB_CLOSED> {
+  return deps.runInTx(async (tx) => {
+    const task = await deps.agentStore.lockScheduledTask(tx, taskId);
     if (task === undefined) return { kind: "not_found" };
-    const fire = await deps.agentStore.findFire(tx, args.taskId, scheduledFor);
+    const fire = await deps.agentStore.findFire(tx, taskId, scheduledFor);
     if (fire === undefined) return { kind: "not_found" };
     // The inbound's key is the fire's own, whatever spelling of the slot the event carried.
     const eventId = buildScheduledTaskFireEvent({
@@ -137,12 +157,12 @@ export async function admitScheduledFire(
   });
 }
 
-/** Steps 3 to 5 for an `owed` fire, from step 3 again when the chat it chose has gone. */
+/** Steps 3 to 5 for an `owed` fire. */
 async function resolveOwed(
   tx: Transaction,
   deps: AdmitScheduledFireDeps,
   owed: OwedFire,
-): Promise<AdmissionVerdict> {
+): Promise<AdmissionVerdict | typeof TAB_CLOSED> {
   const { task, fire } = owed;
   const destination = await readDestination(tx, deps, task);
   const now = deps.clock();
@@ -154,35 +174,32 @@ async function resolveOwed(
       return { kind: "skipped", reason };
     })
     .with({ kind: "dispatch" }, async (dispatch) => {
-      const held = await holdDestination(tx, deps, task, dispatch.destination);
-      if (!held) return resolveOwed(tx, deps, owed);
+      await holdDestination(tx, deps, task, dispatch.destination);
+      // No row records that a tab closed, so ask again once the rows are held.
+      if (!dispatch.destination.chats.every((chat) => isOpen(deps, chat))) return TAB_CLOSED;
       return writeDispatch(tx, deps, { ...owed, now, ...dispatch });
     })
     .exhaustive();
 }
 
 /**
- * Hold a conversation the fire keeps as step 3 read it, until the dispatch
- * commits: a change committed since raises `40001`. False when the chat is a
- * tab that has closed, which no row records. A rotation writes the rows it
- * was decided on itself.
+ * Hold the rows the destination was read from until the dispatch commits; a
+ * change committed since raises `40001`. A rotation's sessions are held by
+ * their move. The user's row comes before any session, as in every opener.
  */
 async function holdDestination(
   tx: Transaction,
   deps: AdmitScheduledFireDeps,
   task: ScheduledTask,
   destination: Landing,
-): Promise<boolean> {
-  return match(destination)
-    .with({ kind: "reuse", chat: null }, async ({ conversationId }) => {
-      await deps.agentStore.claimNewestConversation(tx, { userId: task.userId, conversationId });
-      return true;
+): Promise<void> {
+  await match(destination)
+    .with({ kind: "reuse" }, async ({ conversationId, sessionId }) => {
+      if (sessionId === null) await deps.agentStore.lockNewestConversation(tx, task.userId);
+      await deps.agentStore.lockConversation(tx, conversationId);
+      if (sessionId !== null) await deps.transportStore.lockSession(tx, sessionId);
     })
-    .with({ kind: "reuse", chat: P.nonNullable }, async ({ chat }) => {
-      await deps.transportStore.lockSession(tx, chat.sessionId);
-      return isOpen(deps, chat);
-    })
-    .with({ kind: "rotate" }, () => Promise.resolve(true))
+    .with({ kind: "rotate" }, () => deps.agentStore.claimNewestConversation(tx, task.userId))
     .exhaustive();
 }
 
@@ -247,18 +264,10 @@ async function readDestination(
   const shown =
     read.length > 0 || newest === undefined
       ? (read.length > 0 ? read : channels)
-          .map(({ current, receive, platformAddress }) =>
-            current === null
-              ? null
-              : {
-                  chat: { sessionId: current.sessionId, receive, platformAddress },
-                  conversationId: current.conversationId,
-                  openedAt: current.openedAt,
-                },
-          )
+          .map((chat) => (chat.current === null ? null : { ...chat.current, chats: [chat] }))
           .filter((current) => current !== null)
       : newest.profileId === task.profileId
-        ? [{ chat: null, conversationId: newest.id, openedAt: newest.createdAt }]
+        ? [{ sessionId: null, chats: [], conversationId: newest.id, openedAt: newest.createdAt }]
         : [];
   // The newest session on each conversation: the chats sharing one share its last message.
   const opened = R.pipe(
@@ -270,10 +279,11 @@ async function readDestination(
     tx,
     opened.map((current) => current.conversationId),
   );
-  const candidates = opened.map(({ chat, conversationId, openedAt }) => {
+  const candidates = opened.map(({ sessionId, chats, conversationId, openedAt }) => {
     const lastMessageAt = lastMessages.get(conversationId);
     return {
-      chat,
+      sessionId,
+      chats,
       conversationId,
       lastActiveMs: Math.max(openedAt.getTime(), lastMessageAt?.getTime() ?? 0),
       empty: lastMessageAt === undefined,
@@ -285,10 +295,11 @@ async function readDestination(
       return {
         kind: "reuse",
         conversationId: latest.conversationId,
-        chat: latest.chat,
+        sessionId: latest.sessionId,
+        chats: latest.chats,
       };
     }
-    return { kind: "rotate", channels };
+    return { kind: "rotate", chats: channels };
   };
 }
 
@@ -305,13 +316,13 @@ async function writeDispatch(
 
   const conversationId = await match(args.destination)
     .with({ kind: "reuse" }, ({ conversationId }) => Promise.resolve(conversationId))
-    .with({ kind: "rotate" }, async ({ channels }) => {
+    .with({ kind: "rotate" }, async ({ chats }) => {
       const created = await deps.agentStore.createConversation(tx, {
         userId: task.userId,
         profileId: task.profileId,
         isPrivate: true,
       });
-      await rotateSessions(deps, tx, { conversationId: created.id, channels });
+      await rotateSessions(deps, tx, { conversationId: created.id, channels: chats });
       return created.id;
     })
     .exhaustive();

@@ -172,6 +172,10 @@ export class DrizzleAgentStore implements AgentStore {
   readonly claimNewestConversation = this.#conversations.claimNewestConversation.bind(
     this.#conversations,
   );
+  readonly lockNewestConversation = this.#conversations.lockNewestConversation.bind(
+    this.#conversations,
+  );
+  readonly lockConversation = this.#conversations.lockConversation.bind(this.#conversations);
   readonly setConversationProfile = this.#conversations.setConversationProfile.bind(
     this.#conversations,
   );

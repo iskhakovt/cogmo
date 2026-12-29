@@ -1,3 +1,4 @@
+import type { AgentStore } from "../../agent/store/index.js";
 import type { Transaction } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { TransportStore } from "../store/index.js";
@@ -7,6 +8,7 @@ import { type OpenConversationDeps, openConversation } from "./open-conversation
 
 export interface SupersedeSessionDeps extends OpenConversationDeps {
   transportStore: Pick<TransportStore, "getChatDefaultProfile" | "swapSession">;
+  agentStore: Pick<AgentStore, "claimNewestConversation" | "createConversation" | "getProfile">;
 }
 
 export interface SupersedeSessionArgs {
@@ -31,6 +33,7 @@ export async function supersedeSession(
   tx: Transaction,
   args: SupersedeSessionArgs,
 ): Promise<OpenedSession> {
+  if (args.isPrivate) await deps.agentStore.claimNewestConversation(tx, args.userId);
   const opened = await openConversation(deps, tx, args);
   const swapped = await deps.transportStore.swapSession(tx, args.channelId, args.platformAddress, {
     conversationId: opened.conversationId,

@@ -102,14 +102,26 @@ export interface ConversationStore {
   ): Promise<{ id: string; profileId: string; createdAt: Date } | undefined>;
 
   /**
-   * Keep `conversationId` the user's newest private conversation, under the
-   * profile this transaction read, until it ends. A private conversation
-   * created since, or a change to this one, raises `40001`.
+   * Take the user's turn to open a private conversation, before
+   * {@link createConversation} and any session lock: a write of the user's
+   * row unchanged. Of two at once the second fails with `40001`, and so does a
+   * {@link lockNewestConversation} over the same snapshot. The one opener that
+   * doesn't is a first message at an address (`create-session.ts`).
    */
-  claimNewestConversation(
-    tx: Transaction,
-    args: { userId: string; conversationId: string },
-  ): Promise<void>;
+  claimNewestConversation(tx: Transaction, userId: string): Promise<void>;
+
+  /**
+   * Keep the user's newest private conversation the newest until this
+   * transaction ends: a {@link claimNewestConversation} waits, and one
+   * committed since the snapshot raises `40001`.
+   */
+  lockNewestConversation(tx: Transaction, userId: string): Promise<void>;
+
+  /**
+   * Keep the conversation as this transaction read it, its profile above all,
+   * until it ends: a change waits, and one committed since raises `40001`.
+   */
+  lockConversation(tx: Transaction, conversationId: string): Promise<void>;
 
   /** Update a conversation's active profile. Takes effect on the next turn (current in-flight turn keeps its snapshot). */
   setConversationProfile(tx: Transaction, conversationId: string, profileId: string): Promise<void>;
@@ -185,7 +197,6 @@ export class DrizzleConversationStore implements ConversationStore {
       isPrivate: boolean;
     },
   ): Promise<{ id: string }> {
-    if (params.isPrivate) await this.#claimPrivateConversations(tx, params.userId);
     return single(
       await tx.insert(conversations).values(params).returning({ id: conversations.id }),
     );
@@ -332,24 +343,20 @@ export class DrizzleConversationStore implements ConversationStore {
     return newest;
   }
 
-  async claimNewestConversation(
-    tx: Transaction,
-    { userId, conversationId }: { userId: string; conversationId: string },
-  ): Promise<void> {
-    await this.#claimPrivateConversations(tx, userId);
-    await tx
-      .update(conversations)
-      .set({ isPrivate: conversations.isPrivate })
-      .where(eq(conversations.id, conversationId));
+  async claimNewestConversation(tx: Transaction, userId: string): Promise<void> {
+    await tx.update(users).set({ createdAt: users.createdAt }).where(eq(users.id, userId));
   }
 
-  /**
-   * Write the user's row unchanged, as every transaction does that adds to
-   * their private conversations or decides on which is the newest: of two
-   * over one snapshot, the second fails with `40001`.
-   */
-  async #claimPrivateConversations(tx: Transaction, userId: string): Promise<void> {
-    await tx.update(users).set({ createdAt: users.createdAt }).where(eq(users.id, userId));
+  async lockNewestConversation(tx: Transaction, userId: string): Promise<void> {
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("share");
+  }
+
+  async lockConversation(tx: Transaction, conversationId: string): Promise<void> {
+    await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .for("share");
   }
 
   async setConversationProfile(

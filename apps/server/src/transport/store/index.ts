@@ -465,7 +465,7 @@ export interface TransportStore
 
   /**
    * Every reachable channel for `(userId, profileId)`, distinct on `(channelId,
-   * platformAddress)` with the newest row's `receive` mode. Closed sessions are
+   * platformAddress)` with the `receive` mode of its active row, else its newest. Closed sessions are
    * included — a `/end`-ed Telegram chat is still reachable, the rotation just
    * opens a fresh session against the same `(channelId, platformAddress)`. A
    * revoked Direct client's addresses are not: nobody can read what is sent

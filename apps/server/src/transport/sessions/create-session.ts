@@ -32,7 +32,9 @@ export interface OpenedSession extends Session {
  * holds one — then that session is returned, and `isPrivate` did not apply.
  * Two creates racing on an address converge: the second's insert conflicts
  * with the first's committed row, `40001` retries the caller's transaction,
- * and this lookup finds the row.
+ * and this lookup finds the row. It doesn't claim the newest conversation: a
+ * Direct accept has closed the address's idle session by now, and the claim
+ * comes before any session's lock.
  */
 export async function createSession(
   deps: CreateSessionDeps,

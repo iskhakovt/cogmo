@@ -936,6 +936,17 @@ describe("conversations.create", () => {
     expect(agentStore.createConversation).not.toHaveBeenCalled();
   });
 
+  it("claims the user's newest conversation before opening a private one", async () => {
+    const transportStore = mockTransportStore({
+      resolveUser: vi.fn().mockResolvedValue({ userId: "user-7" }),
+    });
+    const { conversations, agentStore } = setup({ transportStore });
+
+    await conversations.create("tab-1", "handle-7", { isPrivate: true });
+
+    expect(agentStore.claimNewestConversation).toHaveBeenCalledWith(expect.anything(), "user-7");
+  });
+
   it("opens a conversation for the resolved user with the caller's privacy, and binds no session", async () => {
     const transportStore = mockTransportStore({
       resolveUser: vi.fn().mockResolvedValue({ userId: "user-7" }),

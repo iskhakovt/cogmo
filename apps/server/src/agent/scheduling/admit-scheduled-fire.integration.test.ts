@@ -19,6 +19,8 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
+import { createSession } from "../../transport/sessions/create-session.js";
+import { supersedeSession } from "../../transport/sessions/supersede-session.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { channelSessions, inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -379,18 +381,81 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
   });
 
   it("a private conversation created first, with every tab closed: the fire retries onto that one", async () => {
-    const { first, userId, profileId } = await seedClosedTab();
+    const { first, userId, profileId, channelId } = await seedClosedTab();
     const { won, lost, attempts } = await race(
       (runInTx) =>
-        runInTx((tx) => agentStore.createConversation(tx, { userId, profileId, isPrivate: true })),
+        runInTx((tx) =>
+          supersedeSession({ agentStore, transportStore }, tx, {
+            channelId,
+            platformAddress: "another-chat",
+            userId,
+            isPrivate: true,
+            profileId,
+            defaultProfileId: profileId,
+            receive: "all",
+          }),
+        ),
       (runInTx) => admitScheduledFire(deps(runInTx, new Date()), admitArgs(first, SLOT)),
     );
 
     expect(lost).toMatchObject({
       kind: "fulfilled",
-      value: { kind: "dispatched", conversationId: won.id },
+      value: { kind: "dispatched", conversationId: won.conversationId },
     });
     expect(attempts).toBe(2);
+  });
+
+  it("the conversation switches profile first: the fire retries and leaves it", async () => {
+    const { old, first } = await seedClosedTab();
+    const { lost, attempts } = await race(
+      (runInTx) =>
+        runInTx(async (tx) => {
+          const other = await agentStore
+            .createProfile(tx, {
+              userId: null,
+              name: `other-${randomBytes(4).toString("hex")}`,
+              basePrompt: "be brief",
+              model: "claude-test",
+              toolSet: [],
+            })
+            .then(expectOk);
+          await agentStore.setConversationProfile(tx, old, other.id);
+        }),
+      (runInTx) =>
+        admitScheduledFire(
+          { ...deps(runInTx, new Date()), isTabOpen: () => true },
+          admitArgs(first, SLOT),
+        ),
+    );
+
+    expect(lost).toEqual({
+      kind: "fulfilled",
+      value: { kind: "skipped", reason: "no_reachable_channel" },
+    });
+    expect(attempts).toBe(2);
+  });
+
+  it("a rotation moving an idle chat doesn't hold up a first message at another address", async () => {
+    const { first, userId, profileId, channelId } = await seedClosedTab();
+    const idle = new Date(Date.now() + 60 * 60_000);
+    const { won, lost, attempts } = await race(
+      (runInTx) => admitScheduledFire(deps(runInTx, idle), admitArgs(first, SLOT)),
+      (runInTx) =>
+        runInTx((tx) =>
+          createSession({ agentStore, transportStore }, tx, {
+            channelId,
+            platformAddress: "first-message",
+            userId,
+            isPrivate: true,
+            defaultProfileId: profileId,
+            receive: "routed",
+          }),
+        ),
+    );
+
+    assertDispatched(won);
+    expect(lost.kind).toBe("fulfilled");
+    expect(attempts).toBe(1);
   });
 
   it("a discard first: the admission's claim fails with 40001 and its retry reads discarded", async () => {

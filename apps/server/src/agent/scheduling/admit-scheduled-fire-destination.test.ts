@@ -252,6 +252,17 @@ describe("a fire, for a user with one chat", () => {
     expect(await user.fire(() => user.closeTab("tab-1"))).toBe(newest);
   });
 
+  it("lands on the engaged newest conversation when an idle tab closes before the fire is written", async () => {
+    const user = await openUser();
+    const newest = await user.openConversation(true, user.userId);
+    await user.say(newest, 1);
+    await user.say(user.first, 120);
+    await user.show("web", "tab-1", user.first, 120);
+
+    expect(await user.fire(() => user.closeTab("tab-1"))).toBe(newest);
+    expect(await user.shownAt("web", "tab-1")).toBe(user.first);
+  });
+
   it("moves an idle open tab and leaves a closed one", async () => {
     const user = await openUser();
     await user.say(user.first, 300);

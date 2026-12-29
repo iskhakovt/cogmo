@@ -136,7 +136,13 @@ function deps(w: World): AdmitScheduledFireDeps {
         return new Map(id !== undefined && lastMessageAt ? [[id, lastMessageAt]] : []);
       },
       claimNewestConversation: async () => {
-        throw new Error("claimed a conversation for a user with a chat");
+        log("claimNewestConversation");
+      },
+      lockNewestConversation: async () => {
+        throw new Error("held the newest conversation of a user with a chat");
+      },
+      lockConversation: async () => {
+        log("lockConversation");
       },
       findNewestPrivateConversation: async () => {
         throw new Error("asked for the newest conversation of a user with a chat");
@@ -298,17 +304,30 @@ describe("admitScheduledFire", () => {
     ]);
   });
 
-  it("locks the task first, then reads, then samples the clock, then writes", async () => {
+  it("locks the task first, then reads, then samples the clock, then holds, then writes", async () => {
     const w = world();
     await deliver(w, SLOT);
-    expect(w.calls.slice(0, 7)).toEqual([
+    expect(w.calls.slice(0, 8)).toEqual([
       "lockScheduledTask",
       "findFire",
       "findReachableChannels",
       "getLastMessageTimes",
       "clock",
+      "claimNewestConversation",
       "setLastDispatchedFor",
       "claimFire",
+    ]);
+  });
+
+  it("holds a conversation it keeps, and the chat's session, before it writes", async () => {
+    const w = world();
+    w.conversation = { id: "conv-engaged", lastMessageAt: new Date(NOW.getTime() - 30_000) };
+    await deliver(w, SLOT);
+    expect(w.calls.slice(4, 8)).toEqual([
+      "clock",
+      "lockConversation",
+      "lockSession",
+      "setLastDispatchedFor",
     ]);
   });
 

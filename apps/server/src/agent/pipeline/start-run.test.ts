@@ -118,6 +118,8 @@ describe("startPipelineRun", () => {
       firstStage: "gather-context",
       recovered: false,
     });
+    expect(agentStore.claimNewestConversation).toHaveBeenCalledWith(expect.anything(), "user-1");
+    expect(agentStore.claimNewestConversation).toHaveBeenCalledBefore(transportStore.moveSession);
     expect(agentStore.createConversation).toHaveBeenCalledWith(expect.anything(), {
       userId: "user-1",
       profileId: "profile-1",

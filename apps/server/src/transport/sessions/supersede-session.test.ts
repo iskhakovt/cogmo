@@ -23,6 +23,10 @@ describe("supersedeSession", () => {
     const superseded = await supersedeSession({ transportStore, agentStore }, FAKE_TX, args);
 
     expect(transportStore.resolveSession).not.toHaveBeenCalled();
+    expect(agentStore.claimNewestConversation).toHaveBeenCalledWith(expect.anything(), "user-1");
+    expect(agentStore.claimNewestConversation).toHaveBeenCalledBefore(
+      vi.mocked(transportStore.swapSession),
+    );
     expect(agentStore.createConversation).toHaveBeenCalledWith(expect.anything(), {
       userId: "user-1",
       profileId: "profile-explicit",
