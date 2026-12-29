@@ -77,7 +77,10 @@ async function startServer(port: number) {
     if (transport === undefined) res.writeHead(404).end("Session not found");
     else await transport.handleRequest(req, res);
   });
-  await new Promise<void>((resolve) => http.listen(port, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    http.once("error", reject);
+    http.listen(port, "127.0.0.1", resolve);
+  });
   const stop = async () => {
     const closed = new Promise((resolve) => http.close(resolve));
     http.closeAllConnections();
@@ -126,7 +129,7 @@ describe("a conversation whose HTTP server restarts", () => {
 
     const repeated = await visit("conv-a", "a3");
     expect(repeated).toContain("visit 1");
-    expect(repeated).toContain("this call ran in a new one");
+    expect(repeated).toContain("sent again in a new one");
     const next = await visit("conv-a", "a4");
     expect(next).toContain("visit 2");
     expect(next).not.toContain("a new one");

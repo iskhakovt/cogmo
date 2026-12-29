@@ -75,6 +75,7 @@ const STATES = {
   live: server(OK, LIVE_SESSION),
   in_use: server(OK, IN_USE),
   live_unhealthy: server(UNHEALTHY, LIVE_SESSION),
+  in_use_unhealthy: server(UNHEALTHY, IN_USE),
   /** The server ended the session, which one call still holds. */
   ended: ENDED,
   /** As `ended`, with the replacement connecting. */
@@ -229,6 +230,18 @@ const TABLE: Record<StateName, Record<EventName, Row>> = {
     reset: ["ok", "live", []],
     idle_expired: ["unhealthy", "none", ["abort", "close", "log"]],
     idle_used: ["unhealthy", "live", ["arm_idle"]],
+    pool_closed: ENDS_LIVE,
+  },
+  in_use_unhealthy: {
+    ...ignores("unhealthy", "in_use"),
+    get: ["unhealthy", "in_use", ["settle"]],
+    released: ["unhealthy", "live", []],
+    transport_closed_own: ["unhealthy", "none", ["abort"]],
+    session_ended_own: ["unhealthy", "none", ["abort", "log"]],
+    evict: ENDS_LIVE,
+    reset: ["ok", "in_use", []],
+    idle_expired: ["unhealthy", "in_use", ["arm_idle"]],
+    idle_used: ["unhealthy", "in_use", ["arm_idle"]],
     pool_closed: ENDS_LIVE,
   },
   ended: {

@@ -328,9 +328,14 @@ describe("a session the server has ended", () => {
     await pool.close();
   });
 
-  it.each(["evict", "close"] as const)(
-    "%s waits for an ended session's connection to close, and for the replacement's",
-    async (teardown) => {
+  it.each([
+    ["evict", "old"],
+    ["evict", "replacement"],
+    ["close", "old"],
+    ["close", "replacement"],
+  ] as const)(
+    "%s waits for an ended session's connection to close, and for the replacement's, the %s one closing first",
+    async (teardown, first) => {
       const closing = Promise.withResolvers<void>();
       const old = { ...fakeConnection(), close: vi.fn(() => closing.promise) };
       const replacement = fakeConnection();
@@ -359,10 +364,12 @@ describe("a session the server has ended", () => {
       await flush();
       expect(closeReplacement).toHaveBeenCalledOnce();
       expect(done.settled).toBe(false);
-      closing.resolve();
+      const [sooner, later] =
+        first === "old" ? [closing, closingReplacement] : [closingReplacement, closing];
+      sooner.resolve();
       await flush();
       expect(done.settled).toBe(false);
-      closingReplacement.resolve();
+      later.resolve();
       await done.promise;
 
       expectDefined(held.runs[0], "run").fail(new Error("closed"));

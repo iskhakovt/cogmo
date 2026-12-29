@@ -67,8 +67,8 @@ describe("mcpDescriptorToToolSpec", () => {
       `could not connect to the MCP server: ${externalContent("HTTP 403: go away")}`,
     ],
     [
-      { code: "session_ended", error: new Error("HTTP 404: go away") },
-      `the MCP call failed: ${externalContent("HTTP 404: go away")}`,
+      { code: "session_ended", error: new Error("go away") },
+      `the MCP call failed: the server answered 404, as if it had ended the session, and again in a new session: ${externalContent("go away")}`,
     ],
     [{ code: "evicted" }, "MCP server was removed"],
     [
@@ -142,7 +142,7 @@ describe("mcpDescriptorToToolSpec", () => {
         return spec.handler({}, {} as never);
       });
       const [succeeded, failed] = await Promise.all(outcomes);
-      const told = expect.stringMatching(/<\/external_content>\n.*ran in a new one/);
+      const told = expect.stringMatching(/<\/external_content>\n.*sent again in a new one/);
       expect(succeeded?._unsafeUnwrap()).toEqual(repeated ? told : externalContent("x"));
       expect(failed?._unsafeUnwrapErr().message).toEqual(
         repeated ? told : `the MCP tool reported an error: ${externalContent("x")}`,

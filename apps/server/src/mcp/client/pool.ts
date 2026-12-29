@@ -57,7 +57,7 @@ interface ConnectFailure {
  *   call reconnects; a second failed connect in a row, whoever's, leaves the
  *   server unhealthy, opening no session until `reset`.
  * - **Ended session.** A call the server answered with `session_ended` runs
- *   once more in a new session, shared with the conversation's others that were.
+ *   once more in a new session, shared with the conversation's other calls answered so.
  * - **Idle eviction.** Each live connection has a timer, closing it once it
  *   has gone `idleEvictionMs` unused.
  * - **Cap.** A server has at most `maxSessionsPerServer` sessions.
