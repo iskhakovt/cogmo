@@ -127,7 +127,7 @@ describe("mcpDescriptorToToolSpec", () => {
   });
 
   it.each([true, false])(
-    "tells the model of the lost session only on a repeated call: %o",
+    "tells the model its session was replaced only on a repeated call: %o",
     async (repeated) => {
       const outcomes = [false, true].map((isError) => {
         const spec = mcpDescriptorToToolSpec({
@@ -142,7 +142,9 @@ describe("mcpDescriptorToToolSpec", () => {
         return spec.handler({}, {} as never);
       });
       const [succeeded, failed] = await Promise.all(outcomes);
-      const told = expect.stringMatching(/<\/external_content>\n.*sent again in a new one/);
+      const told = expect.stringMatching(
+        /<\/external_content>\n.*sent again in a new one.*may be gone/,
+      );
       expect(succeeded?._unsafeUnwrap()).toEqual(repeated ? told : externalContent("x"));
       expect(failed?._unsafeUnwrapErr().message).toEqual(
         repeated ? told : `the MCP tool reported an error: ${externalContent("x")}`,

@@ -130,6 +130,7 @@ describe("a conversation whose HTTP server restarts", () => {
     const repeated = await visit("conv-a", "a3");
     expect(repeated).toContain("visit 1");
     expect(repeated).toContain("sent again in a new one");
+    expect(repeated).toContain("may be gone");
     const next = await visit("conv-a", "a4");
     expect(next).toContain("visit 2");
     expect(next).not.toContain("a new one");

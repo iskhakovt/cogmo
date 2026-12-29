@@ -84,11 +84,12 @@ async function callTool(
 /**
  * The outcome of a call sent again because the server had ended the session.
  * Its success would otherwise hide that the state earlier calls set, such as a
- * selected project or a login, was not there when it ran.
+ * selected project or a login, may not have been there when it ran. A server
+ * that keeps nothing by session has lost nothing, so the note claims no loss.
  */
 function inNewSession(outcome: ToolOutcome): ToolOutcome {
   const note =
-    "\nThe MCP server had ended its session with this conversation, so this call was sent again in a new one. What earlier calls set up in the old one, such as open pages, logins or selections, is gone.";
+    "\nThe MCP server had ended its session with this conversation, so this call was sent again in a new one. What earlier calls set up in the old one, such as open pages, logins or selections, may be gone.";
   return outcome
     .map((text) => `${text}${note}`)
     .mapErr(({ message }) => ({ message: `${message}${note}` }));
