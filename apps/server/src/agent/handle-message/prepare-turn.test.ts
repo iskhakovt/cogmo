@@ -26,7 +26,7 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { profiles, turnContexts, turns } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
-import { RECALL_UNAVAILABLE } from "../turn-context.js";
+import { RECALL_UNAVAILABLE, SKILL_RESULTS_HEADER, SKILL_RESULTS_SHOWN } from "../turn-context.js";
 import { buildTurnInputs, type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
 import { rebuildTurnView } from "./rebuild-turn-view.js";
 
@@ -1310,6 +1310,21 @@ describe("prepareTurn after a scheduled skill's result", () => {
     await completeTurn(prep, turnId);
     const later = await prepare("thanks");
     expect((await rebuiltBytes(prep, later)).split("USD 1.17 for 1 GBP")).toHaveLength(2);
+  });
+
+  it("counts the results it has no room for, and no later turn brings them back", async () => {
+    const { prep, place, prepare } = await placing();
+    for (let i = 0; i < SKILL_RESULTS_SHOWN + 2; i++) await place(`rate ${i};`);
+
+    const turnId = await prepare("and in euros?");
+
+    const bytes = await rebuiltBytes(prep, turnId);
+    expect(bytes).toContain("2 earlier ones aren't shown here.");
+    expect(bytes).not.toContain("rate 1;");
+    expect(bytes).toContain("rate 2;");
+    await completeTurn(prep, turnId);
+    const later = await prepare("thanks");
+    expect((await rebuiltBytes(prep, later)).split(SKILL_RESULTS_HEADER)).toHaveLength(2);
   });
 
   it("prepares the same bytes again when the turn's preparation is retried", async () => {

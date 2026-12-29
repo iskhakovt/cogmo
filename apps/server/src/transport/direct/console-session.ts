@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import type { DirectReply } from "@cogmo/contracts";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
@@ -212,11 +213,11 @@ export class DirectConsole implements ConsoleSession {
     return match(status)
       .with({ state: "pending" }, { state: "running" }, (): Verdict => ({ kind: "open", answered }))
       .with({ state: "failed" }, ({ failureKind }): Verdict => {
-        this.#deps.print(`(the turn failed: ${failureKind}; your next message retries it)`);
+        this.#print(`(the turn failed: ${failureKind}; your next message retries it)`);
         return { kind: "done", outcome: { kind: "failed", failureKind } };
       })
       .with({ state: "interrupted" }, (): Verdict => {
-        this.#deps.print("(stopped for a newer message; its reply answers both)");
+        this.#print("(stopped for a newer message; its reply answers both)");
         return { kind: "done", outcome: { kind: "interrupted" } };
       })
       .with({ state: "answered" }, ({ messageId, text }): Verdict => {
@@ -230,11 +231,16 @@ export class DirectConsole implements ConsoleSession {
       .exhaustive();
   }
 
+  /** Print what the server sent, without the control characters that would act on the terminal. */
+  #print(line: string): void {
+    this.#deps.print(stripVTControlCharacters(line).replace(/[^\P{Cc}\n\t]/gu, ""));
+  }
+
   /** Print the reply from its status text; its feed entry's text, if it arrives, is not printed again. */
   #fromStatus(answered: { messageId: string; text: string }): LineOutcome {
     this.#printedFromStatus.add(answered.messageId);
-    this.#deps.print(answered.text === "" ? "(answered with images only)" : answered.text);
-    this.#deps.print("(read from the message's status: its feed entry has not arrived)");
+    this.#print(answered.text === "" ? "(answered with images only)" : answered.text);
+    this.#print("(read from the message's status: its feed entry has not arrived)");
     return { kind: "answered" };
   }
 
@@ -292,7 +298,7 @@ export class DirectConsole implements ConsoleSession {
       ])
       .with({ kind: "notice" }, ({ text }) => [`[notice] ${text}`])
       .exhaustive();
-    for (const line of lines) this.#deps.print(`${prefix}${line}`);
+    for (const line of lines) this.#print(`${prefix}${line}`);
   }
 
   /**

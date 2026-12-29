@@ -15,8 +15,8 @@ import {
 import type { HeadVerdict } from "../transcript-head.js";
 import {
   renderTurnContext,
-  type SkillResult,
   type TurnContextAuthority,
+  type UnshownSkillResults,
   withTurnContext,
 } from "../turn-context.js";
 import type { SubstitutedInbound } from "./inbound-batch.js";
@@ -40,7 +40,7 @@ export interface AssembleTurnContextArgs {
   authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
   /** The scheduled skills' results the turn tells the agent of. */
-  skillResults: ReadonlyArray<SkillResult>;
+  skillResults: UnshownSkillResults;
   timezone: string;
   turnLogger: Logger;
 }

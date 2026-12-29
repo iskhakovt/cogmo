@@ -290,7 +290,14 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     findUserMessage: vi.fn().mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     getMessageStamp: vi.fn().mockResolvedValue(undefined),
-    listUnshownSkillResults: vi.fn().mockResolvedValue([]),
+    listUnshownSkillResults: vi
+      .fn()
+      .mockImplementation(async (_tx, { conversationId, profileId }) => ({
+        conversationId,
+        profileId,
+        latest: [],
+        older: 0,
+      })),
     markSkillResultsShown: vi.fn().mockResolvedValue(undefined),
     listSkillResults: vi.fn().mockResolvedValue([]),
     getMessage: vi.fn().mockResolvedValue(undefined),

@@ -1,16 +1,16 @@
-import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { HARNESS_ROW_TAGS } from "../../llm/types.js";
 import { skillRunMessages } from "../../skills/store/schema.js";
-import { seedConversation } from "../../test/agent-store-fixtures.js";
+import { seedConversation, seedProfile } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
+import { SKILL_RESULTS_SHOWN } from "../turn-context.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { conversationSummaries, messages, profiles, systemPromptSnapshots } from "./schema.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
@@ -1935,7 +1935,11 @@ describe("scheduled skills' results", () => {
       seedSkillResult(tx, { userId, profileId, conversationId, text, outcome });
     const unshown = (turnRowId: string) =>
       tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId, profileId }));
-    return { conversationId, profileId, say, place, unshown };
+    const mark = (messageId: string, ids: readonly [string, ...string[]], older = false) =>
+      tx((trx) =>
+        store.markSkillResultsShown(trx, { conversationId, profileId, messageId, ids, older }),
+      );
+    return { userId, conversationId, profileId, say, place, unshown, mark };
   }
 
   it("lists what no turn has shown, oldest first, with whether a chat took it", async () => {
@@ -1944,7 +1948,7 @@ describe("scheduled skills' results", () => {
     const lost = await place("EUR 1.10", { status: "failed", reason: "outcome_lost" });
     await place("EUR 1.11", null);
 
-    expect(await unshown(await say())).toEqual([
+    expect((await unshown(await say())).latest).toEqual([
       {
         id: sent,
         skillName: "rates",
@@ -1963,26 +1967,61 @@ describe("scheduled skills' results", () => {
   });
 
   it("gives a result to one turn, and to that turn again", async () => {
-    const { say, place, unshown } = await setup();
+    const { say, place, unshown, mark } = await setup();
     const id = await place("EUR 1.09", SENT);
     const [first, second] = [await say(), await say()];
 
-    await tx((trx) => store.markSkillResultsShown(trx, { ids: [id], messageId: first }));
-    await tx((trx) => store.markSkillResultsShown(trx, { ids: [id], messageId: second }));
+    await mark(first, [id]);
+    await mark(second, [id]);
 
-    expect((await unshown(first)).map((result) => result.id)).toEqual([id]);
-    expect(await unshown(second)).toEqual([]);
+    expect((await unshown(first)).latest.map((result) => result.id)).toEqual([id]);
+    expect((await unshown(second)).latest).toEqual([]);
   });
 
-  it("marks every id of a long list", async () => {
-    const { say, place, unshown } = await setup();
-    const id = await place("EUR 1.09", SENT);
+  it("reads the newest and counts the older ones, which marking them takes along", async () => {
+    const { say, place, unshown, mark } = await setup();
+    const placed: string[] = [];
+    for (let i = 0; i < SKILL_RESULTS_SHOWN + 2; i++) placed.push(await place(`EUR ${i}`, SENT));
     const [first, second] = [await say(), await say()];
-    const ids = [...Array.from({ length: 1_000 }, () => randomUUID()), id];
 
-    await tx((trx) => store.markSkillResultsShown(trx, { ids, messageId: first }));
+    const { latest, older } = await unshown(first);
+    const [oldest, ...rest] = latest.map((result) => result.id);
+    expect([oldest, ...rest]).toEqual(placed.slice(2));
+    expect(older).toBe(2);
 
-    expect(await unshown(second)).toEqual([]);
+    await mark(first, [expectDefined(oldest, "oldest"), ...rest], true);
+    expect(await unshown(second)).toMatchObject({ latest: [], older: 0 });
+    // The turn that has them reads the same again.
+    expect(await unshown(first)).toMatchObject({ latest, older });
+  });
+
+  it("leaves an older result it didn't count, and a private profile's, for a later turn", async () => {
+    const { userId, conversationId, profileId, say, place, unshown, mark } = await setup();
+    const settledSince = await place("EUR 1.08", SENT);
+    const id = await place("EUR 1.09", SENT);
+    const messageId = await say();
+    await mark(messageId, [id]);
+    expect((await unshown(await say())).latest.map((result) => result.id)).toEqual([settledSince]);
+
+    await db.update(profiles).set({ name: "own", private: true }).where(eq(profiles.id, profileId));
+    const other = await seedProfile(tx);
+    const newer = await seedSkillResult(tx, {
+      userId,
+      profileId: other,
+      conversationId,
+      text: "EUR 1.10",
+      outcome: SENT,
+    });
+    await tx((trx) =>
+      store.markSkillResultsShown(trx, {
+        conversationId,
+        profileId: other,
+        messageId,
+        ids: [newer],
+        older: true,
+      }),
+    );
+    expect((await unshown(await say())).latest.map((result) => result.id)).toEqual([settledSince]);
   });
 
   it("keeps a private profile's result from a turn of another profile", async () => {
@@ -1993,20 +2032,20 @@ describe("scheduled skills' results", () => {
       tx((trx) =>
         store.listUnshownSkillResults(trx, { conversationId, turnRowId, profileId: turnRowId }),
       );
-    expect(await ofAnother()).toHaveLength(1);
+    expect((await ofAnother()).latest).toHaveLength(1);
 
     await db.update(profiles).set({ private: true }).where(eq(profiles.id, profileId));
 
-    expect(await ofAnother()).toEqual([]);
-    expect(await unshown(turnRowId)).toHaveLength(1);
+    expect(await ofAnother()).toMatchObject({ latest: [], older: 0 });
+    expect((await unshown(turnRowId)).latest).toHaveLength(1);
   });
 
   it("lists every one for the conversation's history, being sent or shown alike", async () => {
-    const { conversationId, say, place } = await setup();
+    const { conversationId, say, place, mark } = await setup();
     const shown = await place("EUR 1.09", SENT);
     const sending = await place("EUR 1.10", null);
     const messageId = await say();
-    await tx((trx) => store.markSkillResultsShown(trx, { ids: [shown], messageId }));
+    await mark(messageId, [shown]);
 
     expect(await tx((trx) => store.listSkillResults(trx, conversationId))).toEqual([
       { id: shown, skillName: "rates", text: "EUR 1.09" },

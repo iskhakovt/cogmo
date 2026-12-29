@@ -119,6 +119,36 @@ describe("DirectConsole", () => {
       );
     });
 
+    it("prints every entry without its control characters, newlines and tabs kept", async () => {
+      const { api, directConsole, printed } = harness();
+      const text = "\u001b[2Ja\u001b]0;title\u0007\tb\r\nc\u0008\u009b31md\u007f";
+      api.accept.mockResolvedValue(ACCEPTED);
+      api.replies.mockResolvedValueOnce(
+        page(3, [
+          { kind: "notice", position: 1, address: ADDRESS, text },
+          { kind: "notice", position: 2, address: "o\u001b[31mther", text: "x" },
+          reply(3, { text }),
+        ]),
+      );
+      api.status.mockResolvedValue(ANSWERED);
+
+      await directConsole.send("hello");
+
+      expect(printed).toEqual(["[notice] a\tb\ncd", "[other] [notice] x", "a\tb\ncd"]);
+    });
+
+    it("prints a reply read from its status without them too", async () => {
+      const { api, directConsole, printed } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      api.status.mockResolvedValue(
+        ok({ state: "answered", messageId: MESSAGE_ID, text: "a\u001b[2J\u0007b" }),
+      );
+
+      await directConsole.send("hello");
+
+      expect(printed[0]).toBe("ab");
+    });
+
     it("retries an unreachable accept with the same key and time", async () => {
       const { api, directConsole, slept } = harness();
       api.accept

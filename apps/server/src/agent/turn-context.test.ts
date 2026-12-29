@@ -14,7 +14,6 @@ import {
   renderTurnContext,
   replaceTurnContext,
   SKILL_RESULTS_HEADER,
-  SKILL_RESULTS_SHOWN,
   type SkillResult,
   shownMemories,
   type TurnContext,
@@ -465,13 +464,13 @@ describe("renderTurnContext — scheduled skills' results", () => {
     createdAt: new Date("2026-09-25T07:00:00Z"),
     ...over,
   });
-  const render = (skillResults: SkillResult[]) =>
+  const render = (latest: SkillResult[], older = 0) =>
     renderTurnContext({
       handledAt: HANDLED_AT,
       timezone: "Europe/London",
       coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
       context: context(),
-      skillResults,
+      skillResults: { conversationId: "c-1", profileId: "p-1", latest, older },
     });
 
   it("tells of each with its skill, time and text, the text marked as from outside", () => {
@@ -492,15 +491,10 @@ describe("renderTurnContext — scheduled skills' results", () => {
     expect(rendered.split("</turn_context>")).toHaveLength(2);
   });
 
-  it("shows the newest and counts the rest, each cut", () => {
-    const results = Array.from({ length: SKILL_RESULTS_SHOWN + 2 }, (_, i) =>
-      result({ id: `r-${i}`, text: `<${i}>${"x".repeat(5_000)}` }),
-    );
-    const rendered = render(results);
+  it("counts the older ones, and cuts each it shows", () => {
+    const rendered = render([result({ text: "x".repeat(5_000) })], 2);
     expect(rendered).toContain("2 earlier ones aren't shown here.");
-    expect(rendered.match(/x+/g)?.filter((run) => run.length > 100)).toHaveLength(
-      SKILL_RESULTS_SHOWN,
-    );
+    expect(rendered).toContain("x".repeat(1_000));
     expect(rendered).not.toContain("x".repeat(4_000));
   });
 

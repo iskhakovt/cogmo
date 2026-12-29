@@ -23,7 +23,8 @@ import { TURN_SOURCES } from "./turn-authority.js";
  * written before the field. `recallUnavailable` is present when the turn's
  * auto-recall failed, or was skipped because recall is known to be down.
  * `skillResultIds` are the scheduled skills' results (`skill_run_messages`) the
- * block told the agent of, counted ones included; absent when there were none.
+ * block shows, oldest first, absent when there were none; `olderSkillResults`
+ * how many before them it only counts, absent when it shows them all.
  */
 export const TurnContextSchema = z.object({
   recalledMemories: z.array(z.string()),
@@ -41,6 +42,7 @@ export const TurnContextSchema = z.object({
     .exactOptional(),
   recallUnavailable: z.literal(true).exactOptional(),
   skillResultIds: z.array(z.string()).nonempty().exactOptional(),
+  olderSkillResults: z.number().int().positive().exactOptional(),
 });
 
 export type TurnContext = z.infer<typeof TurnContextSchema>;
@@ -74,6 +76,16 @@ export interface SkillResult {
   /** False when Cogmo can't tell that a chat took it. */
   delivered: boolean;
   createdAt: Date;
+}
+
+/** What a turn on the conversation, of the profile, has to be told of. */
+export interface UnshownSkillResults {
+  conversationId: string;
+  profileId: string;
+  /** The newest, {@link SKILL_RESULTS_SHOWN} at most, oldest first. */
+  latest: ReadonlyArray<SkillResult>;
+  /** How many came before them. */
+  older: number;
 }
 
 /**
@@ -115,8 +127,8 @@ export interface TurnContextInput {
   context: TurnContext;
   /** The blocks `context.announcedCoreMemoryBlocks` names, with their content, in the turn's scope. */
   coreMemoryUpdates: CoreMemoryView;
-  /** The results no turn has shown, oldest first; absent for a turn that isn't told of them. */
-  skillResults?: ReadonlyArray<SkillResult>;
+  /** The results no turn has shown; absent for a turn that isn't told of them. */
+  skillResults?: UnshownSkillResults;
 }
 
 /**
@@ -152,7 +164,7 @@ export function renderTurnContext({
       : []),
     ...(context.recallUnavailable === true ? [RECALL_UNAVAILABLE] : []),
     ...(coreMemoryUpdates.blocks.length > 0 ? [formatCoreMemoryUpdates(coreMemoryUpdates)] : []),
-    ...(skillResults !== undefined && skillResults.length > 0
+    ...(skillResults !== undefined && skillResults.latest.length > 0
       ? [formatSkillResults(skillResults, timezone)]
       : []),
     delivery.join("\n"),
@@ -161,13 +173,11 @@ export function renderTurnContext({
 }
 
 /** The newest results, each its own words in the envelope a tool result has, and a count of the rest. */
-function formatSkillResults(results: ReadonlyArray<SkillResult>, timezone: string): string {
-  const shown = results.slice(-SKILL_RESULTS_SHOWN);
-  const omitted = results.length - shown.length;
+function formatSkillResults({ latest, older }: UnshownSkillResults, timezone: string): string {
   return [
     SKILL_RESULTS_HEADER,
-    ...(omitted > 0 ? [`${omitted} earlier ones aren't shown here.`] : []),
-    ...shown.map(
+    ...(older > 0 ? [`${older} earlier ones aren't shown here.`] : []),
+    ...latest.map(
       ({ skillName, text, delivered, createdAt }) =>
         `${skillName}, ${formatTime(createdAt, timezone)}, ${
           delivered ? "sent to the user" : "the user may not have received it"

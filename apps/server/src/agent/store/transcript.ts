@@ -22,7 +22,12 @@ import { skillRunMessages, skillRuns, skills } from "../../skills/store/schema.j
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
-import type { SkillResult, TurnContext } from "../turn-context.js";
+import {
+  SKILL_RESULTS_SHOWN,
+  type SkillResult,
+  type TurnContext,
+  type UnshownSkillResults,
+} from "../turn-context.js";
 import {
   conversationSummaries,
   conversations,
@@ -381,7 +386,8 @@ export interface TranscriptStore {
 
   /**
    * The scheduled skills' results in the conversation that no turn has shown,
-   * or that the turn of user row `turnRowId` has, oldest first. One still being
+   * or that the turn of user row `turnRowId` has: the newest
+   * `SKILL_RESULTS_SHOWN`, and how many are older. One still being
    * sent waits for a later turn, which knows how the send ended. A private
    * profile's result is for a turn of that profile alone: the conversation can
    * change its profile while a turn of another is prepared.
@@ -389,12 +395,22 @@ export interface TranscriptStore {
   listUnshownSkillResults(
     tx: Transaction,
     params: { conversationId: string; turnRowId: string; profileId: string },
-  ): Promise<SkillResult[]>;
+  ): Promise<UnshownSkillResults>;
 
-  /** Record that the turn of user row `messageId` shows these results; one another turn has stays its. */
+  /**
+   * Record that the turn of user row `messageId` shows these results, oldest
+   * first, and with `older` that it counts every one before them that
+   * `listUnshownSkillResults` lists; one another turn has stays its.
+   */
   markSkillResultsShown(
     tx: Transaction,
-    params: { ids: ReadonlyArray<string>; messageId: string },
+    params: {
+      conversationId: string;
+      profileId: string;
+      messageId: string;
+      ids: ReadonlyArray<string>;
+      older: boolean;
+    },
   ): Promise<void>;
 
   /** Every scheduled skill's result in the conversation, oldest first. */
@@ -899,7 +915,12 @@ export class DrizzleTranscriptStore implements TranscriptStore {
   async listUnshownSkillResults(
     tx: Transaction,
     params: { conversationId: string; turnRowId: string; profileId: string },
-  ): Promise<SkillResult[]> {
+  ): Promise<UnshownSkillResults> {
+    const { conversationId, turnRowId, profileId } = params;
+    const listed = and(
+      settledResultFor(tx, { conversationId, profileId }),
+      or(isNull(skillRunMessages.shownMessageId), eq(skillRunMessages.shownMessageId, turnRowId)),
+    );
     const rows = await tx
       .select({
         id: skillRunMessages.id,
@@ -911,43 +932,45 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .from(skillRunMessages)
       .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
       .innerJoin(skills, eq(skills.id, skillRuns.skillId))
-      .innerJoin(profiles, eq(profiles.id, skillRuns.runAsProfileId))
-      .where(
-        and(
-          eq(skillRunMessages.conversationId, params.conversationId),
-          inArray(skillRunMessages.status, ["sent", "failed"]),
-          or(eq(profiles.id, params.profileId), eq(profiles.private, false)),
-          or(
-            isNull(skillRunMessages.shownMessageId),
-            eq(skillRunMessages.shownMessageId, params.turnRowId),
-          ),
-        ),
-      )
-      .orderBy(asc(skillRunMessages.id));
-    return rows.map(({ status, text, ...row }) => ({
-      ...row,
-      text: placedText(row.id, text),
-      delivered: status === "sent",
-    }));
+      .where(listed)
+      .orderBy(desc(skillRunMessages.id))
+      .limit(SKILL_RESULTS_SHOWN);
+    const total =
+      rows.length < SKILL_RESULTS_SHOWN ? rows.length : await tx.$count(skillRunMessages, listed);
+    return {
+      conversationId,
+      profileId,
+      latest: rows.reverse().map(({ status, text, ...row }) => ({
+        ...row,
+        text: placedText(row.id, text),
+        delivered: status === "sent",
+      })),
+      older: total - rows.length,
+    };
   }
 
   async markSkillResultsShown(
     tx: Transaction,
-    params: { ids: ReadonlyArray<string>; messageId: string },
+    params: {
+      conversationId: string;
+      profileId: string;
+      messageId: string;
+      ids: ReadonlyArray<string>;
+      older: boolean;
+    },
   ): Promise<void> {
-    // Each id is a parameter of the statement, which takes 65,535.
-    for (const ids of R.chunk([...params.ids], 1_000)) {
-      await tx
-        .update(skillRunMessages)
-        .set({ shownMessageId: params.messageId })
-        .where(
-          and(
-            inArray(skillRunMessages.id, ids),
-            inArray(skillRunMessages.status, ["sent", "failed"]),
-            isNull(skillRunMessages.shownMessageId),
-          ),
-        );
-    }
+    const shown = inArray(skillRunMessages.id, [...params.ids]);
+    const [first] = params.ids;
+    await tx
+      .update(skillRunMessages)
+      .set({ shownMessageId: params.messageId })
+      .where(
+        and(
+          settledResultFor(tx, params),
+          isNull(skillRunMessages.shownMessageId),
+          params.older && first !== undefined ? or(shown, lt(skillRunMessages.id, first)) : shown,
+        ),
+      );
   }
 
   async listSkillResults(
@@ -1023,6 +1046,28 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .limit(1);
     return rows[0];
   }
+}
+
+/**
+ * A scheduled skill's result in the conversation whose send has ended and that
+ * a turn of the profile may be told of: a private profile's, its own alone.
+ */
+function settledResultFor(
+  tx: Transaction,
+  { conversationId, profileId }: { conversationId: string; profileId: string },
+) {
+  return and(
+    eq(skillRunMessages.conversationId, conversationId),
+    inArray(skillRunMessages.status, ["sent", "failed"]),
+    inArray(
+      skillRunMessages.runId,
+      tx
+        .select({ id: skillRuns.id })
+        .from(skillRuns)
+        .innerJoin(profiles, eq(profiles.id, skillRuns.runAsProfileId))
+        .where(or(eq(profiles.id, profileId), eq(profiles.private, false))),
+    ),
+  );
 }
 
 /** The text of a result that is in a conversation (`chk_skill_run_messages_placed`). */

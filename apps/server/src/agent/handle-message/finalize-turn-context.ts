@@ -21,9 +21,9 @@ import {
   findTurnContext,
   newMemories,
   replaceTurnContext,
-  type SkillResult,
   shownMemories,
   type TurnContextAuthority,
+  type UnshownSkillResults,
 } from "../turn-context.js";
 import type { TurnRecall } from "./assemble-turn-context.js";
 import type { TurnSystemPromptArgs } from "./freeze-turn-inputs.js";
@@ -56,7 +56,7 @@ export interface FinalizeTurnContextArgs {
   authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
   /** The results the provisional turn context told of. */
-  skillResults: ReadonlyArray<SkillResult>;
+  skillResults: UnshownSkillResults;
   timezone: string;
   turnLogger: Logger;
 }
