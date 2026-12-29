@@ -2119,56 +2119,62 @@ What a successful scheduled run returns reaches its run-as user as a message, wi
 **Unit.** A `skill_run_messages` row, one per run (unique `run_id`), whose status is `skill_run_message_status`.
 
 ```
-result owed ──deliver──▶ sending ──a chat took it──▶ sent
+result owed ──placed──▶ sending ──a chat has it──▶ sent
                  │          └──no chat took it, or the outcome is lost──▶ failed
-                 └──no reachable chat──▶ skipped
+                 └──no reachable chat, or never placed──▶ skipped
 ```
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
 | the result is owed | `finishRun`, in the transaction that finishes the run | the finish won its transition; the run succeeded, its trigger is `cron`, it is no shadow run, and `hasResult` | the owed event `skills/run.returned` `{ skillId, runId }`, id `skill-run-returned-<runId>` ([owed-events.md](owed-events.md)) |
 | insert → `sending` | `deliverSkillResult`, once the text is built | keyed on `run_id`; a chat is reachable | `conversation_id`, `text`; for an idle chat, the rotation too |
-| insert → `skipped` | the same | keyed on `run_id`; no chat is reachable | `reason = 'no_reachable_channel'` |
-| `sending` → `sent` | the same, after the send | `status = 'sending'` | – |
+| insert → `skipped: no_reachable_channel` | the same | keyed on `run_id`; no chat is reachable | the reason |
+| insert → `skipped: not_placed` | `settleSkillResult`, run by the workflow once `deliverSkillResult`'s attempts are out | keyed on `run_id`; no row yet | the reason |
+| `sending` → `sent` | `deliverSkillResult`, after the send | `status = 'sending'` | – |
 | `sending` → `failed` | the same, after the send | `status = 'sending'` | `reason`: `no_open_chat` (no active session could show it) or `post_failed` |
-| `sending` → `failed: outcome_lost` | an attempt that finds the row `sending` | `status = 'sending'` | the reason. It sends nothing |
-| shown | the preparation of the conversation's next chat turn, in the transaction that stores its turn context | `shown_message_id IS NULL` | `shown_message_id`, the turn's user row |
+| `sending` → `failed: outcome_lost` | an attempt that finds the row `sending`, or `settleSkillResult` | `status = 'sending'` | the reason. Neither sends |
+| shown | the preparation of the conversation's next chat turn, in the transaction that stores its turn context | `status IN ('sent', 'failed') AND shown_message_id IS NULL`, for the ids the stored context holds | `shown_message_id`, the turn's user row |
 
-**Delivery.** `skill-run-returned` (`transport/`) is triggered by the event, on a lane of one per skill, so a skill's results arrive in the order its runs ended. Its workflow runs one activity, `deliverSkillResult`. The row is committed as `sending` before anything is sent, and only the attempt that inserted it sends, so a run has at most one send however often the activity, the event or the process is repeated. The price is a send whose outcome is lost: it isn't tried again, since the chat may have it.
+**Delivery.** `skill-run-returned` (`transport/`) is triggered by the event. Its workflow runs one activity, `deliverSkillResult` (2 min, 5 attempts), and, if that fails for good, `settleSkillResult` (1 min, 5 attempts). An attempt reads the row before it does anything else, so a retry neither sends nor rotates twice. The row is committed as `sending` before anything is sent, and only the attempt that inserted it sends, so a run has at most one send however often the activity, the event or the process is repeated. The price is a send whose outcome is lost: it isn't tried again, since the chat may have it.
 
-**Where it goes.** The conversation a scheduled task's fire would land in, by the same code: [scheduling.md → Admission](scheduling.md#admission) step 3 for the run's `run_as` user and profile, rotation included. That conversation runs the run's own profile, and a chat on another profile's conversation is rotated onto a fresh one, so a private profile's result never enters a conversation of another profile. The message goes to every active session of the conversation, as a reply does.
+**Where it goes.** The conversation a scheduled task's fire would land in, by the same code (`agent/scheduling/destination.ts`): [scheduling.md → Admission](scheduling.md#admission) step 3 for the run's `run_as` user and profile, rotation included. That conversation runs the run's own profile, and a chat that is on another profile's conversation is not reachable, so a private profile's result never enters a conversation or a chat of another profile. The message goes to every active session of the conversation, as a reply does.
 
-**With no reachable chat** the row is `skipped` and logged, and nothing is sent later: a result is news of its moment. `cogmo skills runs` shows the output.
+**With no reachable chat**, which includes a user whose only chat is on another profile, the row is `skipped` and logged, and nothing is sent later: a result is news of its moment, and a reminder is skipped there too. `cogmo skills runs` shows the output.
 
 **The text** (`renderSkillResult`), built once and stored. A string is sent as it is. An object is one `name: value` line for each field that isn't nothing, or the value alone when one field is left; any other value inside is JSON. The channel puts the skill's name above it.
 
-- **Secrets.** Before anything is stored, the value of every secret the manifest declares at the run's sha is masked, in each string of the output and again in the finished text, and so is anything `redactSecretsInText` recognises. A secret that can't be read fails the attempt.
+- **Secrets.** Before anything is stored, the value of every secret the manifest declares at the run's sha is masked, in each string of the output and again in the finished text, and so is anything `redactSecretsInText` recognises. A declared secret that isn't stored masks nothing; one that can't be read or decrypted fails the attempt. **Residual:** a value the skill derived from a secret passes unless it has a shape `redactSecretsInText` knows.
 - **Length.** The stored text is cut at 20,000 characters, after masking. A chat applies its own limit: Telegram cuts to one message with `fitTelegramMessage`, as its other notices do.
 - **Untrusted.** Every channel shows it as plain text: Telegram sends no parse mode and breaks up `/command` with a word joiner, and the Web UI renders text nodes. No tap or command is read from it.
 
-**The next question.** The conversation's next chat turn carries each result not yet shown, in its [turn context](prompt-caching.md#turn-context-confirmed): the skill, the time, whether it was sent or may not have arrived, and the text as [content from outside](agents.md#security-content-from-outside-confirmed). The ten newest are shown, each cut at 4,000 characters, with a count of the rest. The block stays in the transcript, so later turns read it too. A placed result counts as activity on a conversation that has messages, so an answer to it finds the conversation still open; one that holds only results never goes idle, as an empty one doesn't. The Observer reads messages, so a result is not extracted into memory.
+**The next question.** The conversation's next chat turn carries the results not yet shown, in its [turn context](prompt-caching.md#turn-context-confirmed): the skill, the time, whether it was sent or may not have arrived, and the text as [content from outside](agents.md#security-content-from-outside-confirmed). The ten newest are shown, each cut at 4,000 characters, with a count of the rest; the context records the ids of all of them, so none comes back later as news. They are read before compaction, which counts them. The block stays in the transcript, so later turns read it too. A placed result counts as activity on a conversation that has messages, so an answer to it finds the conversation still open; one that holds only results never goes idle, as an empty one doesn't. A skill that reports more often than the idle window therefore keeps its conversation open. The Observer reads messages, so a result is not extracted into memory.
 
-**The Web UI** has no send to repeat: an open tab gets the message on its stream, and a conversation's history lists its results among its messages by time, so a tab opened later shows them.
+**The Web UI** shows the row itself: a conversation's history lists its results among its messages by time, and an open tab also gets the message on its stream. So a result on the Web UI is `sent` whether or not a tab is open.
+
+**Data.** `run_id`, `conversation_id` and `shown_message_id` are foreign keys, so a row's fields are columns tied to its status by CHECKs. Rows are kept as `skill_runs` are.
 
 **Failures.** S12's notice of a failed run ([Run failures](#run-failures) → Events) is the same unit: a run either returns or fails, so `run_id` stays the key, and `skills/run.failed` drives the same delivery with another text.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| The process dies before the finish commits | the run `executed` or earlier, no event | the finish and the event commit together; the attempt that finishes the run owes it |
+| The process dies before the finish commits | the run `executed` or earlier, no event | the finish and the event commit together; the attempt that finishes the run owes it. **Residual:** a run no attempt finishes ([Run failures](#run-failures) → Stuck runs) owes nothing |
 | It dies after the finish, before the event is published | the event owed | the relay publishes it |
 | The event is delivered twice | one row | the second delivery finds the row settled, or `sending` as below |
 | The activity dies before its insert commits | no row | the retry starts over |
 | It dies after the insert, before, during or after the send | `sending` | the retry settles it `failed: outcome_lost`. **Residual:** a crash in that window can lose the message; the run has the output and the next turn is told the user may not have it |
-| The activity's attempts run out before the insert (database, or a secret that can't be read) | no row | **Residual:** no message. The lane reports `flow/function.failed`, and the run has the output |
-| The attempts run out after it | `sending` | shown to the next turn as `failed` is |
+| The activity's attempts run out before the insert (database, or a secret that can't be read) | `skipped: not_placed` | **Residual:** no message; logged, and the run has the output |
+| The attempts run out after it | `failed: outcome_lost` | as the crash above |
+| `settleSkillResult`'s attempts run out too | no row, or `sending` | **Residual:** the workflow fails and is logged; no turn is told |
 | The chat refuses the message, or its service is down | `failed: post_failed` | logged; as above, not tried again |
 | Two chats share the conversation and one refuses | `sent` | one of them has it; the refusal is logged |
-| The chat moves to another conversation between the insert and the send | `failed: no_open_chat`, or sent to the sessions still there | the row stays with the conversation it was placed in |
-| A turn is being prepared as the row is inserted | `shown_message_id` null | the turn after shows it |
+| The chat moves to another conversation between the insert and the send | `failed: no_open_chat`, or sent to the sessions still there | **Residual:** no message; the row stays with the conversation it was placed in, whose next turn is told |
+| Two results of one skill are published out of order | both `sent` | **Residual:** the older arrives last. The relay promises no order between events ([owed-events.md](owed-events.md)) |
+| A turn is prepared while the row is `sending`, or as it is inserted | `shown_message_id` null | the turn after shows it |
 | Preparation is retried after its commit | the ids of the stored context | the first attempt's context is kept, and only what it names is marked |
 | A turn that carried a result fails | shown | its user row and context stay in the transcript |
 | The skill is disabled, or its secret changed, between the run and the send | as without it | the run's own sha names the secrets. **Residual:** a secret's old value is no longer known, so only a recognisable shape is masked |
 | Temporal's database is lost | no row, or `sending` | **Residual:** an event already published is not published again |
+| The deploy that ships this, over runs in flight | a run the old build finished owes no event | **Residual:** its result isn't sent. Every later run's is, of skills already on a schedule too |
 
 ## Host context (`ctx`) `[confirmed]`
 
@@ -3102,10 +3108,10 @@ skill_run_messages (
   id               UUID v7 PK,
   run_id           UUID NOT NULL UNIQUE REFERENCES skill_runs(id),  -- written through ON CONFLICT DO UPDATE with a no-op SET
   status           skill_run_message_status NOT NULL,     -- 'sending', 'sent', 'failed', 'skipped'
-  reason           skill_run_message_reason,              -- nullable: 'no_reachable_channel' iff skipped; 'no_open_chat', 'post_failed' or 'outcome_lost' iff failed (CHECK)
+  reason           skill_run_message_reason,              -- nullable: 'no_reachable_channel' or 'not_placed' iff skipped; 'no_open_chat', 'post_failed' or 'outcome_lost' iff failed (CHECK)
   conversation_id  UUID REFERENCES conversations(id),     -- nullable: null iff skipped (CHECK)
   text             TEXT,                                  -- nullable: null iff skipped (CHECK); what was sent, masked and cut
-  shown_message_id UUID REFERENCES messages(id),          -- nullable: the user row whose turn context carried it; null until then, and when skipped (CHECK)
+  shown_message_id UUID REFERENCES messages(id),          -- nullable: the user row whose turn context carried it; null until then; set only when sent or failed (CHECK)
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 
