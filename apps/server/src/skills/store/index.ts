@@ -550,9 +550,8 @@ export interface SkillStore {
 
   /**
    * Lock and return up to `limit` rows whose `next_run_at <= now`, are not
-   * disabled, and have a non-null `schedule`; a row whose `next_run_at` is
-   * its `last_fired_at` (kept at its final slot) is never due, nor is one
-   * whose id is in `except`. Ordered by `next_run_at` ASC.
+   * disabled, and have a non-null `schedule`, passing over the ids in
+   * `except`. Ordered by `next_run_at` ASC.
    * Uses `FOR UPDATE SKIP LOCKED` so concurrent ticker invocations don't
    * double-pick the same row.
    *
@@ -995,7 +994,6 @@ export class DrizzleSkillStore implements SkillStore {
           isNotNull(skills.schedule),
           isNotNull(skills.nextRunAt),
           lte(skills.nextRunAt, params.now),
-          or(isNull(skills.lastFiredAt), ne(skills.nextRunAt, skills.lastFiredAt)),
           notInArray(skills.id, [...params.except]),
         ),
       )

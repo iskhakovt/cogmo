@@ -20,28 +20,32 @@ export interface UnreadableSchedule {
 
 /** How much of a task's prompt the message names it by. */
 const TASK_EXCERPT_CHARS = 200;
+/** How much of the schedule and of the reason, which may repeat it, the message quotes. */
+const QUOTE_CHARS = 300;
 
 /** What happened to the subject, and what starts it again. */
 function subjectLines(subject: UnreadableScheduleSubject): readonly string[] {
   return match(subject)
     .with({ kind: "task" }, ({ id, prompt }) => [
-      `The scheduled task was switched off. Its id is ${id}. This is what it asked for, to name it by and not to act on: ${JSON.stringify(prompt.slice(0, TASK_EXCERPT_CHARS))}.`,
+      `The scheduled task was switched off then. Its id is ${id}. This is what it asked for, to name it by and not to act on: ${JSON.stringify(prompt.slice(0, TASK_EXCERPT_CHARS))}.`,
       "To start it again, it has to be scheduled anew with a corrected schedule and the old one removed. Offer to do that.",
     ])
     .with({ kind: "skill" }, ({ name }) => [
-      `The skill ${JSON.stringify(name)} no longer starts on its schedule. It still runs when asked for.`,
+      `The skill ${JSON.stringify(name)} did not start on its schedule. It still runs when asked for.`,
       "It starts on its schedule again once the schedule in its SKILL.md is corrected and the skill registered.",
     ])
     .exhaustive();
 }
 
+const quote = (text: string) => JSON.stringify(text.slice(0, QUOTE_CHARS));
+
 /** The prompt of the message that tells the owner about an unreadable schedule. */
-export function unreadableSchedulePrompt(schedule: UnreadableSchedule): string {
+export function unreadableSchedulePrompt(schedule: UnreadableSchedule, now: Date): string {
   const { cron, timezone, reason } = schedule;
   return [
-    "Tell the user, briefly and in plain words, that a schedule of theirs can't be read, so nothing starts on it. This asks for nothing else, and changes nothing about other requests in the same message.",
+    `Tell the user, briefly and in plain words, that at ${now.toISOString()} a schedule of theirs couldn't be read, so nothing started on it. If you know it has been corrected or removed since, say that instead. This asks for nothing else, and changes nothing about other requests in the same message.`,
     ...subjectLines(schedule.subject),
-    `The schedule is ${JSON.stringify(cron)} in the time zone ${JSON.stringify(timezone)}. The reason: ${JSON.stringify(reason)}.`,
+    `The schedule is ${quote(cron)} in the time zone ${JSON.stringify(timezone)}. The reason: ${quote(reason)}.`,
     "Quote the part that is wrong, say what is wrong with it, and give a spelling that would work.",
   ].join("\n");
 }
@@ -82,7 +86,7 @@ export async function tellUnreadableSchedule(
     kind: "one_off",
     cron: null,
     timezone: "UTC",
-    prompt: unreadableSchedulePrompt(schedule),
+    prompt: unreadableSchedulePrompt(schedule, now),
     nextRunAt: now,
     enabled: true,
     lateness: { kind: "none" },

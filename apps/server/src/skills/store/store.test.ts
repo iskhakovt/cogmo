@@ -1121,6 +1121,26 @@ describe("DrizzleSkillStore", () => {
       expect(due).toEqual([]);
     });
 
+    it("passes over the ids it is given", async () => {
+      const seed = (name: string) =>
+        seedSkill({
+          name,
+          schedule: "0 8 * * *",
+          scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+        });
+      const passed = await seed("passed");
+      const due = await seed("due");
+
+      const rows = await tx((trx) =>
+        store.lockDueScheduledSkills(trx, {
+          now: new Date("2026-06-01T09:00:00Z"),
+          limit: 10,
+          except: [passed.id],
+        }),
+      );
+      expect(rows.map((row) => row.id)).toEqual([due.id]);
+    });
+
     it("locks due rows in next_run_at order", async () => {
       const a = await seedSkill({
         name: "later",

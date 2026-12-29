@@ -334,7 +334,7 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
       }),
     ]);
     const { prompt } = expectDefined(notices[0], "notice");
-    expect(prompt).toContain('The skill "broken" no longer starts on its schedule');
+    expect(prompt).toContain('The skill "broken" did not start on its schedule');
     expect(prompt).toContain('The schedule is "0 25 * * *" in the time zone "UTC"');
     expect(prompt).toMatch(/The reason: ".*25.*"/);
     expect(error).toHaveBeenCalledTimes(1);
@@ -396,6 +396,31 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
       await tick({ runInTx: tx, store, userTimezone: "UTC", now: () => NOW, batchSize: 1 }),
     ).toEqual([{ skillId: other.id, gitSha: SHA, scheduledFor: "2026-06-01T08:00:00.000Z" }]);
     expect(await db.select().from(scheduledTasks)).toHaveLength(2);
+  });
+
+  it("fires a slot equal to the last fired one while the schedule goes on", async () => {
+    // A redeploy after the clock was set back computes the fired slot again.
+    const slot = new Date("2026-06-01T08:00:00Z");
+    const row = await seedScheduled({ schedule: "0 8 * * *", scheduleNextRunAt: slot });
+    await db.update(skills).set({ lastFiredAt: slot }).where(eq(skills.id, row.id));
+
+    await tickAt(NOW);
+
+    expect(await tx((trx) => store.getSkillById(trx, row.id))).toMatchObject({
+      nextRunAt: new Date("2026-06-02T08:00:00Z"),
+    });
+  });
+
+  it("quotes no more than a part of a very long schedule", async () => {
+    await seedScheduled({
+      schedule: `0 25 ${"1,".repeat(5000)}1 * *`,
+      scheduleNextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+
+    await tickAt(NOW);
+
+    const [notice] = await db.select().from(scheduledTasks);
+    expect(expectDefined(notice, "notice").prompt.length).toBeLessThan(4_000);
   });
 
   it("fires the last slot of a schedule that has run out once, and tells nobody", async () => {

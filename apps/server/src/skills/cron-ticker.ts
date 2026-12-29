@@ -29,7 +29,7 @@
  *     the owner, once per registered version (design/scheduling.md →
  *     Unreadable schedules).
  *   - One with no occurrence after `now()` fires its last slot and keeps it as
- *     `next_run_at`. The due pick skips a row whose slot has fired.
+ *     `next_run_at`. Once that slot is its `last_fired_at`, it is passed over.
  *
  * Parallel to `src/agent/scheduling/ticker.ts` which serves the
  * `scheduled_tasks` table. Shared design: same FOR UPDATE SKIP LOCKED
@@ -52,9 +52,9 @@ import { type OwedEventStore, refusedOf } from "../temporal/store/index.js";
 import type { SkillRow, SkillStore } from "./store/index.js";
 
 /**
- * Hard cap on rows picked per tick. Personal-scale single-user usage is
- * dozens-not-hundreds; 100 bounds the transaction and the owed events it
- * records. Matches the `scheduled-task-ticker` cap by design — the two cron
+ * Hard cap on fires per tick; rows that can't fire are passed over on top of it.
+ * Personal-scale single-user usage is dozens-not-hundreds; 100 bounds the
+ * owed events the transaction records. Matches the `scheduled-task-ticker` cap by design — the two cron
  * systems share a load profile and we want one knob to tune.
  */
 const TICK_BATCH_SIZE = 100;
@@ -94,7 +94,10 @@ export function createSkillCronTickerActivities(
 }
 
 /** What the advance does with one due row. */
-type RowPlan = { kind: "fire"; nextRunAt: Date } | { kind: "unparseable"; message: string };
+type RowPlan =
+  | { kind: "fire"; nextRunAt: Date }
+  | { kind: "exhausted" }
+  | { kind: "unparseable"; message: string };
 
 /**
  * Lock the due rows, advance each, and owe their fires in lock order: one
@@ -107,7 +110,7 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
   const { picked, refused, unreadable } = await deps.runInTx(async (tx) => {
     const fires: SkillCronFireData[] = [];
     const unreadable: Array<{ skillId: string; message: string }> = [];
-    // Unreadable rows stay due, so the pick goes past them until the batch is full.
+    // Rows that can't fire stay due, so the pick goes past them until the batch is full.
     const passedOver: string[] = [];
     let due: readonly SkillRow[];
     do {
@@ -125,6 +128,9 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
               lastFiredAt: row.nextRunAt,
               nextRunAt,
             });
+          })
+          .with({ kind: "exhausted" }, async () => {
+            passedOver.push(row.id);
           })
           .with({ kind: "unparseable" }, async ({ message }) => {
             passedOver.push(row.id);
@@ -209,8 +215,13 @@ function firePayload(row: SkillRow & { nextRunAt: Date }): SkillCronFireData {
  */
 function planRow(row: ScheduledSkillRow, now: Date, userTimezone: string): RowPlan {
   return nextOccurrence(row.schedule, userTimezone, now).match(
-    // With no occurrence after `now`, the slot is the last: it stays as the cursor.
-    (next): RowPlan => ({ kind: "fire", nextRunAt: next ?? row.nextRunAt }),
+    (next): RowPlan => {
+      if (next !== null) return { kind: "fire", nextRunAt: next };
+      // The slot is the last: it fires once and stays as the cursor.
+      return row.lastFiredAt?.getTime() === row.nextRunAt.getTime()
+        ? { kind: "exhausted" }
+        : { kind: "fire", nextRunAt: row.nextRunAt };
+    },
     ({ message }) => ({ kind: "unparseable", message }),
   );
 }

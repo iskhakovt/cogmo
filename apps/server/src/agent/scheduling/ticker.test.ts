@@ -856,6 +856,20 @@ describe("advanceDueScheduledTasks's fires", () => {
         await tick({ runInTx: tx, store, now: () => new Date(NOW.getTime() + 60_000) }),
       ).toEqual([{ taskId: notice.id, scheduledFor: NOW.toISOString() }]);
       expect(await tx((trx) => store.listScheduledTasks(trx, userId))).toHaveLength(2);
+
+      // Enabled again unrepaired, it is switched off again without a second message.
+      await tx((trx) => store.enableScheduledTask(trx, broken.id));
+      await advanceDueScheduledTasks({
+        runInTx: tx,
+        store,
+        owedEvents: owedStore,
+        relay: { wake: async () => undefined },
+        now: () => new Date(NOW.getTime() + 120_000),
+      });
+      expect(await tx((trx) => store.getScheduledTask(trx, broken.id))).toMatchObject({
+        enabled: false,
+      });
+      expect(await tx((trx) => store.listScheduledTasks(trx, userId))).toHaveLength(2);
     } finally {
       error.mockRestore();
     }
