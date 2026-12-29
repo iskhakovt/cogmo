@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import {
   afterAll,
   afterEach,
@@ -30,6 +31,7 @@ import {
   type SkillRunIdentity,
   type SkillStore,
 } from "./store/index.js";
+import { skills } from "./store/schema.js";
 
 let db: Database;
 let tx: Transactor;
@@ -333,13 +335,62 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     ]);
     const { prompt } = expectDefined(notices[0], "notice");
     expect(prompt).toContain('The skill "broken" no longer starts on its schedule');
-    expect(prompt).toContain('The schedule is "0 25 * * *" (UTC)');
+    expect(prompt).toContain('The schedule is "0 25 * * *" in the time zone "UTC"');
     expect(prompt).toMatch(/The reason: ".*25.*"/);
     expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith(
       { skillId: broken.id, err: expect.stringContaining("25") },
       "skill's schedule does not parse; it does not fire",
     );
+  });
+
+  it("fires the slot it was due at once its schedule can be read", async () => {
+    const broken = await seedScheduled({
+      schedule: "0 25 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+    expect(await tickAt(NOW)).toEqual([]);
+
+    await db.update(skills).set({ schedule: "0 7 * * *" }).where(eq(skills.id, broken.id));
+
+    expect(await tickAt(new Date("2026-06-01T09:01:00Z"))).toEqual([
+      { skillId: broken.id, gitSha: SHA, scheduledFor: "2026-06-01T07:00:00.000Z" },
+    ]);
+  });
+
+  it("tells again about another registered version, and another owner", async () => {
+    const broken = await seedScheduled({
+      schedule: "0 25 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+    await tickAt(NOW);
+
+    await db
+      .update(skills)
+      .set({ gitSha: "f".repeat(40) })
+      .where(eq(skills.id, broken.id));
+    await tickAt(NOW);
+    expect(await db.select().from(scheduledTasks)).toHaveLength(2);
+
+    const [user] = await db.insert(users).values({}).returning({ id: users.id });
+    const otherUser = expectDefined(user, "user").id;
+    await db.update(skills).set({ runAsUserId: otherUser }).where(eq(skills.id, broken.id));
+    await tickAt(NOW);
+    expect((await db.select().from(scheduledTasks)).map((task) => task.userId).sort()).toEqual(
+      [runAs.userId, runAs.userId, otherUser].sort(),
+    );
+  });
+
+  it("blames the server's time zone setting when that is what can't be read", async () => {
+    await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T07:00:00Z") });
+
+    await tick({ runInTx: tx, store, userTimezone: "Nowhere/Bad", now: () => NOW });
+
+    const [notice] = await db.select().from(scheduledTasks);
+    const { prompt, timezone } = expectDefined(notice, "notice");
+    expect(prompt).toContain("USER_TIMEZONE setting is not a time zone");
+    expect(prompt).not.toContain("SKILL.md");
+    expect(timezone).toBe("UTC");
   });
 
   it("fires the last slot of a schedule that has run out once, and tells nobody", async () => {
@@ -351,7 +402,14 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     expect(await tickAt(NOW)).toEqual([
       { skillId: spent.id, gitSha: SHA, scheduledFor: "2026-06-01T08:00:00.000Z" },
     ]);
-    expect(await tickAt(new Date("2026-06-01T09:01:00Z"))).toEqual([]);
+    // Out of the due pick, so it takes no place in a full batch.
+    const other = await seedScheduled({
+      name: "other",
+      scheduleNextRunAt: new Date("2026-06-01T09:00:00Z"),
+    });
+    expect(
+      await tick({ runInTx: tx, store, userTimezone: "UTC", now: () => NOW, batchSize: 1 }),
+    ).toEqual([{ skillId: other.id, gitSha: SHA, scheduledFor: "2026-06-01T09:00:00.000Z" }]);
 
     expect(await db.select().from(scheduledTasks)).toEqual([]);
     expect(error).not.toHaveBeenCalled();

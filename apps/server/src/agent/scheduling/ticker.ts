@@ -47,7 +47,7 @@ import {
   type ScheduledTask,
 } from "../store/index.js";
 import { countRuns, latestRun, nextOccurrence } from "./cron.js";
-import { unreadableScheduleNotice } from "./unreadable-schedule.js";
+import { tellUnreadableSchedule } from "./unreadable-schedule.js";
 
 /**
  * Hard cap on rows picked per tick. Personal-scale single-user usage is
@@ -79,7 +79,8 @@ export interface SchedulingTickerDeps {
     | "lockDueScheduledTasks"
     | "advanceScheduledTask"
     | "disableScheduledTask"
-    | "createScheduledTask"
+    | "getScheduledTaskByIdempotencyKey"
+    | "createOrRecoverScheduledTask"
     | "insertOrRecoverFire"
     | "expireOwedFires"
     | "pruneResolvedFires"
@@ -151,18 +152,17 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
         })
         .with({ kind: "unparseable" }, async ({ cron, message }) => {
           await deps.store.disableScheduledTask(tx, row.id);
-          await deps.store.createScheduledTask(
+          await tellUnreadableSchedule(
+            deps.store,
             tx,
-            unreadableScheduleNotice(
-              { userId: row.userId, profileId: row.profileId },
-              {
-                subject: { kind: "task", id: row.id, prompt: row.prompt },
-                cron,
-                timezone: row.timezone,
-                reason: message,
-              },
-              now,
-            ),
+            {
+              subject: { kind: "task", id: row.id, prompt: row.prompt, slot: row.nextRunAt },
+              owner: { userId: row.userId, profileId: row.profileId },
+              cron,
+              timezone: row.timezone,
+              reason: message,
+            },
+            now,
           );
           unparseable.push({ taskId: row.id, message });
         })

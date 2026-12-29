@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNotNull,
   isNull,
@@ -549,12 +550,13 @@ export interface SkillStore {
 
   /**
    * Lock and return up to `limit` rows whose `next_run_at <= now`, are not
-   * disabled, and have a non-null `schedule`. Ordered by `next_run_at` ASC.
+   * disabled, and have a non-null `schedule`; a row whose `next_run_at` is
+   * not after its `last_fired_at` (kept at its final slot) is never due. Ordered by `next_run_at` ASC.
    * Uses `FOR UPDATE SKIP LOCKED` so concurrent ticker invocations don't
    * double-pick the same row.
    *
-   * Caller MUST advance every returned row in the same transaction via
-   * {@link advanceSkillSchedule}; otherwise the row re-fires on the next
+   * Caller MUST advance every row it fires in the same transaction via
+   * {@link advanceSkillSchedule}; a row left alone is due again on the next
    * tick.
    *
    * Replay-safety: the return value is the ticker's activity result,
@@ -992,6 +994,7 @@ export class DrizzleSkillStore implements SkillStore {
           isNotNull(skills.schedule),
           isNotNull(skills.nextRunAt),
           lte(skills.nextRunAt, params.now),
+          or(isNull(skills.lastFiredAt), gt(skills.nextRunAt, skills.lastFiredAt)),
         ),
       )
       .orderBy(asc(skills.nextRunAt))

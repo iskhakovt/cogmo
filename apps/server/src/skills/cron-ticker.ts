@@ -29,8 +29,7 @@
  *     the owner, once per registered version (design/scheduling.md →
  *     Unreadable schedules).
  *   - One with no occurrence after `now()` fires its last slot and keeps it as
- *     `next_run_at`; a row whose `next_run_at` equals its `last_fired_at` is
- *     spent and is skipped.
+ *     `next_run_at`. The due pick skips a row whose slot has fired.
  *
  * Parallel to `src/agent/scheduling/ticker.ts` which serves the
  * `scheduled_tasks` table. Shared design: same FOR UPDATE SKIP LOCKED
@@ -42,9 +41,9 @@
 
 import { match } from "ts-pattern";
 import { nextOccurrence } from "../agent/scheduling/cron.js";
-import { unreadableScheduleNotice } from "../agent/scheduling/unreadable-schedule.js";
+import { tellUnreadableSchedule } from "../agent/scheduling/unreadable-schedule.js";
 import type { AgentStore } from "../agent/store/index.js";
-import type { Transaction, Transactor } from "../db/index.js";
+import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { buildSkillCronFireEvent, type SkillCronFireData } from "../temporal/events.js";
 import { defineFunction } from "../temporal/flow/define.js";
@@ -95,8 +94,7 @@ export function createSkillCronTickerActivities(
 }
 
 /** What the advance does with one due row. */
-type RowPlan =
-  { kind: "fire"; nextRunAt: Date } | { kind: "spent" } | { kind: "unparseable"; message: string };
+type RowPlan = { kind: "fire"; nextRunAt: Date } | { kind: "unparseable"; message: string };
 
 /**
  * Lock the due rows, advance each, and owe their fires in lock order: one
@@ -120,9 +118,20 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
             nextRunAt,
           });
         })
-        .with({ kind: "spent" }, async () => undefined)
         .with({ kind: "unparseable" }, async ({ message }) => {
-          if (await tellOwnerOnce(tx, deps, row, message, now)) {
+          const told = await tellUnreadableSchedule(
+            deps.agentStore,
+            tx,
+            {
+              subject: { kind: "skill", id: row.id, name: row.name, gitSha: row.gitSha },
+              owner: { userId: row.runAsUserId, profileId: row.runAsProfileId },
+              cron: row.schedule,
+              timezone: deps.userTimezone,
+              reason: message,
+            },
+            now,
+          );
+          if (told) {
             unreadable.push({ skillId: row.id, message });
           }
         })
@@ -144,36 +153,6 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
   }
   if (picked > 0) void deps.relay.wake();
   return { picked };
-}
-
-/**
- * Write the one-off task that tells the skill's owner its schedule can't be
- * read, keyed on the registered version. The row stays due, so every tick
- * asks; false when an earlier one has written it.
- */
-async function tellOwnerOnce(
-  tx: Transaction,
-  deps: SkillCronTickerDeps,
-  row: ScheduledSkillRow,
-  message: string,
-  now: Date,
-): Promise<boolean> {
-  const idempotencyKey = `unreadable-schedule:${row.id}:${row.gitSha}`;
-  if (await deps.agentStore.getScheduledTaskByIdempotencyKey(tx, idempotencyKey)) return false;
-  const { kind } = await deps.agentStore.createOrRecoverScheduledTask(tx, {
-    ...unreadableScheduleNotice(
-      { userId: row.runAsUserId, profileId: row.runAsProfileId },
-      {
-        subject: { kind: "skill", name: row.name },
-        cron: row.schedule,
-        timezone: deps.userTimezone,
-        reason: message,
-      },
-      now,
-    ),
-    idempotencyKey,
-  });
-  return kind === "new";
 }
 
 /** A locked row, with what its CHECKs guarantee a live schedule holds. */
@@ -220,12 +199,8 @@ function firePayload(row: SkillRow & { nextRunAt: Date }): SkillCronFireData {
  */
 function planRow(row: ScheduledSkillRow, now: Date, userTimezone: string): RowPlan {
   return nextOccurrence(row.schedule, userTimezone, now).match(
-    (next): RowPlan => {
-      if (next !== null) return { kind: "fire", nextRunAt: next };
-      return row.lastFiredAt?.getTime() === row.nextRunAt.getTime()
-        ? { kind: "spent" }
-        : { kind: "fire", nextRunAt: row.nextRunAt };
-    },
+    // With no occurrence after `now`, the slot is the last: it stays as the cursor.
+    (next): RowPlan => ({ kind: "fire", nextRunAt: next ?? row.nextRunAt }),
     ({ message }) => ({ kind: "unparseable", message }),
   );
 }

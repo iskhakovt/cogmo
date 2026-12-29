@@ -9,6 +9,7 @@ import {
   isNull,
   lte,
   ne,
+  notLike,
   or,
   sql,
 } from "drizzle-orm";
@@ -22,6 +23,12 @@ export {
   MAX_GRACE_SECONDS,
   MIN_GRACE_SECONDS,
 } from "./schema.js";
+
+/**
+ * Starts the idempotency key of a message a tick has the agent send about an
+ * unreadable schedule (`src/agent/scheduling/unreadable-schedule.ts`).
+ */
+export const UNREADABLE_SCHEDULE_KEY_PREFIX = "unreadable-schedule:";
 
 /** Mirrors the `schedule_kind` PG enum. */
 export type ScheduleKind = "recurring" | "one_off";
@@ -138,7 +145,8 @@ export interface ScheduledTaskStore {
    * when the caller only needs the total (e.g. the per-user cap check
    * in `SchedulingService.create`). Counts BOTH enabled and disabled
    * rows so a graveyard of disabled tasks can't bypass the cap by
-   * toggling — same scope as `listScheduledTasks` default.
+   * toggling, but not the messages about unreadable schedules, which the
+   * user didn't create.
    */
   countScheduledTasks(tx: Transaction, userId: string): Promise<number>;
 
@@ -362,7 +370,15 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
     const rows = await tx
       .select({ value: count() })
       .from(scheduledTasks)
-      .where(eq(scheduledTasks.userId, userId));
+      .where(
+        and(
+          eq(scheduledTasks.userId, userId),
+          or(
+            isNull(scheduledTasks.idempotencyKey),
+            notLike(scheduledTasks.idempotencyKey, `${UNREADABLE_SCHEDULE_KEY_PREFIX}%`),
+          ),
+        ),
+      );
     return rows[0]?.value ?? 0;
   }
 

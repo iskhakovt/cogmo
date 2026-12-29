@@ -535,6 +535,24 @@ describe("DrizzleScheduledTaskStore", () => {
     expect(await tx((trx) => store.countScheduledTasks(trx, userId))).toBe(3);
   });
 
+  it("countScheduledTasks leaves out the messages about unreadable schedules", async () => {
+    const { userId, profileId } = await seed();
+    const params = { ...recurringParams(userId, profileId), kind: "one_off" as const, cron: null };
+    const lateness = { kind: "none" as const };
+    await tx((trx) =>
+      store.createOrRecoverScheduledTask(trx, {
+        ...params,
+        lateness,
+        idempotencyKey: "unreadable-schedule:skill:s:sha",
+      }),
+    );
+    await tx((trx) =>
+      store.createOrRecoverScheduledTask(trx, { ...params, lateness, idempotencyKey: "call:1" }),
+    );
+
+    expect(await tx((trx) => store.countScheduledTasks(trx, userId))).toBe(1);
+  });
+
   it("countScheduledTasks scopes to the user — does not see other users' rows", async () => {
     const a = await seed();
     const b = await seed();
