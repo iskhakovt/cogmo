@@ -4,13 +4,13 @@ import {
   desc,
   eq,
   getTableColumns,
-  gt,
   inArray,
   isNotNull,
   isNull,
   lt,
   lte,
   ne,
+  notInArray,
   or,
   type SQL,
   sql,
@@ -551,7 +551,8 @@ export interface SkillStore {
   /**
    * Lock and return up to `limit` rows whose `next_run_at <= now`, are not
    * disabled, and have a non-null `schedule`; a row whose `next_run_at` is
-   * not after its `last_fired_at` (kept at its final slot) is never due. Ordered by `next_run_at` ASC.
+   * its `last_fired_at` (kept at its final slot) is never due, nor is one
+   * whose id is in `except`. Ordered by `next_run_at` ASC.
    * Uses `FOR UPDATE SKIP LOCKED` so concurrent ticker invocations don't
    * double-pick the same row.
    *
@@ -564,7 +565,7 @@ export interface SkillStore {
    */
   lockDueScheduledSkills(
     tx: Transaction,
-    params: { now: Date; limit: number },
+    params: { now: Date; limit: number; except: readonly string[] },
   ): Promise<readonly SkillRow[]>;
 
   /**
@@ -983,7 +984,7 @@ export class DrizzleSkillStore implements SkillStore {
 
   async lockDueScheduledSkills(
     tx: Transaction,
-    params: { now: Date; limit: number },
+    params: { now: Date; limit: number; except: readonly string[] },
   ): Promise<readonly SkillRow[]> {
     return tx
       .select()
@@ -994,7 +995,8 @@ export class DrizzleSkillStore implements SkillStore {
           isNotNull(skills.schedule),
           isNotNull(skills.nextRunAt),
           lte(skills.nextRunAt, params.now),
-          or(isNull(skills.lastFiredAt), gt(skills.nextRunAt, skills.lastFiredAt)),
+          or(isNull(skills.lastFiredAt), ne(skills.nextRunAt, skills.lastFiredAt)),
+          notInArray(skills.id, [...params.except]),
         ),
       )
       .orderBy(asc(skills.nextRunAt))

@@ -105,38 +105,48 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
   const { picked, refused, unreadable } = await deps.runInTx(async (tx) => {
-    const due = await deps.store.lockDueScheduledSkills(tx, { now, limit: batchSize });
     const fires: SkillCronFireData[] = [];
     const unreadable: Array<{ skillId: string; message: string }> = [];
-    for (const row of due) {
-      assertScheduledRow(row);
-      await match(planRow(row, now, deps.userTimezone))
-        .with({ kind: "fire" }, async ({ nextRunAt }) => {
-          fires.push(firePayload(row));
-          await deps.store.advanceSkillSchedule(tx, row.id, {
-            lastFiredAt: row.nextRunAt,
-            nextRunAt,
-          });
-        })
-        .with({ kind: "unparseable" }, async ({ message }) => {
-          const told = await tellUnreadableSchedule(
-            deps.agentStore,
-            tx,
-            {
-              subject: { kind: "skill", id: row.id, name: row.name, gitSha: row.gitSha },
-              owner: { userId: row.runAsUserId, profileId: row.runAsProfileId },
-              cron: row.schedule,
-              timezone: deps.userTimezone,
-              reason: message,
-            },
-            now,
-          );
-          if (told) {
-            unreadable.push({ skillId: row.id, message });
-          }
-        })
-        .exhaustive();
-    }
+    // Unreadable rows stay due, so the pick goes past them until the batch is full.
+    const passedOver: string[] = [];
+    let due: readonly SkillRow[];
+    do {
+      due = await deps.store.lockDueScheduledSkills(tx, {
+        now,
+        limit: batchSize - fires.length,
+        except: passedOver,
+      });
+      for (const row of due) {
+        assertScheduledRow(row);
+        await match(planRow(row, now, deps.userTimezone))
+          .with({ kind: "fire" }, async ({ nextRunAt }) => {
+            fires.push(firePayload(row));
+            await deps.store.advanceSkillSchedule(tx, row.id, {
+              lastFiredAt: row.nextRunAt,
+              nextRunAt,
+            });
+          })
+          .with({ kind: "unparseable" }, async ({ message }) => {
+            passedOver.push(row.id);
+            const told = await tellUnreadableSchedule(
+              deps.agentStore,
+              tx,
+              {
+                subject: { kind: "skill", id: row.id, name: row.name, gitSha: row.gitSha },
+                owner: { userId: row.runAsUserId, profileId: row.runAsProfileId },
+                cron: row.schedule,
+                timezone: deps.userTimezone,
+                reason: message,
+              },
+              now,
+            );
+            if (told) {
+              unreadable.push({ skillId: row.id, message });
+            }
+          })
+          .exhaustive();
+      }
+    } while (due.length > 0 && fires.length < batchSize);
     const recorded =
       fires.length === 0
         ? []

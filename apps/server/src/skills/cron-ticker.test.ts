@@ -381,16 +381,21 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     );
   });
 
-  it("blames the server's time zone setting when that is what can't be read", async () => {
-    await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T07:00:00Z") });
+  it("reaches the skills due after a batch full of unreadable ones", async () => {
+    const due = ["2026-06-01T06:00:00Z", "2026-06-01T07:00:00Z"];
+    for (const [i, slot] of due.entries()) {
+      await seedScheduled({
+        name: `broken-${i}`,
+        schedule: "0 25 * * *",
+        scheduleNextRunAt: new Date(slot),
+      });
+    }
+    const other = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
 
-    await tick({ runInTx: tx, store, userTimezone: "Nowhere/Bad", now: () => NOW });
-
-    const [notice] = await db.select().from(scheduledTasks);
-    const { prompt, timezone } = expectDefined(notice, "notice");
-    expect(prompt).toContain("USER_TIMEZONE setting is not a time zone");
-    expect(prompt).not.toContain("SKILL.md");
-    expect(timezone).toBe("UTC");
+    expect(
+      await tick({ runInTx: tx, store, userTimezone: "UTC", now: () => NOW, batchSize: 1 }),
+    ).toEqual([{ skillId: other.id, gitSha: SHA, scheduledFor: "2026-06-01T08:00:00.000Z" }]);
+    expect(await db.select().from(scheduledTasks)).toHaveLength(2);
   });
 
   it("fires the last slot of a schedule that has run out once, and tells nobody", async () => {

@@ -35,6 +35,26 @@ describe("SANDBOX_RUNTIME", () => {
   });
 });
 
+describe("USER_TIMEZONE", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("accepts an IANA name", async () => {
+    const { env } = await loadEnv({ USER_TIMEZONE: "Europe/London" }).loaded;
+
+    expect(env.USER_TIMEZONE).toBe("Europe/London");
+  });
+
+  it("refuses a name that is no time zone", async () => {
+    const { loaded, reported } = loadEnv({ USER_TIMEZONE: "Nowhere/Bad" });
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain("USER_TIMEZONE");
+  });
+});
+
 describe("COGMO_SKILLS_EGRESS_DIR", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

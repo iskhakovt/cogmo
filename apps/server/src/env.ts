@@ -1,6 +1,7 @@
 import { createEnv } from "@t3-oss/env-core";
 import { match } from "ts-pattern";
 import { z } from "zod";
+import { isValidTimezone } from "./agent/scheduling/cron.js";
 import { LITELLM_REGISTRY_URL, OPENROUTER_MODELS_URL } from "./llm/catalog-urls.js";
 import { SandboxBackendSchema, SandboxRuntimeSchema } from "./sandbox/backend-config.js";
 import { resolveEnvFile } from "./secrets/env-file.js";
@@ -251,7 +252,11 @@ export const env = createEnv({
     TAVILY_API_KEY: z.string().optional(),
     OPENROUTER_API_KEY: z.string().optional(),
     FAL_API_KEY: z.string().optional(),
-    USER_TIMEZONE: z.string().default("UTC"),
+    /** Every turn's prompt and every skill schedule reads it, so a bad one fails the start. */
+    USER_TIMEZONE: z
+      .string()
+      .default("UTC")
+      .refine(isValidTimezone, "not a time zone; use an IANA name like Europe/London"),
     /**
      * Where the model catalog refresh fetches LiteLLM's registry, or `off`
      * to resolve limits from the bundled snapshot alone (air-gapped hosts,

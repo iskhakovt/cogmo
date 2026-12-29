@@ -1115,6 +1115,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T09:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due).toEqual([]);
@@ -1135,6 +1136,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T09:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due.map((r) => r.id)).toEqual([b.id, a.id]);
@@ -1151,6 +1153,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T10:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due).toEqual([]);
@@ -1162,6 +1165,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T10:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due).toEqual([]);
@@ -1179,6 +1183,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-07-01T00:00:00Z"),
           limit: 2,
+          except: [],
         }),
       );
       expect(due).toHaveLength(2);

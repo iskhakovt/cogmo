@@ -204,16 +204,16 @@ The column holds only what `LatenessSchema` parses: the migration writes two of 
 
 #### Unreadable schedules
 
-A stored schedule can stop parsing: a croner release refuses a spelling it took, a row is edited by hand, or, for skills, `USER_TIMEZONE` is not a time zone, which the message then names as the cause. It affects only its own task or skill, and the owner is told once, in a message that quotes the schedule, gives croner's reason and asks the agent for a spelling that works.
+A stored schedule can stop parsing: a croner release refuses a spelling it took, or a row is edited by hand. (`USER_TIMEZONE` can't be the cause: the server refuses to start with one that is not a time zone.) It affects only its own task or skill, and the owner is told once, in a message that quotes the schedule, gives croner's reason and asks the agent for a spelling that works.
 
 The message is a one-off `scheduled_tasks` row due at once (`unreadable-schedule.ts`), under the owner and profile of what it reports, with an idempotency key that starts `unreadable-schedule:`. It doesn't count toward the owner's cap of tasks. So it needs no channel code of its own: the next tick fires it, and the admission below picks the destination.
 
 | Schedule of | What the tick does | Told once per |
 |-|-|-|
 | An agent task | Disables it and writes the message, in the advance transaction | Slot: a task enabled again unrepaired is switched off again without a second message |
-| A skill (`src/skills/cron-ticker.ts`) | Leaves the row due and writes the message; the skill fires at the first tick that can read its schedule, or on the corrected one once registered | Registered version and run-as identity |
+| A skill (`src/skills/cron-ticker.ts`) | Leaves the row due, picks past it so it takes no place in the batch, and writes the message; the skill fires at the first tick that can read its schedule, or on the corrected one once registered | Registered version and run-as identity |
 
-Residuals: with no reachable channel the message is skipped like any fire, and the error log is what remains; deleting the row of a skill's message deletes its key, so the next tick tells the owner again; and an unreadable skill keeps a place in the tick's batch of 100.
+Residuals: with no reachable channel the message is skipped like any fire, and only the error log remains; and deleting the row of a skill's message deletes its key, so the next tick tells the owner again.
 
 #### Admission
 
