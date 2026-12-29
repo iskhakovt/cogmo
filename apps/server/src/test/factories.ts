@@ -615,7 +615,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     deleteProfile: vi.fn().mockResolvedValue(ok(undefined)),
     listConversationsForUser: vi.fn().mockResolvedValue([]),
     findNewestPrivateConversation: vi.fn().mockResolvedValue(undefined),
-    claimConversation: vi.fn().mockResolvedValue(undefined),
+    claimNewestConversation: vi.fn().mockResolvedValue(undefined),
     setConversationProfile: vi.fn().mockResolvedValue(undefined),
     setAlias: vi.fn().mockResolvedValue(ok(undefined)),
     findConversationByAlias: vi.fn().mockResolvedValue(null),

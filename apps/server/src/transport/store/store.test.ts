@@ -1372,6 +1372,26 @@ describe("DrizzleTransportStore", () => {
       expect(result[0]).toMatchObject({ channelId, current: null });
     });
 
+    it("returns the active session of an address whose closed one has the higher id", async () => {
+      // The database's clock stepped back between the two.
+      const { userId, profileId, conversationId } = await seedConversation();
+      const channelId = await seedChannel();
+      const active = await seedSession(channelId, conversationId);
+      await db.insert(channelSessions).values({
+        id: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+        channelId,
+        platformAddress: "addr-1",
+        conversationId,
+        receive: "routed",
+        status: "closed",
+      });
+
+      const result = await tx((trx) =>
+        store.findReachableChannelsForUserProfile(trx, userId, profileId),
+      );
+      expect(result).toMatchObject([{ current: { sessionId: active } }]);
+    });
+
     it("leaves out a chat on a group's conversation, even one with an older private one", async () => {
       const { userId, profileId, conversationId } = await seedConversation();
       const channelId = await seedChannel("telegram");

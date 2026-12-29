@@ -135,7 +135,7 @@ function deps(w: World): AdmitScheduledFireDeps {
         const { id, lastMessageAt } = w.conversation ?? {};
         return new Map(id !== undefined && lastMessageAt ? [[id, lastMessageAt]] : []);
       },
-      claimConversation: async () => {
+      claimNewestConversation: async () => {
         throw new Error("claimed a conversation for a user with a chat");
       },
       findNewestPrivateConversation: async () => {

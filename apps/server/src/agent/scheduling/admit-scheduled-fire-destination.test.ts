@@ -120,8 +120,11 @@ async function openUser() {
       return (await tx((trx) => transportStore.resolveSession(trx, channel, address)))
         ?.conversationId;
     },
-    /** A reminder comes due now: the conversation its fire landed on. */
-    async fire(): Promise<string> {
+    /**
+     * A reminder comes due now: the conversation its fire landed on.
+     * `afterReads` runs each time the fire has read where the user is.
+     */
+    async fire(afterReads?: () => void): Promise<string> {
       const scheduledFor = new Date("2026-05-14T09:00:00.000Z");
       const taskId = await tx(async (trx) => {
         const task = await agentStore.createScheduledTask(trx, {
@@ -153,7 +156,10 @@ async function openUser() {
           owedEvents: new DrizzleOwedEventStore(),
           isTabOpen: (address) => openTabs.has(address),
           idleTimeoutMs: IDLE_MINUTES * 60_000,
-          clock: () => new Date(),
+          clock: () => {
+            afterReads?.();
+            return new Date();
+          },
         },
         { taskId, scheduledFor: scheduledFor.toISOString() },
       );
@@ -235,6 +241,15 @@ describe("a fire, for a user with one chat", () => {
     user.closeTab("tab-1");
 
     expect(await user.fire()).toBe(user.first);
+  });
+
+  it("lands on the newest conversation when the only open tab closes before the fire is written", async () => {
+    const user = await openUser();
+    const newest = await user.openConversation(true, user.userId);
+    await user.say(user.first, 1);
+    await user.show("web", "tab-1", user.first, 5);
+
+    expect(await user.fire(() => user.closeTab("tab-1"))).toBe(newest);
   });
 
   it("moves an idle open tab and leaves a closed one", async () => {

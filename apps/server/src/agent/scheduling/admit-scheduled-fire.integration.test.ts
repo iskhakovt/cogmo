@@ -378,6 +378,21 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
     expect(attempts).toBe(2);
   });
 
+  it("a private conversation created first, with every tab closed: the fire retries onto that one", async () => {
+    const { first, userId, profileId } = await seedClosedTab();
+    const { won, lost, attempts } = await race(
+      (runInTx) =>
+        runInTx((tx) => agentStore.createConversation(tx, { userId, profileId, isPrivate: true })),
+      (runInTx) => admitScheduledFire(deps(runInTx, new Date()), admitArgs(first, SLOT)),
+    );
+
+    expect(lost).toMatchObject({
+      kind: "fulfilled",
+      value: { kind: "dispatched", conversationId: won.id },
+    });
+    expect(attempts).toBe(2);
+  });
+
   it("a discard first: the admission's claim fails with 40001 and its retry reads discarded", async () => {
     const { taskId, fireIds } = await seed([SLOT]);
     const fireId = expectDefined(fireIds[0], "fire");

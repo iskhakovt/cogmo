@@ -7,7 +7,7 @@ import { truncate } from "../../util/string.js";
 import { previewInboundText } from "../conversation/inbound-content.js";
 import { type AliasTaken, inSavepoint, uniqueViolationAs } from "./errors.js";
 import type { VoiceMode } from "./profiles.js";
-import { aliases, type CooldownState, conversations, messages, profiles } from "./schema.js";
+import { aliases, type CooldownState, conversations, messages, profiles, users } from "./schema.js";
 
 export interface ConversationSummary {
   id: string;
@@ -102,10 +102,14 @@ export interface ConversationStore {
   ): Promise<{ id: string; profileId: string; createdAt: Date } | undefined>;
 
   /**
-   * Write the row unchanged. Of two transactions that decided on the same
-   * snapshot of it, the second fails with `40001` and decides again.
+   * Keep `conversationId` the user's newest private conversation, under the
+   * profile this transaction read, until it ends. A private conversation
+   * created since, or a change to this one, raises `40001`.
    */
-  claimConversation(tx: Transaction, conversationId: string): Promise<void>;
+  claimNewestConversation(
+    tx: Transaction,
+    args: { userId: string; conversationId: string },
+  ): Promise<void>;
 
   /** Update a conversation's active profile. Takes effect on the next turn (current in-flight turn keeps its snapshot). */
   setConversationProfile(tx: Transaction, conversationId: string, profileId: string): Promise<void>;
@@ -181,6 +185,7 @@ export class DrizzleConversationStore implements ConversationStore {
       isPrivate: boolean;
     },
   ): Promise<{ id: string }> {
+    if (params.isPrivate) await this.#claimPrivateConversations(tx, params.userId);
     return single(
       await tx.insert(conversations).values(params).returning({ id: conversations.id }),
     );
@@ -327,11 +332,24 @@ export class DrizzleConversationStore implements ConversationStore {
     return newest;
   }
 
-  async claimConversation(tx: Transaction, conversationId: string): Promise<void> {
+  async claimNewestConversation(
+    tx: Transaction,
+    { userId, conversationId }: { userId: string; conversationId: string },
+  ): Promise<void> {
+    await this.#claimPrivateConversations(tx, userId);
     await tx
       .update(conversations)
       .set({ isPrivate: conversations.isPrivate })
       .where(eq(conversations.id, conversationId));
+  }
+
+  /**
+   * Write the user's row unchanged, as every transaction does that adds to
+   * their private conversations or decides on which is the newest: of two
+   * over one snapshot, the second fails with `40001`.
+   */
+  async #claimPrivateConversations(tx: Transaction, userId: string): Promise<void> {
+    await tx.update(users).set({ createdAt: users.createdAt }).where(eq(users.id, userId));
   }
 
   async setConversationProfile(

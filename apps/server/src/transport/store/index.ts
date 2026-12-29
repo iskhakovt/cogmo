@@ -1644,6 +1644,8 @@ export class DrizzleTransportStore implements TransportStore {
       .orderBy(
         channelSessions.channelId,
         channelSessions.platformAddress,
+        // The address's active row, whatever a clock step did to its id's order.
+        desc(eq(channelSessions.status, "active")),
         desc(channelSessions.id),
       );
     const reachable = newest
