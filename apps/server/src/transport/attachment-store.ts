@@ -11,6 +11,18 @@ import {
 import { err, ok, type Result } from "neverthrow";
 
 /**
+ * The first path segment of every object this store writes. The file
+ * workspace shares the bucket and hides these once a private profile exists
+ * (`agent/files.ts`), so a new kind of object is added here.
+ */
+export const ATTACHMENT_PREFIXES = ["generated", "inbound", "normalized", "direct-voice"] as const;
+
+export type AttachmentPrefix = (typeof ATTACHMENT_PREFIXES)[number];
+
+/** A key, without its extension, under one of the store's prefixes. */
+export type AttachmentStem = `${AttachmentPrefix}/${string}`;
+
+/**
  * Why an object can never be read: its key is gone, or its bytes, `bytes`
  * long and read in full, don't decrypt. Retrying changes neither.
  */
@@ -40,7 +52,7 @@ export interface AttachmentStore {
   upload(
     data: Buffer,
     mediaType: string,
-    prefix: string,
+    prefix: AttachmentPrefix,
     opts?: { signal?: AbortSignal },
   ): Promise<string>;
   /**
@@ -51,7 +63,7 @@ export interface AttachmentStore {
    * object. `signal` aborts the request.
    */
   put(
-    stem: string,
+    stem: AttachmentStem,
     data: Buffer,
     mediaType: string,
     opts?: { signal?: AbortSignal },

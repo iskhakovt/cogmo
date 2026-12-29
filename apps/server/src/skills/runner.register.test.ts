@@ -17,7 +17,7 @@ import { GitHubIdentitySchema } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertKind, assertStatus, expectDefined } from "../test/assertions.js";
 import { EGRESS_SESSION, stubContainerEgress } from "../test/container-egress.js";
-import { mockFilesService } from "../test/factories.js";
+import { mockFilesService, mockMcpStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { BRIDGE_LISTENS, type ExecScript, sessionHarness } from "../test/session-harness.js";
 import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
@@ -300,6 +300,7 @@ describe("SkillRunnerImpl.register (P3.3)", { timeout: 60_000 }, () => {
       store,
       runInTx: tx,
       secretsStore: makeMockSecrets(),
+      mcpStore: mockMcpStore(),
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       skillsRepoPath: repo.bare,
@@ -327,6 +328,21 @@ describe("SkillRunnerImpl.register (P3.3)", { timeout: 60_000 }, () => {
 
     const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
     expect(deploy?.classifierLog?.capabilities?.egressListener).toBe(up);
+  });
+
+  it.each([true, false])("records whether the proxy fills in bound secrets: %s", async (on) => {
+    const runner = await makeRunner(on ? { egress: mock<RunEgress>() } : {});
+    await pushFeatureBranch({
+      work: repo.work,
+      branch: "skill/echo",
+      manifest: ECHO_MANIFEST,
+      body: ECHO_BODY,
+    });
+    const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+    assertStatus(result, "live");
+
+    const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
+    expect(deploy?.classifierLog?.capabilities?.bindingsSubstituted).toBe(on);
   });
 
   it("registers a fresh skill — advances main, writes DB rows, deletes branch", async () => {
@@ -1126,7 +1142,7 @@ outputs:
       expect(outcome).toEqual(shownBy(edit));
       expect(outcome?.facts).toMatchObject({
         description: "a version that sends",
-        secrets: [{ name: "api_key", bound: false }],
+        secrets: [{ name: "api_key", boundTo: null }],
         priorGitSha: first.gitSha,
       });
       // The edit leaves the first deploy's message as it was.
@@ -4258,6 +4274,35 @@ async def run(inputs, ctx):
       expect(h.execs).toHaveLength(3);
     });
 
+    it("runs a wasm-tier skill's tests, and deploys only a tip that passes them", async () => {
+      const h = sessionHarness(
+        checked(true),
+        replying({
+          type: "test_findings",
+          findings: [{ line: 4, message: "test_echo: AssertionError" }],
+          count: 1,
+        }),
+        checked(true),
+        replying({ type: "test_findings", findings: [], count: 1 }),
+      );
+      const runner = await makeRunner({ registerSandbox: h.sandbox });
+      await pushEcho(ECHO_MANIFEST, TESTS);
+
+      const refused = await runner.register({ branch: "skill/echo", origin: OWNER });
+      const passed = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      assertStatus(refused, "rejected");
+      expect(refused.errors).toEqual([
+        "tests: skills/echo/test_skill.py:4: test_echo: AssertionError",
+      ]);
+      assertStatus(passed, "live");
+      expect(await testsRecord(passed.deployId)).toEqual({ kind: "passed", count: 1 });
+      expect(h.specs.map((spec) => spec.network)).toEqual(["none", "none", "none", "none"]);
+      expect(expectDefined(h.execs[3], "the test session's exec").cmd).toEqual(
+        asTaskUser(TEST_RUNNER),
+      );
+    });
+
     it("refuses a tip whose tests fail, as the dry run does, and pauses on a suite that could not run", async () => {
       const failing = replying({
         type: "test_findings",
@@ -4315,14 +4360,6 @@ async def run(inputs, ctx):
         reason: "no_test_file",
       },
       {
-        name: "a wasm-tier skill",
-        sandbox: true,
-        manifest: ECHO_MANIFEST,
-        tests: TESTS,
-        scripts: [checked(true)],
-        reason: "wasm_tier_held",
-      },
-      {
         name: "a skills image older than the test runner",
         sandbox: true,
         manifest: CONTAINER,
@@ -4346,7 +4383,11 @@ async def run(inputs, ctx):
     );
 
     it("a repeat at main skips the tests, recording tip_is_main", async () => {
-      const h = sessionHarness(checked(true), checked(true));
+      const h = sessionHarness(
+        checked(true),
+        replying({ type: "test_findings", findings: [], count: 1 }),
+        checked(true),
+      );
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       const sha = await pushEcho(ECHO_MANIFEST, TESTS);
       const real = DrizzleSkillStore.prototype.executeRegister.bind(store);
@@ -5849,6 +5890,7 @@ effects:
           store,
           runInTx: tx,
           secretsStore: makeMockSecrets(),
+          mcpStore: mockMcpStore(),
           userTimezone: "UTC",
           defaultRunAs: DEFAULT_RUN_AS,
           skillsRepoPath: repoWithRemote.bare,
@@ -5987,6 +6029,7 @@ effects:
           store,
           runInTx: tx,
           secretsStore,
+          mcpStore: mockMcpStore(),
           userTimezone: "UTC",
           defaultRunAs: DEFAULT_RUN_AS,
           skillsRepoPath: repoWithRemote.bare,
@@ -6305,6 +6348,7 @@ effects:
         store,
         runInTx: tx,
         secretsStore: makeMockSecrets(),
+        mcpStore: mockMcpStore(),
         userTimezone: "UTC",
         defaultRunAs: DEFAULT_RUN_AS,
         skillsRepoPath,

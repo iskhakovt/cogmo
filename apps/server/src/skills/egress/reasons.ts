@@ -18,6 +18,8 @@ export const EGRESS_REFUSAL_STATUS = {
   too_large: 413,
   over_limit: 429,
   upstream_error: 502,
+  /** A bound secret has no value to send, or one its place cannot hold. */
+  credential_unavailable: 502,
   /** The proxy could not judge the request, or could not record it. */
   unavailable: 503,
 } as const;

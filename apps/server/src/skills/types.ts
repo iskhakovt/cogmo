@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SKILL_RISK_REASONS, type SkillRiskReason } from "./risk-reasons.js";
+import { boundSecrets, SkillSecretSchema, secretName } from "./secret-binding.js";
 
 /**
  * Effects a skill may declare in its `SKILL.md` frontmatter. Drives the risk
@@ -97,27 +98,6 @@ export const SkillSchemasSchema = z.object({
   outputs: SkillIoSchema.nullable(),
 });
 export type SkillSchemas = z.infer<typeof SkillSchemasSchema>;
-
-/**
- * Manifest-declared secret entry. v1 supports a string (secret name only); the
- * binding object form belongs to stage 2 of `design/skills.md` → Secret
- * exposure and egress control, where a bound secret reaches the skill as an
- * opaque placeholder and `ctx.http` substitutes the real value at the request.
- * The binding fields are accepted at parse time so a skill author can write
- * them without re-versioning the manifest, but v1 ignores them at runtime.
- */
-const SkillSecretSchema = z.union([
-  z.string().min(1),
-  z.object({
-    name: z.string().min(1),
-    binding: z
-      .object({
-        destination: z.string().min(1),
-        substitute: z.union([z.literal("url"), z.string().startsWith("header:")]).optional(),
-      })
-      .optional(),
-  }),
-]);
 
 /**
  * Egress allowlist. Absent means the skill has no network at all — `ctx.http`
@@ -266,6 +246,17 @@ export const SkillManifestSchema = z
         message: "schedule is required when 'cron' is in triggers",
       });
     }
+    const names = manifest.secrets.map(secretName);
+    for (const { name } of boundSecrets(manifest.secrets)) {
+      if (names.filter((other) => other === name).length > 1) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["secrets"],
+          message: `secret '${name}' has a binding and is declared more than once; a bound secret has one`,
+        });
+        break;
+      }
+    }
   })
   .transform((manifest) => {
     // tier: wasm has no isolation knob (single-heap WASM CPython). Drop the
@@ -295,6 +286,7 @@ const ClassifierLogCapabilitiesSchema = z.object({
   /** Rows written before the flag was recorded read false. */
   wasmMemoryBounded: z.boolean().default(false),
   egressListener: z.boolean().default(false),
+  bindingsSubstituted: z.boolean().default(false),
 });
 
 /** Capability keys a row may carry, read as the flag each names. */
@@ -332,8 +324,8 @@ export type SkillSuppression = z.infer<typeof SkillSuppressionSchema>;
 /**
  * Why a deploy's tests did not run: register's reasons, in the order it
  * decides them (design/skills.md → Register-time tests → Which registers run
- * the suite), then a rollback's. `wasm_tier_held` stays once the hold lifts,
- * and `no_offline_session` with no writer, so stored rows still parse.
+ * the suite), then a rollback's. Nothing writes `wasm_tier_held` or
+ * `no_offline_session`; they stay so stored rows still parse.
  */
 const SKILL_TESTS_NOT_RUN = [
   "no_sandbox",

@@ -110,6 +110,7 @@ export const EVAL_PROFILE: Profile = {
   streamChunkChars: 4000,
   streamEdits: true,
   codingAutoapproveMode: "off",
+  private: false,
 };
 
 export const CoreMemoryBlocksSchema = z.array(z.object({ key: z.string(), content: z.string() }));

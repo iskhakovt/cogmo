@@ -104,7 +104,7 @@ Hindsight server creates and manages its own tables in its own database. Do not 
 | Separate inbound_messages / messages | Different lifecycles: inbound = durability buffer, messages = conversation turns. See [debounce.md](transport/debounce.md). |
 | No `ended_at` on conversations | Conversations go idle, don't end. `/new` creates a new one. |
 | Profiles separate from conversations | Different rates of change. Profile = what the agent is. Conversation = what's being discussed. |
-| Profiles split into org + user (nullable `user_id`) | Org profiles (NULL) are admin-curated and shared, evolving as a unit via shared steering rules. User profiles (set) are private and self-managed. Transport never mutates org profiles — admin ops happen out-of-band (psql/wizard). No admin role in code. |
+| Profiles split into org + user (nullable `user_id`) | Org profiles (NULL) are admin-curated and shared, evolving as a unit via shared steering rules. User profiles (set) are private and self-managed. Transport never mutates org profiles — admin ops happen out-of-band (the wizard, `cogmo profile`). No admin role in code. |
 | `user_selectable` on `model_providers` | Org policy gate: admins can route internal models (cheap summarization, experimental) via `model_providers` without exposing them in the user `/model` picker. Toggled out-of-band. |
 | Steering rules separate from prompts | Rules change fast (per correction), prompts change slow (globally optimized). Rules can be toggled, prioritized, scoped. |
 | Serialized per conversation | Agents not thread-safe (Letta docs). The `conversation-turn` lane (limit 1 per conversation, shared by `handle-message` and `pipeline-stage-runner`). |

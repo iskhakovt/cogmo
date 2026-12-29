@@ -107,7 +107,7 @@ function factLines({ riskTier, facts }: DeployedOutcome, runsAs: string): string
     ...(facts.hosts.length > 0 ? [`Hosts: ${facts.hosts.join(", ")}`] : []),
     ...(facts.secrets.length > 0
       ? [
-          `Secrets: ${facts.secrets.map((s) => `${s.name} (${s.bound ? "bound" : "raw"})`).join(", ")}`,
+          `Secrets: ${facts.secrets.map((s) => `${s.name} (${s.boundTo === null ? "raw" : `only to ${s.boundTo} while the egress proxy is on`})`).join(", ")}`,
         ]
       : []),
     ...(facts.dependencies.length > 0 ? [`Dependencies: ${facts.dependencies.join(", ")}`] : []),
@@ -126,6 +126,14 @@ function listOrNone(items: readonly string[]): string {
 
 function shortSha(sha: string): string {
   return sha.slice(0, 7);
+}
+
+function tooLongToApprove({ skillName, gitSha, deployId }: DeployedOutcome): string {
+  return (
+    "⚠️ This deploy asks for more than one message can show, so it has no Approve here. " +
+    `Read skills/${skillName}/SKILL.md at ${shortSha(gitSha)}, then run ` +
+    `\`cogmo skills approve ${deployId}\` or \`cogmo skills deny ${deployId}\`.`
+  );
 }
 
 function deployOutcomeKeyboard(
@@ -164,17 +172,22 @@ function outcomeIds(outcome: SkillDeployOutcome): { deployId: string } | { taskI
 /**
  * The Telegram adapter's `post_skill_deploy_outcome` action: the outcome,
  * posted to the session's chat, with Disable on a live deploy and Approve /
- * Deny on a pending one. A failed send is logged and returns `post_failed`,
- * never a throw: `/skills` lists a deploy, and the CLI approves a pending one
- * (`cogmo skills approve <id>`). A rejection is listed nowhere.
+ * Deny on a pending one, unless its text had to be cut. A failed send is
+ * logged and returns `post_failed`, never a throw: `/skills` lists a deploy,
+ * and the CLI approves a pending one (`cogmo skills approve <id>`). A
+ * rejection is listed nowhere.
  */
 export async function postSkillDeployOutcome(args: {
   action: PostSkillDeployOutcome;
   sendMessage: SkillDeployOutcomeSendMessage;
 }): Promise<ChannelActionOutcomes["post_skill_deploy_outcome"]> {
   const { platformAddress, outcome } = args.action;
-  const text = fitTelegramMessage(deployOutcomeText(outcome));
-  const keyboard = deployOutcomeKeyboard(outcome);
+  const full = deployOutcomeText(outcome);
+  const isCut = fitTelegramMessage(full) !== full;
+  // Nobody approves permissions the message had to leave out.
+  const unapprovable = isCut && outcome.status === "pending_approval";
+  const text = fitTelegramMessage(unapprovable ? `${tooLongToApprove(outcome)}\n\n${full}` : full);
+  const keyboard = unapprovable ? undefined : deployOutcomeKeyboard(outcome);
   try {
     await args.sendMessage(
       Number(platformAddress),

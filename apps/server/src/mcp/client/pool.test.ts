@@ -24,6 +24,7 @@ function makeServer(id: string, name = "github"): McpServer {
     config: { transport: "stdio", command: "npx", args: [], env: {} },
     enabled: true,
     approvalStatus: "approved",
+    private: false,
     lastConnectedAt: null,
     lastError: null,
     createdAt: new Date(),

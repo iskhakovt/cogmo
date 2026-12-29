@@ -56,6 +56,7 @@ describe("triggerReflection", () => {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
     });
     agentStore.listCustomCompartments.mockResolvedValue([]);
     agentStore.listUndiscoveredTurns.mockResolvedValue([]);

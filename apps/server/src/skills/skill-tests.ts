@@ -12,8 +12,8 @@ export type SkillTestsError =
   | { kind: "unavailable"; detail: string };
 
 /**
- * Register's run of a container-tier skill's `pytest` suite, in a session of
- * the skills image with no network interface.
+ * Register's run of a skill's `pytest` suite under CPython, whatever the
+ * skill's tier, in a session of the skills image with no network interface.
  */
 export interface SkillTests {
   /** Whether the shared venv volume carries the install session's venv to the test session. */

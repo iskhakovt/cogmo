@@ -147,6 +147,7 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
           if (!conv) return { kind: "skipped", reason: "conversation_not_found" } as const;
           const profile = await store.getProfile(tx, conv.profileId);
           if (!profile) return { kind: "skipped", reason: "profile_not_found" } as const;
+          if (profile.private) return { kind: "skipped", reason: "private_profile" } as const;
           const fire: ObserverFire = {
             conversationId,
             userId: conv.userId,

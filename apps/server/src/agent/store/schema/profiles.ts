@@ -123,6 +123,14 @@ export const profiles = pgTable(
      * (`setProfileClass`) instead.
      */
     profileClass: text("profile_class"),
+    /**
+     * Nothing Cogmo keeps from the profile's conversations reaches another
+     * profile (design/agents.md → Private Profiles). Set once, by
+     * `markProfilePrivate`, and never cleared: clearing it would release what
+     * it holds back. The default lets a release without the column still
+     * create a profile.
+     */
+    private: boolean("private").notNull().default(false),
     createdAt: ts(),
   },
   (t) => [

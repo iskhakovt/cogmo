@@ -192,6 +192,28 @@ describe("conversations.setProfile", () => {
     expect(setConversationProfile).toHaveBeenCalledWith(expect.anything(), "c1", "p-org");
   });
 
+  it("keeps a private profile's conversation with it, and lets a switch to the same profile pass", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi.fn().mockResolvedValue({
+        id: "c1",
+        userId: "user-1",
+        profileId: "p-mail",
+        isPrivate: true,
+        cooldownState: null,
+      }),
+      getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
+      holdProfileMark: vi.fn().mockResolvedValue({ private: true }),
+    });
+    const { conversations } = setup({ agentStore });
+
+    const away = await conversations.setProfile("handle", "c1", "p-work");
+    expect(away._unsafeUnwrapErr()).toEqual({ code: "private_profile_conversation" });
+    expect(agentStore.holdProfileMark).toHaveBeenCalledWith(expect.anything(), "p-mail");
+    expect(agentStore.setConversationProfile).not.toHaveBeenCalled();
+
+    expect((await conversations.setProfile("handle", "c1", "p-mail")).isOk()).toBe(true);
+  });
+
   it("rejects switching to another user's profile", async () => {
     const agentStore = mockAgentStore({
       getConversation: vi
