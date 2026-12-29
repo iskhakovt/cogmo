@@ -63,6 +63,20 @@ describe("useChat and a scheduled skill's result", () => {
     await expect.poll(ids).toEqual(["m-1", "r-1"]);
   });
 
+  it("finds one placed between the opening loads, though a turn starts and the first answers last", async () => {
+    const first = Promise.withResolvers<unknown[]>();
+    getMessages.mockReturnValueOnce(first.promise);
+    getMessages.mockResolvedValue([
+      turn("m-1", "hi"),
+      { ...turn("r-1", "EUR 1.09"), role: "assistant", skillResult: true },
+    ]);
+    const { receive, ids } = await openChat();
+    await receive({ data: JSON.stringify({ type: "text_delta", text: "hello" }) });
+    await receive({ event: "ready", data: "{}" });
+    first.resolve([turn("m-1", "hi")]);
+    await expect.poll(() => ids().at(-1)).toBe("r-1");
+  });
+
   it("finds one placed while the stream was down, after a turn", async () => {
     const { receive, ids } = await openChat();
     await expect.poll(ids).toEqual(["m-1"]);
