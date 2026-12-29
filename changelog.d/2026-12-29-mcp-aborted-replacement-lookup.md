@@ -1,1 +1,1 @@
-Removing an MCP server or shutting down no longer waits on a database lookup for a session that was about to open in place of one the session limit closed.
+When the session limit closes one MCP session to open another, and the server is removed or Cogmo shuts down before that close is done, the new session no longer looks its server up in the database first. A stalled database can't hold up the removal or shutdown there.

@@ -456,13 +456,25 @@ describe("McpRegistryImpl sessions", () => {
     await reg.stop();
   });
 
-  it("lists tools for approval in a session no conversation gets, closed by its return", async () => {
+  it("lists tools for approval in a session no conversation gets", async () => {
     const runner = statefulRunner();
     const { reg, call } = await cookieTool(runner);
     expect(runner.spawn).toHaveBeenCalledOnce();
-    expect(runner.close).toHaveBeenCalledOnce();
     await call("conv-a", {});
     expect(runner.spawn).toHaveBeenCalledTimes(2);
+    await reg.stop();
+  });
+
+  it("has closed the approval's session when approveServer returns", async () => {
+    const runner = statefulRunner();
+    const reg = makeRegistry(runner);
+    const server = (
+      await reg.addServer({ name: "browser", config: stdioConfig, enabled: true })
+    )._unsafeUnwrap();
+
+    (await reg.approveServer(server.id))._unsafeUnwrap();
+    expect(runner.spawn).toHaveBeenCalledOnce();
+    expect(runner.close).toHaveBeenCalledOnce();
     await reg.stop();
   });
 });
