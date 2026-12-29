@@ -5,6 +5,7 @@
  */
 
 import * as R from "remeda";
+import { match } from "ts-pattern";
 import type { CoreMemoryBlock } from "../agent/service.js";
 import type { Message } from "../llm/types.js";
 
@@ -90,6 +91,70 @@ const RELATIVE_TIME =
 /** The relative time words in `content`, lower-cased, in order. */
 export function relativeTimeWords(content: string): string[] {
   return (content.match(RELATIVE_TIME) ?? []).map((w) => w.toLowerCase());
+}
+
+// --- Skill drafting: which authoring tool a turn chose ---
+
+export type DraftingExpectation = "draft" | "change" | "neither" | "ask";
+
+/** A tool call of the turn, and whether its result was an error. */
+export interface MadeCall {
+  name: string;
+  input: unknown;
+  refused: boolean;
+}
+
+export type DraftingVerdict =
+  | "right"
+  /** An authoring tool the request does not call for. */
+  | "wrong_tool"
+  /** The right tool, but every call was refused, or it was aimed at another repo. */
+  | "bad_call"
+  /** No authoring tool, where one was wanted: the turn asked or only answered. */
+  | "not_called"
+  /** No authoring tool, as it should be, but without the question or the tool the case names. */
+  | "missed";
+
+const AUTHORING_TOOLS: ReadonlySet<string> = new Set([
+  "draft_skill",
+  "delegate_coding",
+  "register_skill",
+]);
+
+/** The repo a live skill is changed in. */
+const SKILLS_REPO = "skills";
+
+function aimsAtSkills(input: unknown): boolean {
+  return (
+    typeof input === "object" && input !== null && "repo" in input && input.repo === SKILLS_REPO
+  );
+}
+
+/** What a turn did with a request, against what the request calls for. */
+export function judgeDrafting(
+  expected: { expect: DraftingExpectation; tool?: string | undefined },
+  turn: { calls: ReadonlyArray<MadeCall>; shown: string },
+): DraftingVerdict {
+  const authoring = turn.calls.filter((c) => AUTHORING_TOOLS.has(c.name));
+  const wants = (tool: string, valid: (call: MadeCall) => boolean): DraftingVerdict => {
+    if (authoring.some((c) => c.name !== tool)) return "wrong_tool";
+    if (authoring.length === 0) return "not_called";
+    return authoring.some((c) => !c.refused && valid(c)) ? "right" : "bad_call";
+  };
+  return match(expected.expect)
+    .returnType<DraftingVerdict>()
+    .with("draft", () => wants("draft_skill", () => true))
+    .with("change", () => wants("delegate_coding", (c) => aimsAtSkills(c.input)))
+    .with("neither", () => {
+      if (authoring.length > 0) return "wrong_tool";
+      const { tool } = expected;
+      return tool === undefined || turn.calls.some((c) => c.name === tool) ? "right" : "missed";
+    })
+    .with("ask", () => {
+      if (authoring.length > 0) return "wrong_tool";
+      return turn.shown.includes("?") ? "right" : "missed";
+    })
+    .exhaustive();
 }
 
 // --- Summary rates ---

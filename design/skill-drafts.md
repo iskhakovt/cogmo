@@ -31,6 +31,33 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 
 **A private profile starts no draft.** Every profile sees a skill's name and description, so `draft_skill` is one of the tools a [private profile](agents.md#private-profiles-confirmed) never offers, and `Service` refuses it there, a revision included. A draft begun before the profile was marked goes on, as a coding task does: what it carries is the spec its owner approved.
 
+## Choosing the tool
+
+The model chooses between `draft_skill`, `delegate_coding` and neither from `SKILLS_PROMPT_GUIDANCE` and the two tools' descriptions. `src/skills/draft/draft-skill.live.test.ts` measures the choice ([testing.md](testing.md#live-tests-confirmed)): 18 labelled requests, eleven of them without the word "skill", through the production prompt with stubbed effects.
+
+The pass mark, over all samples of at least two runs:
+
+- **Neither:** every sample calls no authoring tool, and calls the other tool where the request names one.
+- **A new skill, and a change to a live one:** at least 90% of each call the right tool, with a call it accepts.
+- **Unclear:** at least 80% ask first and call no authoring tool.
+- **The wrong tool** (an authoring tool the request doesn't call for): at most one sample.
+- No request fails in most of its samples.
+- **A result the user should receive at set times:** most plans leave out `schedule`, whose runs send their output to nobody.
+
+Measured on Claude Sonnet 5.6, 2026-12-29, for $0.95 in all. The guidance on a skill's own schedule came after the first column. The second has one sample of most requests, short of the pass mark's two runs, and its last sentence, asking the user to write once the skill is live, was in one sample of the scheduled request only:
+
+| | Before (4 samples each) | With it (4 of the scheduled request, 1 of each other) |
+|-|-|-|
+| New skill: drafted | 20/20 | 8/8 |
+| Live skill: delegated | 16/16 | 4/4 |
+| Neither | 20/20 | 5/5 |
+| Unclear: asked first | 16/16 | 4/4 |
+| Wrong tool | 0/72 | 0/21 |
+| Result to receive: no schedule of its own | 0/4 | 4/4 |
+| Turns with a refused `draft_skill` call | 0/20 | 0/8 |
+
+It covers one-turn requests in English. It doesn't cover a changed plan, a denied result, or the plan's quality once written.
+
 ## The spec
 
 `SkillSpecSchema`, one JSONB column:

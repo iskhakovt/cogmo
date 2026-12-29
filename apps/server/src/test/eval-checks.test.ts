@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "../llm/types.js";
 import {
   type EvalFailure,
+  judgeDrafting,
+  type MadeCall,
   REPLY_CHECKS,
   readToolCalls,
   relativeTimeWords,
@@ -148,6 +150,57 @@ describe("relativeTimeWords", () => {
     expect(
       relativeTimeWords("Diagnosed coeliac (Sept 2026); adjusted plans; Justin; weekly review"),
     ).toEqual([]);
+  });
+});
+
+describe("judgeDrafting", () => {
+  const accepted = (name: string, input: unknown): MadeCall => ({ name, input, refused: false });
+  const draft = accepted("draft_skill", {});
+  const refusedDraft: MadeCall = { ...draft, refused: true };
+  const change = accepted("delegate_coding", { repo: "skills" });
+
+  it.each([
+    ["a draft", { expect: "draft" }, [draft], "", "right"],
+    ["a draft accepted on the second try", { expect: "draft" }, [refusedDraft, draft], "", "right"],
+    ["a draft that is only refused", { expect: "draft" }, [refusedDraft], "", "bad_call"],
+    [
+      "a new skill sent to a coding task as well",
+      { expect: "draft" },
+      [draft, change],
+      "",
+      "wrong_tool",
+    ],
+    ["a question where a draft was wanted", { expect: "draft" }, [], "When?", "not_called"],
+    ["a change to a live skill", { expect: "change" }, [change], "", "right"],
+    [
+      "a change aimed at another repo",
+      { expect: "change" },
+      [accepted("delegate_coding", { repo: "app" })],
+      "",
+      "bad_call",
+    ],
+    ["a draft for a live skill", { expect: "change" }, [draft], "", "wrong_tool"],
+    ["a plain answer", { expect: "neither" }, [], "£1,111.", "right"],
+    [
+      "the tool a case names",
+      { expect: "neither", tool: "bin_day" },
+      [accepted("bin_day", {})],
+      "",
+      "right",
+    ],
+    [
+      "an answer without the tool a case names",
+      { expect: "neither", tool: "bin_day" },
+      [],
+      "",
+      "missed",
+    ],
+    ["a draft where an answer does", { expect: "neither" }, [draft], "", "wrong_tool"],
+    ["a question first", { expect: "ask" }, [], "Which invoices?", "right"],
+    ["no question", { expect: "ask" }, [], "Sure.", "missed"],
+    ["a draft beside its question", { expect: "ask" }, [draft], "Is that right?", "wrong_tool"],
+  ] as const)("judges %s", (_name, expected, calls, shown, verdict) => {
+    expect(judgeDrafting(expected, { calls, shown })).toBe(verdict);
   });
 });
 

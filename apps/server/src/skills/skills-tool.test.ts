@@ -152,6 +152,11 @@ describe("SKILLS_PROMPT_GUIDANCE", () => {
     expect(SKILLS_PROMPT_GUIDANCE).not.toMatch(/stub|one-line notification/);
   });
 
+  it("keeps a result the user should receive out of a skill's own schedule", () => {
+    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/recorded, never sent to the user/);
+    expect(SKILLS_PROMPT_GUIDANCE).toMatch(/ask them to write to you once it is live/);
+  });
+
   it("sends a new skill to draft_skill, and a change to delegate_coding", () => {
     expect(SKILLS_PROMPT_GUIDANCE).toMatch(/A new skill: `draft_skill`/);
     // A profile's tool set may leave draft_skill out; the guidance is every profile's.

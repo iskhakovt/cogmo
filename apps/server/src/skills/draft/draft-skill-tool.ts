@@ -38,7 +38,9 @@ const DraftSkillInput = z.strictObject({
     schedule: z
       .string()
       .optional()
-      .describe("Only to run by itself: a five-field cron expression in the user's timezone."),
+      .describe(
+        "Only to run by itself, with its result sent to nobody: a five-field cron expression in the user's timezone.",
+      ),
     effects: SkillEffectsSchema.describe("Everything it does beyond computing its answer."),
     network: z
       .strictObject({
