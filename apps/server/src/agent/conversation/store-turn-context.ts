@@ -17,7 +17,7 @@ export interface StoreTurnContextDeps {
 /**
  * Render and store a turn's context, recording each block
  * `coreMemoryUpdates` announces with the version it shows; returns the stored
- * row's text (see `insertOrRecoverTurnContext`). The skill results the stored
+ * row's text (see `insertOrRecoverTurnContext`). The skill results a new
  * context shows or counts are marked shown with it, so no later turn repeats one.
  */
 export async function storeTurnContext(
@@ -45,19 +45,19 @@ export async function storeTurnContext(
     ),
   };
   const stored = await deps.runInTx(async (tx) => {
-    const row = await deps.agentStore.insertOrRecoverTurnContext(tx, {
+    const { kind, row } = await deps.agentStore.insertOrRecoverTurnContext(tx, {
       messageId: args.messageId,
       rendered: renderTurnContext({ ...args, context }),
       context,
     });
-    const { skillResultIds, olderSkillResults } = row.context;
-    if (skillResults !== undefined && skillResultIds !== undefined) {
+    // A recovered context's results were marked in the transaction that stored it.
+    if (kind === "new" && skillResults !== undefined && skillResults.latest.length > 0) {
       await deps.agentStore.markSkillResultsShown(tx, {
         conversationId: skillResults.conversationId,
         profileId: skillResults.profileId,
         messageId: args.messageId,
-        ids: skillResultIds,
-        older: olderSkillResults !== undefined,
+        ids: skillResults.latest.map((result) => result.id),
+        older: skillResults.older > 0,
       });
     }
     return row;

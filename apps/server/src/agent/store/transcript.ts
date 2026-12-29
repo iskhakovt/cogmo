@@ -291,12 +291,12 @@ export interface TranscriptStore {
    * Store a turn's context, or return the one already stored for this message.
    * The message id is the idempotency key of the render step: a retry that
    * re-runs a committed insert gets the first attempt's text back, so the turn
-   * sends the bytes later turns will load.
+   * sends the bytes later turns will load. `kind` reports which it was.
    */
   insertOrRecoverTurnContext(
     tx: Transaction,
     params: StoredTurnContext,
-  ): Promise<StoredTurnContext>;
+  ): Promise<{ kind: "new" | "recovered"; row: StoredTurnContext }>;
 
   /** The turn context stored for the user row `messageId`, by its unique key. */
   getTurnContext(tx: Transaction, messageId: string): Promise<StoredTurnContext | undefined>;
@@ -718,9 +718,9 @@ export class DrizzleTranscriptStore implements TranscriptStore {
   async insertOrRecoverTurnContext(
     tx: Transaction,
     params: StoredTurnContext,
-  ): Promise<StoredTurnContext> {
+  ): Promise<{ kind: "new" | "recovered"; row: StoredTurnContext }> {
     // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
-    return single(
+    const { inserted, ...row } = single(
       await tx
         .insert(turnContexts)
         .values(params)
@@ -732,8 +732,10 @@ export class DrizzleTranscriptStore implements TranscriptStore {
           messageId: turnContexts.messageId,
           rendered: turnContexts.rendered,
           context: turnContexts.context,
+          inserted: sql<boolean>`(xmax = 0)`,
         }),
     );
+    return { kind: inserted ? "new" : "recovered", row };
   }
 
   async getTurnContext(tx: Transaction, messageId: string): Promise<StoredTurnContext | undefined> {

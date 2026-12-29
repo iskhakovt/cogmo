@@ -1502,12 +1502,15 @@ describe("turn contexts", () => {
     );
 
     expect(stored).toEqual({
-      messageId: row.id,
-      rendered: "<turn_context>first</turn_context>\n\n",
-      context: CONTEXT,
+      kind: "new",
+      row: {
+        messageId: row.id,
+        rendered: "<turn_context>first</turn_context>\n\n",
+        context: CONTEXT,
+      },
     });
     await expect(tx((trx) => store.listTurnContexts(trx, conversationId, null))).resolves.toEqual([
-      stored,
+      stored.row,
     ]);
   });
 
@@ -1529,7 +1532,7 @@ describe("turn contexts", () => {
       }),
     );
 
-    expect(retry).toEqual(first);
+    expect(retry).toEqual({ kind: "recovered", row: first.row });
     const rows = await tx((trx) => store.listTurnContexts(trx, conversationId, null));
     expect(rows).toHaveLength(1);
   });
@@ -1545,7 +1548,7 @@ describe("turn contexts", () => {
       }),
     );
 
-    await expect(tx((trx) => store.getTurnContext(trx, row.id))).resolves.toEqual(stored);
+    await expect(tx((trx) => store.getTurnContext(trx, row.id))).resolves.toEqual(stored.row);
     await expect(tx((trx) => store.getTurnContext(trx, bare.id))).resolves.toBeUndefined();
   });
 
@@ -1935,7 +1938,7 @@ describe("scheduled skills' results", () => {
       seedSkillResult(tx, { userId, profileId, conversationId, text, outcome });
     const unshown = (turnRowId: string) =>
       tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId, profileId }));
-    const mark = (messageId: string, ids: readonly [string, ...string[]], older = false) =>
+    const mark = (messageId: string, ids: ReadonlyArray<string>, older: boolean) =>
       tx((trx) =>
         store.markSkillResultsShown(trx, { conversationId, profileId, messageId, ids, older }),
       );
@@ -1971,8 +1974,8 @@ describe("scheduled skills' results", () => {
     const id = await place("EUR 1.09", SENT);
     const [first, second] = [await say(), await say()];
 
-    await mark(first, [id]);
-    await mark(second, [id]);
+    await mark(first, [id], false);
+    await mark(second, [id], false);
 
     expect((await unshown(first)).latest.map((result) => result.id)).toEqual([id]);
     expect((await unshown(second)).latest).toEqual([]);
@@ -1985,11 +1988,11 @@ describe("scheduled skills' results", () => {
     const [first, second] = [await say(), await say()];
 
     const { latest, older } = await unshown(first);
-    const [oldest, ...rest] = latest.map((result) => result.id);
-    expect([oldest, ...rest]).toEqual(placed.slice(2));
+    const ids = latest.map((result) => result.id);
+    expect(ids).toEqual(placed.slice(2));
     expect(older).toBe(2);
 
-    await mark(first, [expectDefined(oldest, "oldest"), ...rest], true);
+    await mark(first, ids, true);
     expect(await unshown(second)).toMatchObject({ latest: [], older: 0 });
     // The turn that has them reads the same again.
     expect(await unshown(first)).toMatchObject({ latest, older });
@@ -2000,7 +2003,7 @@ describe("scheduled skills' results", () => {
     const settledSince = await place("EUR 1.08", SENT);
     const id = await place("EUR 1.09", SENT);
     const messageId = await say();
-    await mark(messageId, [id]);
+    await mark(messageId, [id], false);
     expect((await unshown(await say())).latest.map((result) => result.id)).toEqual([settledSince]);
 
     await db.update(profiles).set({ name: "own", private: true }).where(eq(profiles.id, profileId));
@@ -2045,7 +2048,7 @@ describe("scheduled skills' results", () => {
     const shown = await place("EUR 1.09", SENT);
     const sending = await place("EUR 1.10", null);
     const messageId = await say();
-    await mark(messageId, [shown]);
+    await mark(messageId, [shown], false);
 
     expect(await tx((trx) => store.listSkillResults(trx, conversationId))).toEqual([
       { id: shown, skillName: "rates", text: "EUR 1.09" },
