@@ -340,7 +340,7 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith(
       { skillId: broken.id, err: expect.stringContaining("25") },
-      "skill's schedule does not parse; it does not fire",
+      "skill's schedule can't be used; it does not fire",
     );
   });
 
@@ -409,6 +409,18 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     expect(await tx((trx) => store.getSkillById(trx, row.id))).toMatchObject({
       nextRunAt: new Date("2026-06-02T08:00:00Z"),
     });
+  });
+
+  it("reports a schedule whose date never comes, and doesn't fire it", async () => {
+    await seedScheduled({
+      schedule: "0 8 31 2 *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+
+    expect(await tickAt(NOW)).toEqual([]);
+
+    const [notice] = await db.select().from(scheduledTasks);
+    expect(expectDefined(notice, "notice").prompt).toContain("a date that never comes");
   });
 
   it("quotes no more than a part of a very long schedule", async () => {

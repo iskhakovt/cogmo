@@ -211,7 +211,7 @@ The message is a one-off `scheduled_tasks` row due at once (`unreadable-schedule
 | Schedule of | What the tick does | Told once per |
 |-|-|-|
 | An agent task | Disables it and writes the message, in the advance transaction | Slot: a task enabled again unrepaired is switched off again without a second message |
-| A skill (`src/skills/cron-ticker.ts`) | Leaves the row due, passes over it so it takes no place in the batch, and writes the message; the skill fires at the first tick that can read its schedule, or on the corrected one once registered | Registered version and run-as identity |
+| A skill (`src/skills/cron-ticker.ts`), one whose date never comes (`0 8 31 2 *`) included | Leaves the row due, passes over it so it takes no place in the batch, and writes the message; the skill fires at the first tick that can read its schedule, or on the corrected one once registered | Registered version and run-as identity |
 
 Residuals: with no reachable channel the message is skipped like any fire, and only the error log remains; and deleting the row of a skill's message deletes its key, so the next tick tells the owner again.
 

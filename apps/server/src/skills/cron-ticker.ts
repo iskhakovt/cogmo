@@ -24,7 +24,7 @@
  * the fire-handler doesn't surface lateness to any user-facing channel.
  *
  * A row is planned alone, so one schedule never holds up another:
- *   - One croner can't read fires nothing and keeps its `next_run_at`, so it
+ *   - One croner can't read, or whose date never comes, fires nothing and keeps its `next_run_at`, so it
  *     fires at the first tick that can read it. A one-off scheduled task tells
  *     the owner, once per registered version (design/scheduling.md →
  *     Unreadable schedules).
@@ -39,8 +39,9 @@
  * design/skills.md → Invocation.
  */
 
+import { Result } from "neverthrow";
 import { match } from "ts-pattern";
-import { nextOccurrence } from "../agent/scheduling/cron.js";
+import { latestRun, nextOccurrence } from "../agent/scheduling/cron.js";
 import { tellUnreadableSchedule } from "../agent/scheduling/unreadable-schedule.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
@@ -161,7 +162,7 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
   });
 
   for (const { skillId, message } of unreadable) {
-    logger.error({ skillId, err: message }, "skill's schedule does not parse; it does not fire");
+    logger.error({ skillId, err: message }, "skill's schedule can't be used; it does not fire");
   }
   // An earlier record under a refused id waits for an operator; the advance stands.
   for (const { eventId, reason } of refused) {
@@ -214,9 +215,14 @@ function firePayload(row: SkillRow & { nextRunAt: Date }): SkillCronFireData {
  * One fire per outage window, no backfill.
  */
 function planRow(row: ScheduledSkillRow, now: Date, userTimezone: string): RowPlan {
-  return nextOccurrence(row.schedule, userTimezone, now).match(
-    (next): RowPlan => {
+  return Result.combine([
+    nextOccurrence(row.schedule, userTimezone, now),
+    latestRun(row.schedule, userTimezone, now),
+  ]).match(
+    ([next, latest]): RowPlan => {
       if (next !== null) return { kind: "fire", nextRunAt: next };
+      if (latest === null)
+        return { kind: "unparseable", message: "it names a date that never comes" };
       // The slot is the last: it fires once and stays as the cursor.
       return row.lastFiredAt?.getTime() === row.nextRunAt.getTime()
         ? { kind: "exhausted" }
