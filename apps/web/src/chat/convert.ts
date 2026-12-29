@@ -139,7 +139,7 @@ export function mergeChat(
     }
     at = merged.findIndex((m) => m.id === first.id);
     if ("turn" in entry) {
-      const shown = withCards(stored, entry);
+      const shown = storedReply(stored, entry);
       merged.splice(0, merged.length, ...merged.map((m) => shown.get(m.id) ?? m));
     }
   }
@@ -152,25 +152,33 @@ function bubblesOf(reply: LiveReply): UiMessage[] {
 
 /**
  * A reply's stored rows by id, each with the finished cards the tab saw of the
- * calls it names. A provider may repeat a call's id in a later step, so each
- * card is placed once, in order. One that no row names stays on the last row.
+ * calls it names; one that no row names stays on the last row. A row whose text
+ * a live bubble has whole keeps that bubble's id, so the view goes on revealing
+ * it where it was: under a new id the rest would appear at once. A provider may
+ * repeat a call's id in a later step, so cards and bubbles are each used once,
+ * in order.
  */
-function withCards(
+function storedReply(
   rows: readonly ChatHistoryMessage[],
   reply: LiveReply,
 ): ReadonlyMap<string, UiMessage> {
-  const cards = bubblesOf(reply)
+  const bubbles = bubblesOf(reply);
+  const cards = bubbles
     .flatMap((bubble) => bubble.tools)
     .filter((tool) => tool.result !== undefined);
   const placed = rows.map((row) => {
-    const tools = (row.toolUseIds ?? []).flatMap((id) => {
-      const card = cards.findIndex((tool) => tool.id === id);
-      return card === -1 ? [] : cards.splice(card, 1);
-    });
-    return { ...historyToUi(row), tools };
+    const [seen] = takeFirst(bubbles, (bubble) => bubble.text === row.text);
+    const tools = (row.toolUseIds ?? []).flatMap((id) => takeFirst(cards, (t) => t.id === id));
+    return [row.id, { ...historyToUi(row), ...(seen && { id: seen.id }), tools }] as const;
   });
-  placed.at(-1)?.tools.push(...cards);
-  return new Map(placed.map((message) => [message.id, message]));
+  placed.at(-1)?.[1].tools.push(...cards);
+  return new Map(placed);
+}
+
+/** Remove the first of `items` that `matches` and return it, or nothing. */
+function takeFirst<T>(items: T[], matches: (item: T) => boolean): T[] {
+  const at = items.findIndex(matches);
+  return at === -1 ? [] : items.splice(at, 1);
 }
 
 function attachmentLine(attachment: ChatHistoryAttachment): string {

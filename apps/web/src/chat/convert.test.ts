@@ -333,9 +333,19 @@ describe("mergeChat", () => {
       { ...row("m3", "assistant", "found it"), turn: "t-1", toolUseIds: [] },
     ];
     const merged = mergeChat(history, [sent("find it", "i1"), seen]);
-    expect(merged.map((m) => m.id)).toEqual(["m1", "m2", "m3"]);
     expect(shape(merged)).toEqual([["find it"], ["looking", "t1", "t2", "t3"], ["found it"]]);
-    expect(shape(merged).slice(1)).toEqual(live(seen));
+    expect(merged.slice(1)).toEqual(mergeChat([], [seen]));
+  });
+
+  it("shows a stored row as a new message when the tab saw only part of its text", () => {
+    const seen = stream([delta("half"), call("t1", "a"), answer("a"), delta("end")]);
+    const history = [
+      { ...row("m1", "assistant", "the whole half"), turn: "t-1", toolUseIds: ["t1"] },
+      { ...row("m2", "assistant", "end"), turn: "t-1", toolUseIds: [] },
+    ];
+    const merged = mergeChat(history, [seen]);
+    expect(merged.map((m) => m.id)).toEqual(["m1", seen.current.id]);
+    expect(shape(merged)).toEqual([["the whole half", "t1"], ["end"]]);
   });
 
   it("places a call id two steps share once in each", () => {
