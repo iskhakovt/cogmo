@@ -131,8 +131,11 @@ async function windowStatuses(conversationId: string): Promise<string[]> {
 interface FiredWindow {
   /** The workflow tasks that brought it an arrival. */
   arrivalTasks: number;
-  /** From its opening to when its last timer was due, by the workflow's clock. */
-  due: number;
+  /**
+   * From its opening to when its last timer was due, by the workflow's clock.
+   * Null for a window already overdue when the one before it had handed on.
+   */
+  due: number | null;
   /** From its opening to its handing the run on. */
   firedAfter: number;
 }
@@ -146,7 +149,7 @@ async function firedWindows(conversationId: string, runId: string): Promise<Fire
   let startedAt = 0;
   let now = 0;
   let arrived = false;
-  let open: { at: number; arrivalTasks: number; dueAt: number } | null = null;
+  let open: { at: number; arrivalTasks: number; dueAt: number | null } | null = null;
   for (const event of events ?? []) {
     if (event.workflowExecutionSignaledEventAttributes) arrived = true;
     if (event.workflowTaskStartedEventAttributes) startedAt = tsToMs(event.eventTime);
@@ -155,7 +158,7 @@ async function firedWindows(conversationId: string, runId: string): Promise<Fire
     if (event.workflowTaskCompletedEventAttributes) {
       now = startedAt;
       if (arrived) {
-        open ??= { at: now, arrivalTasks: 0, dueAt: now };
+        open ??= { at: now, arrivalTasks: 0, dueAt: null };
         open.arrivalTasks += 1;
         arrived = false;
       }
@@ -166,7 +169,7 @@ async function firedWindows(conversationId: string, runId: string): Promise<Fire
     }
     if (event.activityTaskScheduledEventAttributes) {
       const { at, arrivalTasks, dueAt } = expectDefined(open, "open window");
-      fired.push({ arrivalTasks, due: dueAt - at, firedAfter: now - at });
+      fired.push({ arrivalTasks, due: dueAt === null ? null : dueAt - at, firedAfter: now - at });
       open = null;
     }
   }
@@ -216,7 +219,7 @@ describe("debounce router", () => {
       // More than the test can send, so that one run's history holds every timer.
       caps: { ...CAPS, window: { signalsPerRun: 2_000 } },
     });
-    // A stall can also fire a window before its second arrival, which shows
+    // A stall can also fire a window before its second arrival or its first timer, which shows
     // nothing about the ceiling: another conversation then has its turn.
     let extended = false;
     while (!extended && !signal.aborted) {
@@ -228,7 +231,9 @@ describe("debounce router", () => {
       }
       const [, runId] = runOf(expectDefined(wakes(conv)[0], "wake")).split(":");
       const windows = await firedWindows(conv, expectDefined(runId, "window run id"));
-      const [extendedWindow] = windows.filter(({ arrivalTasks }) => arrivalTasks > 1);
+      const [extendedWindow] = windows.filter(
+        ({ arrivalTasks, due }) => arrivalTasks > 1 && due !== null,
+      );
       if (extendedWindow === undefined) continue;
       extended = true;
       // A stalled runner can hand the run on late, so lateness is read from the timer.
