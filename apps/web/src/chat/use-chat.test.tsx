@@ -62,4 +62,21 @@ describe("useChat and a scheduled skill's result", () => {
     await receive({ event: "ready", data: "{}" });
     await expect.poll(ids).toEqual(["m-1", "r-1"]);
   });
+
+  it("finds one placed while the stream was down, after a turn", async () => {
+    const { receive, ids } = await openChat();
+    await expect.poll(ids).toEqual(["m-1"]);
+    await receive({ data: JSON.stringify({ type: "text_delta", text: "hello" }) });
+    await receive({ event: "turn-end", data: "{}" });
+    await expect.poll(ids).toHaveLength(2);
+    getMessages.mockResolvedValue([
+      turn("m-1", "hi"),
+      turn("m-2", "hello"),
+      { ...turn("r-1", "EUR 1.09"), role: "assistant", skillResult: true },
+    ]);
+    await receive({ event: "ready", data: "{}" });
+    await expect.poll(() => ids().at(-1)).toBe("r-1");
+    // The turn is on screen under its local id, and isn't repeated.
+    expect(ids()).toHaveLength(3);
+  });
 });

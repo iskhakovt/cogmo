@@ -54,6 +54,8 @@ export function useChat(
     setIsRunning(false);
     setMessages([]);
 
+    // What the first load listed: a later one adds only the results placed since.
+    let listed: ReadonlySet<string> | null = null;
     const loadHistory = () =>
       api.conversations
         .getMessages({ conversationId })
@@ -65,8 +67,14 @@ export function useChat(
           // *prior* history for this session (it returns on the next reload). Since
           // history ids (DB UUID) and live ids (localId) are disjoint, 2b can
           // prepend history instead of suppressing it.
-          if (!cancelled && !touched.current) {
+          if (cancelled) return;
+          const known = listed;
+          listed ??= new Set(history.map((m) => m.id));
+          if (!touched.current) {
             setMessages((prev) => withHistory(history.map(historyToUi), prev));
+          } else if (known !== null) {
+            const placed = history.filter((m) => m.skillResult === true && !known.has(m.id));
+            setMessages((prev) => placed.reduce(appendSkillResult, prev));
           }
         })
         // With no history the chat opens on what has arrived.

@@ -46,6 +46,7 @@ export function withSkillResults(
       role: "assistant",
       text: skillResultMessage(result),
       attachments: [],
+      skillResult: true,
     }),
   );
   return R.sortBy([...history, ...placed], (message) => message.id);

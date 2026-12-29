@@ -56,6 +56,15 @@ describe("renderSkillResult", () => {
     expect(text).toContain("the key is <redacted>");
   });
 
+  it("keeps every value when two field names are masked alike", () => {
+    const text = renderSkillResult(
+      { "key-one": "first", "key-two": "second", in: { "key-one": 1, "key-two": 2 } },
+      ["key-one", "key-two"],
+    );
+    for (const value of ["first", "second", ":1", ":2"]) expect(text).toContain(value);
+    expect(text).not.toContain("key-");
+  });
+
   it("masks a secret stored with a line break after it", () => {
     expect(renderSkillResult("token hunter22!", ["hunter22!\n"])).toBe("token <redacted>");
   });

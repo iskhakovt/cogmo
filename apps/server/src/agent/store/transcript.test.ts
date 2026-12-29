@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
@@ -1970,6 +1971,17 @@ describe("scheduled skills' results", () => {
     await tx((trx) => store.markSkillResultsShown(trx, { ids: [id], messageId: second }));
 
     expect((await unshown(first)).map((result) => result.id)).toEqual([id]);
+    expect(await unshown(second)).toEqual([]);
+  });
+
+  it("marks every id of a long list", async () => {
+    const { say, place, unshown } = await setup();
+    const id = await place("EUR 1.09", SENT);
+    const [first, second] = [await say(), await say()];
+    const ids = [...Array.from({ length: 1_000 }, () => randomUUID()), id];
+
+    await tx((trx) => store.markSkillResultsShown(trx, { ids, messageId: first }));
+
     expect(await unshown(second)).toEqual([]);
   });
 

@@ -61,9 +61,14 @@ function mapStrings(value: unknown, map: (text: string) => string): unknown {
   if (typeof value === "string") return map(value);
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, map));
   if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value).map(([name, item]) => [map(name), mapStrings(item, map)]),
-    );
+    const mapped = new Map<string, unknown>();
+    for (const [name, item] of Object.entries(value)) {
+      // Two names can map to one, as two secrets do; each keeps its value.
+      let unique = map(name);
+      for (let n = 2; mapped.has(unique); n += 1) unique = `${map(name)} (${n})`;
+      mapped.set(unique, mapStrings(item, map));
+    }
+    return Object.fromEntries(mapped);
   }
   return value;
 }

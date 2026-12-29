@@ -130,6 +130,8 @@ export interface ChatHistoryMessage {
   role: MessageRole;
   text: string;
   attachments: readonly ChatHistoryAttachment[];
+  /** A scheduled skill's result, which no turn wrote; absent on a message. */
+  skillResult?: true;
 }
 
 /**
