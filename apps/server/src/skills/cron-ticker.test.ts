@@ -411,13 +411,26 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     });
   });
 
-  it("fires the last occurrence of a schedule whose earlier one it already fired", async () => {
-    const early = new Date("2026-06-01T08:00:00Z");
-    const row = await seedScheduled({ schedule: "0 0 8,9 1 6 * 2026", scheduleNextRunAt: early });
-    await db.update(skills).set({ lastFiredAt: early }).where(eq(skills.id, row.id));
+  it("keeps a finished schedule finished when the server's timezone changes", async () => {
+    await seedScheduled({
+      schedule: "0 0 8 1 6 * 2026",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    expect(await tickAt(NOW)).toHaveLength(1);
+
+    // 08:00 in New York is 12:00 UTC, after the slot that fired.
+    const now = () => new Date("2026-06-02T09:00:00Z");
+    expect(await tick({ runInTx: tx, store, userTimezone: "America/New_York", now })).toEqual([]);
+  });
+
+  it("fires only the latest of a finished schedule's missed slots", async () => {
+    const row = await seedScheduled({
+      schedule: "0 0 7,8 1 6 * 2026",
+      scheduleNextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
 
     expect(await tickAt(NOW)).toEqual([
-      { skillId: row.id, gitSha: SHA, scheduledFor: "2026-06-01T09:00:00.000Z" },
+      { skillId: row.id, gitSha: SHA, scheduledFor: "2026-06-01T08:00:00.000Z" },
     ]);
     expect(await tickAt(new Date("2026-06-01T09:01:00Z"))).toEqual([]);
   });

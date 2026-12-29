@@ -223,8 +223,10 @@ function planRow(row: ScheduledSkillRow, now: Date, userTimezone: string): RowPl
       if (next !== null) return { kind: "fire", slot: row.nextRunAt, nextRunAt: next };
       if (latest === null)
         return { kind: "unparseable", message: "it names a date that never comes" };
-      // The last occurrence fires once and stays as the cursor.
-      return row.lastFiredAt !== null && row.lastFiredAt.getTime() >= latest.getTime()
+      // The last occurrence fires once and stays as the cursor, so a changed
+      // timezone, which moves `latest`, doesn't fire it again.
+      const fired = row.lastFiredAt?.getTime() ?? Number.NEGATIVE_INFINITY;
+      return fired >= latest.getTime() || fired === row.nextRunAt.getTime()
         ? { kind: "exhausted" }
         : { kind: "fire", slot: latest, nextRunAt: latest };
     },
