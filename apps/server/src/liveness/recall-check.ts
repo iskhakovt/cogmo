@@ -12,7 +12,7 @@ import { ageSeconds, type CheckReading, type LivenessCheck } from "./check.js";
 export interface RecallCheckBounds {
   /** Time between the starts of two probes. */
   probeEveryMs: number;
-  /** Deadline on one probe. */
+  /** Deadline on one probe, and so the slowest recall a turn is made to wait for once probed. */
   probeDeadlineMs: number;
   /** Failed probes in a row at which recall is down. */
   downAfterProbes: number;
@@ -74,6 +74,8 @@ class RecallCheckImpl implements RecallCheck {
   #lastError: string | null = null;
   #probing = false;
   #probedAt: number | null = null;
+  /** A recall failed since the last probe started, so that probe passing says nothing of it. */
+  #failedSinceProbe = false;
 
   constructor(deps: RecallCheckDeps) {
     this.#deps = deps;
@@ -86,7 +88,10 @@ class RecallCheckImpl implements RecallCheck {
   }
 
   available(): boolean {
-    return this.#state.kind !== "down";
+    return match(this.#state)
+      .with({ kind: P.union("working", "checking") }, () => true)
+      .with({ kind: "down" }, () => false)
+      .exhaustive();
   }
 
   observe(memory: MemoryProvider): MemoryProvider {
@@ -111,15 +116,20 @@ class RecallCheckImpl implements RecallCheck {
 
   evaluate(now: number): CheckReading {
     this.#probeIfDue(now);
-    if (this.#state.kind === "down") {
-      return {
+    return match(this.#state)
+      .returnType<CheckReading>()
+      .with({ kind: "down" }, ({ since, error }) => ({
         status: "warn",
         reason: "failed",
         output: "failed: memory recall keeps failing, so turns go on without memories",
-        observedValue: ageSeconds(this.#state.since, now),
-        detail: this.#state.error,
-      };
-    }
+        observedValue: ageSeconds(since, now),
+        detail: error,
+      }))
+      .with({ kind: P.union("working", "checking") }, () => this.#unexplainedReading())
+      .exhaustive();
+  }
+
+  #unexplainedReading(): CheckReading {
     if (this.#unexplained >= this.#deps.bounds.unexplainedAfter) {
       return {
         status: "warn",
@@ -139,6 +149,7 @@ class RecallCheckImpl implements RecallCheck {
 
   #recallFailed(err: unknown): void {
     this.#lastError = describe(err);
+    this.#failedSinceProbe = true;
     this.#state = match(this.#state)
       .returnType<RecallState>()
       .with({ kind: "working" }, () => ({
@@ -159,6 +170,7 @@ class RecallCheckImpl implements RecallCheck {
     if (this.#probedAt !== null && now - this.#probedAt < bounds.probeEveryMs) return;
     this.#probing = true;
     this.#probedAt = now;
+    this.#failedSinceProbe = false;
     void Promise.try(probe, AbortSignal.timeout(bounds.probeDeadlineMs))
       .then(
         () => this.#probePassed(),
@@ -170,6 +182,11 @@ class RecallCheckImpl implements RecallCheck {
   }
 
   #probePassed(): void {
+    if (this.#failedSinceProbe) {
+      // The next probe settles the failure; the failed ones before this are not in a row with it.
+      if (this.#state.kind === "checking") this.#state = { ...this.#state, failedProbes: 0 };
+      return;
+    }
     match(this.#state)
       .with({ kind: "checking", recallFailed: true }, () => {
         this.#unexplained += 1;

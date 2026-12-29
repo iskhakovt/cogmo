@@ -227,6 +227,36 @@ describe("recallCheck", () => {
     expect(h.probe).toHaveBeenCalledTimes(2);
   });
 
+  it("settles a failure with a probe that started after it, not one already running", async () => {
+    const h = harness();
+    const early = Promise.withResolvers<void>();
+    h.probe.mockReturnValueOnce(early.promise);
+    await h.tick();
+    h.hindsight.turnsFail = true;
+    h.hindsight.probesFail = true;
+    await h.recall();
+    early.resolve();
+    await settle();
+
+    await h.ticks(12);
+    expect(h.probe).toHaveBeenCalledTimes(4);
+    expect(h.check.available()).toBe(false);
+  });
+
+  it("stays down when a recall fails while a probe that then passes runs", async () => {
+    const h = await down();
+    const early = Promise.withResolvers<void>();
+    h.probe.mockReturnValueOnce(early.promise);
+    await h.ticks(4);
+    await h.recall();
+    early.resolve();
+    await settle();
+    expect(h.check.available()).toBe(false);
+    h.hindsight.probesFail = false;
+    await h.ticks(5);
+    expect(h.check.available()).toBe(true);
+  });
+
   it("hands a recall's result and its error to the caller unchanged", async () => {
     const h = await working();
     const signal = new AbortController().signal;

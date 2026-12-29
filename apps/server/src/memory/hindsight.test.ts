@@ -485,6 +485,23 @@ describe("HindsightMemoryProvider", () => {
     });
   });
 
+  it.each([{}, "<html>down for maintenance</html>", undefined])(
+    "fails recall and probeRecall alike on a 200 without results: %j",
+    async (data) => {
+      vi.stubEnv("RETRY_DISABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const provider = createProvider();
+      mockRecallMemories.mockResolvedValue({ data, error: undefined, response: { status: 200 } });
+      const message = "recall: the reply holds no results";
+      await expect(provider.recall("bank-1", "q")).rejects.toThrow(message);
+      await expect(provider.probeRecall("bank-1", new AbortController().signal)).rejects.toThrow(
+        message,
+      );
+    },
+  );
+
   it("probeRecall passes on a bank that has never been created", async () => {
     const provider = createProvider();
     mockRecallMemories.mockResolvedValue(errResp(404, "Bank 'bank-1' not found"));

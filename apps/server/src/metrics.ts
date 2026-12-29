@@ -110,9 +110,10 @@ export const agentIterations = {
 
 /**
  * Turns that went on without memories because auto-recall failed, or was
- * skipped while recall is down, labeled by `bank_id`. The turn degrades to a turn
- * context with no recalled memories rather than failing, so a memory outage
- * otherwise shows up only as an agent that seems to have forgotten things.
+ * skipped while recall is down, labeled by `bank_id`. A turn whose preparation
+ * is retried counts once per attempt. The turn degrades to a turn context with
+ * no recalled memories rather than failing, so a memory outage otherwise shows
+ * up only as an agent that seems to have forgotten things.
  *
  * Only the auto-recall path counts, because only it fails silently. The
  * `memory_recall` tool hands its failure to the model as an `is_error`

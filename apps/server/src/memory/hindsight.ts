@@ -344,6 +344,12 @@ export class HindsightMemoryProvider implements MemoryProvider {
       if (isMissingBank(status, res.error, bankId)) return { results: [] };
       throw requestError("recall", status, res.error);
     }
+    // A proxy's 200 with another body, such as a maintenance page, is no recall.
+    if (!Array.isArray(res.data?.results)) {
+      throw new UpstreamError("recall: the reply holds no results", {
+        httpStatus: res.response?.status,
+      });
+    }
     return res.data;
   }
 

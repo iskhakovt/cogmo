@@ -420,13 +420,13 @@ The unit is this process's view of Hindsight, held in memory: a restart checks a
 |-|-|-|-|
 | — | `checking` | The process starts | — |
 | `working` | `checking` | A turn's recall fails | `since`, the error |
-| `checking` | `checking` | A turn's recall fails, or the first or second probe in a row does | That a turn's recall failed; the probe count, the error |
+| `checking` | `checking` | A turn's recall fails, or the first or second probe in a row does | That a turn's recall failed; the probe count |
 | `checking` | `down` | The third probe in a row fails | The error |
 | `checking` | `working` | A probe passes | One more unexplained failure, if a turn's recall had failed |
 | any | `working` | A turn's recall works | No unexplained failures |
 | `down` | `working` | A probe passes | No unexplained failures |
 
-A failed recall in `down` changes nothing, nor does a probe's failure that lands in `working`. A recall its caller aborted is no evidence. A kind of failure isn't judged: a 4xx that hits one query and a 401 that hits all both open `checking`, and the probe tells them apart.
+A probe that passes after a turn's recall failed while it ran settles nothing: it may have got past the fault before it began, so the state stays, the probe count restarts and the next probe decides. A failed recall in `down` otherwise changes nothing, nor does a probe's failure that lands in `working`. A recall its caller aborted is no evidence. A kind of failure isn't judged: a 4xx that hits one query and a 401 that hits all both open `checking`, and the probe tells them apart.
 
 | Condition | Status | `reason` | `output` |
 |-|-|-|-|
@@ -436,7 +436,7 @@ A failed recall in `down` changes nothing, nor does a probe's failure that lands
 
 An outage therefore warns about two to three minutes after the first failed turn or the boot, and passes within about a minute of its end, both without traffic. An unexplained failure is one that a probe then contradicts. Three of them with no working recall between mean a fault that only real queries meet, so the entry warns, but auto-recall still runs. `observedValue` is the seconds since recall began failing under `failed`, else `null`; `detail`, for the verdict log line only, is the last failure's class, status and code, never its text, which can quote the query.
 
-**While `down`, a turn skips auto-recall** instead of paying up to 5 s of retries, and still counts in `cogmo.memory.recall.failures`, which counts turns that went on without memories. `memory_recall` always tries, and shows the model the real error.
+**While `down`, a turn skips auto-recall** instead of waiting for a recall and its retries, and still counts in `cogmo.memory.recall.failures`, which counts turns that went on without memories, once per preparation attempt. `memory_recall` always tries, and shows the model the real error.
 
 **The model is told.** A turn whose recall failed or was skipped carries one line in its turn context, `Memory recall: unavailable for this message…` ([prompt-caching.md → Turn Context](prompt-caching.md#turn-context-confirmed)), so it doesn't take the missing memories for having none. The system prompt doesn't change, so no epoch opens.
 
@@ -447,7 +447,8 @@ An outage therefore warns about two to three minutes after the first failed turn
 | c | Some calls fail, others work | `checking` and `working` in turn | Passes: any working recall closes the episode. The counter still shows the rate. |
 | d | One query draws a 4xx | `checking`, then `working` at the next probe | One unexplained failure, cleared by the next recall that works. |
 | e | A probe hangs | `checking` or `down` | Its deadline fails it; one runs at a time. |
-| f | Recall takes longer than 30 s but works | `down` between probes | Residual: skipped as if broken; a turn couldn't wait for it either. |
+| f | Recall takes longer than 30 s but works | `down` | By choice: 30 s is the longest a reply is held for memories once probes run. A turn sets no deadline of its own on a recall that is still running. |
+| f′ | A proxy answers 200 with a body that isn't a recall | `checking`, then `down` | A reply without results fails a recall and a probe alike. |
 | g | The owner's bank doesn't exist yet | `working` | Hindsight's 404 for it is an empty memory, so the probe passes: there is nothing to recall. Residual: that hides a broken embeddings provider until the first retain. |
 | h | A pipeline stage, a skill | — | A stage runs no auto-recall; a skill's recalls aren't watched and still try. |
 
@@ -455,7 +456,7 @@ An outage therefore warns about two to three minutes after the first failed turn
 
 ### Stuck operations
 
-Hindsight runs consolidation and retains as operations, one consolidation per bank at a time. One left in `processing` by a worker that died holds its bank, and nothing is consolidated after it, while retain and recall go on working.
+Hindsight runs consolidation and retains as operations, one consolidation per bank at a time. A consolidation left in `processing` by a worker that died holds its bank, and nothing is consolidated after it, while retain and recall go on working. Another stuck operation, such as a retain, loses only its own work.
 
 **Signal.** `GET /v1/default/banks/{bank}/operations?status=processing` lists them over HTTP at both ends of `hindsightCompat` (read from the 1.3.0 and 1.4.1 servers), each with its id, type and `updated_at`. The worker moves `updated_at` at every claim and after every batch, so its age, not the operation's, tells a long consolidation from a stuck one (`started_at` is missing from 1.3.0). Parent batches are left out: no worker runs one, so theirs doesn't move. Each tick starts one read under `CachedRead`'s rules with a 10 s deadline. A bank that doesn't exist has no operations.
 
@@ -465,9 +466,9 @@ Hindsight runs consolidation and retains as operations, one consolidation per ba
 | An operation in `processing` hasn't moved for an hour | warn | `wedged` | ``wedged: a Hindsight operation stopped moving; run `hindsight-admin worker-status` `` |
 | Otherwise | pass | — | — |
 
-An hour is past the longest healthy gap: one batch is one LLM call, at most 120 s a try by default, with 4 tries in each of 3 attempts, 24 minutes. `observedValue` is that operation's seconds without a move; `detail` is `count=<n> <type>=<operation id> …`, up to three.
+An hour is a heuristic. A consolidation batch is usually one LLM call of at most 120 s, but one with several scopes, or split after failures, makes several before it moves, so with a very slow model a healthy one can warn; the entry passes at its next move. `observedValue` is that operation's seconds without a move; `detail` is `count=<n> <type>=<operation id> …`, up to three.
 
-**Operator action:** `hindsight-admin worker-status`, in the Hindsight container, names each operation's worker. If that worker is gone, `hindsight-admin decommission-worker <id>` returns its operations to the queue. If it is still running, restart Hindsight first, since a released operation would run twice. cogmo never releases one itself: it can't tell a dead worker from a slow one. A stable `HINDSIGHT_API_WORKER_ID` lets a restarted Hindsight take back its own; the default is the container's hostname, which changes when the container is recreated.
+**Operator action:** `hindsight-admin worker-status`, in the Hindsight container, names each operation's worker. If no running worker has that id, `hindsight-admin decommission-worker <id>` returns its operations to the queue. If one has, restart Hindsight instead, which takes back its own, and look again: the command releases everything held under the id, so work in hand would run twice. cogmo never releases one itself: it can't tell a dead worker from a slow one. A stable `HINDSIGHT_API_WORKER_ID` lets a restarted Hindsight take back its own; the default is the container's hostname, which changes when the container is recreated.
 
 | # | Crash, race or event | Reads | Why it is safe, or the residual |
 |-|-|-|-|

@@ -139,8 +139,9 @@ export async function assembleTurnContext(
  * `memory_recall` tool path still surfaces hard failures to the model.
  *
  * While recall is known to be down the call isn't made: it would spend its
- * retries on every message. Either way the turn counts once. `bank_id` is the
- * conversation user, who owns the bank (`buildTurnService`).
+ * retries on every message. Either way it counts once per
+ * preparation attempt. `bank_id` is the conversation user, who owns the bank
+ * (`buildTurnService`).
  */
 async function recallForTurn(
   service: Service,

@@ -138,8 +138,8 @@ describe("hindsight memory", () => {
   });
 
   // What the `memory:operations` liveness entry reads (design/liveness.md →
-  // Stuck operations): the retains above gave the bank operations, so the
-  // server's own rows go through the parser whichever are still running.
+  // Stuck operations), against the real server: the request and the reply's
+  // shape, and its rows if a retain above is still in `processing`.
   it("lists the operations workers hold, and none for a bank never created", async () => {
     const signal = AbortSignal.timeout(10_000);
     const held = await memory.listProcessingOperations(BANK_ID, signal);
