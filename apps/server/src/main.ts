@@ -204,10 +204,16 @@ async function loadRebuildDeps(): Promise<TemporalCliDeps> {
       const { withRebuildNamespace } = await import("./boot/temporal.js");
       const { sessionTiming } = await import("./boot/transport.js");
       const { countServeConnections } = await import("./db/connection-name.js");
-      const { bootstrapLock, runInTx, agentStore, pipelineRunStore, codingStore } =
+      const { bootstrapLock, runInTx, agentStore, pipelineRunStore, codingStore, skillDraftStore } =
         await loadCore();
       const { idleTimeoutMs } = sessionTiming();
-      const work = { agentStore, runStore: pipelineRunStore, codingStore, idleTimeoutMs };
+      const work = {
+        agentStore,
+        runStore: pipelineRunStore,
+        codingStore,
+        draftStore: skillDraftStore,
+        idleTimeoutMs,
+      };
       return {
         bootstrapLock,
         runInTx,

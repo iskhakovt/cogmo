@@ -2,6 +2,7 @@ import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
 import { PIPELINE_GATE_CALLBACK_REGEX } from "../../../agent/pipeline/gate-keyboard.js";
+import { DRAFT_CARD_CALLBACK_REGEX } from "../../../skills/draft/draft-keyboard.js";
 import { SKILLS_DEPLOY_CALLBACK_REGEX } from "../../../skills/skills-keyboard.js";
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
@@ -135,6 +136,21 @@ describe("registerCallbackQueries", () => {
       expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({
         text: "You're not authorized on this bot.",
       });
+    });
+
+    it("skill draft: a tap reaches skillDrafts.tap, and the card gives way to the answer", async () => {
+      const { transport } = await createAdapter();
+      const ctx = makeCallbackCtx(`draft:${PENDING_ID}:approve:2`);
+
+      const handler = handlers.get(`callbackQuery:${DRAFT_CARD_CALLBACK_REGEX.source}`);
+      await handler(ctx);
+
+      expect(transport.skillDrafts.tap).toHaveBeenCalledWith(
+        { draftId: PENDING_ID, parkSeq: 2, action: "approve" },
+        "111",
+      );
+      expect(ctx.editMessageText.mock.calls[0]?.[0]).toContain("echo is being written");
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
     });
 
     it("skill approval: a tap with no chat is answered, not dispatched", async () => {

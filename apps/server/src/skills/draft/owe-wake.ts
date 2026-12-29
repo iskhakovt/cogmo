@@ -29,7 +29,7 @@ export async function oweDraftWake(
  * Owe the wake of the draft that waits on `deployId`, the row's own id rather
  * than a caller's spelling of it, in the transaction that resolves the deploy.
  * The skill runner is built before the relay and may run in the CLI, so nothing
- * wakes the relay here: its next pass, within 30 s, sends the event.
+ * wakes the relay here: one of its passes, every 30 s, sends the event.
  */
 export async function oweAwaitingDraftWake(
   tx: Transaction,

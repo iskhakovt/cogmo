@@ -139,7 +139,7 @@ describe("the message text", () => {
         "Schedule: 0 9 * * * — runs as whoever approves it",
         "Commit: def5678, replacing abc1234",
         "",
-        "Approve puts it live. Deny resolves this deploy as denied; a changed version needs a new register.",
+        "Approve puts it live. Deny turns this version down.",
       ].join("\n"),
     );
   });

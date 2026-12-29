@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mockTransportDeep } from "../../../../test/factories.js";
 import { transportWith } from "../../../../test/telegram/command-fixtures.js";
 import {
+  handleDraftCardTap,
   handlePipelineGateCallback,
   handlePlanCallback,
   handleSkillsDeployCallback,
@@ -146,7 +147,7 @@ describe("handleSkillsDeployCallback", () => {
   });
 
   it("Deny dispatches to skills.denyDeploy without a reason and clears the keyboard", async () => {
-    const deny = vi.fn().mockResolvedValue(ok({ pendingId }));
+    const deny = vi.fn().mockResolvedValue(ok({ pendingId, draftName: null }));
     const transport = transportWith({
       skills: {
         approveDeploy: vi.fn(),
@@ -548,5 +549,50 @@ describe("handlePipelineGateCallback", () => {
     expect(outcome.editText).toBe("You're not authorized on this bot.");
     // A rejected tap must not take the buttons away from whoever can use them.
     expect(outcome.clearKeyboard).toBe(false);
+  });
+});
+
+it("Deny of a draft's deploy says that the draft keeps its code", async () => {
+  const pendingId = "019d0000-0000-7000-8000-0000000000cd";
+  const transport = transportWith({
+    skills: { denyDeploy: vi.fn().mockResolvedValue(ok({ pendingId, draftName: "echo" })) },
+  });
+
+  const outcome = await handleSkillsDeployCallback(
+    transport,
+    { pendingId, action: "deny" },
+    "user-tg-1",
+    "chat-1",
+  );
+
+  expect(outcome.editText).toBe("❌ Turned down this version of echo. The draft keeps its code.");
+});
+
+describe("handleDraftCardTap", () => {
+  const tap = { draftId: "019d0000-0000-7000-8000-0000000000cd", parkSeq: 1 };
+
+  it.each([
+    ["approve", /echo is being written/],
+    ["retry", /echo: trying again/],
+    ["abandon", /echo abandoned/],
+  ] as const)("%s replaces the card and its buttons", async (action, text) => {
+    const transport = transportWith({});
+    const outcome = await handleDraftCardTap(transport, { ...tap, action }, "user-tg-1");
+    expect(transport.skillDrafts.tap).toHaveBeenCalledWith({ ...tap, action }, "user-tg-1");
+    expect(outcome.editText).toMatch(text);
+    expect(outcome.clearKeyboard).toBe(true);
+  });
+
+  it.each([
+    [{ code: "access_denied", reason: "only whoever asked" }, false],
+    [{ code: "skill_draft_moved_on", status: "authoring" }, true],
+    [{ code: "skill_draft_no_retry" }, true],
+  ] as const)("after %o clears the buttons: %s", async (error, clearKeyboard) => {
+    const transport = transportWith({
+      skillDrafts: { tap: vi.fn().mockResolvedValue(err(error)) },
+    });
+    const outcome = await handleDraftCardTap(transport, { ...tap, action: "approve" }, "user-tg-1");
+    expect(outcome.clearKeyboard).toBe(clearKeyboard);
+    expect(outcome.toast).not.toBe("");
   });
 });

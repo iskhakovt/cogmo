@@ -76,6 +76,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     reposDir: env.COGMO_REPOS_DIR,
     skillRunner: wiring.skillRunner,
     skillStore: core.skillStore,
+    skillDraftStore: core.skillDraftStore,
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
