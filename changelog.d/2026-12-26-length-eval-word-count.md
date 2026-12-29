@@ -1,0 +1,1 @@
+**The length check in the correction-learning eval counts words as a person does.** It split "don't" and "16°C" in two, so it could fail a reply that was within the limit. Counted properly, a learned "under 100 words" rule held in 4 of 5 replies, which land around the limit (`design/evolution.md` → Stage 1 → Evaluation).
