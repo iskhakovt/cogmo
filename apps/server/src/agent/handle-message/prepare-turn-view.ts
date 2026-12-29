@@ -27,6 +27,8 @@ import { resolveTurnModel, type TurnModel } from "./resolve-turn-model.js";
 
 export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServiceDeps {
   attachmentReader: AttachmentReader;
+  /** Whether auto-recall is worth trying; false while recall is known to be down. */
+  recallAvailable: () => boolean;
   prefixViolation: PrefixViolationPolicy;
   viewCount: CompactTurnDeps["viewCount"];
   shouldSummarize: CompactTurnDeps["shouldSummarize"];
@@ -124,6 +126,7 @@ export async function prepareTurnView(
   const context = await assembleTurnContext(service, {
     userId,
     autoRecallMode: profile?.autoRecall ?? "heuristic",
+    recallAvailable: deps.recallAvailable(),
     substitutedMessages: args.substitutedMessages,
     transcript,
     view,
@@ -166,7 +169,7 @@ export async function prepareTurnView(
       head,
       toolDefs: frozen.toolDefs,
       systemPromptArgs: frozen.systemPromptArgs,
-      recalledMemories: context.recalledMemories,
+      recall: context.recall,
       handledAt: context.handledAt,
       voiceMode: frozen.voiceMode,
       authority,

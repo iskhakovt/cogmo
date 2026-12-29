@@ -146,6 +146,18 @@ describe("renderTurnContext", () => {
     expect(rendered.match(/<\s*\/\s*turn_context/gi)).toHaveLength(1);
   });
 
+  it("says recall was unavailable, in place of the memories", () => {
+    const render = (over: Partial<TurnContext>) =>
+      renderTurnContext({
+        handledAt: HANDLED_AT,
+        timezone: "UTC",
+        coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
+        context: context(over),
+      });
+    expect(render({ recallUnavailable: true })).toContain("\n\nMemory recall: unavailable ");
+    expect(render({})).not.toContain("Memory recall");
+  });
+
   it("renders midnight as 00, not 24", () => {
     const rendered = renderTurnContext({
       handledAt: new Date("2026-09-25T23:05:00Z"),

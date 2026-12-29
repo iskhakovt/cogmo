@@ -1,13 +1,13 @@
 import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import * as R from "remeda";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
-import { promptServerMismatches } from "../../metrics.js";
+import { memoryRecallFailures, promptServerMismatches } from "../../metrics.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
-import { mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
+import { mockMemoryProvider, mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
   admitScheduledTurn,
@@ -25,7 +25,8 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { profiles, turnContexts, turns } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
-import { buildTurnInputs, prepareTurn } from "./prepare-turn.js";
+import { RECALL_UNAVAILABLE } from "../turn-context.js";
+import { buildTurnInputs, type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
 import { rebuildTurnView } from "./rebuild-turn-view.js";
 
 let db: Database;
@@ -1225,5 +1226,45 @@ describe("buildTurnInputs", () => {
 
     expect(built).toEqual(ok({ kind: "turn_failed" }));
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0 });
+  });
+});
+
+describe("prepareTurn when memory recall doesn't work", () => {
+  async function prepareRecalling(over: Partial<PrepareTurnDeps>) {
+    const prep = await turnPreparation(tx, over);
+    await db.update(profiles).set({ autoRecall: "always" });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+    const [stored] = await db.select().from(turnContexts);
+    return { prep, stored: expectDefined(stored, "the turn's context") };
+  }
+
+  it("tells the model when the recall failed", async () => {
+    const memory = mockMemoryProvider({
+      recall: vi.fn().mockRejectedValue(new Error("hindsight down")),
+    });
+    const { stored } = await prepareRecalling({ memory });
+    expect(stored.context.recallUnavailable).toBe(true);
+    expect(stored.rendered).toContain(RECALL_UNAVAILABLE);
+  });
+
+  it("makes no recall while it is known to be down, counts the turn and tells the model", async () => {
+    const failures = vi.spyOn(memoryRecallFailures, "add");
+    onTestFinished(() => failures.mockRestore());
+    const { prep, stored } = await prepareRecalling({ recallAvailable: () => false });
+    expect(prep.deps.memory.recall).not.toHaveBeenCalled();
+    expect(failures).toHaveBeenCalledTimes(1);
+    expect(stored.rendered).toContain(RECALL_UNAVAILABLE);
+  });
+
+  it("says nothing about recall to a profile that doesn't use it", async () => {
+    const prep = await turnPreparation(tx, { recallAvailable: () => false });
+    await db.update(profiles).set({ autoRecall: "off" });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+    const [stored] = await db.select().from(turnContexts);
+    expect(expectDefined(stored, "the turn's context").context).not.toHaveProperty(
+      "recallUnavailable",
+    );
   });
 });

@@ -36,6 +36,7 @@ import {
   temporalTurnControl,
 } from "../agent/turn/send-turn-control.js";
 import { env } from "../env.js";
+import type { RecallCheck } from "../liveness/recall-check.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import { type RequestDraftArgs, requestDraft } from "../skills/draft/request-draft.js";
@@ -123,6 +124,8 @@ export interface AgentFunctionWiring {
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
   owedRelay: Pick<OwedEventRelay, "wake">;
+  /** Watches the turns' recalls, and says when auto-recall isn't worth trying. */
+  recall: Pick<RecallCheck, "available" | "observe">;
   /** Whether a skill draft's coding task has a sandbox to run in. */
   codingSandboxConfigured: boolean;
   /**
@@ -146,6 +149,7 @@ export function createAgentFunctions(
     skillRunner,
     mcpRegistry,
     owedRelay,
+    recall,
     codingSandboxConfigured,
     temporal,
   } = wiring;
@@ -162,7 +166,8 @@ export function createAgentFunctions(
     resolveProvider: core.resolveProvider,
     tools,
     imageToolsLoader,
-    memory: core.memory,
+    memory: recall.observe(core.memory),
+    recallAvailable: () => recall.available(),
     promptSource,
     fileWorkspace: core.fileWorkspace,
     attachmentReader: agentTools.attachmentReader,
