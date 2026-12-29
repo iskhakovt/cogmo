@@ -1,8 +1,11 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { NON_FAST_FORWARD_AT_APPROVE } from "../../skills/deploy/approve.js";
 import type { RolledBack } from "../../skills/deploy/rollback-deploy.js";
 import type { SkillDeployOrigin, SkillRunner, SkillsMirrorView } from "../../skills/runner.js";
+import type { SkillDraftStore } from "../../skills/store/drafts.js";
 import type { SkillRiskTier, SkillStore, SkillTier } from "../../skills/store/index.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
 
@@ -53,13 +56,14 @@ export interface SkillsNamespace {
    * skill stays disabled) and main does not move. An unknown id is
    * `skill_deploy_not_found`; a row already resolved is
    * `skill_deploy_not_pending` with its status, so a second tap reads as
-   * already resolved rather than as a denial.
+   * already resolved rather than as a denial. `draftName` is the skill draft
+   * that waited on the deploy, which keeps its code.
    */
   denyDeploy(
     pendingId: string,
     tapperPlatformHandle: string,
     reason?: string,
-  ): Promise<Result<{ pendingId: string }, TransportError>>;
+  ): Promise<Result<{ pendingId: string; draftName: string | null }, TransportError>>;
   /**
    * List all skills (enabled + disabled), sorted by name. Operator surface
    * for `/skills` in Telegram and the equivalent CLI list. Returns
@@ -126,9 +130,12 @@ export function createSkills(
   deps: TransportContext & {
     skillRunner: SkillRunner | undefined;
     skillStore: SkillStore | undefined;
+    draftStore: Pick<SkillDraftStore, "getDraftAwaiting"> | undefined;
+    /** Hurries the wake an approve or deny owes a draft. */
+    relay: Pick<OwedEventRelay, "wake">;
   },
 ): SkillsNamespace {
-  const { channelId, runInTx, transportStore, agentStore, skillRunner, skillStore } = deps;
+  const { channelId, runInTx, transportStore, agentStore, skillRunner, skillStore, relay } = deps;
   return {
     async approveDeploy(pendingId, tapperPlatformHandle, platformAddress) {
       if (!skillRunner || !skillStore) return err({ code: "skills_disabled" as const });
@@ -148,8 +155,10 @@ export function createSkills(
         });
       }
 
+      const draftName = await draftAwaiting(pendingId);
       const result = await skillRunner.approveDeploy({ pendingId, origin });
       if (result.status === "live") {
+        if (draftName !== null) void relay.wake();
         return ok({
           pendingId,
           skillName: result.name,
@@ -169,19 +178,28 @@ export function createSkills(
       if (notPending?.[1] !== undefined) {
         return err({ code: "skill_deploy_not_pending" as const, pendingId, status: notPending[1] });
       }
-      return err({ code: "skill_deploy_register_failed" as const, pendingId, reason });
+      // Nothing to rebase by hand: the draft's next task starts from the new main.
+      const advice =
+        draftName !== null && reason === NON_FAST_FORWARD_AT_APPROVE
+          ? "the skill library has changed since. Tap Deny, then Retry on the draft's card"
+          : reason;
+      return err({ code: "skill_deploy_register_failed" as const, pendingId, reason: advice });
     },
     async denyDeploy(pendingId, tapperPlatformHandle, reason) {
       if (!skillRunner) return err({ code: "skills_disabled" as const });
       const identityCheck = await checkSkillsTapper(tapperPlatformHandle);
       if (identityCheck.isErr()) return err(identityCheck.error);
 
+      const draftName = await draftAwaiting(pendingId);
       const denied = await skillRunner.denyDeploy({
         pendingId,
         ...(reason !== undefined && { reason }),
       });
       return denied
-        .map(() => ({ pendingId }))
+        .map(() => {
+          if (draftName !== null) void relay.wake();
+          return { pendingId, draftName };
+        })
         .mapErr((e) =>
           match(e)
             .returnType<TransportError>()
@@ -302,6 +320,14 @@ export function createSkills(
         .exhaustive();
     },
   };
+
+  /** The name of the draft that waits on `deployId`; null when none does. */
+  async function draftAwaiting(deployId: string): Promise<string | null> {
+    const { draftStore } = deps;
+    if (draftStore === undefined) return null;
+    const draft = await runInTx((tx) => draftStore.getDraftAwaiting(tx, deployId));
+    return draft?.skillName ?? null;
+  }
 
   /**
    * The origin of a skills action a user takes in a chat (an approval, a

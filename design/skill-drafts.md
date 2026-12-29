@@ -42,7 +42,7 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 
 The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
-**A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet.
+**A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
 
 **The code can't declare more than the card said.** The task's goal carries the manifest and says the frontmatter must equal it. `prepareRegister` takes the approved manifest and refuses a tip whose own differs, `inputs` and `outputs` aside: `spec_drift: <field>`. The coding task's pre-submit passes it too, for a `skill_draft` task, so a drift is fixed inside the task. What the code does beyond its manifest is found by register's gates and classifier, as for any skill. `[residual]` Nothing compares the models' schemas with the card's input and output lists; the verify stage does.
 
@@ -239,6 +239,6 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 |-|-|-|
 | 1 `[confirmed]` | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
 | 2 `[confirmed]` | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
-| 3 | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
+| 3 `[confirmed]` | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
 | 4 | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
 | 5 | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |

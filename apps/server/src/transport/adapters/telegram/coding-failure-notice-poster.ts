@@ -62,20 +62,25 @@ function fitTail(detail: string, room: number): string {
 function failureNoticeText(
   notice: Pick<PostCodingFailure, "reason" | "detail" | "branch">,
 ): string {
-  const full = notice.detail ?? "";
-  const text = (detail: string) =>
-    [
-      `❌ ${describeTaskFailure({ reason: notice.reason, detail })}`,
-      ...(notice.branch === null ? [] : [`Branch: ${notice.branch}`]),
-    ].join("\n");
-  const detail = FINDINGS_DETAIL[notice.reason]
-    ? fitFindings(
-        splitFindings(full),
-        (fitted) => text(fitted).length <= TELEGRAM_MAX_MESSAGE_LENGTH,
-      )
-    : // A one-character detail: an empty one drops the label's separator too.
-      fitTail(full, TELEGRAM_MAX_MESSAGE_LENGTH - (text("x").length - 1));
-  return fitTelegramMessage(text(detail));
+  const mark = "❌ ";
+  const branch = notice.branch === null ? "" : `\nBranch: ${notice.branch}`;
+  const failure = fitTaskFailure(notice, TELEGRAM_MAX_MESSAGE_LENGTH - mark.length - branch.length);
+  return fitTelegramMessage(`${mark}${failure}${branch}`);
+}
+
+/** `failure` as `describeTaskFailure` words it, its detail cut so that the whole fits `room` characters. */
+export function fitTaskFailure(
+  { reason, detail }: Pick<PostCodingFailure, "reason" | "detail">,
+  room: number,
+): string {
+  const full = detail ?? "";
+  const text = (fitted: string) => describeTaskFailure({ reason, detail: fitted });
+  return text(
+    FINDINGS_DETAIL[reason]
+      ? fitFindings(splitFindings(full), (fitted) => text(fitted).length <= room)
+      : // A one-character detail: an empty one drops the label's separator too.
+        fitTail(full, room - (text("x").length - 1)),
+  );
 }
 
 type CodingFailureSendMessage = (chatId: number, text: string) => Promise<unknown>;

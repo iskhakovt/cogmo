@@ -806,6 +806,7 @@ export function mockTransportDeep(overrides: DeepPartial<Transport> = {}): Trans
     repos: { ...base.repos, ...(overrides.repos ?? {}) },
     coding: { ...base.coding, ...(overrides.coding ?? {}) },
     skills: { ...base.skills, ...(overrides.skills ?? {}) },
+    skillDrafts: { ...base.skillDrafts, ...(overrides.skillDrafts ?? {}) },
     pipelines: { ...base.pipelines, ...(overrides.pipelines ?? {}) },
     scheduling: { ...base.scheduling, ...(overrides.scheduling ?? {}) },
     mcp: { ...base.mcp, ...(overrides.mcp ?? {}) },
@@ -986,7 +987,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       approveDeploy: vi
         .fn()
         .mockResolvedValue(ok({ pendingId: "p-1", skillName: "echo", gitSha: "abc1234" })),
-      denyDeploy: vi.fn().mockResolvedValue(ok({ pendingId: "p-1" })),
+      denyDeploy: vi.fn().mockResolvedValue(ok({ pendingId: "p-1", draftName: null })),
       list: vi.fn().mockResolvedValue(ok([])),
       disable: vi.fn().mockResolvedValue(ok({ name: "echo" })),
       disableById: vi.fn().mockResolvedValue(ok({ name: "echo" })),
@@ -1000,6 +1001,11 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
         }),
       ),
       enable: vi.fn().mockResolvedValue(ok({ name: "echo", alreadyEnabled: false })),
+    },
+    skillDrafts: {
+      tap: vi.fn().mockResolvedValue(ok({ skillName: "echo" })),
+      abandon: vi.fn().mockResolvedValue(ok({ skillName: "echo" })),
+      list: vi.fn().mockResolvedValue(ok([])),
     },
     pipelines: {
       resolveGate: vi

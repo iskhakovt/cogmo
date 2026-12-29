@@ -51,7 +51,7 @@ import { DrizzleSkillDraftStore, type SkillDraftRow } from "./store/drafts.js";
 import { DrizzleSkillEgressStore } from "./store/egress.js";
 import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./store/index.js";
 import { skillDeploys, skillRegisterSessions, skills } from "./store/schema.js";
-import type { SkillInputs } from "./types.js";
+import type { SkillInputs, SkillManifest } from "./types.js";
 import type { ContainerSchemaImporter } from "./worker-container/schema-import.js";
 import { asTaskUser } from "./worker-container/task-isolation.js";
 import type { WasmPackagesError, WasmSchemaImporter } from "./worker-wasm/wasm.js";
@@ -4740,7 +4740,7 @@ async def run(inputs, ctx):
       runner: SkillRunnerImpl,
       sha: string,
       draft: SkillDraftRow,
-      manifest = approved,
+      manifest: SkillManifest,
     ) =>
       runner.registerDraft({
         sha,
@@ -4759,7 +4759,7 @@ async def run(inputs, ctx):
       const main = await getMainSha(repo.bare);
       const sha = await pushTides(TIDES);
 
-      const result = await registerDraft(runner, sha, draft);
+      const result = await registerDraft(runner, sha, draft, approved);
 
       assertKind(result, "filed");
       const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
@@ -4776,7 +4776,7 @@ async def run(inputs, ctx):
         cardPostedAt: null,
       });
       expect(await getMainSha(repo.bare)).toBe(main);
-      expect(await registerDraft(runner, sha, draft)).toEqual({ kind: "stale" });
+      expect(await registerDraft(runner, sha, draft, approved)).toEqual({ kind: "stale" });
       expect(await db.select().from(skillDeploys)).toHaveLength(1);
     });
 
@@ -4804,7 +4804,9 @@ async def run(inputs, ctx):
       const runner = await makeRunner();
       const ended = await seedDraft(tx, await seedUser(db), { state: { status: "abandoned" } });
 
-      expect(await registerDraft(runner, await pushTides(TIDES), ended)).toEqual({ kind: "stale" });
+      expect(await registerDraft(runner, await pushTides(TIDES), ended, approved)).toEqual({
+        kind: "stale",
+      });
 
       expect((await draftNow(ended.id)).status).toBe("abandoned");
       expect(await db.select().from(skillDeploys)).toEqual([]);
@@ -4818,7 +4820,7 @@ async def run(inputs, ctx):
       const runner = await makeRunner({ cpythonChecks });
       const draft = await registering();
 
-      const result = await registerDraft(runner, await pushTides(TIDES), draft);
+      const result = await registerDraft(runner, await pushTides(TIDES), draft, approved);
 
       assertKind(result, "unavailable");
       expect(result.detail).toContain("daemon unreachable");
@@ -4830,7 +4832,7 @@ async def run(inputs, ctx):
     it.each(["approve", "deny"] as const)("owes the draft's wake with its %s", async (verdict) => {
       const runner = await makeRunner();
       const draft = await registering();
-      const filed = await registerDraft(runner, await pushTides(TIDES), draft);
+      const filed = await registerDraft(runner, await pushTides(TIDES), draft, approved);
       assertKind(filed, "filed");
       // As a CLI argument may spell it; the wake goes by the row's own id.
       const pendingId = filed.deployId.toUpperCase();
@@ -4849,7 +4851,7 @@ async def run(inputs, ctx):
       const draft = await registering();
       const sha = await pushTides(TIDES.replace("tier: wasm", 'tier: wasm\nschedule: "0 8 * * *"'));
 
-      const refused = await registerDraft(runner, sha, draft);
+      const refused = await registerDraft(runner, sha, draft, approved);
 
       const findings = [expect.stringMatching(/^spec_drift: schedule: SKILL.md must leave it out/)];
       expect(refused).toEqual({ kind: "refused", findings });
@@ -4868,7 +4870,9 @@ async def run(inputs, ctx):
       const draft = await registering();
       await seedDeploy(db, approved.name, status);
 
-      expect((await registerDraft(runner, await pushTides(TIDES), draft)).kind).toBe(kind);
+      expect((await registerDraft(runner, await pushTides(TIDES), draft, approved)).kind).toBe(
+        kind,
+      );
 
       expect((await draftNow(draft.id)).status).toBe("registering");
       expect(await db.select().from(skillDeploys)).toHaveLength(1);
@@ -4887,7 +4891,7 @@ async def run(inputs, ctx):
       });
       assertStatus(await runner.register({ branch: "skill/echo", origin: OWNER }), "live");
 
-      expect(await registerDraft(runner, sha, draft)).toEqual({ kind: "main_moved" });
+      expect(await registerDraft(runner, sha, draft, approved)).toEqual({ kind: "main_moved" });
     });
 
     it("refuses any other register of the name while the draft is open", async () => {
