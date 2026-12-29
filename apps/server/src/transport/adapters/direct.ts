@@ -24,7 +24,7 @@ export const channelType = "direct";
  * addresses. Outbound: a delivery to a client's session writes an entry to
  * the client's reply feed (design/transport/direct-ingress.md → Replies), a
  * `reply` or `voice` keyed by the delivery's message and a `notice` without
- * one. A session with no client prefix has no reader, so its deliveries are
+ * one, as a scheduled skill's result is. A session with no client prefix has no reader, so its deliveries are
  * dropped with a debug line.
  */
 export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
@@ -52,6 +52,24 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
           mediaType: audio.mediaType,
         });
         logUnwritten(written, "voice");
+      },
+      act: async (action) => {
+        if (action.kind !== "post_skill_result") return { kind: "unsupported" };
+        const { kind, platformAddress, text } = action;
+        if (!isClientAddress(platformAddress)) {
+          logUnread("text");
+          return { kind: "unsupported" };
+        }
+        const written = await transport.directReplies.write(platformAddress, {
+          kind: "notice",
+          text,
+        });
+        logUnwritten(written, "notice");
+        const outcome = match(written)
+          .with({ kind: "appended" }, { kind: "exists" }, () => "posted" as const)
+          .with({ kind: "revoked" }, { kind: "no_client" }, () => "post_failed" as const)
+          .exhaustive();
+        return { kind: "performed", action: kind, outcome };
       },
       stop: async () => {},
       // No receive loop: inbound arrives over HTTP.

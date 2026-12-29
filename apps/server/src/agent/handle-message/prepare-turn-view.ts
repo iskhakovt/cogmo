@@ -123,6 +123,11 @@ export async function prepareTurnView(
     policy: deps.prefixViolation,
   });
 
+  // Read ahead of compaction, which counts them.
+  const skillResults = await deps.runInTx((tx) =>
+    deps.agentStore.listUnshownSkillResults(tx, { conversationId, turnRowId: transcript.turn.id }),
+  );
+
   const context = await assembleTurnContext(service, {
     userId,
     autoRecallMode: profile?.autoRecall ?? "heuristic",
@@ -135,6 +140,7 @@ export async function prepareTurnView(
     voiceMode: frozen.voiceMode,
     authority,
     coreMemoryScope,
+    skillResults,
     timezone: deps.userTimezone,
     turnLogger,
   });
@@ -174,6 +180,7 @@ export async function prepareTurnView(
       voiceMode: frozen.voiceMode,
       authority,
       coreMemoryScope,
+      skillResults,
       timezone: deps.userTimezone,
       turnLogger,
     });

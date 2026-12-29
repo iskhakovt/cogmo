@@ -13,6 +13,16 @@ export function truncate(s: string, max: number): string {
   return `${s.slice(0, max - 1)}…`;
 }
 
+/** `text` cut to `cap` characters with an ellipsis, never inside one character. */
+export function fitTo(text: string, cap: number): string {
+  if (text.length <= cap) return text;
+  let end = cap - "…".length;
+  // Never cut between the two code units of one character (an emoji).
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}…`;
+}
+
 /** A pattern for any of `names` as a whole: `turn` matches neither `turns` nor `turn.length`. */
 function wholeName(names: ReadonlyArray<string>): string {
   return `(?:${names.join("|")})(?![\\w.@:-])`;

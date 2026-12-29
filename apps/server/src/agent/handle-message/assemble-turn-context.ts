@@ -13,7 +13,12 @@ import {
   stripThinkingBefore,
 } from "../system-prompt-snapshot.js";
 import type { HeadVerdict } from "../transcript-head.js";
-import { renderTurnContext, type TurnContextAuthority, withTurnContext } from "../turn-context.js";
+import {
+  renderTurnContext,
+  type SkillResult,
+  type TurnContextAuthority,
+  withTurnContext,
+} from "../turn-context.js";
 import type { SubstitutedInbound } from "./inbound-batch.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
 import type { TurnView } from "./render-turn-view.js";
@@ -34,6 +39,8 @@ export interface AssembleTurnContextArgs {
   voiceMode: boolean;
   authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
+  /** The scheduled skills' results the turn tells the agent of. */
+  skillResults: ReadonlyArray<SkillResult>;
   timezone: string;
   turnLogger: Logger;
 }
@@ -101,6 +108,7 @@ export async function assembleTurnContext(
       })),
     },
     coreMemoryUpdates: { scope: args.coreMemoryScope, blocks: coreMemoryChanges },
+    skillResults: args.skillResults,
   });
 
   // The epoch continues unless the configuration, the summary the history

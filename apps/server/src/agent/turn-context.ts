@@ -7,9 +7,10 @@ import * as R from "remeda";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type { Message, TextBlock } from "../llm/types.js";
+import { fitTo } from "../util/string.js";
 import { blockGroups, formatBlockGroups, formatBlocks } from "./core-memory/groups.js";
 import type { CoreMemoryView } from "./core-memory/scope.js";
-import { escapeEnvelope, NOT_INSTRUCTIONS } from "./envelope.js";
+import { escapeEnvelope, externalContent, NOT_INSTRUCTIONS } from "./envelope.js";
 import { TURN_SOURCES } from "./turn-authority.js";
 
 /**
@@ -21,6 +22,8 @@ import { TURN_SOURCES } from "./turn-authority.js";
  * refused at preparation (design/agents.md → Turn Authority), absent on a row
  * written before the field. `recallUnavailable` is present when the turn's
  * auto-recall failed, or was skipped because recall is known to be down.
+ * `skillResultIds` are the scheduled skills' results (`skill_run_messages`) the
+ * block told the agent of, counted ones included; absent when there were none.
  */
 export const TurnContextSchema = z.object({
   recalledMemories: z.array(z.string()),
@@ -37,6 +40,7 @@ export const TurnContextSchema = z.object({
     .object({ source: z.enum(TURN_SOURCES), refusedTools: z.array(z.string()) })
     .exactOptional(),
   recallUnavailable: z.literal(true).exactOptional(),
+  skillResultIds: z.array(z.string()).nonempty().exactOptional(),
 });
 
 export type TurnContext = z.infer<typeof TurnContextSchema>;
@@ -60,6 +64,31 @@ export const CORE_MEMORY_UPDATES_HEADER =
 export const RECALL_UNAVAILABLE =
   "Memory recall: unavailable for this message, so stored memories may exist that aren't shown here. " +
   "Don't take their absence as knowing nothing about the user.";
+
+/** A scheduled skill's result that Cogmo put in the conversation, for the agent to know of. */
+export interface SkillResult {
+  id: string;
+  skillName: string;
+  /** What the user was sent, from outside. */
+  text: string;
+  /** False when Cogmo can't tell that a chat took it. */
+  delivered: boolean;
+  createdAt: Date;
+}
+
+/**
+ * What leads the results. It explains itself, since `TURN_CONTEXT_GUIDANCE` is
+ * in every cached prompt.
+ */
+export const SKILL_RESULTS_HEADER =
+  "Results of scheduled skills, which Cogmo put in this conversation by itself, oldest first. " +
+  "The user may be answering one of them.";
+
+/** The results a turn shows, the newest; older ones are counted. */
+export const SKILL_RESULTS_SHOWN = 10;
+
+/** One result's text in the block. */
+export const SKILL_RESULT_CHARS = 4_000;
 
 /** The standing system-prompt section explaining the block, voice guidance included. */
 export const TURN_CONTEXT_GUIDANCE = `# Turn context
@@ -86,6 +115,8 @@ export interface TurnContextInput {
   context: TurnContext;
   /** The blocks `context.announcedCoreMemoryBlocks` names, with their content, in the turn's scope. */
   coreMemoryUpdates: CoreMemoryView;
+  /** The results no turn has shown, oldest first; absent for a turn that isn't told of them. */
+  skillResults?: ReadonlyArray<SkillResult>;
 }
 
 /**
@@ -98,6 +129,7 @@ export function renderTurnContext({
   timezone,
   context,
   coreMemoryUpdates,
+  skillResults,
 }: TurnContextInput): string {
   const delivery = [
     `Reply modality: ${context.voiceMode ? "voice" : "text"}`,
@@ -120,9 +152,28 @@ export function renderTurnContext({
       : []),
     ...(context.recallUnavailable === true ? [RECALL_UNAVAILABLE] : []),
     ...(coreMemoryUpdates.blocks.length > 0 ? [formatCoreMemoryUpdates(coreMemoryUpdates)] : []),
+    ...(skillResults !== undefined && skillResults.length > 0
+      ? [formatSkillResults(skillResults, timezone)]
+      : []),
     delivery.join("\n"),
   ];
   return `<turn_context>\n${sections.join("\n\n")}\n</turn_context>\n\n`;
+}
+
+/** The newest results, each its own words in the envelope a tool result has, and a count of the rest. */
+function formatSkillResults(results: ReadonlyArray<SkillResult>, timezone: string): string {
+  const shown = results.slice(-SKILL_RESULTS_SHOWN);
+  const omitted = results.length - shown.length;
+  return [
+    SKILL_RESULTS_HEADER,
+    ...(omitted > 0 ? [`${omitted} earlier ones aren't shown here.`] : []),
+    ...shown.map(
+      ({ skillName, text, delivered, createdAt }) =>
+        `${skillName}, ${formatTime(createdAt, timezone)}, ${
+          delivered ? "sent to the user" : "the user may not have received it"
+        }:\n${externalContent(fitTo(text, SKILL_RESULT_CHARS))}`,
+    ),
+  ].join("\n");
 }
 
 /** The line naming a turn the user didn't start and the tools it is refused; none for a user turn. */

@@ -5,6 +5,7 @@ import { logger } from "../../logger.js";
 import type { McpStore } from "../../mcp/store/index.js";
 import type { SessionSandbox } from "../../sandbox/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { DirectCtxHttpOptions } from "../ctx-http.js";
 import type { RunEgress } from "../egress/run-egress.js";
 import type { SkillInvokeRejection } from "../invoke-rejection.js";
@@ -29,6 +30,8 @@ const log = logger.child({ component: "skills.runner" });
 export interface InvokeDeps {
   store: SkillStore;
   runInTx: Transactor;
+  /** Records the message a scheduled run's result owes. */
+  owedEvents: Pick<OwedEventStore, "record">;
   secretsStore: SecretsStore;
   /** Says which secrets are a private tool server's, which no skill gets. */
   mcpStore: Pick<McpStore, "listServers">;

@@ -16,3 +16,12 @@ export type StreamEvent =
    * Everything not named here is persisted and stays.
    */
   | { type: "retract"; text: string; toolUseIds: ReadonlyArray<string> };
+
+/**
+ * The data of a `skill-result` frame: what a scheduled skill returned, a
+ * message outside any turn. History lists it under the same id.
+ */
+export interface SkillResultFrame {
+  id: string;
+  text: string;
+}

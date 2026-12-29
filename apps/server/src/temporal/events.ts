@@ -607,6 +607,23 @@ export function buildSkillCronFireEvent(data: SkillCronFireData) {
   return { ...skillCronFire.create(data), id: `${data.skillId}:${data.scheduledFor}` };
 }
 
+/**
+ * A scheduled skill run returned something to tell its user, owed by the
+ * transaction that finishes the run (design/skills.md → Scheduled results).
+ * `skill-run-returned` reads the result from the run's row, so the event
+ * carries ids alone.
+ */
+export const skillRunReturned = eventType("skills/run.returned", {
+  schema: z.strictObject({ skillId: z.string(), runId: z.string() }),
+});
+
+export type SkillRunReturnedData = z.infer<typeof skillRunReturned.schema>;
+
+/** Build a `skills/run.returned` event under `skill-run-returned-<runId>`: a run finishes once. */
+export function buildSkillRunReturnedEvent(data: SkillRunReturnedData) {
+  return { ...skillRunReturned.create(data), id: `skill-run-returned-${data.runId}` };
+}
+
 // --- User-defined pipelines (design/pipelines.md → Execution Model) ---
 
 /**

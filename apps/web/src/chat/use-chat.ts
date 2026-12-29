@@ -1,9 +1,16 @@
 import { type AppendMessage, useExternalStoreRuntime } from "@assistant-ui/react";
-import type { StreamEvent } from "@cogmo/contracts";
+import type { SkillResultFrame, StreamEvent } from "@cogmo/contracts";
 import { createEventSource } from "eventsource-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../orpc.js";
-import { applyStreamEvent, convertMessage, historyToUi, type UiMessage } from "./convert.js";
+import {
+  appendSkillResult,
+  applyStreamEvent,
+  convertMessage,
+  historyToUi,
+  type UiMessage,
+  withHistory,
+} from "./convert.js";
 
 let seq = 0;
 function localId(prefix: string): string {
@@ -53,12 +60,11 @@ export function useChat(conversationId: string, tab: string) {
         // history ids (DB UUID) and live ids (localId) are disjoint, 2b can
         // prepend history instead of suppressing it.
         if (!cancelled && !touched.current) {
-          setMessages(history.map(historyToUi));
+          setMessages((prev) => withHistory(history.map(historyToUi), prev));
         }
       })
-      .catch(() => {
-        if (!cancelled) setMessages([]);
-      });
+      // With no history the chat opens on what has arrived.
+      .catch(() => undefined);
 
     const onStreamEvent = (event: StreamEvent): void => {
       touched.current = true;
@@ -95,6 +101,12 @@ export function useChat(conversationId: string, tab: string) {
         try {
           data = JSON.parse(msg.data);
         } catch {
+          return;
+        }
+        if (msg.event === "skill-result") {
+          // Outside any turn: it leaves the streaming message and `touched` alone.
+          const result = data as SkillResultFrame;
+          setMessages((prev) => appendSkillResult(prev, result));
           return;
         }
         if (msg.event === "turn-abort") {

@@ -21,6 +21,7 @@ import {
   findTurnContext,
   newMemories,
   replaceTurnContext,
+  type SkillResult,
   shownMemories,
   type TurnContextAuthority,
 } from "../turn-context.js";
@@ -54,6 +55,8 @@ export interface FinalizeTurnContextArgs {
   voiceMode: boolean;
   authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
+  /** The results the provisional turn context told of. */
+  skillResults: ReadonlyArray<SkillResult>;
   timezone: string;
   turnLogger: Logger;
 }
@@ -130,6 +133,7 @@ export async function finalizeTurnContext(
         ...(args.recall.unavailable && { recallUnavailable: true }),
       },
       coreMemoryUpdates: { scope: args.coreMemoryScope, blocks: announced },
+      skillResults: args.skillResults,
     },
   );
 

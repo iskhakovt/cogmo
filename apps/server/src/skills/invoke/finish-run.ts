@@ -1,8 +1,16 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { buildSkillRunReturnedEvent } from "../../temporal/events.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import { hasResult } from "../skill-result.js";
 import { type SkillSourceCacheEntry, schemaIssues } from "../source-cache.js";
-import type { ExecutedOutcome, SkillRunVerdict, SkillStore } from "../store/index.js";
+import type {
+  ExecutedOutcome,
+  FinishRunTransition,
+  SkillRunVerdict,
+  SkillStore,
+} from "../store/index.js";
 import { finishedVerdictOf, reconstructFinishedResult, type SkillRunResult } from "./run-result.js";
 
 /**
@@ -13,9 +21,17 @@ import { finishedVerdictOf, reconstructFinishedResult, type SkillRunResult } fro
  * recovered `executed` row reaches the verdict the original attempt would
  * have. A concurrent attempt that finished the row first wins: its settled
  * result is returned.
+ *
+ * A scheduled run that returned something owes its user a message
+ * (design/skills.md → Scheduled results), recorded with the finish. The runner
+ * is built before the relay, so one of its passes, every 30 s, sends the event.
  */
 export async function finishRun(
-  deps: { store: SkillStore; runInTx: Transactor },
+  deps: {
+    store: SkillStore;
+    runInTx: Transactor;
+    owedEvents: Pick<OwedEventStore, "record">;
+  },
   args: {
     runId: string;
     skillName: string;
@@ -35,9 +51,18 @@ export async function finishRun(
     )
     .exhaustive();
 
-  const transition = await deps.runInTx((tx) =>
-    deps.store.transitionToFinished(tx, { id: runId, verdict }),
-  );
+  const transition = await deps.runInTx(async (tx) => {
+    const finished = await deps.store.transitionToFinished(tx, { id: runId, verdict });
+    if (finished.kind === "transitioned" && owesMessage(finished.run, verdict)) {
+      const { skillId } = finished.run;
+      const refused = refusedOf(
+        await deps.owedEvents.record(tx, [buildSkillRunReturnedEvent({ skillId, runId })]),
+      );
+      // The id is the run's, which finishes once, so nothing recorded it before.
+      if (refused.length > 0) throw new Error(`skill run ${runId}: its message was refused`);
+    }
+    return finished;
+  });
 
   return match(transition)
     .with({ kind: "transitioned" }, () => reconstructFinishedResult(runId, verdict))
@@ -45,6 +70,19 @@ export async function finishRun(
       reconstructFinishedResult(runId, finishedVerdictOf(row)),
     )
     .exhaustive();
+}
+
+/** Whether the run's user gets its result as a message: no one waits for a cron run's. */
+function owesMessage(
+  run: Extract<FinishRunTransition, { kind: "transitioned" }>["run"],
+  verdict: SkillRunVerdict,
+): boolean {
+  return (
+    run.trigger === "cron" &&
+    !run.shadow &&
+    verdict.status === "success" &&
+    hasResult(verdict.output)
+  );
 }
 
 /** Err with why `output` fails the manifest's `outputs` schema; ok when it declares none. */
