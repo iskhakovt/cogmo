@@ -94,8 +94,9 @@ export type ChatHistoryAttachment =
 /**
  * One past turn for the web chat history read. Lean by design: `text` is the
  * displayable prose of the message (concatenated text blocks). Tool-call cards
- * render live during streaming; reconstructing them from history is deferred to
- * the reconnect-replay work, which pairs tool_use/tool_result across messages.
+ * render live during streaming, and `toolUseIds` keeps each with its step;
+ * reconstructing them from history is deferred to the reconnect-replay work,
+ * which pairs tool_use/tool_result across messages.
  */
 export interface ChatHistoryMessage {
   id: string;
@@ -108,6 +109,12 @@ export interface ChatHistoryMessage {
   turn?: string;
   /** On a user's row, its turn still owes the reply. */
   running?: true;
+  /**
+   * On a turn's reply rows, the ids of the tool calls whose cards stand with
+   * its text: its own, and those of the turn's textless rows after it, or
+   * before it when it is the turn's first with text.
+   */
+  toolUseIds?: readonly string[];
 }
 
 export interface ScheduledTaskSummary {

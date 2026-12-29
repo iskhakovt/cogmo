@@ -18,13 +18,34 @@ export interface UiMessage {
   tools: UiToolCall[];
 }
 
-/** A message the tab made itself: one the user sent, a reply it is streamed, or a note. */
+/** A message the tab made itself: one the user sent, or a note. */
 export interface LocalMessage {
   message: UiMessage;
   /** On a send the server accepted, the id of its inbound message. */
   inboundId?: string;
-  /** On a reply, the stream key of its turn. */
-  turn?: string;
+}
+
+/**
+ * A turn's reply as its stream writes it, in the bubbles its stored rows will
+ * have (`toChatHistory`): one for each step with text. The cards of a step
+ * without text stand in the bubble before it, or in the reply's first.
+ */
+export interface LiveReply {
+  /** The stream key of the turn. */
+  turn: string;
+  earlier: readonly UiMessage[];
+  /** The bubble the stream writes to. */
+  current: UiMessage;
+  /** The step that wrote to `current` is over: text after it is another step's. */
+  stepEnded: boolean;
+}
+
+export function startReply(turn: string): LiveReply {
+  return { turn, earlier: [], current: replyBubble(turn, 0), stepEnded: false };
+}
+
+function replyBubble(turn: string, index: number): UiMessage {
+  return { id: `reply-${turn}-${index}`, role: "assistant", text: "", tools: [] };
 }
 
 /**
@@ -84,7 +105,7 @@ function decodeEntities(value: string): string {
 
 /**
  * Map a persisted history turn into the live message model: its text, each
- * attachment as a bracketed line after it, and no tool history.
+ * attachment as a bracketed line after it, and no tool cards.
  */
 export function historyToUi(message: ChatHistoryMessage): UiMessage {
   const text = [message.text, ...message.attachments.map(attachmentLine)]
@@ -96,34 +117,60 @@ export function historyToUi(message: ChatHistoryMessage): UiMessage {
 /**
  * The chat: history, and the tab's own messages it doesn't have yet. A send is
  * in history once a turn's user row holds it, a reply once a row of its turn
- * is there, which then takes the finished tool cards the tab saw. A message
- * history lacks goes before the tab's next one that it has, or at the end.
+ * is there. A message history lacks goes before the tab's next one that it
+ * has, or at the end.
  */
 export function mergeChat(
   history: readonly ChatHistoryMessage[],
-  local: readonly LocalMessage[],
+  local: readonly (LocalMessage | LiveReply)[],
 ): readonly UiMessage[] {
   const merged = history.map(historyToUi);
   let at = merged.length;
-  for (const { message, inboundId, turn } of [...local].reverse()) {
-    const row =
-      message.role === "user"
-        ? history.findIndex((m) => inboundId !== undefined && m.inboundIds?.includes(inboundId))
-        : history.findLastIndex(
-            (m) => m.role === "assistant" && turn !== undefined && m.turn === turn,
-          );
-    const stored = history[row];
-    if (stored === undefined) {
-      merged.splice(at, 0, message);
+  for (const entry of [...local].reverse()) {
+    const stored = history.filter((m) =>
+      "turn" in entry
+        ? m.role === "assistant" && m.turn === entry.turn
+        : entry.inboundId !== undefined && m.inboundIds?.includes(entry.inboundId),
+    );
+    const first = stored[0];
+    if (first === undefined) {
+      merged.splice(at, 0, ...("turn" in entry ? bubblesOf(entry) : [entry.message]));
       continue;
     }
-    at = merged.findIndex((m) => m.id === stored.id);
-    merged[at] = {
-      ...historyToUi(stored),
-      tools: message.tools.filter((tool) => tool.result !== undefined),
-    };
+    at = merged.findIndex((m) => m.id === first.id);
+    if ("turn" in entry) {
+      const shown = withCards(stored, entry);
+      merged.splice(0, merged.length, ...merged.map((m) => shown.get(m.id) ?? m));
+    }
   }
   return merged;
+}
+
+function bubblesOf(reply: LiveReply): UiMessage[] {
+  return [...reply.earlier, reply.current];
+}
+
+/**
+ * A reply's stored rows by id, each with the finished cards the tab saw of the
+ * calls it names. A provider may repeat a call's id in a later step, so each
+ * card is placed once, in order. One that no row names stays on the last row.
+ */
+function withCards(
+  rows: readonly ChatHistoryMessage[],
+  reply: LiveReply,
+): ReadonlyMap<string, UiMessage> {
+  const cards = bubblesOf(reply)
+    .flatMap((bubble) => bubble.tools)
+    .filter((tool) => tool.result !== undefined);
+  const placed = rows.map((row) => {
+    const tools = (row.toolUseIds ?? []).flatMap((id) => {
+      const card = cards.findIndex((tool) => tool.id === id);
+      return card === -1 ? [] : cards.splice(card, 1);
+    });
+    return { ...historyToUi(row), tools };
+  });
+  placed.at(-1)?.tools.push(...cards);
+  return new Map(placed.map((message) => [message.id, message]));
 }
 
 function attachmentLine(attachment: ChatHistoryAttachment): string {
@@ -133,45 +180,66 @@ function attachmentLine(attachment: ChatHistoryAttachment): string {
 }
 
 /**
- * Fold one streamed event into the in-flight assistant message. `tool_result`
- * carries the tool *name*, not its id, so it pairs to the most recent
- * still-pending tool of that name (the agent runs tools sequentially per turn).
- * `thinking_delta` and `status` aren't rendered in this proof.
+ * Fold one streamed event into the reply. A step's tools run once its text is
+ * written, so the first text after a result is the next step's.
+ * `tool_result` carries the tool *name*, not its id, so it pairs to the most
+ * recent still-pending tool of that name. `thinking_delta` and `status` aren't
+ * rendered in this proof.
  */
-export function applyStreamEvent(message: UiMessage, event: StreamEvent): UiMessage {
+export function applyStreamEvent(reply: LiveReply, event: StreamEvent): LiveReply {
+  const { earlier, current } = reply;
   switch (event.type) {
-    case "text_delta":
-      return { ...message, text: message.text + event.text };
-    case "tool_start":
+    case "text_delta": {
+      if (event.text === "") return reply;
+      if (!reply.stepEnded || current.text === "") {
+        const written = { ...current, text: current.text + event.text };
+        return { ...reply, current: written, stepEnded: false };
+      }
+      // A call still without its result is one the new step made ahead of its text.
+      const ended = current.tools.filter((tool) => tool.result !== undefined);
+      const own = current.tools.filter((tool) => tool.result === undefined);
       return {
-        ...message,
-        tools: [...message.tools, { id: event.id, name: event.name, args: event.input }],
+        ...reply,
+        earlier: [...earlier, { ...current, tools: ended }],
+        current: { ...replyBubble(reply.turn, earlier.length + 1), text: event.text, tools: own },
+        stepEnded: false,
       };
+    }
+    case "tool_start": {
+      const tool = { id: event.id, name: event.name, args: event.input };
+      return { ...reply, current: { ...current, tools: [...current.tools, tool] } };
+    }
     case "retract": {
-      // The event names the streamed output the turn won't persist — the
-      // degrade-triggering iteration's text (always the tail of what streamed)
-      // and its tool calls, which on a context-overflow degrade never ran.
-      // Whatever it doesn't name came from an iteration that completed and is
-      // in the persisted transcript, so it stays on screen.
-      const text = message.text.endsWith(event.text)
-        ? message.text.slice(0, message.text.length - event.text.length)
-        : message.text;
+      // The event names the streamed output the turn won't persist: one step's
+      // text (always the tail of what streamed) and its tool calls. Whatever it
+      // doesn't name came from a step that completed and is in the persisted
+      // transcript, so it stays on screen.
+      const text = current.text.endsWith(event.text)
+        ? current.text.slice(0, current.text.length - event.text.length)
+        : current.text;
       const retracted = new Set(event.toolUseIds);
-      return { ...message, text, tools: message.tools.filter((t) => !retracted.has(t.id)) };
+      const tools = current.tools.filter((t) => !retracted.has(t.id));
+      const stepEnded = reply.stepEnded || event.text !== "";
+      const before = earlier.at(-1);
+      if (text !== "" || before === undefined) {
+        return { ...reply, current: { ...current, text, tools }, stepEnded };
+      }
+      return {
+        ...reply,
+        earlier: earlier.slice(0, -1),
+        current: { ...before, tools: [...before.tools, ...tools] },
+        stepEnded,
+      };
     }
     case "tool_result": {
-      const tools = [...message.tools];
-      for (let i = tools.length - 1; i >= 0; i--) {
-        const tool = tools[i];
-        if (tool && tool.name === event.name && tool.result === undefined) {
-          tools[i] = { ...tool, result: event.output, isError: event.isError };
-          break;
-        }
-      }
-      return { ...message, tools };
+      const tools = [...current.tools];
+      const at = tools.findLastIndex((t) => t.name === event.name && t.result === undefined);
+      const tool = tools[at];
+      if (tool) tools[at] = { ...tool, result: event.output, isError: event.isError };
+      return { ...reply, current: { ...current, tools }, stepEnded: true };
     }
     default:
-      return message;
+      return reply;
   }
 }
 

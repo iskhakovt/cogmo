@@ -71,6 +71,36 @@ describe("toChatHistory", () => {
     ]);
   });
 
+  it("names each reply row's calls, a textless row's with the reply row before it or the first", () => {
+    const call = (id: string) => ({ type: "tool_use" as const, id, name: "x", input: {} });
+    const text = (value: string) => ({ type: "text" as const, text: value });
+    const step = (id: string, content: Array<ReturnType<typeof call> | ReturnType<typeof text>>) =>
+      ({ id, role: "assistant", content }) as const;
+    const history = toChatHistory(
+      [
+        { id: "m1", role: "user", content: "a" },
+        step("m2", [call("t1")]),
+        step("m3", [text("looking"), call("t2"), call("t3")]),
+        step("m4", [call("t4")]),
+        step("m5", [text("found")]),
+        { id: "m6", role: "user", content: "b" },
+        step("m7", [call("t5")]),
+        step("m8", [text("sure")]),
+      ],
+      [
+        { executionKey: "turn-1", userMessageId: "m1", inboundIds: ["i1"], held: false },
+        { executionKey: "turn-2", userMessageId: "m6", inboundIds: ["i2"], held: false },
+      ],
+    );
+    expect(history.map(({ id, toolUseIds }) => [id, toolUseIds])).toEqual([
+      ["m1", undefined],
+      ["m3", ["t1", "t2", "t3", "t4"]],
+      ["m5", []],
+      ["m6", undefined],
+      ["m8", ["t5"]],
+    ]);
+  });
+
   it("drops the continuation prompt and keeps the truncation notice", () => {
     const notice = "\n\n[Reply cut off: it reached the model's output limit.]";
     expect(

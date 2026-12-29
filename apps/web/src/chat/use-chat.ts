@@ -6,9 +6,10 @@ import { api } from "../orpc.js";
 import {
   applyStreamEvent,
   convertMessage,
+  type LiveReply,
   type LocalMessage,
   mergeChat,
-  type UiMessage,
+  startReply,
 } from "./convert.js";
 
 let seq = 0;
@@ -28,22 +29,17 @@ const SSE_BASE = import.meta.env.VITE_SSE_BASE_URL ?? "";
 /** The waits before a failed history load is tried again. */
 const LOAD_RETRY_MS = [1_000, 5_000];
 
+type Local = readonly (LocalMessage | LiveReply)[];
+
 /** `local` with the reply of `turn` put through `update`, starting it if it isn't there. */
-function updateReply(
-  local: readonly LocalMessage[],
-  turn: string,
-  update: (message: UiMessage) => UiMessage,
-): readonly LocalMessage[] {
-  const id = `reply-${turn}`;
-  if (!local.some(({ message }) => message.id === id)) {
-    return [...local, { turn, message: update({ id, role: "assistant", text: "", tools: [] }) }];
+function updateReply(local: Local, turn: string, update: (reply: LiveReply) => LiveReply): Local {
+  if (!local.some((entry) => "turn" in entry && entry.turn === turn)) {
+    return [...local, update(startReply(turn))];
   }
   // O(n) array rebuild per delta — fine at proof scale (assistant-ui only
   // re-converts the changed message). Track the in-flight message apart
   // from the settled list if long turns make the allocation churn matter.
-  return local.map((entry) =>
-    entry.message.id === id ? { ...entry, message: update(entry.message) } : entry,
-  );
+  return local.map((entry) => ("turn" in entry && entry.turn === turn ? update(entry) : entry));
 }
 
 function note(text: string): LocalMessage {
@@ -64,7 +60,7 @@ export function useChat(
   onMoved: (conversationId: string) => void,
 ) {
   const [history, setHistory] = useState<readonly ChatHistoryMessage[]>([]);
-  const [local, setLocal] = useState<readonly LocalMessage[]>([]);
+  const [local, setLocal] = useState<Local>([]);
   // A message is on its way to a turn.
   const [sending, setSending] = useState(false);
   // The turn the stream is in, and the last one it saw end.
@@ -154,7 +150,12 @@ export function useChat(
           setLocal((prev) =>
             updateReply(prev, of, (reply) => ({
               ...reply,
-              text: [reply.text, `⚠️ ${message}`].filter((part) => part !== "").join("\n\n"),
+              current: {
+                ...reply.current,
+                text: [reply.current.text, `⚠️ ${message}`]
+                  .filter((part) => part !== "")
+                  .join("\n\n"),
+              },
             })),
           );
           endTurn();
@@ -194,7 +195,9 @@ export function useChat(
         );
         if (!res.ok) throw new Error(`send failed (${res.status})`);
         const { inboundId }: SentMessage = await res.json();
-        setLocal((prev) => prev.map((m) => (m.message.id === id ? { ...m, inboundId } : m)));
+        setLocal((prev) =>
+          prev.map((m) => ("message" in m && m.message.id === id ? { ...m, inboundId } : m)),
+        );
         // On success the turn streams back over the SSE, which clears the indicator
         // at `turn-end`. On failure no events arrive, so clear it here and
         // surface the error instead of leaving the UI stuck "thinking".
@@ -210,7 +213,9 @@ export function useChat(
   // one whose frames never came.
   const requests = history.filter((m) => m.role === "user");
   const owed = requests.findLast((m) => m.running === true)?.turn;
-  const sent = local.findLast(({ message }) => message.role === "user")?.inboundId;
+  const sent = local
+    .filter((entry) => "message" in entry)
+    .findLast(({ message }) => message.role === "user")?.inboundId;
   const taken = sent !== undefined && requests.some((m) => m.inboundIds?.includes(sent));
   const settled = requests.some((m) => m.turn === streaming && m.running !== true);
   const isRunning =

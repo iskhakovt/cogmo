@@ -16,6 +16,8 @@ import type { SkillResult } from "../turn-context.js";
  * (tool roundtrips, the continuation prompt) are dropped. A turn's rows follow
  * its user row, which `turns` names: that row carries the inbound messages it
  * holds and whether the reply is still owed; it and each reply row, the turn.
+ * A reply row also names the tool calls whose cards stand with it; the calls of
+ * a dropped row go to the turn's reply row before it, else to its first.
  */
 export function toChatHistory(
   rows: ReadonlyArray<StoredMessage & { id: string }>,
@@ -23,26 +25,53 @@ export function toChatHistory(
 ): ChatHistoryMessage[] {
   const requests = new Map(turns.map((turn) => [turn.userMessageId, turn]));
   let current: TurnRequest | undefined;
+  // The calls that stand with the turn's latest reply row, or wait for its first.
+  let calls: string[] = [];
+  let replied = false;
   return rows.flatMap((m) => {
     const request = requests.get(m.id);
-    current = request ?? current;
-    const ofTurn = {
-      ...(request && { inboundIds: [...request.inboundIds] }),
-      ...(request?.held && { running: true as const }),
-      ...((request || m.role === "assistant") && current && { turn: current.executionKey }),
-    };
-    if (typeof m.content === "string") {
-      return m.content.length > 0
-        ? [{ id: m.id, role: m.role, text: m.content, attachments: [], ...ofTurn }]
-        : [];
+    if (request) {
+      current = request;
+      calls = [];
+      replied = false;
     }
-    const blocks = m.content.filter((b) => !isHarnessPrompt(b));
-    const text = extractText(blocks.filter(isProse));
-    const attachments = blocks.flatMap(toAttachment);
-    return text.length > 0 || attachments.length > 0
-      ? [{ id: m.id, role: m.role, text, attachments, ...ofTurn }]
-      : [];
+    const { text, attachments, toolUseIds } = displayed(m.content);
+    if (text.length === 0 && attachments.length === 0) {
+      calls.push(...toolUseIds);
+      return [];
+    }
+    const isReply = m.role === "assistant" && current !== undefined;
+    if (isReply) {
+      calls = replied ? toolUseIds : [...calls, ...toolUseIds];
+      replied = true;
+    }
+    return [
+      {
+        id: m.id,
+        role: m.role,
+        text,
+        attachments,
+        ...(request && { inboundIds: [...request.inboundIds] }),
+        ...(request?.held && { running: true as const }),
+        ...((request || isReply) && current && { turn: current.executionKey }),
+        ...(isReply && { toolUseIds: calls }),
+      },
+    ];
   });
+}
+
+function displayed(content: StoredMessage["content"]): {
+  text: string;
+  attachments: ChatHistoryAttachment[];
+  toolUseIds: string[];
+} {
+  if (typeof content === "string") return { text: content, attachments: [], toolUseIds: [] };
+  const blocks = content.filter((b) => !isHarnessPrompt(b));
+  return {
+    text: extractText(blocks.filter(isProse)),
+    attachments: blocks.flatMap(toAttachment),
+    toolUseIds: blocks.filter((b) => b.type === "tool_use").map((b) => b.id),
+  };
 }
 
 /**
