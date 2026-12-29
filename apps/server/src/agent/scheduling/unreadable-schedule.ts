@@ -20,7 +20,7 @@ export interface UnreadableSchedule {
 
 /** How much of a task's prompt the message names it by. */
 const TASK_EXCERPT_CHARS = 200;
-/** How much of the schedule and of the reason, which may repeat it, the message quotes. */
+/** How much of the schedule, its time zone and the reason the message quotes. */
 const QUOTE_CHARS = 300;
 
 /** What happened to the subject, and what starts it again. */
@@ -45,7 +45,7 @@ export function unreadableSchedulePrompt(schedule: UnreadableSchedule, now: Date
   return [
     `Tell the user, briefly and in plain words, that at ${now.toISOString()} a schedule of theirs couldn't be read, so nothing started on it. If you know it has been corrected or removed since, say that instead. This asks for nothing else, and changes nothing about other requests in the same message.`,
     ...subjectLines(schedule.subject),
-    `The schedule is ${quote(cron)} in the time zone ${JSON.stringify(timezone)}. The reason: ${quote(reason)}.`,
+    `The schedule is ${quote(cron)} in the time zone ${quote(timezone)}. The reason: ${quote(reason)}.`,
     "Quote the part that is wrong, say what is wrong with it, and give a spelling that would work.",
   ].join("\n");
 }
