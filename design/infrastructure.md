@@ -64,6 +64,7 @@ Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention)
 | `fal_api_key` | Setup, `FAL_API_KEY` at boot, `cogmo image-provider add fal fal` | By name in the fal seed, then by the `fal` provider's `secret_id` |
 | `tavily_api_key` | Setup | By name at boot |
 | `mcp:<server>:<key>` | `cogmo secrets set`, once the server's config names it | By name when the server connects |
+| `skill:<key>` | `cogmo secrets set` | By name, by any skill whose `SKILL.md` declares it: `ctx.secrets.get`, or the egress proxy for a bound one |
 | `openrouter_api_key`, other `<name>_api_key` | Nothing. Rows from before migration 0121 stay | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
 
 ### Replacing a secret `[confirmed]`
@@ -71,7 +72,7 @@ Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention)
 `cogmo secrets set <name>` (`src/secrets/replace-secret.ts`) updates the value of a stored row and clears `validated_at`. The row keeps its id, so a provider, voice config or channel that points at it needs no change.
 
 - **The value** comes from standard input, never from an argument or an environment variable. It refuses a terminal: a prompt that hides pastes of any shape would be a terminal reader of its own. It is neither printed nor logged, nor checked with its provider. A blank one is refused, as are bytes that aren't UTF-8.
-- **An unknown name is refused**, with the names stored: a mistyped one would leave a row nothing reads and the old key in use. The write updates the row the name was checked against. It creates one only for a name that starts with `mcp:` and that an MCP server's config refers to: something reads it, and no other part of Cogmo uses such a name.
+- **An unknown name is refused**, with the names stored: a mistyped one would leave a row nothing reads and the old key in use. The write updates the row the name was checked against. It creates one in two namespaces, which no other part of Cogmo uses: `mcp:`, for a name an MCP server's config refers to, and `skill:<key>`, where the key is up to 64 lower-case letters, digits, `-` and `_`, starting with a letter or digit. A skill's isn't checked against a manifest, as a key may be stored before its skill is written; one that doesn't match fails the run as not configured.
 - **Two kinds are refused:** `github_identity:<name>`, a JSON bundle setup builds, and `egress-ca/<n>`, which only a rotation may replace, since a running proxy signs with it.
 - **A running `serve` isn't told.** An LLM or image provider is kept once loaded, tool keys and channel tokens are read at boot, and an MCP server's when it connects. The Claude Code token, voice keys and `ctx.secrets.get` read the row at each use. After a replacement the command says to restart, which covers them all.
 
