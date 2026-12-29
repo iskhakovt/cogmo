@@ -1,4 +1,4 @@
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -66,6 +66,13 @@ export interface SkillDraftStore {
    * live, or a deploy waiting for approval. A name only ever denied is free.
    */
   findNameHolder(tx: Transaction, skillName: string): Promise<"went_live" | "pending" | undefined>;
+  /** The draft that waits on `deployId`'s approval; at most one. */
+  getDraftAwaiting(tx: Transaction, deployId: string): Promise<SkillDraftRow | undefined>;
+  /**
+   * Lock the draft where the caller read it, ahead of the writes its move
+   * goes with. False when it has moved.
+   */
+  lockDraft(tx: Transaction, at: SkillDraftAt): Promise<boolean>;
   /**
    * One conditional UPDATE from what the caller read, `park_seq` growing where
    * `to` is parked. A revision passes the new spec with its call's key.
@@ -76,6 +83,15 @@ export interface SkillDraftStore {
     to: SkillDraftTarget,
     revision?: { spec: SkillSpec; idempotencyKey: string },
   ): Promise<SkillDraftTransition>;
+}
+
+function isAt(at: SkillDraftAt) {
+  return and(
+    eq(skillDrafts.id, at.id),
+    eq(skillDrafts.status, at.status),
+    eq(skillDrafts.parkSeq, at.parkSeq),
+    eq(skillDrafts.attempt, at.attempt),
+  );
 }
 
 export class DrizzleSkillDraftStore implements SkillDraftStore {
@@ -154,6 +170,29 @@ export class DrizzleSkillDraftStore implements SkillDraftStore {
     return rows.some(({ status }) => status !== "pending_approval") ? "went_live" : "pending";
   }
 
+  async getDraftAwaiting(tx: Transaction, deployId: string): Promise<SkillDraftRow | undefined> {
+    const rows = await tx
+      .select()
+      .from(skillDrafts)
+      .where(
+        and(
+          eq(skillDrafts.status, "awaiting_approval"),
+          eq(sql<string>`${skillDrafts.state}->>'deployId'`, deployId),
+        ),
+      )
+      .limit(1);
+    return rows[0];
+  }
+
+  async lockDraft(tx: Transaction, at: SkillDraftAt): Promise<boolean> {
+    const rows = await tx
+      .select({ id: skillDrafts.id })
+      .from(skillDrafts)
+      .where(isAt(at))
+      .for("update");
+    return rows.length > 0;
+  }
+
   async transitionDraft(
     tx: Transaction,
     from: SkillDraftAt,
@@ -170,14 +209,7 @@ export class DrizzleSkillDraftStore implements SkillDraftStore {
         ...(isParked(to.state.status) && { parkSeq: from.parkSeq + 1 }),
         ...revision,
       })
-      .where(
-        and(
-          eq(skillDrafts.id, from.id),
-          eq(skillDrafts.status, from.status),
-          eq(skillDrafts.parkSeq, from.parkSeq),
-          eq(skillDrafts.attempt, from.attempt),
-        ),
-      )
+      .where(isAt(from))
       .returning();
     const draft = rows[0];
     if (draft !== undefined) return { kind: "transitioned", draft };

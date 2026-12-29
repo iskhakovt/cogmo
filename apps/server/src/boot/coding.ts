@@ -85,6 +85,7 @@ export function createCodingRuntime(
       askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
       presubmit: {
         skillRunner,
+        draftStore: core.skillDraftStore,
         skillsRepoPath: env.COGMO_SKILLS_PATH,
         releaseVersion: env.VERSION,
       },
