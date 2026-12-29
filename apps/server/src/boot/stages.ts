@@ -32,6 +32,7 @@ import type { VolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { DrizzleServeStore } from "../serve/store/index.js";
 import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
+import type { DrizzleSkillDraftStore } from "../skills/store/drafts.js";
 import type { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
@@ -170,6 +171,7 @@ export interface CoreDeps {
   stageRunStore: DrizzleStageRunStore;
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
+  skillDraftStore: DrizzleSkillDraftStore;
   skillEgressStore: DrizzleSkillEgressStore;
   serveStore: DrizzleServeStore;
   secretsStore: DrizzleSecretsStore;
