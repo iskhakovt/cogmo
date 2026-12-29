@@ -67,6 +67,12 @@ describe("normalizeCodingTask", () => {
     );
   });
 
+  it("keys a fix prompt the same when only the time to find no tests differs", () => {
+    expect(normalizeCodingTask("no tests ran in 0.00s")).toBe(
+      normalizeCodingTask("no tests ran in 1.25s"),
+    );
+  });
+
   it("keeps the suite's counts, so another outcome still misses", () => {
     expect(normalizeCodingTask("4 failed in 0.31s")).not.toBe(
       normalizeCodingTask("3 failed in 0.31s"),

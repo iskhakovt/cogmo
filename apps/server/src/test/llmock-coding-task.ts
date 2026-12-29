@@ -10,9 +10,9 @@ const TASK_BRANCH_RE =
   /\b(cogmo|draft)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
 const RECENT_COMMITS_RE = /^Recent commits:\n(?:[0-9a-f]{7,40} .*(?:\n|$))+/gm;
 const PLAN_FILE_LOCATED_RE = / The plan file is located at \S+ if you need to reference it\./g;
-/** uv's `Installed 13 packages in 9ms` and pytest's `4 failed in 0.31s`. */
+/** uv's `Installed 13 packages in 9ms`, and pytest's `4 failed in 0.31s` and `no tests ran in 0.01s`. */
 const DURATION_RE =
-  /\b((?:Resolved|Prepared|Installed|Audited) \d+ packages?|\d+ (?:passed|failed|errors?|skipped|warnings?)) in [\d.]+m?s\b/g;
+  /\b((?:Resolved|Prepared|Installed|Audited) \d+ packages?|\d+ (?:passed|failed|errors?|skipped|warnings?)|no tests ran) in [\d.]+m?s\b/g;
 /** Python's `<AsyncMock spec='Ctx' id='131263608348960'>` and `<Ctx object at 0x7f61a2b3c4d0>`. */
 const MOCK_ID_RE = /(<\w*Mock\b[^<>\n]* id=')\d+(?='>)/g;
 const ADDRESS_RE = /(<[^<>\n]* at )0x[0-9a-f]+(?=>)/g;
