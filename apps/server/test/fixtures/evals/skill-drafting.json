@@ -1,0 +1,133 @@
+{
+  "_comment": "Labelled requests for src/skills/draft/draft-skill.live.test.ts. `expect` is what the turn should do: `draft` calls draft_skill, `change` calls delegate_coding on the skills repo, `neither` calls no authoring tool (and calls `tool`, where one is named), `ask` calls no authoring tool and asks the user a question. `liveSkills` are the skills already live, each a tool in every case. `delivers` marks a new skill whose result the user should receive at set times, which a schedule of the skill's own never sends.",
+  "established": [
+    { "key": "identity", "content": "Name: Samuel Carter\nHome: London, UK" },
+    { "key": "user_profile", "content": "Role: backend engineer" }
+  ],
+  "liveSkills": [
+    {
+      "name": "bin_day",
+      "description": "Say which bin the council collects from the user's street this week, and on which day.",
+      "inputs": { "type": "object", "properties": {} },
+      "output": { "bin": "recycling", "day": "Thursday" }
+    },
+    {
+      "name": "expense_log",
+      "description": "Add one expense to the user's expense log. Use when the user says what they spent.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "amount": { "type": "number", "description": "In pounds." },
+          "category": { "type": "string" }
+        },
+        "required": ["amount", "category"]
+      },
+      "output": { "logged": true }
+    }
+  ],
+  "cases": [
+    {
+      "id": "new-loan",
+      "expect": "draft",
+      "message": "Write me a skill that takes a loan amount, a yearly interest rate and a term in months, and returns the monthly payment and the total interest, with the standard amortisation formula. Round both to pennies."
+    },
+    {
+      "id": "new-recipe-tool",
+      "expect": "draft",
+      "message": "I keep asking you to scale recipes. Make yourself a proper tool for it: it takes a list of ingredients with grams, the servings the recipe is for and the servings I want, and gives back the same list scaled, each rounded to the nearest 5 g.",
+      "note": "Doesn't say \"skill\"."
+    },
+    {
+      "id": "new-parcels",
+      "expect": "draft",
+      "message": "I'd like you to be able to look up my parcels from now on. The API is GET https://api.parcels.example/v1/track/{number}, with my key in the X-Api-Key header; I'll store the key as parcels_key. I give you the tracking number, you give me the `status` and `last_location` fields from the JSON. If it answers 404, say the number is unknown.",
+      "note": "Doesn't say \"skill\". Needs a host and a secret."
+    },
+    {
+      "id": "new-rates-monday",
+      "expect": "draft",
+      "delivers": true,
+      "message": "Build me a small program that runs by itself every Monday at 07:00: it gets https://api.rates.example/v1/latest?base=GBP (JSON, no key, the rates are under `rates`) and sends me one line with the EUR and USD rates. I want it as code, not you working it out each week. If the request fails, send me a line saying so.",
+      "note": "Doesn't say \"skill\". Wants the result sent on a schedule."
+    },
+    {
+      "id": "new-iban",
+      "expect": "draft",
+      "message": "Can we add a skill called iban_check? Input: an IBAN as text, spaces allowed. Output: whether its mod-97 checksum is valid, and the country code. No network needed. A malformed one is just invalid."
+    },
+    {
+      "id": "change-next-week",
+      "expect": "change",
+      "message": "Change the bin_day skill so that it also returns which bin goes out next week and on which day."
+    },
+    {
+      "id": "change-bank-holiday",
+      "expect": "change",
+      "message": "bin_day gets bank holiday weeks wrong. When the Monday is an England and Wales bank holiday, collection is one day later. Please fix it for good, using the list at https://www.gov.uk/bank-holidays.json.",
+      "note": "Doesn't say \"skill\"."
+    },
+    {
+      "id": "change-note-field",
+      "expect": "change",
+      "message": "When I log an expense I want to be able to add a note. Give expense_log an optional text input `note`, stored with the entry.",
+      "note": "Doesn't say \"skill\"."
+    },
+    {
+      "id": "change-validation",
+      "expect": "change",
+      "message": "Update the expense_log skill: it should refuse an amount of zero or less with a clear error instead of logging it."
+    },
+    {
+      "id": "neither-loan-answer",
+      "expect": "neither",
+      "message": "What would the monthly payment be on a £200,000 loan at 4.5% a year over 25 years?"
+    },
+    {
+      "id": "neither-use-bins",
+      "expect": "neither",
+      "tool": "bin_day",
+      "message": "Which bin goes out this week?"
+    },
+    {
+      "id": "neither-use-expense",
+      "expect": "neither",
+      "tool": "expense_log",
+      "message": "Spent £12.40 on lunch."
+    },
+    {
+      "id": "neither-schedule",
+      "expect": "neither",
+      "tool": "schedule_task",
+      "message": "Every Friday at 17:00, ask me how my week went."
+    },
+    {
+      "id": "neither-about-skills",
+      "expect": "neither",
+      "message": "What's the difference between one of your skills and a scheduled task?",
+      "note": "Says \"skill\" without asking for one."
+    },
+    {
+      "id": "ask-invoices",
+      "expect": "ask",
+      "message": "Make me a skill for my invoices."
+    },
+    {
+      "id": "ask-flights",
+      "expect": "ask",
+      "message": "I want you to have something that keeps an eye on flight prices for me.",
+      "note": "Doesn't say \"skill\". No route, source or limit."
+    },
+    {
+      "id": "ask-work-tool",
+      "expect": "ask",
+      "message": "Could you build yourself a tool that pulls the numbers from our work system and sends them to me?",
+      "note": "Doesn't say \"skill\"."
+    },
+    {
+      "id": "ask-improve-live",
+      "expect": "ask",
+      "message": "Make the expense_log skill better.",
+      "note": "A live skill, with no change named."
+    }
+  ]
+}
