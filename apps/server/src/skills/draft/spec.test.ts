@@ -25,6 +25,10 @@ describe("SkillSpecSchema", () => {
     ["no example", { ...spec, examples: [] }],
     ["two fields of one name", { ...spec, inputs: [...spec.inputs, ...spec.inputs] }],
     ["a NUL character, which jsonb refuses", { ...spec, behaviour: "a\u0000b" }],
+    [
+      "an example too long for a commit message",
+      { ...spec, examples: [{ input: { page: "x".repeat(70_000) }, expected: "Nothing." }] },
+    ],
     ["a key it doesn't know", { ...spec, effects: ["financial"] }],
     [
       "a schedule with a required input",

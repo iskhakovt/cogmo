@@ -21,6 +21,18 @@ export const PIPELINE_RUN_STATUSES = [
 ] as const;
 
 export type PipelineRunStatus = (typeof PIPELINE_RUN_STATUSES)[number];
+
+export const SKILL_DRAFT_STATUSES = [
+  "specifying",
+  "authoring",
+  "registering",
+  "awaiting_approval",
+  "blocked",
+  "live",
+  "abandoned",
+] as const;
+
+export type SkillDraftStatus = (typeof SKILL_DRAFT_STATUSES)[number];
 export type VoiceMode = "auto" | "always" | "never";
 export type CodingAutoapproveMode = "off" | "on";
 export type ScheduleKind = "recurring" | "one_off";

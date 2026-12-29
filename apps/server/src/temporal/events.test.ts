@@ -241,6 +241,7 @@ describe("buildSkillDraftWakeEvent", () => {
       { kind: "revise", parkSeq: 1 } as const,
       { kind: "tap", parkSeq: 1 } as const,
       { kind: "deploy", deployId: "x" } as const,
+      { kind: "run", runId: "cron:skill-draft-sweep:t" } as const,
     ].map((cause) => buildSkillDraftWakeEvent({ draftId, cause }).id);
     expect(ids).toEqual([
       "skill-draft-wake-d-insert",
@@ -248,6 +249,7 @@ describe("buildSkillDraftWakeEvent", () => {
       "skill-draft-wake-d-revise-p1",
       "skill-draft-wake-d-tap-p1",
       "skill-draft-wake-d-deploy-x",
+      "skill-draft-wake-d-cron:skill-draft-sweep:t",
     ]);
   });
 });

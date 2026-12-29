@@ -29,6 +29,7 @@ import type {
 import { editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
 import { postCodingFailure } from "./coding-failure-notice-poster.js";
 import type { CodingProgressFollower } from "./coding-progress-follower.js";
+import { postDraftCardMessage } from "./draft-card-poster.js";
 import { postPipelineGateKeyboard } from "./pipeline-gate-poster.js";
 import {
   classifyRejection,
@@ -414,6 +415,14 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
         kind: "performed" as const,
         action: post.kind,
         outcome: await postSkillDeployOutcome({
+          action: post,
+          sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
+        }),
+      }))
+      .with({ kind: "post_skill_draft_card" }, async (post) => ({
+        kind: "performed" as const,
+        action: post.kind,
+        outcome: await postDraftCardMessage({
           action: post,
           sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
         }),
