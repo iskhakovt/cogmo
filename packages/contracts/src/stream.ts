@@ -17,14 +17,7 @@ export type StreamEvent =
    */
   | { type: "retract"; text: string; toolUseIds: ReadonlyArray<string> };
 
-/**
- * The data of a `skill-result` frame: what a scheduled skill returned, a
- * message outside any turn. History lists it under the same id. The
- * conversation is a fresh one when the tab's had gone idle: the server has moved
- * the tab's session there.
- */
-export interface SkillResultFrame {
-  id: string;
-  conversationId: string;
-  text: string;
+/** What the send route answers: the id of the inbound message it stored. */
+export interface SentMessage {
+  inboundId: string;
 }

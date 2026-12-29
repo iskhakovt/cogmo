@@ -65,7 +65,7 @@ interface Transport {
   createConversation(address: string, principal: Principal, opts: …): Promise<Result<Session, TransportError>>;
   resumeConversation(address: string, principal: Principal, target: …): Promise<Result<Session, TransportError>>;
   closeSession(sessionId: string): Promise<void>;
-  emit(sessionId: string, content: InboundContent, platformTs: Date): Promise<Result<void, TransportError>>;
+  emit(sessionId: string, content: InboundContent, platformTs: Date): Promise<Result<{ inboundMessageId: string }, TransportError>>;
   uploadAttachment(data: Buffer, mediaType: string): Promise<string>;
   current(principal: Principal, address: string): Promise<Result<CurrentConversation | null, TransportError>>;   // today conversations.getCurrent
   chats: ChatsNamespace;          // per-address default profile

@@ -1,4 +1,5 @@
 import { match } from "ts-pattern";
+import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { type PersistTurnRowsDeps, persistTurnRows } from "./persist-turn-rows.js";
 import type { PersistTurnArgs, PersistTurnVerdict } from "./turn-activities.js";
@@ -6,6 +7,7 @@ import type { PersistTurnArgs, PersistTurnVerdict } from "./turn-activities.js";
 export interface PersistTurnDeps extends PersistTurnRowsDeps {
   transportStore: PersistTurnRowsDeps["transportStore"] &
     Pick<TransportStore, "listOwedReplyDeliveries">;
+  deliveryRouter: Pick<DeliveryRouter, "historyChanged">;
 }
 
 /**
@@ -13,7 +15,8 @@ export interface PersistTurnDeps extends PersistTurnRowsDeps {
  * {@link persistTurnRows}, then the reply's delivery rows still `owed`, in
  * the order the workflow delivers them, read on a replay of a committed
  * Complete too, so a retry after a lost result still delivers what the
- * first attempt owed.
+ * first attempt owed. Each time it tells the clients that show history to
+ * read the reply there.
  */
 export async function persistTurn(
   deps: PersistTurnDeps,
@@ -23,9 +26,12 @@ export async function persistTurn(
   return match(persisted)
     .returnType<Promise<PersistTurnVerdict>>()
     .with({ kind: "persisted" }, async ({ replyMessageId, stage }) => {
-      const owed = await deps.runInTx((tx) =>
-        deps.transportStore.listOwedReplyDeliveries(tx, replyMessageId),
-      );
+      const { owed, turn } = await deps.runInTx(async (tx) => ({
+        owed: await deps.transportStore.listOwedReplyDeliveries(tx, replyMessageId),
+        turn: await deps.agentStore.getTurn(tx, args.turnId),
+      }));
+      if (turn === undefined) throw new Error(`persistTurn: no turn ${args.turnId}`);
+      deps.deliveryRouter.historyChanged(turn.conversationId);
       return {
         kind: "persisted",
         replyMessageId,

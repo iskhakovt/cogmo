@@ -32,7 +32,8 @@ export interface McpConnectionPoolOptions {
   idleEvictionMs: number;
   /**
    * The most sessions one server may have open. A new one past it closes the
-   * least recently used that no call holds, or fails when calls hold them all.
+   * least recently used that no call holds, or fails when each is held
+   * by a call or still connecting.
    */
   maxSessionsPerServer: number;
 }
@@ -206,14 +207,21 @@ export class McpConnectionPool {
       .exhaustive();
   }
 
-  /** Resolves once its outcome is fed and the effects that set off are done. */
+  /**
+   * Resolves once its outcome is fed and the effects that set off are done, or
+   * once `replaces` is closed if `signal` aborted by then: the session has left
+   * the entry with its waiters settled, so there is no outcome to feed.
+   */
   async #connect(
     serverId: string,
     key: SessionKey,
     signal: AbortSignal,
     replaces: McpConnection | undefined,
   ): Promise<void> {
-    if (replaces !== undefined) await this.#closeConnection(serverId, replaces);
+    if (replaces !== undefined) {
+      await this.#closeConnection(serverId, replaces);
+      if (signal.aborted) return;
+    }
     const spawned = await this.#spawn(serverId, signal);
     const event = spawned.match<PoolEvent>(
       (connection) => ({ type: "spawned", key, signal, connection, at: Date.now() }),

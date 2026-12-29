@@ -438,6 +438,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly lockConversationForTurn = this.#turns.lockConversationForTurn.bind(this.#turns);
   readonly findTurnByExecutionKey = this.#turns.findTurnByExecutionKey.bind(this.#turns);
   readonly getTurn = this.#turns.getTurn.bind(this.#turns);
+  readonly listTurnRequests = this.#turns.listTurnRequests.bind(this.#turns);
   readonly findHeldTurn = this.#turns.findHeldTurn.bind(this.#turns);
   readonly findTurnByInterruptWake = this.#turns.findTurnByInterruptWake.bind(this.#turns);
   readonly lockTurnForExit = this.#turns.lockTurnForExit.bind(this.#turns);

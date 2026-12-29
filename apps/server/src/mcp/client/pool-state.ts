@@ -139,7 +139,8 @@ export type PoolEvent =
 export type PoolEffect =
   /**
    * Connect under `signal`, once `replaces`, the connection whose place it
-   * takes, is closed; the outcome comes back as `spawned` or `spawn_failed`.
+   * takes, is closed; the outcome comes back as `spawned` or `spawn_failed`,
+   * or not at all if `signal` aborted before that close was done.
    */
   | {
       type: "connect";

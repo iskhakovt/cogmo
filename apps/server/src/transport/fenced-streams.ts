@@ -352,7 +352,12 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       const adapter = entry.adapter;
       if (!isOpen(key.status)) return err(CLOSED);
       const opened = await bounded(() =>
-        adapter.openStream(session.platformAddress, ctx.streamKey, ctx.streamOpts),
+        adapter.openStream(
+          session.platformAddress,
+          ctx.streamKey,
+          ctx.streamOpts,
+          ctx.conversationId,
+        ),
       );
       const handle = match(opened)
         .with({ kind: "settled" }, ({ value }) => value)

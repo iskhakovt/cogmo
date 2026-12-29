@@ -1,10 +1,5 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
-import type {
-  ChatHistoryAttachment,
-  ChatHistoryMessage,
-  SkillResultFrame,
-  StreamEvent,
-} from "@cogmo/contracts";
+import type { ChatHistoryAttachment, ChatHistoryMessage, StreamEvent } from "@cogmo/contracts";
 
 /** A tool call accumulated from `tool_start` (+ a later `tool_result`) during a turn. */
 export interface UiToolCall {
@@ -21,6 +16,15 @@ export interface UiMessage {
   role: "user" | "assistant";
   text: string;
   tools: UiToolCall[];
+}
+
+/** A message the tab made itself: one the user sent, a reply it is streamed, or a note. */
+export interface LocalMessage {
+  message: UiMessage;
+  /** On a send the server accepted, the id of its inbound message. */
+  inboundId?: string;
+  /** On a reply, the stream key of its turn. */
+  turn?: string;
 }
 
 /**
@@ -89,22 +93,37 @@ export function historyToUi(message: ChatHistoryMessage): UiMessage {
   return { id: message.id, role: message.role, text, tools: [] };
 }
 
-/** `messages` with a scheduled skill's result at the end, unless history already listed it. */
-export function appendSkillResult(
-  messages: readonly UiMessage[],
-  { id, text }: Pick<SkillResultFrame, "id" | "text">,
+/**
+ * The chat: history, and the tab's own messages it doesn't have yet. A send is
+ * in history once a turn's user row holds it, a reply once a row of its turn
+ * is there, which then takes the finished tool cards the tab saw. A message
+ * history lacks goes before the tab's next one that it has, or at the end.
+ */
+export function mergeChat(
+  history: readonly ChatHistoryMessage[],
+  local: readonly LocalMessage[],
 ): readonly UiMessage[] {
-  if (messages.some((m) => m.id === id)) return messages;
-  return [...messages, { id, role: "assistant", text, tools: [] }];
-}
-
-/** The loaded history, then what arrived while it loaded and it doesn't list. */
-export function withHistory(
-  history: readonly UiMessage[],
-  arrived: readonly UiMessage[],
-): readonly UiMessage[] {
-  const listed = new Set(history.map((m) => m.id));
-  return [...history, ...arrived.filter((m) => !listed.has(m.id))];
+  const merged = history.map(historyToUi);
+  let at = merged.length;
+  for (const { message, inboundId, turn } of [...local].reverse()) {
+    const row =
+      message.role === "user"
+        ? history.findIndex((m) => inboundId !== undefined && m.inboundIds?.includes(inboundId))
+        : history.findLastIndex(
+            (m) => m.role === "assistant" && turn !== undefined && m.turn === turn,
+          );
+    const stored = history[row];
+    if (stored === undefined) {
+      merged.splice(at, 0, message);
+      continue;
+    }
+    at = merged.findIndex((m) => m.id === stored.id);
+    merged[at] = {
+      ...historyToUi(stored),
+      tools: message.tools.filter((tool) => tool.result !== undefined),
+    };
+  }
+  return merged;
 }
 
 function attachmentLine(attachment: ChatHistoryAttachment): string {

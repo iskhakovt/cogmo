@@ -87,6 +87,96 @@ describe("normalizeCodingTask", () => {
     );
   });
 
+  describe("pyrefly's summary in a verify run", () => {
+    const DIAGNOSTIC = "ERROR Returned type `int` is not assignable [bad-return]\n";
+    const MISSING = "ERROR: file or directory not found: skills/a/test_skill.py\n\n";
+
+    it.each([
+      " INFO 0 errors\n",
+      " INFO 1 error\n",
+      " INFO 1,200 errors\n",
+      " INFO 0 errors (1 suppressed)\n",
+      " INFO 1 diagnostic (1 suppressed)\n",
+      " INFO 0 errors (1 suppressed, 2 warnings not shown, use `--min-severity=warn` to see them)\n",
+      "No Python files matched pattern `/repo/skills/a`\n",
+    ])("keys %j the same wherever it lands among the stdout lines", (outcome) => {
+      const stdout = [
+        "verify: a: format\n",
+        "verify: a: pyrefly\n",
+        DIAGNOSTIC,
+        "verify: a: pytest\n",
+        ".",
+        ".  [100%]\n",
+        "2 passed in 0.01s\n",
+      ];
+      const keys = stdout.map((_, i) =>
+        normalizeCodingTask(
+          `${stdout.toSpliced(i + 1, 0, outcome).join("")}verify: a failed pyrefly\n`,
+        ),
+      );
+
+      expect(new Set(keys)).toEqual(
+        new Set([
+          `verify: a: format\nverify: a: pyrefly\n${outcome}${DIAGNOSTIC}verify: a: pytest\n..  [100%]\n2 passed in [TIME]\nverify: a failed pyrefly\n`,
+        ]),
+      );
+    });
+
+    it("keys it the same around pytest's missing test file, whose streams also cross", () => {
+      const summary = " INFO 0 errors\n";
+      const keys = [
+        `${summary}verify: a: pytest\n${MISSING}\nno tests ran in 0.00s\n`,
+        `verify: a: pytest\n${summary}${MISSING}\nno tests ran in 0.00s\n`,
+        `verify: a: pytest\n\nno tests ran in 0.00s\n${summary}${MISSING}`,
+        `${summary}${MISSING}verify: a: pytest\n\nno tests ran in 0.00s\n`,
+      ].map((output) =>
+        normalizeCodingTask(`verify: a: pyrefly\n${output}verify: a failed pytest\n`),
+      );
+
+      expect(new Set(keys)).toEqual(
+        new Set([
+          `verify: a: pyrefly\n${summary}verify: a: pytest\n${MISSING.trimEnd()}\nno tests ran in [TIME]\nverify: a failed pytest\n`,
+        ]),
+      );
+    });
+
+    it("keeps each skill's summary with that skill", () => {
+      const late = (a: string, b: string) =>
+        `verify: a: pyrefly\nverify: a: pytest\n${a}verify: b: pyrefly\nverify: b: pytest\n${b}`;
+      const inOrder = (a: string, b: string) =>
+        `verify: a: pyrefly\n${a}verify: a: pytest\nverify: b: pyrefly\n${b}verify: b: pytest\n`;
+      const [none, one] = [" INFO 0 errors\n", " INFO 1 error\n"];
+
+      expect(normalizeCodingTask(late(none, one))).toBe(inOrder(none, one));
+      expect(normalizeCodingTask(late(one, none))).toBe(inOrder(one, none));
+    });
+
+    it.each([
+      ["error count", " INFO 1 error\n", " INFO 2 errors\n"],
+      ["suppressed count", " INFO 0 errors (1 suppressed)\n", " INFO 0 errors (2 suppressed)\n"],
+      ["suppression", " INFO 0 errors\n", " INFO 0 errors (1 suppressed)\n"],
+      ["missing summary", " INFO 0 errors\n", ""],
+      ["diagnostic", ` INFO 1 error\n${DIAGNOSTIC}`, " INFO 1 error\nERROR Parse error\n"],
+    ])("keeps the result, so another %s still misses", (_what, a, b) => {
+      const output = (result: string) => `verify: a: pyrefly\n${result}verify: a: pytest\n`;
+      expect(normalizeCodingTask(output(a))).not.toBe(normalizeCodingTask(output(b)));
+    });
+
+    it("tells pyrefly's summary from the same words a test prints", () => {
+      const a =
+        "verify: a: pyrefly\n INFO 0 errors\nverify: a: pytest\n INFO 0 errors (1 suppressed)\n";
+      const b =
+        "verify: a: pyrefly\nverify: a: pytest\n INFO 0 errors\n INFO 0 errors (1 suppressed)\n";
+      expect(normalizeCodingTask(a)).not.toBe(normalizeCodingTask(b));
+    });
+
+    it("leaves the same words outside a skill's section alone", () => {
+      const text =
+        " INFO 0 errors\nverify: a: pyrefly\nverify: a: pytest\nverify: a failed pyrefly\n INFO 0 errors\n";
+      expect(normalizeCodingTask(text)).toBe(text);
+    });
+  });
+
   it("keeps the suite's counts, so another outcome still misses", () => {
     expect(normalizeCodingTask("4 failed in 0.31s")).not.toBe(
       normalizeCodingTask("3 failed in 0.31s"),

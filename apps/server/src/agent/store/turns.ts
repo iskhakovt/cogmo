@@ -173,6 +173,15 @@ export interface NewPipelineTurn {
   promptInboundId: string;
 }
 
+/** A turn's user row and the inbound messages it was made of. */
+export interface TurnRequest {
+  executionKey: string;
+  userMessageId: string;
+  inboundIds: ReadonlyArray<string>;
+  /** The turn is `open` or `paused`: its reply is still owed. */
+  held: boolean;
+}
+
 /**
  * The `turns` rows and the batching of chat inbounds (design/turn-batching.md):
  * each transition writes the turn and its rows together. Admit, Defer,
@@ -209,6 +218,9 @@ export interface TurnStore {
 
   /** The conversation's held turn, `open` or `paused`, if any: at most one (`uq_turns_open`). */
   findHeldTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined>;
+
+  /** What each of the conversation's turns answers, for those that have their user row. */
+  listTurnRequests(tx: Transaction, conversationId: string): Promise<ReadonlyArray<TurnRequest>>;
 
   /**
    * The turn whose interrupt request is the `inbound/ready` `wakeEventId`
@@ -526,6 +538,24 @@ export class DrizzleTurnStore implements TurnStore {
       .from(turns)
       .where(and(eq(turns.conversationId, conversationId), inArray(turns.status, [...HELD])));
     return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
+  }
+
+  async listTurnRequests(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<ReadonlyArray<TurnRequest>> {
+    const rows = await tx
+      .select({
+        executionKey: turns.executionKey,
+        userMessageId: turns.userMessageId,
+        inboundIds: turns.inboundIds,
+        status: turns.status,
+      })
+      .from(turns)
+      .where(eq(turns.conversationId, conversationId));
+    return rows.flatMap(({ userMessageId, status, ...row }) =>
+      userMessageId === null ? [] : [{ ...row, userMessageId, held: HELD.includes(status) }],
+    );
   }
 
   async findTurnByInterruptWake(tx: Transaction, wakeEventId: string): Promise<Turn | undefined> {
