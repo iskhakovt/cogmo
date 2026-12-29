@@ -11,6 +11,7 @@ import {
 } from "../../test/agent-store-fixtures.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import { renderInboundText } from "../conversation/inbound-content.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { DrizzleProfileStore } from "./profiles.js";
@@ -194,6 +195,38 @@ describe("DrizzleConversationStore", () => {
 
       const [conversation] = await tx((trx) => store.listConversationsForUser(trx, userId));
       expect(conversation?.lastMessagePreview).toBe("Fwd from Alice: see you at 8");
+    });
+
+    it("listConversationsForUser previews a scheduled skill's result when it came last", async () => {
+      const { userId, profileId, conversationId, stamp } = await seedConversation(tx);
+      const preview = async () => {
+        const list = await tx((trx) => store.listConversationsForUser(trx, userId));
+        return list.map(({ id, lastMessagePreview }) => ({ id, lastMessagePreview }));
+      };
+      expect(await preview()).toEqual([]);
+
+      await seedSkillResult(tx, {
+        userId,
+        profileId,
+        conversationId,
+        text: "EUR 1.09",
+        outcome: { status: "sent" },
+      });
+      expect(await preview()).toEqual([{ id: conversationId, lastMessagePreview: "EUR 1.09" }]);
+
+      await tx((trx) =>
+        transcriptStore.insertMessage(trx, {
+          conversationId,
+          role: "user",
+          content: "and in pounds?",
+          lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
+          firstInboundMessageId: null,
+          ...stamp,
+        }),
+      );
+      expect(await preview()).toEqual([
+        { id: conversationId, lastMessagePreview: "and in pounds?" },
+      ]);
     });
 
     it("findNewestPrivateConversation returns the user's newest private one, empty or not", async () => {

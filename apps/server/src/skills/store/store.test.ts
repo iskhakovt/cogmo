@@ -1515,7 +1515,10 @@ describe("DrizzleSkillStore", () => {
           }),
         );
 
-      expect(await finish()).toEqual({ kind: "transitioned" });
+      expect(await finish()).toEqual({
+        kind: "transitioned",
+        run: { skillId: skill.id, trigger: "cron", shadow: false },
+      });
       const second = await finish();
       assertKind(second, "already_finished");
       expect(second.row.status).toBe("success");

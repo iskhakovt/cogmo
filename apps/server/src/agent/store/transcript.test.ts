@@ -2,9 +2,11 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { HARNESS_ROW_TAGS } from "../../llm/types.js";
+import { skillRunMessages } from "../../skills/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
@@ -1906,5 +1908,98 @@ describe("system prompt snapshots", () => {
         ),
       ),
     ).rejects.toThrow();
+  });
+});
+
+describe("scheduled skills' results", () => {
+  const SENT = { status: "sent" } as const;
+
+  async function setup() {
+    const seeded = await seedConversation(tx);
+    const { userId, profileId, conversationId, stamp } = seeded;
+    const say = async () =>
+      (
+        await tx((trx) =>
+          store.insertMessage(trx, {
+            conversationId,
+            role: "user",
+            content: "hello",
+            lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
+            firstInboundMessageId: null,
+            ...stamp,
+          }),
+        )
+      ).id;
+    const place = (text: string, outcome: Parameters<typeof seedSkillResult>[1]["outcome"]) =>
+      seedSkillResult(tx, { userId, profileId, conversationId, text, outcome });
+    const unshown = (turnRowId: string) =>
+      tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId }));
+    return { conversationId, say, place, unshown };
+  }
+
+  it("lists what no turn has shown, oldest first, with whether a chat took it", async () => {
+    const { say, place, unshown } = await setup();
+    const sent = await place("EUR 1.09", SENT);
+    const lost = await place("EUR 1.10", { status: "failed", reason: "outcome_lost" });
+    await place("EUR 1.11", null);
+
+    expect(await unshown(await say())).toEqual([
+      {
+        id: sent,
+        skillName: "rates",
+        text: "EUR 1.09",
+        delivered: true,
+        createdAt: expect.any(Date),
+      },
+      {
+        id: lost,
+        skillName: "rates",
+        text: "EUR 1.10",
+        delivered: false,
+        createdAt: expect.any(Date),
+      },
+    ]);
+  });
+
+  it("gives a result to one turn, and to that turn again", async () => {
+    const { say, place, unshown } = await setup();
+    const id = await place("EUR 1.09", SENT);
+    const [first, second] = [await say(), await say()];
+
+    await tx((trx) => store.markSkillResultsShown(trx, { ids: [id], messageId: first }));
+    await tx((trx) => store.markSkillResultsShown(trx, { ids: [id], messageId: second }));
+
+    expect((await unshown(first)).map((result) => result.id)).toEqual([id]);
+    expect(await unshown(second)).toEqual([]);
+  });
+
+  it("lists every one for the conversation's history, being sent or shown alike", async () => {
+    const { conversationId, say, place } = await setup();
+    const shown = await place("EUR 1.09", SENT);
+    const sending = await place("EUR 1.10", null);
+    const messageId = await say();
+    await tx((trx) => store.markSkillResultsShown(trx, { ids: [shown], messageId }));
+
+    expect(await tx((trx) => store.listSkillResults(trx, conversationId))).toEqual([
+      { id: shown, skillName: "rates", text: "EUR 1.09" },
+      { id: sending, skillName: "rates", text: "EUR 1.10" },
+    ]);
+  });
+
+  it("counts a result later than the last message as the conversation's activity", async () => {
+    const { conversationId, say, place } = await setup();
+    const lastActive = () => tx((trx) => store.getLastMessageTime(trx, conversationId));
+    await place("EUR 1.09", SENT);
+    expect(await lastActive()).toBeUndefined();
+
+    await say();
+    await db.execute(sql`UPDATE messages SET created_at = now() - interval '2 hours'`);
+    const [result] = await db.select().from(skillRunMessages);
+    expect(await lastActive()).toEqual(expectDefined(result, "the result").createdAt);
+
+    await say();
+    expect(expectDefined(await lastActive(), "the last activity").getTime()).toBeGreaterThan(
+      expectDefined(result, "the result").createdAt.getTime(),
+    );
   });
 });

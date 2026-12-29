@@ -161,6 +161,23 @@ describe("conversations.getMessages", () => {
       { id: "m2", role: "assistant", text: "hi there", attachments: [] },
     ]);
   });
+
+  it("lists a scheduled skill's result among the messages", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi
+        .fn()
+        .mockResolvedValue({ id: "c1", userId: "user-1", profileId: "p", isPrivate: true }),
+      listMessages: vi
+        .fn()
+        .mockResolvedValue([{ id: "m2", role: "user", content: "and in euros?" }]),
+      listSkillResults: vi
+        .fn()
+        .mockResolvedValue([{ id: "m1", skillName: "rates", text: "USD 1.17" }]),
+    });
+    const { conversations } = setup({ agentStore });
+    const res = await conversations.getMessages("handle", "c1");
+    expect(res._unsafeUnwrap().map(({ id }) => id)).toEqual(["m1", "m2"]);
+  });
 });
 
 describe("conversations.setProfile", () => {

@@ -2343,6 +2343,26 @@ describe("TelegramAdapter", () => {
       );
     });
 
+    it("posts a scheduled skill's result to the session's chat through the bot", async () => {
+      // The text's treatment is covered in skill-result-poster.test.ts.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_skill_result",
+        platformAddress: "42",
+        messageId: "r-1",
+        text: "EUR 1.09",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_skill_result",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "EUR 1.09");
+    });
+
     it("posts a parked pipeline gate's keyboard to the session's chat through the bot", async () => {
       // The message and keyboard are covered in pipeline-gate-poster.test.ts;
       // this pins the dispatch and the numeric chat id.

@@ -35,7 +35,7 @@ export function hasResult(output: unknown): boolean {
 export function renderSkillResult(output: unknown, secrets: ReadonlyArray<string>): string {
   const mask = secretMask(secrets);
   // Each string first: JSON escapes could split a secret from its literal.
-  // Then the text, where a key or a number can hold one.
+  // Then the text, where a number can hold one.
   return fitTo(mask(resultText(mapStrings(output, mask))), SKILL_RESULT_MAX_CHARS);
 }
 
@@ -52,11 +52,14 @@ function scalarText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+/** `value` with every string in it mapped, field names too. */
 function mapStrings(value: unknown, map: (text: string) => string): unknown {
   if (typeof value === "string") return map(value);
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, map));
   if (typeof value === "object" && value !== null) {
-    return R.mapValues(value, (item) => mapStrings(item, map));
+    return Object.fromEntries(
+      Object.entries(value).map(([name, item]) => [map(name), mapStrings(item, map)]),
+    );
   }
   return value;
 }
@@ -69,7 +72,7 @@ function secretMask(secrets: ReadonlyArray<string>): (text: string) => string {
     R.map((secret) => secret.trim()),
     R.filter((secret) => secret !== ""),
     R.unique(),
-    R.sortBy([R.length(), "desc"]),
+    R.sortBy([(secret) => secret.length, "desc"]),
     R.map(literalSecretPattern),
   );
   return (text) => redactSecretsInText(redactLiterals(text, patterns));

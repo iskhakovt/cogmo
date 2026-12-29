@@ -225,3 +225,26 @@ describe("WebUiAdapter", () => {
     await expect(handle.push({ type: "text_delta", text: "x" })).resolves.toEqual(ok(undefined));
   });
 });
+
+describe("WebUiAdapter posting a scheduled skill's result", () => {
+  const post = {
+    kind: "post_skill_result",
+    platformAddress: "tab-1",
+    messageId: "r-1",
+    text: "EUR 1.09",
+  } as const;
+  const posted = { kind: "performed", action: "post_skill_result", outcome: "posted" };
+
+  it("sends an open tab a frame of its own, outside any turn", async () => {
+    const { adapter, connect } = setup();
+    const frames = connect("tab-1");
+    expect(await adapter.act(post)).toEqual(posted);
+    expect(frames).toEqual([
+      { event: "skill-result", data: JSON.stringify({ id: "r-1", text: "EUR 1.09" }) },
+    ]);
+  });
+
+  it("counts a closed tab as posted, since history lists the result", async () => {
+    expect(await setup().adapter.act(post)).toEqual(posted);
+  });
+});

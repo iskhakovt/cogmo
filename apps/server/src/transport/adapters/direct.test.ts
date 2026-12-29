@@ -170,3 +170,34 @@ describe("direct adapter", () => {
     });
   });
 });
+
+describe("direct adapter posting a scheduled skill's result", () => {
+  const post = (platformAddress: string) =>
+    ({ kind: "post_skill_result", platformAddress, messageId: "r-1", text: "EUR 1.09" }) as const;
+
+  it.each([
+    [{ kind: "appended" as const }, "posted"],
+    [{ kind: "revoked" as const }, "post_failed"],
+  ])("writes it to the client's feed as a notice, answering %j as %s", async (written, outcome) => {
+    const { adapter, transport } = await setupAdapter();
+    vi.mocked(transport.directReplies.write).mockResolvedValue(written as never);
+
+    expect(await expectDefined(adapter.act, "act")(post(CLIENT_SESSION))).toEqual({
+      kind: "performed",
+      action: "post_skill_result",
+      outcome,
+    });
+    expect(transport.directReplies.write).toHaveBeenCalledExactlyOnceWith(CLIENT_SESSION, {
+      kind: "notice",
+      text: "EUR 1.09",
+    });
+  });
+
+  it("has nowhere to write it for a session no client reads", async () => {
+    const { adapter, transport } = await setupAdapter();
+    expect(await expectDefined(adapter.act, "act")(post(UNPREFIXED_SESSION))).toEqual({
+      kind: "unsupported",
+    });
+    expect(transport.directReplies.write).not.toHaveBeenCalled();
+  });
+});
