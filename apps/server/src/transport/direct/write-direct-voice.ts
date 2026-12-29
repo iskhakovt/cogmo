@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { match } from "ts-pattern";
-import type { AttachmentStore } from "../attachment-store.js";
+import type { AttachmentStem, AttachmentStore } from "../attachment-store.js";
 import type { DirectReplyAppend } from "../store/index.js";
 import {
   type AppendDirectReplyDeps,
@@ -28,7 +28,7 @@ export interface DirectVoiceReply {
  * one conversation keep their own clips. The address enters as a digest, since
  * a client names it freely.
  */
-function directVoiceStem(messageId: string, platformAddress: string): string {
+function directVoiceStem(messageId: string, platformAddress: string): AttachmentStem {
   return `direct-voice/${messageId}/${createHash("sha256").update(platformAddress).digest("hex")}`;
 }
 

@@ -16,7 +16,7 @@ function mockService(filesOverrides?: Partial<Service["files"]>): Service {
       recall: vi.fn().mockResolvedValue({ memories: [] }),
       retain: vi.fn().mockResolvedValue(undefined),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),
-      stageRetain: vi.fn().mockResolvedValue(undefined),
+      stageRetain: vi.fn().mockResolvedValue(ok(undefined)),
     },
     files,
     coreMemory: {
@@ -188,7 +188,11 @@ describe("file tools in the loop", () => {
 
   it("rejects an edit whose old_string is missing from a file it read", async () => {
     const service = mockService();
-    service.files = createFileWorkspace(oneObjectClient(), "bucket").forConversation("conv-1");
+    service.files = createFileWorkspace(
+      oneObjectClient(),
+      "bucket",
+      async () => false,
+    ).forConversation("conv-1");
     expect(await readFile.handler({ path: "notes/n.md" }, service)).toEqual(ok("hello world"));
 
     const edited = await editFile.handler(

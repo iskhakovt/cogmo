@@ -5,6 +5,7 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
+import { expectDefined } from "../../test/assertions.js";
 import {
   mockAgentStore,
   mockProvider,
@@ -85,6 +86,27 @@ describe("createObserverActivities", () => {
       nonRetryable: true,
       details: [{ kind: "config" }],
     });
+  });
+
+  it("skips a private profile's conversation, resolving no model", async () => {
+    const profile = await mockAgentStore().getProfile(FAKE_TX, "profile-1");
+    const resolveProvider = vi.fn(mockResolver(mockProvider()));
+    const activities = createObserverActivities(
+      deps(
+        {
+          getProfile: vi
+            .fn()
+            .mockResolvedValue({ ...expectDefined(profile, "profile"), private: true }),
+        },
+        resolveProvider,
+      ),
+    );
+
+    expect(await activities.loadObserverFire({ conversationId: "conv-1" })).toEqual({
+      ok: true,
+      value: { kind: "skipped", reason: "private_profile" },
+    });
+    expect(resolveProvider).not.toHaveBeenCalled();
   });
 
   describe("a heartbeating step that throws", () => {

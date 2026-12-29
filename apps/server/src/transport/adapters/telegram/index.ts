@@ -10,6 +10,7 @@ import { createCodingProgressFollower } from "./coding-progress-follower.js";
 import { publishCommandMenu, registerCommands } from "./command-routes.js";
 import { commandComposer } from "./forwarded.js";
 import { createInboundDispatch } from "./inbound-dispatch.js";
+import { linkPreviewGate } from "./link-previews.js";
 import { registerMessageHandlers } from "./message-handlers.js";
 import { privateChatGate } from "./private-chat-gate.js";
 import { ProfileDialogs } from "./profile-dialog.js";
@@ -47,6 +48,7 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   // An empty apiRoot means Telegram's own server, for the bot and its file downloads alike.
   const apiRoot = parsed.data.apiRoot || TELEGRAM_API_ROOT;
   const bot = new Bot(token, { client: { apiRoot } });
+  bot.api.config.use(linkPreviewGate(deps.linkPreviewsOff));
   const coding = deps.codingProgress;
   const codingProgress = coding
     ? createCodingProgressFollower(

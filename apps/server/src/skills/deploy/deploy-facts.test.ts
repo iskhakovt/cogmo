@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { BUILD_CAPABILITIES } from "../capabilities.js";
 import type { SkillDeployRow } from "../store/index.js";
 import { type ClassifierLog, SkillManifestSchema } from "../types.js";
 import { deployFacts } from "./deploy-facts.js";
@@ -55,8 +56,8 @@ describe("deployFacts", () => {
       effects: { declared: ["sends_message"], detected: ["reads_memory"] },
       hosts: ["api.example.com", "*.cdn.example.com"],
       secrets: [
-        { name: "legacy_token", bound: false },
-        { name: "api_key", bound: true },
+        { name: "legacy_token", boundTo: null },
+        { name: "api_key", boundTo: null },
       ],
       dependencies: ["httpx==0.27.0"],
       schedule: "0 9 * * *",
@@ -65,11 +66,35 @@ describe("deployFacts", () => {
     });
   });
 
+  it.each([
+    [true, "https://api.example.com/v1/*"],
+    [false, null],
+  ])("names a bound secret's destination where the proxy fills it in: %s", (substituted, to) => {
+    const manifest = SkillManifestSchema.parse({
+      ...BASE_MANIFEST,
+      secrets: [
+        {
+          name: "api_key",
+          binding: {
+            destination: "https://api.example.com/v1/*",
+            location: "header",
+            header: "Authorization: Bearer {{value}}",
+          },
+        },
+      ],
+    });
+    const capabilities = { ...BUILD_CAPABILITIES, bindingsSubstituted: substituted };
+
+    const { secrets } = deployFacts(manifest, deployRow(classifierLog({ capabilities }), null));
+
+    expect(secrets).toEqual([{ name: "api_key", boundTo: to }]);
+  });
+
   it("an object-form secret without a binding is raw", () => {
     const manifest = SkillManifestSchema.parse({ ...BASE_MANIFEST, secrets: [{ name: "token" }] });
 
     expect(deployFacts(manifest, deployRow(classifierLog(), null)).secrets).toEqual([
-      { name: "token", bound: false },
+      { name: "token", boundTo: null },
     ]);
   });
 

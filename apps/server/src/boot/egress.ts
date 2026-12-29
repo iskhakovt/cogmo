@@ -11,6 +11,7 @@ import { env } from "../env.js";
 import { MAX_EGRESS_SOCKET_DIR_BYTES } from "../sandbox/egress-sockets.js";
 import { admitEgress } from "../skills/egress/admission.js";
 import { createEgressAudit } from "../skills/egress/audit-store.js";
+import { boundSecretValues } from "../skills/egress/bound-secret-values.js";
 import { type EgressCaDeps, generateEgressCa } from "../skills/egress/ca.js";
 import {
   EgressCalls,
@@ -19,6 +20,7 @@ import {
   startEgressChild,
 } from "../skills/egress/child-host.js";
 import { createContainerEgress } from "../skills/egress/container-egress.js";
+import type { EgressSubject } from "../skills/egress/credential.js";
 import { IssuedSecrets } from "../skills/egress/issued-secrets.js";
 import { egressSocketIn } from "../skills/egress/listen.js";
 import {
@@ -84,6 +86,7 @@ export interface SkillEgress {
 type EgressCore = Pick<
   CoreDeps,
   | "bootstrapLock"
+  | "mcpStore"
   | "runInTx"
   | "secretsStore"
   | "serveStore"
@@ -121,6 +124,7 @@ export async function createSkillEgress(
       registerSessions: store,
       listenerId: async () =>
         (await runInTx((tx) => core.serveStore.getLiveListener(tx)))?.id ?? null,
+      unavailableSecrets: (runId) => runInTx((tx) => store.listUnavailableSecrets(tx, runId)),
       containers: createContainerEgress({
         socketPath,
         credentialKey,
@@ -135,6 +139,8 @@ export async function createSkillEgress(
     listen: (serveInstanceId) => {
       const loadPolicy = skillEgressLoader(repo);
       const calls = new EgressCalls(MAX_CALLS);
+      const admit = (subject: EgressSubject) =>
+        admitEgress({ runInTx, store, loadPolicy }, subject);
       const { url, connection } = connectionTarget(env.DATABASE_URL);
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.
@@ -160,7 +166,13 @@ export async function createSkillEgress(
             ca,
             credentialKey,
             audit: createEgressAudit({ runInTx, store, issued, credentialKey }),
-            admit: (subject) => admitEgress({ runInTx, store, loadPolicy }, subject),
+            admit,
+            secrets: (subject, names) =>
+              boundSecretValues(
+                { runInTx, secretsStore: core.secretsStore, mcpStore: core.mcpStore, admit },
+                subject,
+                names,
+              ),
             timing: CHILD_TIMING,
             signal,
           }),

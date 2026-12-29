@@ -89,7 +89,9 @@ describe("MCP end-to-end against server-everything", () => {
 
     // Approve `echo` only, then resolve.
     await registry.approveTool(server.id, "echo");
-    const tools = await registry.resolveTools({ toolGlobs: ["mcp__everything__*"] });
+    const tools = await registry.resolveTools({
+      profile: { toolSet: ["mcp__everything__*"], private: false },
+    });
     expect(tools.map((t) => t.name)).toEqual(["mcp__everything__echo"]);
 
     const echoSpec = tools[0]!;

@@ -56,6 +56,7 @@ function makeMcpServer(overrides: Partial<McpServer> = {}): McpServer {
     config: VALID_STDIO_CONFIG,
     enabled: true,
     approvalStatus: "pending",
+    private: false,
     lastConnectedAt: null,
     lastError: null,
     createdAt: new Date("2026-05-01T00:00:00Z"),

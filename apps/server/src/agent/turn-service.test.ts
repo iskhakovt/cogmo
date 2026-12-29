@@ -191,4 +191,39 @@ describe("buildTurnService", () => {
     });
     expect(withPipelines.pipelines).toBe(pipelines);
   });
+
+  it("refuses a private profile's writes to what every profile reads, and keeps its reads", async () => {
+    const { deps, agentStore, memory, profile } = await harness();
+    const service = await buildTurnService(deps, {
+      userId: "user-7",
+      profile: { ...profile, private: true },
+      ...noNamespaces,
+    });
+
+    const refusals = [
+      await service.memory.stageRetain("a fact"),
+      await service.memory.stageRetain("a fact", { source: "skill", skillName: "digest" }),
+      await service.memory.retain("a fact"),
+      await service.files.write("notes.md", "x"),
+      await service.files.edit("notes.md", "x", "y"),
+    ];
+    for (const refusal of refusals) {
+      expect(refusal._unsafeUnwrapErr()).toEqual({ kind: "private_profile" });
+    }
+    expect((await service.coreMemory.update("persona", "terse"))._unsafeUnwrapErr()).toEqual({
+      code: "private_profile",
+    });
+    expect(agentStore.stagePendingMemory).not.toHaveBeenCalled();
+    expect(agentStore.upsertCoreMemoryBlock).not.toHaveBeenCalled();
+    expect(memory.retain).not.toHaveBeenCalled();
+    expect(conversationFiles.write).not.toHaveBeenCalled();
+    expect(conversationFiles.edit).not.toHaveBeenCalled();
+
+    await service.memory.recall("tea");
+    await service.files.read("notes.md");
+    await service.coreMemory.get();
+    expect(memory.recall).toHaveBeenCalledOnce();
+    expect(conversationFiles.read).toHaveBeenCalledOnce();
+    expect(agentStore.getCoreMemoryBlocks).toHaveBeenCalledOnce();
+  });
 });

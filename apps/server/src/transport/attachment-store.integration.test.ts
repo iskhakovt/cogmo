@@ -35,7 +35,7 @@ afterAll(() => {
 
 describe("AttachmentStore.list on the object store", () => {
   it("returns every object of a prefix longer than one page", { timeout: 120_000 }, async () => {
-    const prefix = `generated/${randomUUID()}/`;
+    const prefix = `generated/${randomUUID()}/` as const;
     const written: string[] = [];
     for (let from = 0; from < 1_005; from += 50) {
       const stems = Array.from({ length: Math.min(50, 1_005 - from) }, (_, i) => from + i);
@@ -63,7 +63,7 @@ describe("AttachmentStore.list on the object store", () => {
   });
 
   it("returns the key an odd media type gave, which then reads and deletes", async () => {
-    const prefix = `generated/${randomUUID()}/`;
+    const prefix = `generated/${randomUUID()}/` as const;
     const odd = ["text/a b", "text/a%2Bb", "text/a&<b", 'text/a"b'];
     const written = await Promise.all(
       odd.map((mediaType, i) => store.put(`${prefix}1/${i}/1`, Buffer.from("x"), mediaType)),

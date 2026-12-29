@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../../db/index.js";
+import { expectDefined } from "../../../test/assertions.js";
 import { mockAgentStore } from "../../../test/factories.js";
 import type { OpenTurn } from "../../store/index.js";
 import { discoverTurns } from "./discover-turns.js";
@@ -106,5 +107,25 @@ describe("discoverTurns", () => {
     );
 
     expect(transactions).toBe(1);
+  });
+
+  it("finds nothing under a private profile, writing no row", async () => {
+    const store = mockAgentStore({
+      listUndiscoveredTurns: vi.fn().mockResolvedValue(UNDISCOVERED),
+      listOpenTurns: vi.fn().mockResolvedValue(openTurns(2)),
+    });
+    const profile = await store.getProfile(FAKE_TX, "profile-1");
+    vi.mocked(store.getProfile).mockResolvedValue({
+      ...expectDefined(profile, "profile"),
+      private: true,
+    });
+
+    const plan = await discoverTurns(
+      { runInTx: fakeRunInTx, store },
+      { conversationId: "conv-1", phase: "memories", limit: 10 },
+    );
+
+    expect(plan).toEqual({ turns: [], remaining: 0, notUserSpeech: 0 });
+    expect(store.insertTurnObservations).not.toHaveBeenCalled();
   });
 });

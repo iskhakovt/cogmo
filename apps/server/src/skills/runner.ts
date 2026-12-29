@@ -3,6 +3,7 @@ import { match, P } from "ts-pattern";
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
 import { defaultSkillsImage } from "../env.js";
+import type { McpStore } from "../mcp/store/index.js";
 import type { SandboxClient, SessionSandbox } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
@@ -227,6 +228,8 @@ export interface SkillRunnerOptions {
   store: SkillStore;
   runInTx: Transactor;
   secretsStore: SecretsStore;
+  /** Says which secrets are a private tool server's, which no skill gets. */
+  mcpStore: Pick<McpStore, "listServers">;
   /** IANA timezone: `ctx.user().timezone`, and the zone manifest schedules fire in. */
   userTimezone: string;
   /** The install owner with the default profile — what an `owner` origin runs as. */
@@ -503,6 +506,7 @@ export class SkillRunnerImpl implements SkillRunner {
       readCapabilities: async () => ({
         ...BUILD_CAPABILITIES,
         egressListener: (await opts.isEgressListening?.()) ?? false,
+        bindingsSubstituted: opts.egress !== undefined,
       }),
       egress:
         opts.egress && registerSandbox
@@ -543,6 +547,7 @@ export class SkillRunnerImpl implements SkillRunner {
       store: opts.store,
       runInTx: opts.runInTx,
       secretsStore: opts.secretsStore,
+      mcpStore: opts.mcpStore,
       userTimezone: opts.userTimezone,
       sourceCache,
       sandbox: opts.sandbox && confined(opts.sandbox),

@@ -31,13 +31,14 @@ const row = (requestBytes: number) => ({
   origin: "https://api.test",
   path: "/{{raw}}/send",
   requestBytes,
+  bindings: null,
 });
 
 describe("createEgressAudit", () => {
   it("begins a pending row without the run's secret in its path", async () => {
     const { store, audit } = setup();
 
-    expect(await audit.begin({ subject, target, requestBytes: 4 })).toBe("row");
+    expect(await audit.begin({ subject, target, requestBytes: 4, bindings: [] })).toBe("row");
     expect(store.beginEgress).toHaveBeenCalledWith(expect.anything(), row(4));
   });
 
@@ -53,6 +54,7 @@ describe("createEgressAudit", () => {
       subject,
       target: { ...target, path: `/${credential}-key/${lookalike}-key` },
       reason: "host_not_allowed",
+      bindings: [],
     });
 
     expect(store.insertEndedEgress).toHaveBeenCalledWith(
@@ -75,6 +77,7 @@ describe("createEgressAudit", () => {
         subject: own,
         target: { method: "CONNECT", origin: `${mintEgressCredential(KEY, own)}:443`, path: "" },
         reason: "host_not_allowed",
+        bindings: [],
       });
 
       expect(store.insertEndedEgress).toHaveBeenCalledWith(
@@ -89,9 +92,9 @@ describe("createEgressAudit", () => {
     const { store, issued, audit } = setup();
     const connect = { method: "CONNECT", origin: "key.evil.test:443", path: "" };
 
-    await audit.refused({ subject, target: connect, reason: "host_not_allowed" });
+    await audit.refused({ subject, target: connect, reason: "host_not_allowed", bindings: [] });
     issued.close("r1");
-    await audit.refused({ subject, target: connect, reason: "host_not_allowed" });
+    await audit.refused({ subject, target: connect, reason: "host_not_allowed", bindings: [] });
 
     expect(store.insertEndedEgress.mock.calls.map(([, { origin }]) => origin)).toEqual([
       "{{raw}}.evil.test:443",
@@ -107,9 +110,9 @@ describe("createEgressAudit", () => {
       return runInTx(cb);
     });
     const writes = [
-      audit.begin({ subject, target, requestBytes: 0 }),
-      audit.refused({ subject, target, reason: "host_not_allowed" }),
-      audit.shadowed({ subject, target }),
+      audit.begin({ subject, target, requestBytes: 0, bindings: [] }),
+      audit.refused({ subject, target, reason: "host_not_allowed", bindings: [] }),
+      audit.shadowed({ subject, target, bindings: [] }),
     ];
     issued.close("r1");
     free.resolve();
@@ -131,6 +134,7 @@ describe("createEgressAudit", () => {
     await audit.shadowed({
       subject: register,
       target: { ...target, path: `/key/${credential}` },
+      bindings: [{ name: "api_key", use: "misuse" }],
     });
 
     expect(store.insertEndedEgress.mock.calls[0]?.[1]).toEqual({
@@ -140,6 +144,7 @@ describe("createEgressAudit", () => {
       origin: "https://api.test",
       path: "/key/[egress credential]",
       requestBytes: 0,
+      bindings: [{ name: "api_key", use: "misuse" }],
     });
   });
 
@@ -169,8 +174,8 @@ describe("createEgressAudit", () => {
 
   it("records a refused and a shadowed request at their outcome", async () => {
     const { store, audit } = setup();
-    await audit.refused({ subject, target, reason: "host_not_allowed" });
-    await audit.shadowed({ subject, target });
+    await audit.refused({ subject, target, reason: "host_not_allowed", bindings: [] });
+    await audit.shadowed({ subject, target, bindings: [] });
 
     expect(store.insertEndedEgress.mock.calls.map(([, request, end]) => [request, end])).toEqual([
       [

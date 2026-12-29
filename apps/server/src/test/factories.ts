@@ -8,7 +8,7 @@ import type { Logger } from "pino";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { vi } from "vitest";
-import { mock } from "vitest-mock-extended";
+import { type MockProxy, mock } from "vitest-mock-extended";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
 import type { FileWorkspace } from "../agent/files.js";
 import type { Service } from "../agent/service.js";
@@ -30,6 +30,8 @@ import type {
   StopReason,
   Usage,
 } from "../llm/types.js";
+import type { McpServer } from "../mcp/config.js";
+import type { McpStore } from "../mcp/store/index.js";
 import type { MemoryProvider } from "../memory/provider.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { DispatchGate } from "../skills/protocol.js";
@@ -343,6 +345,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
     }),
     getDefaultProfile: vi.fn().mockResolvedValue({ id: "profile-1" }),
     createProfile: vi.fn().mockResolvedValue(
@@ -362,6 +365,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       }),
     ),
     insertOrRecoverProfile: vi.fn().mockResolvedValue({ kind: "new", id: "profile-1" }),
@@ -583,6 +587,9 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
+    holdProfileMark: vi.fn().mockResolvedValue({ private: false }),
+    hasPrivateProfile: vi.fn().mockResolvedValue(false),
+    markProfilePrivate: vi.fn().mockResolvedValue(true),
     updateProfile: vi.fn().mockResolvedValue(
       ok({
         id: "profile-1",
@@ -600,6 +607,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       }),
     ),
     countProfileReferences: vi.fn().mockResolvedValue({ conversations: 0, messages: 0 }),
@@ -1334,6 +1342,31 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
     deleteAllSecrets: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
+}
+
+/** A stored tool server named `mail`, approved and shared unless overridden. */
+export function mcpServer(overrides: Partial<McpServer>): McpServer {
+  return {
+    id: "mcp-1",
+    name: "mail",
+    config: { transport: "http", url: "https://mail.example/mcp", headers: {} },
+    enabled: true,
+    approvalStatus: "approved",
+    private: false,
+    lastConnectedAt: null,
+    lastError: null,
+    createdAt: new Date(0),
+    ...overrides,
+  };
+}
+
+/** An `McpStore` with no servers. */
+export function mockMcpStore(): MockProxy<McpStore> {
+  const store = mock<McpStore>();
+  store.listServers.mockResolvedValue([]);
+  store.getToolPins.mockResolvedValue([]);
+  store.markServerPrivate.mockResolvedValue(true);
+  return store;
 }
 
 /** A `CliIo` that records every line, for asserting on a CLI's output. */
