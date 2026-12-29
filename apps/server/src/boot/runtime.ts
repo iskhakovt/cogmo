@@ -273,6 +273,7 @@ export async function bootstrapRuntime(
       skillRunner,
       mcpRegistry,
       owedRelay,
+      codingSandboxConfigured: sandbox.codingSandbox !== null,
       temporal: orchestration.temporal,
     },
     opts,

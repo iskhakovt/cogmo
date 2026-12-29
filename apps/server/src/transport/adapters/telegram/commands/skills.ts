@@ -41,7 +41,7 @@ export async function handleSkills(
   const draftLines = drafts.match(draftSection, (error) => [errorMessage(error)]);
   if (res.value.length === 0 && draftLines.length === 0) {
     const none =
-      "No skills registered. Use `cogmo skills register <branch>` from the CLI or the agent's `register_skill` tool.";
+      "No skills yet. Ask for one here, or use `cogmo skills register <branch>` from the CLI.";
     await ctx.reply(remote === null ? none : `${none}\n${remote}`);
     return;
   }

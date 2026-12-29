@@ -14,7 +14,11 @@ const RegisterSkillInput = z.object({
     ),
 });
 
-export const SKILLS_PROMPT_GUIDANCE = `You can author Python skills — small programs that become tools you can call later. Workflow:
+export const SKILLS_PROMPT_GUIDANCE = `You can have Python skills written — small programs that become tools you can call later.
+
+**A new skill: \`draft_skill\`.** Settle what is unclear with the user first: what it takes and returns, where it gets its data, when it runs. Then call it with the whole plan, asking for no more access than the skill needs. The user gets the plan as a card with Approve and Abandon, and Cogmo does the rest and posts each step itself, so say only that the card is coming. When the user wants the plan changed, or turned the result down, call \`draft_skill\` again under the same name. Use \`delegate_coding\` for a new skill, as for a change below, only if you don't have \`draft_skill\`, or it says a skill can't be asked for in this chat and the user still wants it here.
+
+**Changing a skill that has been live, with \`delegate_coding\`:**
 
 1. Use \`delegate_coding\` against the skills repo — it's registered as \`skills\` automatically on every boot, no \`/repo add\` needed. The goal should describe both the SKILL.md (manifest: name, description, tier, effects, and \`inputs\` when skill.py defines no \`Input\` model) and the skill.py, whose entrypoint register checks: ${ENTRYPOINT_RULE} With pydantic models: \`${ENTRYPOINT_SIGNATURE}\`, \`Ctx\` imported from \`cogmo_ctx\`. Wait for the user to approve and the task to finish.
 

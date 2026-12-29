@@ -22,6 +22,13 @@ let close: () => Promise<void>;
 let ownerUserId: string;
 const draftStore = new DrizzleSkillDraftStore();
 const relay = { wake: vi.fn(() => Promise.resolve()) };
+const getConversation = vi.fn<RequestDraftDeps["agentStore"]["getConversation"]>();
+const listTurnChats = vi.fn<RequestDraftDeps["transportStore"]["listTurnChats"]>();
+const PRIVATE_CHAT = {
+  channelType: "telegram",
+  platformAddress: "1",
+  identityMode: "mapped",
+} as const;
 const getRepoByName = vi.fn<RequestDraftDeps["codingStore"]["getRepoByName"]>();
 
 beforeAll(async () => {
@@ -30,6 +37,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   ownerUserId = await seedUser(db);
   getRepoByName.mockResolvedValue({} as never);
+  getConversation.mockResolvedValue(conversation());
+  listTurnChats.mockResolvedValue([PRIVATE_CHAT]);
 });
 afterEach(async () => {
   await truncateAll(db);
@@ -38,6 +47,18 @@ afterAll(async () => {
   await close();
 });
 
+function conversation(over: { userId?: string; isPrivate?: boolean } = {}) {
+  return {
+    id: "c1",
+    userId: ownerUserId,
+    profileId: "p1",
+    isPrivate: true,
+    cooldownState: null,
+    voiceMode: null,
+    ...over,
+  };
+}
+
 function deps(over: Partial<RequestDraftDeps> = {}): RequestDraftDeps {
   return {
     runInTx: tx,
@@ -45,7 +66,9 @@ function deps(over: Partial<RequestDraftDeps> = {}): RequestDraftDeps {
     owedEvents: new DrizzleOwedEventStore(),
     relay,
     codingStore: { getRepoByName },
-    reservedNames: new Set(["web_search"]),
+    agentStore: { getConversation },
+    transportStore: { listTurnChats },
+    ownerUserId,
     sandboxConfigured: true,
     userTimezone: "Europe/London",
     ...over,
@@ -54,9 +77,8 @@ function deps(over: Partial<RequestDraftDeps> = {}): RequestDraftDeps {
 
 function ask(key: string, spec = skillSpec(), over: Partial<RequestDraftDeps> = {}) {
   return requestDraft(deps(over), {
-    ownerUserId,
-    channelType: "telegram",
-    platformAddress: "1",
+    conversationId: "c1",
+    turnId: "t1",
     spec,
     idempotencyKey: key,
   });
@@ -90,7 +112,8 @@ describe("requestDraft", () => {
   it("answers a replayed call with its draft, even one that has ended, and writes nothing", async () => {
     const { draftId } = expectOk(await ask("k1"));
     await move({ state: { status: "abandoned" } });
-    // Whatever the deployment has become since.
+    // Whatever the chat and the deployment have become since.
+    listTurnChats.mockResolvedValue([]);
     expect(expectOk(await ask("k1", skillSpec(), { sandboxConfigured: false }))).toEqual({
       kind: "recovered",
       draftId,
@@ -159,6 +182,36 @@ describe("requestDraft", () => {
     });
   });
 
+  it("keeps the draft in the chat of the turn's newest message", async () => {
+    listTurnChats.mockResolvedValue([{ ...PRIVATE_CHAT, platformAddress: "2" }, PRIVATE_CHAT]);
+    expectOk(await ask("k1"));
+    listTurnChats.mockResolvedValue([PRIVATE_CHAT]);
+    expect(expectOk(await ask("k2")).kind).toBe("revised");
+    expect(await openDraft()).toMatchObject({ platformAddress: "2" });
+  });
+
+  it("refuses another user's conversation", async () => {
+    getConversation.mockResolvedValue(conversation({ userId: "someone-else" }));
+    expect((await ask("k1"))._unsafeUnwrapErr()).toEqual({ kind: "not_owner" });
+    expect(await wakeIds()).toEqual([]);
+  });
+
+  it.each([
+    ["a group", false, [PRIVATE_CHAT]],
+    [
+      "a turn with a message from a fixed channel",
+      true,
+      [PRIVATE_CHAT, { ...PRIVATE_CHAT, channelType: "web", identityMode: "fixed" as const }],
+    ],
+    ["a turn no message of a chat began", true, []],
+  ])("refuses %s, a revision included", async (_, isPrivate, chats) => {
+    expectOk(await ask("k1"));
+    getConversation.mockResolvedValue(conversation({ isPrivate }));
+    listTurnChats.mockResolvedValue(chats);
+    expect((await ask("k2"))._unsafeUnwrapErr()).toEqual({ kind: "channel_identity_shared" });
+    expect(await openDraft()).toMatchObject({ idempotencyKey: "k1" });
+  });
+
   it("refuses a second request while the first is being written", async () => {
     expectOk(await ask("k1"));
     await move({ state: unfinished });
@@ -185,6 +238,7 @@ describe("requestDraft", () => {
 
   it.each([
     ["web_search", undefined, "name_reserved"],
+    ["subagent__poet", undefined, "name_reserved"],
     ["tide-times", "every day", "schedule_invalid"],
     ["tide-times", "0 0 31 2 *", "schedule_invalid"],
     ["tide-times", "January 1, 2099 00:00:00 GMT", "schedule_invalid"],

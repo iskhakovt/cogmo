@@ -38,6 +38,7 @@ import {
 import { env } from "../env.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
+import { type RequestDraftArgs, requestDraft } from "../skills/draft/request-draft.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { activityGroups } from "../temporal/activity-groups.js";
 import type { TemporalConnection } from "../temporal/client.js";
@@ -122,6 +123,8 @@ export interface AgentFunctionWiring {
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
   owedRelay: Pick<OwedEventRelay, "wake">;
+  /** Whether a skill draft's coding task has a sandbox to run in. */
+  codingSandboxConfigured: boolean;
   /**
    * What the turn reconciler and the retention sweep ask about a row's owner
    * workflow, and what `resume-paused-turn` sends a turn's workflow its update through.
@@ -143,6 +146,7 @@ export function createAgentFunctions(
     skillRunner,
     mcpRegistry,
     owedRelay,
+    codingSandboxConfigured,
     temporal,
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
@@ -165,6 +169,22 @@ export function createAgentFunctions(
     deliveryRouter,
     codingServiceFactory,
     skillRunner,
+    requestSkillDraft: (args: RequestDraftArgs) =>
+      requestDraft(
+        {
+          runInTx: core.runInTx,
+          draftStore: core.skillDraftStore,
+          codingStore: core.codingStore,
+          agentStore: core.agentStore,
+          transportStore: core.transportStore,
+          owedEvents: core.owedEventStore,
+          relay: owedRelay,
+          ownerUserId: core.user.id,
+          sandboxConfigured: codingSandboxConfigured,
+          userTimezone: env.USER_TIMEZONE,
+        },
+        args,
+      ),
     mcpRegistry,
     userTimezone: env.USER_TIMEZONE,
     // An unexplained divergence opens an epoch and is counted; tests throw

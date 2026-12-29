@@ -270,7 +270,8 @@ function schedulingRejection(error: SchedulingError): ToolRejection {
   return { message };
 }
 
-function formatCronValidationError(err: CronValidationError): string {
+/** A refused cron expression, as a tool tells the model. */
+export function formatCronValidationError(err: CronValidationError): string {
   return match(err)
     .with(
       { kind: "unsupported_field_count" },

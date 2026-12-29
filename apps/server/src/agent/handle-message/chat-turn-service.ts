@@ -3,7 +3,7 @@ import type { Transactor } from "../../db/index.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { MemoryProvider } from "../../memory/provider.js";
 import type { SkillRunner } from "../../skills/runner.js";
-import { createSkillsService } from "../../skills/skills-service.js";
+import { createSkillsService, type RequestDraft } from "../../skills/skills-service.js";
 import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
@@ -34,6 +34,8 @@ export interface ChatTurnServiceDeps {
   userTimezone: string;
   codingServiceFactory?: (conversationId: string) => CodingService;
   skillRunner?: SkillRunner;
+  /** Opens a skill's draft; with `skillRunner`, what the `skills` namespace needs. */
+  requestSkillDraft?: RequestDraft;
   pipelineStore?: PipelineStore;
   pipelineRunStore?: PipelineRunStore;
   pipelineGateChannelTypes?: ReadonlySet<string>;
@@ -67,14 +69,16 @@ export async function buildChatTurnService(
 ): Promise<Service> {
   const { conversationId, userId, profileId } = args;
   const codingService = deps.codingServiceFactory?.(conversationId);
-  const skillsService = deps.skillRunner
-    ? createSkillsService({
-        runner: deps.skillRunner,
-        publisher: deps.publisher,
-        conversationId,
-        origin: { userId, profileId },
-      })
-    : undefined;
+  const skillsService =
+    deps.skillRunner && deps.requestSkillDraft
+      ? createSkillsService({
+          runner: deps.skillRunner,
+          requestDraft: deps.requestSkillDraft,
+          publisher: deps.publisher,
+          conversationId,
+          origin: { userId, profileId },
+        })
+      : undefined;
   // Scheduling service is scoped per-turn to (userId, profileId)
   // so `schedule_task` / `list_tasks` / `remove_task` can't leak
   // across users. Always constructed when handle-message runs —

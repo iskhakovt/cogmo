@@ -2,7 +2,10 @@ import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { CodingStore } from "../../agent/coding/store/index.js";
 import { type CronValidationError, validateCron } from "../../agent/scheduling/cron.js";
+import type { AgentStore } from "../../agent/store/index.js";
+import { isReservedFromSkills } from "../../agent/tool-matchers.js";
 import type { Transaction } from "../../db/index.js";
+import type { TransportStore, TurnChat } from "../../transport/store/index.js";
 import { SKILLS_CODING_REPO_NAME } from "../repo.js";
 import type { SkillDraftRow, SkillDraftStatus } from "../store/drafts.js";
 import { type DraftEdgeDeps, oweDraftWake } from "./owe-wake.js";
@@ -11,8 +14,10 @@ import { SPEC_PERMISSIONS_MAX_CHARS, specPermissionsLength } from "./spec-permis
 
 export interface RequestDraftDeps extends DraftEdgeDeps {
   codingStore: Pick<CodingStore, "getRepoByName">;
-  /** Names of Cogmo's own tools, which win over a skill's. */
-  reservedNames: ReadonlySet<string>;
+  agentStore: Pick<AgentStore, "getConversation">;
+  transportStore: Pick<TransportStore, "listTurnChats">;
+  /** The installation's owner, who alone may ask for a skill. */
+  ownerUserId: string;
   /** Whether a coding task has a sandbox to run in. */
   sandboxConfigured: boolean;
   /** The timezone schedules are read in. */
@@ -20,10 +25,9 @@ export interface RequestDraftDeps extends DraftEdgeDeps {
 }
 
 export interface RequestDraftArgs {
-  ownerUserId: string;
-  /** The chat it was asked for in. A revision leaves the draft in its own. */
-  channelType: string;
-  platformAddress: string;
+  /** Where it was asked for, and the turn that asks. */
+  conversationId: string;
+  turnId: string;
   spec: SkillSpec;
   /** The tool call's key, which a retry of it repeats. */
   idempotencyKey: string;
@@ -31,6 +35,10 @@ export interface RequestDraftArgs {
 
 /** Why no spec card follows; nothing was written. */
 export type RequestDraftRefusal =
+  /** The conversation is another user's. */
+  | { kind: "not_owner" }
+  /** A group, or a channel that can't tell its senders apart. */
+  | { kind: "channel_identity_shared" }
   | { kind: "name_reserved" }
   | { kind: "schedule_invalid"; reason: CronValidationError }
   /** More permissions than a card can show whole. */
@@ -62,10 +70,27 @@ export async function requestDraft(
   return outcome;
 }
 
+/**
+ * The chat a new draft lives in: the one the turn's newest message came from,
+ * once every message is known to be the owner's.
+ */
+async function ownersChat(
+  tx: Transaction,
+  deps: RequestDraftDeps,
+  { conversationId, turnId }: RequestDraftArgs,
+): Promise<Result<TurnChat, RequestDraftRefusal>> {
+  const conversation = await deps.agentStore.getConversation(tx, conversationId);
+  if (conversation?.userId !== deps.ownerUserId) return err({ kind: "not_owner" });
+  const chats = await deps.transportStore.listTurnChats(tx, turnId);
+  const [newest] = chats;
+  const shared = !conversation.isPrivate || chats.some((chat) => chat.identityMode === "fixed");
+  return shared || newest === undefined ? err({ kind: "channel_identity_shared" }) : ok(newest);
+}
+
 /** What the spec alone, or the deployment, rules out. */
 function unusableSpec(deps: RequestDraftDeps, spec: SkillSpec): RequestDraftRefusal | null {
   const { name, schedule } = spec.manifest;
-  if (deps.reservedNames.has(name)) return { kind: "name_reserved" };
+  if (isReservedFromSkills(name)) return { kind: "name_reserved" };
   if (schedule !== undefined) {
     const valid = validateCron(schedule, deps.userTimezone);
     if (valid.isErr()) return { kind: "schedule_invalid", reason: valid.error };
@@ -88,6 +113,8 @@ async function request(
   const prior = await deps.draftStore.getDraftByIdempotencyKey(tx, idempotencyKey);
   if (prior !== undefined) return ok({ kind: "recovered", draftId: prior.id });
 
+  const chat = await ownersChat(tx, deps, args);
+  if (chat.isErr()) return err(chat.error);
   const unusable = unusableSpec(deps, spec);
   if (unusable !== null) return err(unusable);
   const repo = await deps.codingStore.getRepoByName(tx, SKILLS_CODING_REPO_NAME);
@@ -105,7 +132,14 @@ async function request(
   if (held !== null) return err(held);
   if (open !== undefined) return revise(tx, deps, open, { spec, idempotencyKey });
 
-  const { kind, draft } = await deps.draftStore.insertDraft(tx, args);
+  const { kind, draft } = await deps.draftStore.insertDraft(tx, {
+    ownerUserId: deps.ownerUserId,
+    // A revision leaves the draft in its own chat.
+    channelType: chat.value.channelType,
+    platformAddress: chat.value.platformAddress,
+    spec,
+    idempotencyKey,
+  });
   // Out of reach under REPEATABLE READ, which raises 40001 for a winner this snapshot didn't see.
   if (kind === "taken") return err({ kind: "draft_open", status: draft.status });
   await oweDraftWake(tx, deps, { draftId: draft.id, cause: { kind: "insert" } });
