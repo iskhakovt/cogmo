@@ -257,6 +257,19 @@ describe("recallCheck", () => {
     expect(h.check.available()).toBe(true);
   });
 
+  it("doesn't count a failure at a probe that was already running", async () => {
+    const h = harness();
+    h.hindsight.turnsFail = true;
+    h.probe.mockImplementationOnce(async () => {
+      await h.recall();
+    });
+    await h.ticks(5);
+    await h.recall();
+    await h.ticks(5);
+    expect(h.probe).toHaveBeenCalledTimes(3);
+    expect(await h.tick()).toEqual(PASS);
+  });
+
   it("ends an outage at a probe that passes, though a recall failed while it ran", async () => {
     const h = await down();
     const slow = Promise.withResolvers<void>();
