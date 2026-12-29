@@ -961,18 +961,20 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       older: boolean;
     },
   ): Promise<void> {
-    const shown = inArray(skillRunMessages.id, [...params.ids]);
     const [first] = params.ids;
+    // The shown ones by id alone: their profile may have turned private since they were read.
+    const shown = and(
+      inArray(skillRunMessages.id, [...params.ids]),
+      inArray(skillRunMessages.status, ["sent", "failed"]),
+    );
+    const told =
+      params.older && first !== undefined
+        ? or(shown, and(lt(skillRunMessages.id, first), settledResultFor(tx, params)))
+        : shown;
     await tx
       .update(skillRunMessages)
       .set({ shownMessageId: params.messageId })
-      .where(
-        and(
-          settledResultFor(tx, params),
-          isNull(skillRunMessages.shownMessageId),
-          params.older && first !== undefined ? or(shown, lt(skillRunMessages.id, first)) : shown,
-        ),
-      );
+      .where(and(told, isNull(skillRunMessages.shownMessageId)));
   }
 
   async listSkillResults(

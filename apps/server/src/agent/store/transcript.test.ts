@@ -1998,6 +1998,26 @@ describe("scheduled skills' results", () => {
     expect(await unshown(first)).toMatchObject({ latest, older });
   });
 
+  it("marks a result whose profile turned private after the turn read it", async () => {
+    const { conversationId, profileId, say, place, unshown } = await setup();
+    const id = await place("EUR 1.09", SENT);
+    const messageId = await say();
+    await db.update(profiles).set({ name: "own", private: true }).where(eq(profiles.id, profileId));
+    const other = await seedProfile(tx);
+
+    await tx((trx) =>
+      store.markSkillResultsShown(trx, {
+        conversationId,
+        profileId: other,
+        messageId,
+        ids: [id],
+        older: false,
+      }),
+    );
+
+    expect((await unshown(await say())).latest).toEqual([]);
+  });
+
   it("leaves an older result it didn't count, and a private profile's, for a later turn", async () => {
     const { userId, conversationId, profileId, say, place, unshown, mark } = await setup();
     const settledSince = await place("EUR 1.08", SENT);
