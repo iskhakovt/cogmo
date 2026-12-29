@@ -8,11 +8,12 @@ import { ok } from "neverthrow";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { externalContent } from "../agent/envelope.js";
-import { reject, type ToolOutcome, type ToolSpec } from "../agent/tools.js";
+import { reject, type ToolCallContext, type ToolOutcome, type ToolSpec } from "../agent/tools.js";
 import type { JsonSchema } from "../llm/types.js";
 import { logger } from "../logger.js";
 import { describeError } from "../util/describe-error.js";
 import { loggableError } from "../util/loggable-error.js";
+import type { McpConnection } from "./client/client.js";
 import type { McpConnectionPool } from "./client/pool.js";
 import { composeMcpToolName, type McpServer, type McpToolDescriptor } from "./config.js";
 import { describeMcpPoolError, type McpPoolError } from "./errors.js";
@@ -27,10 +28,11 @@ export interface McpToolAdapterOptions {
 
 /**
  * Wrap an MCP tool descriptor as a `ToolSpec` the agent loop dispatches
- * through. The call reaches an external system whose effect is unknown, so it
- * is retried by no attempt (`retry: "once"`). All the server wrote, errors
- * included, reaches the model as external content (design/agents.md → Content
- * from Outside).
+ * through. A call goes through its conversation's own session with the server;
+ * one with no conversation gets a session for itself alone. It reaches an
+ * external system whose effect is unknown, so it is retried by no attempt
+ * (`retry: "once"`). All the server wrote, errors included, reaches the model
+ * as external content (design/agents.md → Content from Outside).
  */
 export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
   return {
@@ -41,25 +43,37 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
     retry: "once",
     requires: "any_turn",
     handler: async (input, _service, ctx) => {
-      const conn = await opts.pool.getConnection(opts.server.id);
-      if (conn.isErr()) return reject(poolFailure(conn.error));
-      let result: unknown;
-      try {
-        result = await conn.value.callTool(opts.descriptor.name, input, {
-          timeoutMs: opts.timeoutMs,
-          ...(ctx !== undefined && { signal: ctx.signal }),
-        });
-      } catch (e) {
-        // The SDK rejects an aborted call with the timeout's code, so a
-        // cancelled call is told apart by its signal and throws its abort.
-        ctx?.signal.throwIfAborted();
-        if (isRefusedCall(e)) return reject(`${CALL_FAILED} ${externalContent(e.message)}`);
-        logger.warn({ err: loggableError(e), serverId: opts.server.id }, "mcp tool call threw");
-        throw new McpCallError(e);
-      }
-      return serializeCallToolResult(result);
+      const called = await opts.pool.withSession(
+        opts.server.id,
+        ctx?.conversationId ?? Symbol("a call with no conversation"),
+        (connection) => callTool(opts, connection, input, ctx),
+      );
+      return called.isOk() ? called.value : reject(poolFailure(called.error));
     },
   };
+}
+
+async function callTool(
+  opts: McpToolAdapterOptions,
+  connection: McpConnection,
+  input: Record<string, unknown>,
+  ctx: ToolCallContext | undefined,
+): Promise<ToolOutcome> {
+  let result: unknown;
+  try {
+    result = await connection.callTool(opts.descriptor.name, input, {
+      timeoutMs: opts.timeoutMs,
+      ...(ctx !== undefined && { signal: ctx.signal }),
+    });
+  } catch (e) {
+    // The SDK rejects an aborted call with the timeout's code, so a
+    // cancelled call is told apart by its signal and throws its abort.
+    ctx?.signal.throwIfAborted();
+    if (isRefusedCall(e)) return reject(`${CALL_FAILED} ${externalContent(e.message)}`);
+    logger.warn({ err: loggableError(e), serverId: opts.server.id }, "mcp tool call threw");
+    throw new McpCallError(e);
+  }
+  return serializeCallToolResult(result);
 }
 
 /** `describeMcpPoolError` with what the server or its spawn said enveloped. */
@@ -73,7 +87,10 @@ function poolFailure(error: McpPoolError): string {
       { code: "connect_failed" },
       (e) => `could not connect to the MCP server: ${externalContent(describeError(e.error))}`,
     )
-    .with({ code: P.union("server_not_found", "evicted", "pool_closed") }, describeMcpPoolError)
+    .with(
+      { code: P.union("server_not_found", "at_capacity", "evicted", "pool_closed") },
+      describeMcpPoolError,
+    )
     .exhaustive();
 }
 

@@ -215,7 +215,7 @@ describe("toolCall", () => {
     expect(offered).toEqual([offers]);
   });
 
-  it("runs the handler with the call's key, signal, turn and attempt, and settles it under its lease", async () => {
+  it("runs the handler with the call's key, signal, turn, conversation and attempt, and settles it under its lease", async () => {
     const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
     const controller = new AbortController();
 
@@ -227,6 +227,7 @@ describe("toolCall", () => {
     expect(ctx).toMatchObject({
       signal: controller.signal,
       turnId,
+      conversationId: turn.conversationId,
       attempt: { iteration: 1, position: 0, lease: 11 },
     });
     expect(await row(turnId)).toMatchObject({

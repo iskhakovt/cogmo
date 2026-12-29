@@ -1,93 +1,152 @@
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { describeMcpPoolError, type McpPoolError } from "../errors.js";
 import type { McpConnection } from "./client.js";
 
 /**
- * One MCP server's entry in the connection pool, as a pure state machine.
- * `transition` takes every event in every state and returns the next entry
- * and the effects to carry out; `McpConnectionPool` feeds it, supplying the
- * controller a connect runs under, and carries them out. No entry
- * (`undefined`) is a server with nothing open. See
- * `design/integrations/mcp.md` → Connection pool.
+ * One MCP server's entry in the connection pool, as a pure state machine: the
+ * server's health, and its open sessions by {@link SessionKey}. `transition`
+ * takes every event in every state and returns the next entry and the effects
+ * to carry out; `McpConnectionPool` feeds it, supplying the controller a
+ * connect runs under, and carries them out. No entry (`undefined`) is a
+ * healthy server with nothing open. See `design/integrations/mcp.md` →
+ * Connection pool.
  *
  * ```
- *  (none) ─get─► connecting ─spawned─► live ─transport_closed─► closed
- *                 ▲    │                                           │
- *                 │    └─spawn_failed─► closed, or unhealthy       │
- *                 │                     on the last attempt        │
- *                 └──────────────────────get───────────────────────┘
- *  connecting · live ─evict · pool_closed─► (none)
- *  live ─idle─► (none)       unhealthy ─reset─► (none)
+ *  session   (none) ─get─► connecting ─spawned─► live
+ *            connecting ─spawn_failed─► (none)
+ *            live ─transport_closed · idle · another key's get at the cap─► (none)
+ *            connecting · live ─evict · pool_closed─► (none)
+ *            live under a symbol key ─released─► (none)
+ *
+ *  health    ok ─MAX_CONNECT_ATTEMPTS failed connects in a row─► unhealthy
+ *            unhealthy ─reset · a connect already in flight succeeds─► ok
  * ```
  *
  * Invariants the table enforces:
- *  - only `get` starts a connect, from no entry or `closed`, so a server has
- *    at most one in flight;
- *  - a connection a connect yields becomes the entry's live connection, or is
+ *  - a session is handed only to `get`s of its own key;
+ *  - only `get` starts a connect, for a key with no session, so a key has at
+ *    most one in flight;
+ *  - a connection a connect yields becomes its key's live session, or is
  *    closed on arrival;
- *  - a live connection is closed as it leaves the entry, unless its own
- *    transport closing is why it left;
+ *  - a live connection is closed as it leaves the entry, by the connect that
+ *    replaces it at the cap, unless its own transport closing is why it left;
+ *  - neither idling nor the cap closes a session with a call in flight;
  *  - every waiter is settled exactly once;
- *  - the entry's controller is aborted exactly when a connect in flight or a
- *    live connection leaves it.
+ *  - a session's controller is aborted when the session leaves, except when
+ *    its connect failed.
  */
 
-/** Connects in a row before a server is `unhealthy`: the first, and one reconnect. */
+/** Connects in a row before a server is `unhealthy`: the first, and one more. */
 export const MAX_CONNECT_ATTEMPTS = 2;
 
-/** A `getConnection` call waiting for its outcome. */
+/**
+ * Whose session it is: a conversation's, by its id, or one caller's alone, by
+ * a symbol only that caller holds. A symbol's session closes on release.
+ */
+export type SessionKey = string | symbol;
+
+/** A caller waiting for its session's connection. */
 export type Waiter = (result: Result<McpConnection, McpPoolError>) => void;
 
-export type EntryState =
+export type Health =
+  /** The last `failedAttempts` connects in a row failed. */
+  | { readonly kind: "ok"; readonly failedAttempts: number }
   /**
-   * A connect is in flight; `attempt` counts it among the connects in a row.
-   * Aborting `abort` abandons it.
+   * `MAX_CONNECT_ATTEMPTS` connects in a row failed: no new session opens
+   * until a `reset`. Live sessions keep serving.
    */
-  | { kind: "connecting"; abort: AbortController; attempt: number; waiters: ReadonlyArray<Waiter> }
+  | { readonly kind: "unhealthy"; readonly lastError: string };
+
+export type Session =
+  /**
+   * A connect is in flight; aborting `abort` abandons it. `startedUnder` is
+   * the server's health when it started: its failure counts only while that
+   * is still the health, so connects that fail together count once.
+   */
+  | {
+      kind: "connecting";
+      abort: AbortController;
+      startedUnder: Health;
+      waiters: ReadonlyArray<Waiter>;
+    }
   /**
    * `abort` is the controller its connect ran under, which the runner ignores
    * once it has yielded the connection. Aborting it ends the watch on
-   * `connection`: its close subscription and idle timer.
+   * `connection`: its close subscription and idle timer. `calls` counts the
+   * callers holding it.
    */
-  | { kind: "live"; connection: McpConnection; abort: AbortController; lastUsedAt: number }
-  /** The transport closed, or the last `failedAttempts` connects failed. */
-  | { kind: "closed"; failedAttempts: number }
-  /** `MAX_CONNECT_ATTEMPTS` connects in a row failed: every `get` fails fast until a `reset`. */
-  | { kind: "unhealthy"; lastError: string };
+  | {
+      kind: "live";
+      connection: McpConnection;
+      abort: AbortController;
+      calls: number;
+      lastUsedAt: number;
+    };
 
-export type EntryKind = EntryState["kind"];
+export interface ServerEntry {
+  readonly health: Health;
+  readonly sessions: ReadonlyMap<SessionKey, Session>;
+}
 
-/** Any entry, or none: the fallback arm of a transition that only one entry acts on. */
-const ANY_ENTRY = P.union(undefined, {
-  kind: P.union("connecting", "live", "closed", "unhealthy"),
-});
+type LiveSession = Extract<Session, { kind: "live" }>;
 
 export type PoolEvent =
   /**
-   * A caller wants the connection; `at` is when, in epoch ms. `abort` is a
-   * fresh controller for the connect this call starts, if it starts one.
+   * A caller wants `key`'s session; `at` is when, in epoch ms. `abort` is a
+   * fresh controller for the connect this call starts, if it starts one, and
+   * `maxSessions` the most sessions the server may have open.
    */
-  | { type: "get"; waiter: Waiter; at: number; abort: AbortController }
+  | {
+      type: "get";
+      key: SessionKey;
+      waiter: Waiter;
+      at: number;
+      abort: AbortController;
+      maxSessions: number;
+    }
+  /** A caller that was handed `connection` is done with it. */
+  | { type: "released"; key: SessionKey; connection: McpConnection; at: number }
   /** The connect running under `signal` yielded `connection`. */
-  | { type: "spawned"; signal: AbortSignal; connection: McpConnection; at: number }
+  | {
+      type: "spawned";
+      key: SessionKey;
+      signal: AbortSignal;
+      connection: McpConnection;
+      at: number;
+    }
   /**
    * The connect running under `signal` failed. `spent` when it reached the
    * runner: one that failed looking up the server spawned nothing.
    */
-  | { type: "spawn_failed"; signal: AbortSignal; failure: McpPoolError; spent: boolean }
-  | { type: "transport_closed"; connection: McpConnection }
+  | {
+      type: "spawn_failed";
+      key: SessionKey;
+      signal: AbortSignal;
+      failure: McpPoolError;
+      spent: boolean;
+    }
+  | { type: "transport_closed"; key: SessionKey; connection: McpConnection }
   /** The server was removed. */
   | { type: "evict" }
   /** The operator asked to retry an unhealthy server. */
   | { type: "reset" }
-  /** `connection`'s idle timer fired: it has idled out if last used at or before `cutoff`. */
-  | { type: "idle"; connection: McpConnection; cutoff: number }
+  /** `connection`'s idle timer fired at `at`: `idleMs` unused is idled out. */
+  | { type: "idle"; key: SessionKey; connection: McpConnection; at: number; idleMs: number }
   | { type: "pool_closed" };
 
 export type PoolEffect =
-  /** Connect under `signal`; the outcome comes back as `spawned` or `spawn_failed`. */
-  | { type: "connect"; signal: AbortSignal }
+  /**
+   * Connect under `signal`, once `replaces`, the connection whose place it
+   * takes, is closed; the outcome comes back as `spawned` or `spawn_failed`.
+   */
+  | {
+      type: "connect";
+      key: SessionKey;
+      signal: AbortSignal;
+      replaces: McpConnection | undefined;
+    }
   /** Abandon a connect, or end a live connection's watch. */
   | { type: "abort"; controller: AbortController }
   | { type: "settle"; waiters: ReadonlyArray<Waiter>; result: Result<McpConnection, McpPoolError> }
@@ -96,182 +155,271 @@ export type PoolEffect =
    * Until `signal` aborts, report `connection`'s transport closing, and arm
    * its idle timer for the full idle period.
    */
-  | { type: "watch"; connection: McpConnection; signal: AbortSignal }
+  | { type: "watch"; key: SessionKey; connection: McpConnection; signal: AbortSignal }
   /** Re-arm `connection`'s idle timer for `delayMs`, until `signal` aborts. */
-  | { type: "arm_idle"; connection: McpConnection; signal: AbortSignal; delayMs: number }
+  | {
+      type: "arm_idle";
+      key: SessionKey;
+      connection: McpConnection;
+      signal: AbortSignal;
+      delayMs: number;
+    }
   | { type: "record_connected" }
   | { type: "record_error"; message: string }
   /** A debug log line. */
   | { type: "log"; message: string };
 
 export interface Transition {
-  entry: EntryState | undefined;
+  entry: ServerEntry | undefined;
   effects: ReadonlyArray<PoolEffect>;
 }
 
+/** A new object each time: a connect from before it no longer counts ({@link Session}). */
+function healthy(): Health {
+  return { kind: "ok", failedAttempts: 0 };
+}
+
+function nothingOpen(): ServerEntry {
+  return { health: healthy(), sessions: new Map() };
+}
+
 /** Take in an event: the next entry and its effects. */
-export function transition(entry: EntryState | undefined, event: PoolEvent): Transition {
+export function transition(current: ServerEntry | undefined, event: PoolEvent): Transition {
+  const entry = current ?? nothingOpen();
   return match<PoolEvent, Transition>(event)
     .with({ type: "get" }, (e) => onGet(entry, e))
+    .with({ type: "released" }, (e) => onReleased(entry, e))
     .with({ type: "spawned" }, (e) => onSpawned(entry, e))
     .with({ type: "spawn_failed" }, (e) => onSpawnFailed(entry, e))
-    .with({ type: "transport_closed" }, ({ connection }) => onTransportClosed(entry, connection))
-    .with({ type: "evict" }, () => end(entry, "evicted"))
+    .with({ type: "transport_closed" }, (e) => onTransportClosed(entry, e))
+    .with({ type: "evict" }, () => endAll(entry, "evicted"))
     .with({ type: "reset" }, () => onReset(entry))
-    .with({ type: "idle" }, ({ connection, cutoff }) => onIdle(entry, connection, cutoff))
-    .with({ type: "pool_closed" }, () => end(entry, "pool_closed"))
+    .with({ type: "idle" }, (e) => onIdle(entry, e))
+    .with({ type: "pool_closed" }, () => endAll(entry, "pool_closed"))
     .exhaustive();
 }
 
-function onGet(
-  entry: EntryState | undefined,
-  { waiter, at, abort }: Extract<PoolEvent, { type: "get" }>,
-): Transition {
-  return match<EntryState | undefined, Transition>(entry)
-    .with(undefined, () => connect(abort, 1, waiter))
-    .with({ kind: "closed" }, (s) => connect(abort, s.failedAttempts + 1, waiter))
-    .with({ kind: "connecting" }, (s) => step({ ...s, waiters: [...s.waiters, waiter] }, []))
+function onGet(entry: ServerEntry, event: Extract<PoolEvent, { type: "get" }>): Transition {
+  const { key, waiter, at } = event;
+  return match<Session | undefined, Transition>(entry.sessions.get(key))
+    .with(undefined, () =>
+      match<Health, Transition>(entry.health)
+        .with({ kind: "ok" }, (health) => open(entry, health, event))
+        .with({ kind: "unhealthy" }, ({ lastError }) =>
+          step(entry, [settle([waiter], err({ code: "server_unhealthy", lastError }))]),
+        )
+        .exhaustive(),
+    )
+    .with({ kind: "connecting" }, (s) =>
+      step(withSession(entry, key, { ...s, waiters: [...s.waiters, waiter] }), []),
+    )
     .with({ kind: "live" }, (s) =>
-      step({ ...s, lastUsedAt: at }, [settle([waiter], ok(s.connection))]),
-    )
-    .with({ kind: "unhealthy" }, (s) =>
-      step(s, [settle([waiter], err({ code: "server_unhealthy", lastError: s.lastError }))]),
-    )
-    .exhaustive();
-}
-
-/** A connection from any connect but the entry's own was abandoned: close it. */
-function onSpawned(
-  entry: EntryState | undefined,
-  { signal, connection, at }: Extract<PoolEvent, { type: "spawned" }>,
-): Transition {
-  return match<EntryState | undefined, Transition>(entry)
-    .with(
-      { kind: "connecting" },
-      (s) => s.abort.signal === signal,
-      (s) =>
-        step({ kind: "live", connection, abort: s.abort, lastUsedAt: at }, [
-          settle(s.waiters, ok(connection)),
-          { type: "watch", connection, signal },
-          { type: "record_connected" },
-        ]),
-    )
-    .with(ANY_ENTRY, (s) =>
-      step(s, [
-        { type: "close", connection },
-        logEffect("closing a connection from an abandoned connect"),
+      step(withSession(entry, key, { ...s, calls: s.calls + 1, lastUsedAt: at }), [
+        settle([waiter], ok(s.connection)),
       ]),
     )
     .exhaustive();
 }
 
 /**
- * The entry's own connect failed. One that never reached the runner spends
- * no attempt; the last attempt failing makes the server unhealthy. An
- * abandoned connect's failure changes nothing.
+ * Start a connect for a key with no session, on a healthy server. At the cap it takes the place of
+ * the least recently used session no call holds; with none, the caller fails.
+ */
+function open(
+  entry: ServerEntry,
+  health: Health,
+  { key, waiter, abort, maxSessions }: Extract<PoolEvent, { type: "get" }>,
+): Transition {
+  const connecting: Session = {
+    kind: "connecting",
+    abort,
+    startedUnder: health,
+    waiters: [waiter],
+  };
+  const connect = (replaces: McpConnection | undefined): PoolEffect => ({
+    type: "connect",
+    key,
+    signal: abort.signal,
+    replaces,
+  });
+  if (entry.sessions.size < maxSessions) {
+    return step(withSession(entry, key, connecting), [connect(undefined)]);
+  }
+  const spare = leastRecentlyUsed(entry);
+  if (spare === undefined) {
+    return step(entry, [settle([waiter], err({ code: "at_capacity", maxSessions }))]);
+  }
+  return step(withSession(withoutSession(entry, spare.key), key, connecting), [
+    abortEffect(spare.session.abort),
+    logEffect("closing the least recently used MCP session to stay within the limit"),
+    connect(spare.session.connection),
+  ]);
+}
+
+function leastRecentlyUsed(
+  entry: ServerEntry,
+): { key: SessionKey; session: LiveSession } | undefined {
+  const unused = [...entry.sessions].flatMap(([key, session]) =>
+    session.kind === "live" && session.calls === 0 ? [{ key, session }] : [],
+  );
+  return R.firstBy(unused, ({ session }) => session.lastUsedAt);
+}
+
+/** A caller let go of its connection; one that has left the entry is ignored. */
+function onReleased(
+  entry: ServerEntry,
+  { key, connection, at }: Extract<PoolEvent, { type: "released" }>,
+): Transition {
+  const session = liveOn(entry, key, connection);
+  if (session === undefined) return step(entry, []);
+  if (typeof key === "symbol") return step(withoutSession(entry, key), closeLive(session));
+  return step(
+    withSession(entry, key, { ...session, calls: session.calls - 1, lastUsedAt: at }),
+    [],
+  );
+}
+
+/** A connection from any connect but the session's own was abandoned: close it. */
+function onSpawned(
+  entry: ServerEntry,
+  { key, signal, connection, at }: Extract<PoolEvent, { type: "spawned" }>,
+): Transition {
+  const session = connectingUnder(entry, key, signal);
+  if (session === undefined) {
+    return step(entry, [
+      { type: "close", connection },
+      logEffect("closing a connection from an abandoned connect"),
+    ]);
+  }
+  const { abort, waiters } = session;
+  const live: Session = {
+    kind: "live",
+    connection,
+    abort,
+    calls: waiters.length,
+    lastUsedAt: at,
+  };
+  return step(withSession({ ...entry, health: healthy() }, key, live), [
+    settle(waiters, ok(connection)),
+    { type: "watch", key, connection, signal },
+    { type: "record_connected" },
+  ]);
+}
+
+/**
+ * The session's own connect failed, which ends the session. One that never
+ * reached the runner spends no attempt; the last attempt failing makes the
+ * server unhealthy. An abandoned connect's failure changes nothing.
  */
 function onSpawnFailed(
-  entry: EntryState | undefined,
-  { signal, failure, spent }: Extract<PoolEvent, { type: "spawn_failed" }>,
+  entry: ServerEntry,
+  { key, signal, failure, spent }: Extract<PoolEvent, { type: "spawn_failed" }>,
 ): Transition {
-  return match<EntryState | undefined, Transition>(entry)
-    .with(
-      { kind: "connecting" },
-      (s) => s.abort.signal === signal,
-      (s) => {
-        const failed = settle(s.waiters, err(failure));
-        if (!spent) return step(closedAfter(s.attempt - 1), [failed]);
-        const message = describeMcpPoolError(failure);
-        const next: EntryState =
-          s.attempt >= MAX_CONNECT_ATTEMPTS
-            ? { kind: "unhealthy", lastError: message }
-            : { kind: "closed", failedAttempts: s.attempt };
-        return step(next, [failed, { type: "record_error", message }]);
-      },
+  const session = connectingUnder(entry, key, signal);
+  if (session === undefined) return step(entry, []);
+  const failed = settle(session.waiters, err(failure));
+  const rest = withoutSession(entry, key);
+  if (!spent) return step(rest, [failed]);
+  const message = describeMcpPoolError(failure);
+  const health =
+    session.startedUnder === entry.health ? afterFailure(entry.health, message) : entry.health;
+  return step({ ...rest, health }, [failed, { type: "record_error", message }]);
+}
+
+function afterFailure(health: Health, lastError: string): Health {
+  return match<Health, Health>(health)
+    .with({ kind: "ok" }, ({ failedAttempts }) =>
+      failedAttempts + 1 >= MAX_CONNECT_ATTEMPTS
+        ? { kind: "unhealthy", lastError }
+        : { kind: "ok", failedAttempts: failedAttempts + 1 },
     )
-    .with(ANY_ENTRY, (s) => step(s, []))
+    .with({ kind: "unhealthy" }, (h) => h)
     .exhaustive();
 }
 
-/** Only the live connection's own transport closing counts. */
-function onTransportClosed(entry: EntryState | undefined, connection: McpConnection): Transition {
-  return match<EntryState | undefined, Transition>(entry)
-    .with(
-      { kind: "live" },
-      (s) => s.connection === connection,
-      (s) => step({ kind: "closed", failedAttempts: 0 }, [abortEffect(s.abort)]),
-    )
-    .with(ANY_ENTRY, (s) => step(s, []))
-    .exhaustive();
+/** Only the session's own live connection's transport closing counts. */
+function onTransportClosed(
+  entry: ServerEntry,
+  { key, connection }: Extract<PoolEvent, { type: "transport_closed" }>,
+): Transition {
+  const session = liveOn(entry, key, connection);
+  if (session === undefined) return step(entry, []);
+  return step(withoutSession(entry, key), [abortEffect(session.abort)]);
 }
 
-function onReset(entry: EntryState | undefined): Transition {
-  return match<EntryState | undefined, Transition>(entry)
-    .with({ kind: "unhealthy" }, () => step(undefined, []))
-    .with(P.union(undefined, { kind: P.union("connecting", "live", "closed") }), (s) => step(s, []))
+function onReset(entry: ServerEntry): Transition {
+  return match<Health, Transition>(entry.health)
+    .with({ kind: "unhealthy" }, () => step({ ...entry, health: healthy() }, []))
+    .with({ kind: "ok" }, () => step(entry, []))
     .exhaustive();
 }
 
 /**
- * The live connection's idle timer fired. Used since `cutoff`, it re-arms
- * for the rest of its idle period; a timer for any other connection is stale.
+ * A live connection's idle timer fired. Used within `idleMs`, or in use now,
+ * it re-arms for the rest of its idle period; a timer for a connection that
+ * has left the entry is stale.
  */
 function onIdle(
-  entry: EntryState | undefined,
-  connection: McpConnection,
-  cutoff: number,
+  entry: ServerEntry,
+  { key, connection, at, idleMs }: Extract<PoolEvent, { type: "idle" }>,
 ): Transition {
-  return match<EntryState | undefined, Transition>(entry)
-    .with(
-      { kind: "live" },
-      (s) => s.connection === connection,
-      (s) =>
-        s.lastUsedAt <= cutoff
-          ? step(undefined, [
-              abortEffect(s.abort),
-              { type: "close", connection },
-              logEffect("closing an idle MCP connection"),
-            ])
-          : step(s, [
-              {
-                type: "arm_idle",
-                connection,
-                signal: s.abort.signal,
-                delayMs: s.lastUsedAt - cutoff,
-              },
-            ]),
-    )
-    .with(ANY_ENTRY, (s) => step(s, []))
-    .exhaustive();
+  const session = liveOn(entry, key, connection);
+  if (session === undefined) return step(entry, []);
+  const usedAt = session.calls > 0 ? at : session.lastUsedAt;
+  const delayMs = usedAt + idleMs - at;
+  if (delayMs > 0) {
+    return step(entry, [
+      { type: "arm_idle", key, connection, signal: session.abort.signal, delayMs },
+    ]);
+  }
+  return step(withoutSession(entry, key), [
+    ...closeLive(session),
+    logEffect("closing an idle MCP connection"),
+  ]);
 }
 
 /**
- * Forget the entry: an in-flight connect is aborted and its waiters fail
- * with `code`; a live connection is closed.
+ * Forget the entry: every in-flight connect is aborted and its waiters fail
+ * with `code`; every live connection is closed.
  */
-function end(entry: EntryState | undefined, code: "evicted" | "pool_closed"): Transition {
-  return match<EntryState | undefined, Transition>(entry)
-    .with({ kind: "connecting" }, (s) =>
-      step(undefined, [abortEffect(s.abort), settle(s.waiters, err({ code }))]),
-    )
-    .with({ kind: "live" }, (s) =>
-      step(undefined, [abortEffect(s.abort), { type: "close", connection: s.connection }]),
-    )
-    .with(P.union(undefined, { kind: P.union("closed", "unhealthy") }), () => step(undefined, []))
-    .exhaustive();
+function endAll(entry: ServerEntry, code: "evicted" | "pool_closed"): Transition {
+  const effects = [...entry.sessions.values()].flatMap((session) =>
+    match<Session, ReadonlyArray<PoolEffect>>(session)
+      .with({ kind: "connecting" }, (s) => [abortEffect(s.abort), settle(s.waiters, err({ code }))])
+      .with({ kind: "live" }, closeLive)
+      .exhaustive(),
+  );
+  return step(nothingOpen(), effects);
 }
 
 // --- helpers ---
 
-function connect(abort: AbortController, attempt: number, waiter: Waiter): Transition {
-  return step({ kind: "connecting", abort, attempt, waiters: [waiter] }, [
-    { type: "connect", signal: abort.signal },
-  ]);
+/** `key`'s session while its connect runs under `signal`. */
+function connectingUnder(entry: ServerEntry, key: SessionKey, signal: AbortSignal) {
+  return match(entry.sessions.get(key))
+    .with({ kind: "connecting" }, (s) => (s.abort.signal === signal ? s : undefined))
+    .with(P.union(undefined, { kind: "live" }), () => undefined)
+    .exhaustive();
 }
 
-/** No entry is `closed` with no failures: a fresh server. */
-function closedAfter(failedAttempts: number): EntryState | undefined {
-  return failedAttempts === 0 ? undefined : { kind: "closed", failedAttempts };
+/** `key`'s session while `connection` is its live one. */
+function liveOn(entry: ServerEntry, key: SessionKey, connection: McpConnection) {
+  return match(entry.sessions.get(key))
+    .with({ kind: "live" }, (s) => (s.connection === connection ? s : undefined))
+    .with(P.union(undefined, { kind: "connecting" }), () => undefined)
+    .exhaustive();
+}
+
+function withSession(entry: ServerEntry, key: SessionKey, session: Session): ServerEntry {
+  return { ...entry, sessions: new Map(entry.sessions).set(key, session) };
+}
+
+function withoutSession(entry: ServerEntry, key: SessionKey): ServerEntry {
+  return { ...entry, sessions: new Map([...entry.sessions].filter(([k]) => k !== key)) };
+}
+
+function closeLive({ abort, connection }: LiveSession): ReadonlyArray<PoolEffect> {
+  return [abortEffect(abort), { type: "close", connection }];
 }
 
 function settle(
@@ -289,6 +437,9 @@ function logEffect(message: string): PoolEffect {
   return { type: "log", message };
 }
 
-function step(entry: EntryState | undefined, effects: ReadonlyArray<PoolEffect>): Transition {
-  return { entry, effects };
+/** An entry with nothing open and no failures is no entry. */
+function step(entry: ServerEntry, effects: ReadonlyArray<PoolEffect>): Transition {
+  const blank =
+    entry.sessions.size === 0 && entry.health.kind === "ok" && entry.health.failedAttempts === 0;
+  return { entry: blank ? undefined : entry, effects };
 }

@@ -4,22 +4,27 @@ import { mock } from "vitest-mock-extended";
 import type { McpPoolError } from "../errors.js";
 import type { McpConnection } from "./client.js";
 import {
-  type EntryKind,
-  type EntryState,
+  type Health,
   type PoolEffect,
   type PoolEvent,
+  type ServerEntry,
+  type Session,
+  type SessionKey,
   type Transition,
   transition,
   type Waiter,
 } from "./pool-state.js";
 
-/** The entry's own connect, which its live connection keeps. */
+/** The conversation every event in the table is about. */
+const KEY = "conv-1";
+const OTHER_KEY = "conv-2";
+/** The session's own connect, which its live connection keeps. */
 const OWN = new AbortController();
 /** An abandoned connect. */
 const STALE = new AbortController();
 /** The controller a `get` supplies for a connect it starts. */
 const FRESH = new AbortController();
-/** The entry's live connection. */
+/** The session's live connection. */
 const LIVE = mock<McpConnection>();
 /** What a connect yields. */
 const ARRIVING = mock<McpConnection>();
@@ -28,36 +33,72 @@ const CALLER: Waiter = () => {};
 const BOOM: McpPoolError = { code: "connect_failed", error: new Error("boom") };
 const NOT_FOUND: McpPoolError = { code: "server_not_found" };
 const USED_AT = 1_000;
+const NOW = USED_AT + 50;
+
+const OK: Health = { kind: "ok", failedAttempts: 0 };
+const FAILED_ONCE: Health = { kind: "ok", failedAttempts: 1 };
+const UNHEALTHY: Health = { kind: "unhealthy", lastError: "earlier" };
+
+const CONNECTING: Session = {
+  kind: "connecting",
+  abort: OWN,
+  startedUnder: OK,
+  waiters: [WAITING],
+};
+const LIVE_SESSION: Session = {
+  kind: "live",
+  connection: LIVE,
+  abort: OWN,
+  calls: 0,
+  lastUsedAt: USED_AT,
+};
+const IN_USE: Session = { ...LIVE_SESSION, calls: 1 };
+
+function server(health: Health, session?: Session): ServerEntry {
+  return { health, sessions: new Map(session === undefined ? [] : [[KEY, session]]) };
+}
 
 const STATES = {
   none: undefined,
-  connecting: { kind: "connecting", abort: OWN, attempt: 1, waiters: [WAITING] },
-  reconnecting: { kind: "connecting", abort: OWN, attempt: 2, waiters: [WAITING] },
-  live: { kind: "live", connection: LIVE, abort: OWN, lastUsedAt: USED_AT },
-  closed: { kind: "closed", failedAttempts: 0 },
-  failed_once: { kind: "closed", failedAttempts: 1 },
-  unhealthy: { kind: "unhealthy", lastError: "boom" },
-} satisfies Record<string, EntryState | undefined>;
+  failed_once: server(FAILED_ONCE),
+  unhealthy: server(UNHEALTHY),
+  connecting: server(OK, CONNECTING),
+  reconnecting: server(FAILED_ONCE, { ...CONNECTING, startedUnder: FAILED_ONCE }),
+  /** Another conversation's connect failed since this one started. */
+  overtaken: server(FAILED_ONCE, CONNECTING),
+  live: server(OK, LIVE_SESSION),
+  in_use: server(OK, IN_USE),
+  live_unhealthy: server(UNHEALTHY, LIVE_SESSION),
+} satisfies Record<string, ServerEntry | undefined>;
 
 const EVENTS = {
-  get: { type: "get", waiter: CALLER, at: USED_AT + 50, abort: FRESH },
-  spawned_own: { type: "spawned", signal: OWN.signal, connection: ARRIVING, at: USED_AT + 50 },
-  spawned_stale: { type: "spawned", signal: STALE.signal, connection: ARRIVING, at: USED_AT + 50 },
-  failed_own: { type: "spawn_failed", signal: OWN.signal, failure: BOOM, spent: true },
+  get: { type: "get", key: KEY, waiter: CALLER, at: NOW, abort: FRESH, maxSessions: 10 },
+  released: { type: "released", key: KEY, connection: LIVE, at: NOW },
+  released_other: { type: "released", key: KEY, connection: ARRIVING, at: NOW },
+  spawned_own: { type: "spawned", key: KEY, signal: OWN.signal, connection: ARRIVING, at: NOW },
+  spawned_stale: { type: "spawned", key: KEY, signal: STALE.signal, connection: ARRIVING, at: NOW },
+  failed_own: { type: "spawn_failed", key: KEY, signal: OWN.signal, failure: BOOM, spent: true },
   failed_own_unspent: {
     type: "spawn_failed",
+    key: KEY,
     signal: OWN.signal,
     failure: NOT_FOUND,
     spent: false,
   },
-  failed_stale: { type: "spawn_failed", signal: STALE.signal, failure: BOOM, spent: true },
-  transport_closed_own: { type: "transport_closed", connection: LIVE },
-  transport_closed_other: { type: "transport_closed", connection: ARRIVING },
+  failed_stale: {
+    type: "spawn_failed",
+    key: KEY,
+    signal: STALE.signal,
+    failure: BOOM,
+    spent: true,
+  },
+  transport_closed_own: { type: "transport_closed", key: KEY, connection: LIVE },
+  transport_closed_other: { type: "transport_closed", key: KEY, connection: ARRIVING },
   evict: { type: "evict" },
   reset: { type: "reset" },
-  idle_expired: { type: "idle", connection: LIVE, cutoff: USED_AT },
-  idle_used: { type: "idle", connection: LIVE, cutoff: USED_AT - 100 },
-  idle_other: { type: "idle", connection: ARRIVING, cutoff: USED_AT },
+  idle_expired: { type: "idle", key: KEY, connection: LIVE, at: NOW, idleMs: 50 },
+  idle_used: { type: "idle", key: KEY, connection: LIVE, at: NOW, idleMs: 150 },
+  idle_other: { type: "idle", key: KEY, connection: ARRIVING, at: NOW, idleMs: 50 },
   pool_closed: { type: "pool_closed" },
 } satisfies Record<string, PoolEvent>;
 
@@ -66,371 +107,395 @@ type EventName = keyof typeof EVENTS;
 
 /** Compiles only when `T` is `never`. */
 type AssertNever<T extends never> = T;
-/** Typecheck fails when an event type or an entry kind has no fixture. */
+/** Typecheck fails when an event type has no fixture. */
 type _EveryEventCovered = AssertNever<
   Exclude<PoolEvent["type"], (typeof EVENTS)[EventName]["type"]>
 >;
-type _EveryKindCovered = AssertNever<
-  Exclude<EntryKind, NonNullable<(typeof STATES)[StateName]>["kind"]>
->;
 
 type EffectType = PoolEffect["type"];
-/** The next entry's kind (`none` for no entry) and the effects, in order. */
-type Row = readonly [next: EntryKind | "none", effects: ReadonlyArray<EffectType>];
+type HealthName = "ok" | "failed_once" | "unhealthy";
+type SessionName = "none" | "connecting" | "live" | "in_use";
+/** The server's next health, the session's next state, and the effects, in order. */
+type Row = readonly [HealthName, SessionName, ReadonlyArray<EffectType>];
 
-const STAY_NONE: Row = ["none", []];
 const ABANDONED: ReadonlyArray<EffectType> = ["close", "log"];
+const GOES_LIVE: Row = ["ok", "in_use", ["settle", "watch", "record_connected"]];
+
+/** What a state does with the events that concern another connect or connection, or nothing it has. */
+function ignores(health: HealthName, session: SessionName) {
+  const stay: Row = [health, session, []];
+  return {
+    released: stay,
+    released_other: stay,
+    spawned_own: [health, session, ABANDONED],
+    spawned_stale: [health, session, ABANDONED],
+    failed_own: stay,
+    failed_own_unspent: stay,
+    failed_stale: stay,
+    transport_closed_own: stay,
+    transport_closed_other: stay,
+    evict: ["ok", "none", []],
+    reset: stay,
+    idle_expired: stay,
+    idle_used: stay,
+    idle_other: stay,
+    pool_closed: ["ok", "none", []],
+  } satisfies Partial<Record<EventName, Row>>;
+}
+
+const ENDS_CONNECT: Row = ["ok", "none", ["abort", "settle"]];
+const ENDS_LIVE: Row = ["ok", "none", ["abort", "close"]];
 
 /** Every (state, event) pair. */
 const TABLE: Record<StateName, Record<EventName, Row>> = {
-  none: {
-    get: ["connecting", ["connect"]],
-    spawned_own: ["none", ABANDONED],
-    spawned_stale: ["none", ABANDONED],
-    failed_own: STAY_NONE,
-    failed_own_unspent: STAY_NONE,
-    failed_stale: STAY_NONE,
-    transport_closed_own: STAY_NONE,
-    transport_closed_other: STAY_NONE,
-    evict: STAY_NONE,
-    reset: STAY_NONE,
-    idle_expired: STAY_NONE,
-    idle_used: STAY_NONE,
-    idle_other: STAY_NONE,
-    pool_closed: STAY_NONE,
-  },
-  connecting: {
-    get: ["connecting", []],
-    spawned_own: ["live", ["settle", "watch", "record_connected"]],
-    spawned_stale: ["connecting", ABANDONED],
-    failed_own: ["closed", ["settle", "record_error"]],
-    failed_own_unspent: ["none", ["settle"]],
-    failed_stale: ["connecting", []],
-    transport_closed_own: ["connecting", []],
-    transport_closed_other: ["connecting", []],
-    evict: ["none", ["abort", "settle"]],
-    reset: ["connecting", []],
-    idle_expired: ["connecting", []],
-    idle_used: ["connecting", []],
-    idle_other: ["connecting", []],
-    pool_closed: ["none", ["abort", "settle"]],
-  },
-  reconnecting: {
-    get: ["connecting", []],
-    spawned_own: ["live", ["settle", "watch", "record_connected"]],
-    spawned_stale: ["connecting", ABANDONED],
-    failed_own: ["unhealthy", ["settle", "record_error"]],
-    failed_own_unspent: ["closed", ["settle"]],
-    failed_stale: ["connecting", []],
-    transport_closed_own: ["connecting", []],
-    transport_closed_other: ["connecting", []],
-    evict: ["none", ["abort", "settle"]],
-    reset: ["connecting", []],
-    idle_expired: ["connecting", []],
-    idle_used: ["connecting", []],
-    idle_other: ["connecting", []],
-    pool_closed: ["none", ["abort", "settle"]],
-  },
-  live: {
-    get: ["live", ["settle"]],
-    spawned_own: ["live", ABANDONED],
-    spawned_stale: ["live", ABANDONED],
-    failed_own: ["live", []],
-    failed_own_unspent: ["live", []],
-    failed_stale: ["live", []],
-    transport_closed_own: ["closed", ["abort"]],
-    transport_closed_other: ["live", []],
-    evict: ["none", ["abort", "close"]],
-    reset: ["live", []],
-    idle_expired: ["none", ["abort", "close", "log"]],
-    idle_used: ["live", ["arm_idle"]],
-    idle_other: ["live", []],
-    pool_closed: ["none", ["abort", "close"]],
-  },
-  closed: {
-    get: ["connecting", ["connect"]],
-    spawned_own: ["closed", ABANDONED],
-    spawned_stale: ["closed", ABANDONED],
-    failed_own: ["closed", []],
-    failed_own_unspent: ["closed", []],
-    failed_stale: ["closed", []],
-    transport_closed_own: ["closed", []],
-    transport_closed_other: ["closed", []],
-    evict: STAY_NONE,
-    reset: ["closed", []],
-    idle_expired: ["closed", []],
-    idle_used: ["closed", []],
-    idle_other: ["closed", []],
-    pool_closed: STAY_NONE,
-  },
+  none: { ...ignores("ok", "none"), get: ["ok", "connecting", ["connect"]] },
   failed_once: {
-    get: ["connecting", ["connect"]],
-    spawned_own: ["closed", ABANDONED],
-    spawned_stale: ["closed", ABANDONED],
-    failed_own: ["closed", []],
-    failed_own_unspent: ["closed", []],
-    failed_stale: ["closed", []],
-    transport_closed_own: ["closed", []],
-    transport_closed_other: ["closed", []],
-    evict: STAY_NONE,
-    reset: ["closed", []],
-    idle_expired: ["closed", []],
-    idle_used: ["closed", []],
-    idle_other: ["closed", []],
-    pool_closed: STAY_NONE,
+    ...ignores("failed_once", "none"),
+    get: ["failed_once", "connecting", ["connect"]],
   },
   unhealthy: {
-    get: ["unhealthy", ["settle"]],
-    spawned_own: ["unhealthy", ABANDONED],
-    spawned_stale: ["unhealthy", ABANDONED],
-    failed_own: ["unhealthy", []],
-    failed_own_unspent: ["unhealthy", []],
-    failed_stale: ["unhealthy", []],
-    transport_closed_own: ["unhealthy", []],
-    transport_closed_other: ["unhealthy", []],
-    evict: STAY_NONE,
-    reset: STAY_NONE,
-    idle_expired: ["unhealthy", []],
-    idle_used: ["unhealthy", []],
-    idle_other: ["unhealthy", []],
-    pool_closed: STAY_NONE,
+    ...ignores("unhealthy", "none"),
+    get: ["unhealthy", "none", ["settle"]],
+    reset: ["ok", "none", []],
+  },
+  connecting: {
+    ...ignores("ok", "connecting"),
+    get: ["ok", "connecting", []],
+    spawned_own: GOES_LIVE,
+    failed_own: ["failed_once", "none", ["settle", "record_error"]],
+    failed_own_unspent: ["ok", "none", ["settle"]],
+    evict: ENDS_CONNECT,
+    pool_closed: ENDS_CONNECT,
+  },
+  reconnecting: {
+    ...ignores("failed_once", "connecting"),
+    get: ["failed_once", "connecting", []],
+    spawned_own: GOES_LIVE,
+    failed_own: ["unhealthy", "none", ["settle", "record_error"]],
+    failed_own_unspent: ["failed_once", "none", ["settle"]],
+    evict: ENDS_CONNECT,
+    pool_closed: ENDS_CONNECT,
+  },
+  overtaken: {
+    ...ignores("failed_once", "connecting"),
+    get: ["failed_once", "connecting", []],
+    spawned_own: GOES_LIVE,
+    failed_own: ["failed_once", "none", ["settle", "record_error"]],
+    failed_own_unspent: ["failed_once", "none", ["settle"]],
+    evict: ENDS_CONNECT,
+    pool_closed: ENDS_CONNECT,
+  },
+  live: {
+    ...ignores("ok", "live"),
+    get: ["ok", "in_use", ["settle"]],
+    transport_closed_own: ["ok", "none", ["abort"]],
+    evict: ENDS_LIVE,
+    idle_expired: ["ok", "none", ["abort", "close", "log"]],
+    idle_used: ["ok", "live", ["arm_idle"]],
+    pool_closed: ENDS_LIVE,
+  },
+  in_use: {
+    ...ignores("ok", "in_use"),
+    get: ["ok", "in_use", ["settle"]],
+    released: ["ok", "live", []],
+    transport_closed_own: ["ok", "none", ["abort"]],
+    evict: ENDS_LIVE,
+    idle_expired: ["ok", "in_use", ["arm_idle"]],
+    idle_used: ["ok", "in_use", ["arm_idle"]],
+    pool_closed: ENDS_LIVE,
+  },
+  live_unhealthy: {
+    ...ignores("unhealthy", "live"),
+    get: ["unhealthy", "in_use", ["settle"]],
+    transport_closed_own: ["unhealthy", "none", ["abort"]],
+    evict: ENDS_LIVE,
+    reset: ["ok", "live", []],
+    idle_expired: ["unhealthy", "none", ["abort", "close", "log"]],
+    idle_used: ["unhealthy", "live", ["arm_idle"]],
+    pool_closed: ENDS_LIVE,
   },
 };
 
 interface Pair {
   stateName: StateName;
   eventName: EventName;
-  before: EntryState | undefined;
+  before: ServerEntry | undefined;
   after: Transition;
 }
 
 const PAIRS: Pair[] = R.keys(STATES).flatMap((stateName) =>
-  R.keys(EVENTS).map((eventName) => ({
-    stateName,
-    eventName,
-    before: STATES[stateName],
-    after: transition(STATES[stateName], EVENTS[eventName]),
-  })),
+  R.keys(EVENTS)
+    // A release follows a hand-out, so a live session no call holds never sees one.
+    .filter((eventName) => !(eventName === "released" && stateName.startsWith("live")))
+    .map((eventName) => ({
+      stateName,
+      eventName,
+      before: STATES[stateName],
+      after: transition(STATES[stateName], EVENTS[eventName]),
+    })),
 );
 
-function pairsWhere(predicate: (pair: Pair) => boolean): Array<[StateName, EventName]> {
-  return PAIRS.filter(predicate).map((p) => [p.stateName, p.eventName]);
-}
-
 function effectsOf<T extends EffectType>(
-  pair: Pair,
+  after: Transition,
   type: T,
 ): Array<Extract<PoolEffect, { type: T }>> {
-  return pair.after.effects.filter((e): e is Extract<PoolEffect, { type: T }> => e.type === type);
+  return after.effects.filter((e): e is Extract<PoolEffect, { type: T }> => e.type === type);
 }
 
-function kindOf(entry: EntryState | undefined): EntryKind | "none" {
-  return entry?.kind ?? "none";
+function healthName(entry: ServerEntry | undefined): HealthName {
+  if (entry === undefined) return "ok";
+  if (entry.health.kind === "unhealthy") return "unhealthy";
+  return entry.health.failedAttempts === 0 ? "ok" : "failed_once";
 }
 
-/** The controller an entry holds, while a connect or a live connection is in it. */
-function controllerOf(entry: EntryState | undefined): AbortController | undefined {
-  return entry?.kind === "connecting" || entry?.kind === "live" ? entry.abort : undefined;
+function sessionName(entry: ServerEntry | undefined): SessionName {
+  const session = entry?.sessions.get(KEY);
+  if (session === undefined) return "none";
+  if (session.kind === "connecting") return "connecting";
+  return session.calls > 0 ? "in_use" : "live";
 }
 
-/** The settle effects of a transition. */
-function settles(t: Transition): Array<Extract<PoolEffect, { type: "settle" }>> {
-  return t.effects.filter((e): e is Extract<PoolEffect, { type: "settle" }> => e.type === "settle");
+function live(lastUsedAt: number, calls: number): Extract<Session, { kind: "live" }> {
+  return {
+    kind: "live",
+    connection: mock<McpConnection>(),
+    abort: new AbortController(),
+    calls,
+    lastUsedAt,
+  };
 }
 
-describe("the pool entry machine", () => {
+describe("the pool's server machine", () => {
   it.each(PAIRS)("$stateName × $eventName", ({ stateName, eventName, after }) => {
-    const [next, effects] = TABLE[stateName][eventName];
-    expect(kindOf(after.entry)).toBe(next);
+    const [health, session, effects] = TABLE[stateName][eventName];
+    expect(healthName(after.entry)).toBe(health);
+    expect(sessionName(after.entry)).toBe(session);
     expect(after.effects.map((e) => e.type)).toEqual(effects);
   });
 
   describe("invariants over every pair", () => {
-    it("starts a connect only on get, from no entry or closed, counting the failures before it", () => {
-      expect(pairsWhere((p) => effectsOf(p, "connect").length > 0)).toEqual([
-        ["none", "get"],
-        ["closed", "get"],
-        ["failed_once", "get"],
-      ]);
-      const attempts = R.mapValues(
-        { none: STATES.none, closed: STATES.closed, failed_once: STATES.failed_once },
-        (state) => {
-          const { entry, effects } = transition(state, EVENTS.get);
-          if (entry?.kind !== "connecting") throw new Error("expected a connect");
-          expect(entry.abort).toBe(FRESH);
-          expect(effects).toEqual([{ type: "connect", signal: FRESH.signal }]);
-          expect(entry.waiters).toEqual([CALLER]);
-          return entry.attempt;
-        },
-      );
-      expect(attempts).toEqual({ none: 1, closed: 1, failed_once: 2 });
+    it("keeps no entry for a healthy server with nothing open", () => {
+      for (const { stateName, eventName, after } of PAIRS) {
+        const blank = healthName(after.entry) === "ok" && sessionName(after.entry) === "none";
+        expect(after.entry === undefined, `${stateName} × ${eventName}`).toBe(blank);
+      }
+    });
+
+    it("neither touches another conversation's session nor hands it out, save to end it with the server", () => {
+      const other = live(0, 0);
+      for (const { stateName, eventName, before } of PAIRS) {
+        const after = transition(
+          {
+            health: before?.health ?? OK,
+            sessions: new Map<SessionKey, Session>([
+              [OTHER_KEY, other],
+              ...(before?.sessions ?? []),
+            ]),
+          },
+          EVENTS[eventName],
+        );
+        const label = `${stateName} × ${eventName}`;
+        const ends = eventName === "evict" || eventName === "pool_closed";
+        expect(after.entry?.sessions.get(OTHER_KEY), label).toBe(ends ? undefined : other);
+        expect(
+          effectsOf(after, "close").some((e) => e.connection === other.connection),
+          label,
+        ).toBe(ends);
+        const handedOut = effectsOf(after, "settle").some(
+          (e) => e.result.isOk() && e.result.value === other.connection,
+        );
+        expect(handedOut, label).toBe(false);
+      }
     });
 
     it("makes an arriving connection the live one, or closes it", () => {
-      for (const p of PAIRS.filter((pair) => pair.eventName.startsWith("spawned"))) {
-        const kept = p.after.entry?.kind === "live" && p.after.entry.connection === ARRIVING;
-        const closed = effectsOf(p, "close").some((e) => e.connection === ARRIVING);
-        expect(kept !== closed, `${p.stateName} × ${p.eventName}`).toBe(true);
-      }
-      expect(
-        pairsWhere((p) => kindOf(p.before) !== "live" && kindOf(p.after.entry) === "live"),
-      ).toEqual([
-        ["connecting", "spawned_own"],
-        ["reconnecting", "spawned_own"],
-      ]);
-    });
-
-    it("closes a live connection that leaves the entry, unless its own transport closed", () => {
-      const leaving = PAIRS.filter(
-        (p) =>
-          p.before?.kind === "live" &&
-          !(p.after.entry?.kind === "live" && p.after.entry.connection === LIVE),
-      );
-      expect(leaving.map((p) => p.eventName)).toEqual([
-        "transport_closed_own",
-        "evict",
-        "idle_expired",
-        "pool_closed",
-      ]);
-      for (const p of leaving) {
-        const closesIt = effectsOf(p, "close").some((e) => e.connection === LIVE);
-        expect(closesIt, p.eventName).toBe(p.eventName !== "transport_closed_own");
-      }
-    });
-
-    it("aborts the entry's controller exactly when a connect in flight or a live connection leaves", () => {
-      expect(pairsWhere((p) => effectsOf(p, "abort").length > 0)).toEqual([
-        ["connecting", "evict"],
-        ["connecting", "pool_closed"],
-        ["reconnecting", "evict"],
-        ["reconnecting", "pool_closed"],
-        ["live", "transport_closed_own"],
-        ["live", "evict"],
-        ["live", "idle_expired"],
-        ["live", "pool_closed"],
-      ]);
-      for (const p of PAIRS.filter((pair) => effectsOf(pair, "abort").length > 0)) {
-        expect(effectsOf(p, "abort"), `${p.stateName} × ${p.eventName}`).toEqual([
-          { type: "abort", controller: controllerOf(p.before) },
-        ]);
-        expect(p.after.entry?.kind, `${p.stateName} × ${p.eventName}`).not.toBe(p.before?.kind);
+      for (const { stateName, eventName, after } of PAIRS.filter((p) =>
+        p.eventName.startsWith("spawned"),
+      )) {
+        const session = after.entry?.sessions.get(KEY);
+        const kept = session?.kind === "live" && session.connection === ARRIVING;
+        const closed = effectsOf(after, "close").some((e) => e.connection === ARRIVING);
+        expect(kept !== closed, `${stateName} × ${eventName}`).toBe(true);
       }
     });
 
     it("settles every waiter exactly once", () => {
-      for (const p of PAIRS) {
-        const waiting = p.before?.kind === "connecting" ? p.before.waiters : [];
-        const stillWaiting = p.after.entry?.kind === "connecting" ? p.after.entry.waiters : [];
-        const settled = effectsOf(p, "settle").flatMap((e) => e.waiters);
-        const joined = p.eventName === "get" ? [CALLER] : [];
-        // Every waiter before, and the caller joining, is either still waiting or settled — never both.
+      for (const { stateName, eventName, before, after } of PAIRS) {
+        const was = before?.sessions.get(KEY);
+        const is = after.entry?.sessions.get(KEY);
+        const waiting = was?.kind === "connecting" ? was.waiters : [];
+        const stillWaiting = is?.kind === "connecting" ? is.waiters : [];
+        const settled = effectsOf(after, "settle").flatMap((e) => e.waiters);
+        const joined = eventName === "get" ? [CALLER] : [];
         expect(
           R.sortBy([...stillWaiting, ...settled], (w) => (w === WAITING ? 0 : 1)),
-          `${p.stateName} × ${p.eventName}`,
+          `${stateName} × ${eventName}`,
         ).toEqual([...waiting, ...joined]);
       }
     });
 
-    it("fails an ended connect's waiters with the reason it ended", () => {
-      for (const [stateName, eventName, code] of [
-        ["connecting", "evict", "evicted"],
-        ["connecting", "pool_closed", "pool_closed"],
-        ["reconnecting", "evict", "evicted"],
-      ] as const) {
-        const [settled] = settles(transition(STATES[stateName], EVENTS[eventName]));
-        expect(settled?.waiters).toEqual([WAITING]);
-        expect(settled?.result._unsafeUnwrapErr()).toMatchObject({ code });
+    it("aborts the session's own controller, and only as the session leaves", () => {
+      for (const { stateName, eventName, after } of PAIRS) {
+        const aborted = effectsOf(after, "abort");
+        if (aborted.length === 0) continue;
+        expect(aborted, `${stateName} × ${eventName}`).toEqual([
+          { type: "abort", controller: OWN },
+        ]);
+        expect(sessionName(after.entry), `${stateName} × ${eventName}`).toBe("none");
       }
-    });
-
-    it("makes a server unhealthy only when its last attempt fails at the runner", () => {
-      expect(
-        pairsWhere(
-          (p) => kindOf(p.before) !== "unhealthy" && kindOf(p.after.entry) === "unhealthy",
-        ),
-      ).toEqual([["reconnecting", "failed_own"]]);
-      expect(transition(STATES.reconnecting, EVENTS.failed_own).entry).toEqual({
-        kind: "unhealthy",
-        lastError: "boom",
-      });
-    });
-
-    it("spends no attempt on a connect that never reached the runner", () => {
-      expect(transition(STATES.connecting, EVENTS.failed_own_unspent).entry).toBeUndefined();
-      expect(transition(STATES.reconnecting, EVENTS.failed_own_unspent).entry).toEqual({
-        kind: "closed",
-        failedAttempts: 1,
-      });
-      expect(transition(STATES.connecting, EVENTS.failed_own).entry).toEqual({
-        kind: "closed",
-        failedAttempts: 1,
-      });
-    });
-
-    it("records a failure only when it spent an attempt", () => {
-      expect(pairsWhere((p) => effectsOf(p, "record_error").length > 0)).toEqual([
-        ["connecting", "failed_own"],
-        ["reconnecting", "failed_own"],
-      ]);
-    });
-
-    it("forgets every entry on evict and pool_closed", () => {
-      expect(
-        pairsWhere(
-          (p) =>
-            (p.eventName === "evict" || p.eventName === "pool_closed") &&
-            p.after.entry !== undefined,
-        ),
-      ).toEqual([]);
     });
   });
 
   describe("single transitions", () => {
-    it("hands a live connection to a caller and marks it used", () => {
-      const { entry, effects } = transition(STATES.live, EVENTS.get);
-      expect(entry).toEqual({ ...STATES.live, lastUsedAt: EVENTS.get.at });
-      expect(effects).toEqual([
-        { type: "settle", waiters: [CALLER], result: expect.objectContaining({ value: LIVE }) },
-      ]);
+    it("fails an ended connect's waiters with the reason it ended", () => {
+      for (const [eventName, code] of [
+        ["evict", "evicted"],
+        ["pool_closed", "pool_closed"],
+      ] as const) {
+        const [settled] = effectsOf(transition(STATES.connecting, EVENTS[eventName]), "settle");
+        expect(settled?.result._unsafeUnwrapErr()).toEqual({ code });
+      }
     });
 
-    it("fails a caller fast on an unhealthy server", () => {
-      const [settled] = settles(transition(STATES.unhealthy, EVENTS.get));
+    it("fails the waiters with the error their connect failed with", () => {
+      for (const eventName of ["failed_own", "failed_own_unspent"] as const) {
+        const [settled] = effectsOf(transition(STATES.connecting, EVENTS[eventName]), "settle");
+        expect(settled?.waiters).toEqual([WAITING]);
+        expect(settled?.result._unsafeUnwrapErr()).toBe(EVENTS[eventName].failure);
+      }
+    });
+
+    it("fails a caller fast on an unhealthy server, with the last connect's error", () => {
+      const { entry } = transition(STATES.reconnecting, EVENTS.failed_own);
+      const [settled] = effectsOf(transition(entry, EVENTS.get), "settle");
       expect(settled?.result._unsafeUnwrapErr()).toEqual({
         code: "server_unhealthy",
         lastError: "boom",
       });
     });
 
-    it("hands the waiters the connection its own connect yields", () => {
-      const [settled] = settles(transition(STATES.connecting, EVENTS.spawned_own));
-      expect(settled?.waiters).toEqual([WAITING]);
-      expect(settled?.result._unsafeUnwrap()).toBe(ARRIVING);
+    it("ignores a failure of a connect from before a reset or another's success", () => {
+      const get = (key: SessionKey, abort: AbortController): PoolEvent => ({
+        ...EVENTS.get,
+        key,
+        abort,
+      });
+      const fail = (key: SessionKey, abort: AbortController): PoolEvent => ({
+        ...EVENTS.failed_own,
+        key,
+        signal: abort.signal,
+      });
+      const [slow, a, b, c] = R.times(4, () => new AbortController());
+      if (!slow || !a || !b || !c) throw new Error("four controllers");
+      const spawned: PoolEvent = { ...EVENTS.spawned_own, key: "c", signal: c.signal };
+      const run = (events: ReadonlyArray<PoolEvent>) =>
+        events.reduce<ServerEntry | undefined>((e, event) => transition(e, event).entry, undefined);
+
+      const failedTwice = [get("slow", slow), get("a", a), fail("a", a), get("b", b), fail("b", b)];
+      expect(run(failedTwice)?.health.kind).toBe("unhealthy");
+      expect(run([...failedTwice, EVENTS.reset, fail("slow", slow)])).toBeUndefined();
+      const succeeded = run([get("slow", slow), get("c", c), spawned, fail("slow", slow)]);
+      expect(succeeded?.health).toEqual(OK);
     });
 
-    it("fails the waiters with the error their connect failed with", () => {
-      for (const eventName of ["failed_own", "failed_own_unspent"] as const) {
-        const [settled] = settles(transition(STATES.connecting, EVENTS[eventName]));
-        expect(settled?.waiters).toEqual([WAITING]);
-        expect(settled?.result._unsafeUnwrapErr()).toBe(EVENTS[eventName].failure);
-      }
-    });
-
-    it("goes live on its own connect's connection and watches it under the connect's controller", () => {
-      const { entry, effects } = transition(STATES.connecting, EVENTS.spawned_own);
-      expect(entry).toEqual({
+    it("goes live held by every waiter, watched under the connect's controller", () => {
+      const joined = transition(STATES.connecting, EVENTS.get).entry;
+      const { entry, effects } = transition(joined, EVENTS.spawned_own);
+      expect(entry?.sessions.get(KEY)).toEqual({
         kind: "live",
         connection: ARRIVING,
         abort: OWN,
-        lastUsedAt: EVENTS.spawned_own.at,
+        calls: 2,
+        lastUsedAt: NOW,
       });
-      expect(effects).toContainEqual({ type: "watch", connection: ARRIVING, signal: OWN.signal });
+      expect(effects).toContainEqual({
+        type: "watch",
+        key: KEY,
+        connection: ARRIVING,
+        signal: OWN.signal,
+      });
     });
 
-    it("re-arms the idle timer for the rest of the idle period of a connection used since", () => {
-      expect(transition(STATES.live, EVENTS.idle_used).effects).toEqual([
-        { type: "arm_idle", connection: LIVE, signal: OWN.signal, delayMs: 100 },
+    it("re-arms the idle timer for the rest of the period, in full while a call holds the session", () => {
+      const delay = (state: StateName, event: EventName) =>
+        effectsOf(transition(STATES[state], EVENTS[event]), "arm_idle").map((e) => e.delayMs);
+      expect(delay("live", "idle_used")).toEqual([100]);
+      expect(delay("in_use", "idle_expired")).toEqual([50]);
+      expect(delay("in_use", "idle_used")).toEqual([150]);
+    });
+
+    it("counts a released session's idle period from the release", () => {
+      const { entry } = transition(STATES.in_use, EVENTS.released);
+      expect(entry?.sessions.get(KEY)).toEqual({ ...LIVE_SESSION, lastUsedAt: NOW });
+    });
+
+    it("closes a symbol's session on release", () => {
+      const key = Symbol("one caller");
+      const session = live(USED_AT, 1);
+      const { entry, effects } = transition(
+        { health: OK, sessions: new Map([[key, session]]) },
+        { type: "released", key, connection: session.connection, at: NOW },
+      );
+      expect(entry).toBeUndefined();
+      expect(effects).toEqual([
+        { type: "abort", controller: session.abort },
+        { type: "close", connection: session.connection },
       ]);
+    });
+  });
+
+  describe("at the cap", () => {
+    const get: PoolEvent = { ...EVENTS.get, maxSessions: 3 };
+
+    it("replaces the least recently used session no call holds", () => {
+      const [held, newer, older] = [live(1, 1), live(30, 0), live(20, 0)];
+      const { entry, effects } = transition(
+        {
+          health: OK,
+          sessions: new Map([
+            ["held", held],
+            ["newer", newer],
+            ["older", older],
+          ]),
+        },
+        get,
+      );
+      expect([...(entry?.sessions.keys() ?? [])]).toEqual(["held", "newer", KEY]);
+      expect(effects).toEqual([
+        { type: "abort", controller: older.abort },
+        { type: "log", message: expect.any(String) },
+        { type: "connect", key: KEY, signal: FRESH.signal, replaces: older.connection },
+      ]);
+    });
+
+    it("fails the caller when every session is held or connecting", () => {
+      const full: ServerEntry = {
+        health: OK,
+        sessions: new Map<SessionKey, Session>([
+          ["a", live(1, 1)],
+          ["b", live(2, 1)],
+          ["c", CONNECTING],
+        ]),
+      };
+      const after = transition(full, get);
+      expect(after.entry).toBe(full);
+      const [settled] = effectsOf(after, "settle");
+      expect(settled?.waiters).toEqual([CALLER]);
+      expect(settled?.result._unsafeUnwrapErr()).toEqual({ code: "at_capacity", maxSessions: 3 });
+    });
+
+    it("closes nothing for a caller an unhealthy server fails", () => {
+      const full: ServerEntry = {
+        health: UNHEALTHY,
+        sessions: new Map([
+          ["a", live(1, 0)],
+          ["b", live(2, 0)],
+          ["c", live(3, 0)],
+        ]),
+      };
+      const after = transition(full, get);
+      expect(after.entry).toBe(full);
+      expect(after.effects.map((e) => e.type)).toEqual(["settle"]);
     });
   });
 });

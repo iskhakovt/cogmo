@@ -41,7 +41,7 @@ src/mcp/
   client/
     transport.ts         # transport factory (stdio | http | sse)
     client.ts            # thin wrapper over @modelcontextprotocol/sdk Client
-    pool-state.ts        # per-server pool entry as a pure state machine
+    pool-state.ts        # per-server entry (health, sessions) as a pure state machine
     pool.ts              # process-scoped connection pool: drives the machine, carries out its effects
     runner.ts            # subprocess runner — host or container
   registry.ts            # McpRegistry: facade consumed by handle-message
@@ -218,12 +218,12 @@ Tool naming: **`mcp__<server>__<tool>`** (Claude Code convention). Stable, glob-
 
 ### Process boot
 
-`McpRegistry.start()` reads enabled servers from the store. **Lazy-connect nothing.** Subprocesses are spawned on first tool call per session.
+`McpRegistry.start()` reads enabled servers from the store. **Lazy-connect nothing.** A conversation's first call to a server opens its session.
 
 ### Connection establishment (lazy)
 
 On first call to a server's tool:
-1. Pool checks for live connection. None → runner spawns subprocess (or opens HTTP transport).
+1. Pool checks for the conversation's live session. None → runner spawns subprocess (or opens HTTP transport).
 2. SDK Client `connect()` + `initialize` + `listTools()`.
 3. Hash returned tool schemas, diff against `mcp_server_tools` rows.
    - Match: dispatch.
@@ -245,28 +245,59 @@ Adding / disabling / editing a server invalidates the pool entry. Next call resp
 
 ### Connection pool `[confirmed]`
 
-One entry per server, driven by a pure `transition(entry, event)` in `pool-state.ts` that returns the next entry and its effects as data; `McpConnectionPool` feeds it, supplying the `AbortController` a connect runs under, and carries them out. Same shape as the skills worker machine ([skills.md](../skills.md) → Host-side worker lifecycle).
+**Each conversation has its own session with each server.** A server may keep state by session: a browser server's tabs, cookies, logins and page text belong to it. A connection is one session, and the pool keys it by server and conversation (`ToolCallContext.conversationId`), so no conversation's call goes through another's. Calls within a conversation reuse theirs, and pay one cold start.
 
-| Entry | Meaning |
+| Caller | Session |
 |-|-|
-| none | Nothing open |
-| `connecting` | One connect in flight, under its own `AbortController`; concurrent `getConnection` calls wait on it |
-| `live` | A connection, watched for its transport closing and for idling out |
-| `closed` | The transport closed, or the last connect failed; the next call reconnects |
-| `unhealthy` | Two connects in a row failed; calls fail fast until `reset` (`/mcp approve`) |
+| Chat turn | Its conversation's |
+| Scheduled turn | That of the conversation the fire was admitted to: the engaged one, or a fresh one ([scheduling.md](../scheduling.md)) |
+| Pipeline stage | The run's conversation's, so a run's stages share one |
+| Sub-agent | None: it has no tools |
+| `/mcp approve`, or a call with no conversation | One of its own, under a `Symbol` key only it holds, closed when it ends |
 
-Events: `get`, `spawned`, `spawn_failed`, `transport_closed`, `evict`, `reset`, `idle`, `pool_closed`. A connect that fails looking up its server spends no attempt.
+This holds for every server, with no setting to share a session: only the server knows whether it keeps state, and a wrong guess leaks one conversation into another. What a server keeps outside its sessions stays shared: accounts, files, and a browser profile on disk. Playwright MCP needs `--isolated`; without it, sessions use one profile, and a second conversation's calls fail with `Browser is already in use` until the first's session closes.
 
-`getConnection` resolves with a `Result`, never rejects. Its error is an `McpPoolError`: `server_not_found`, `server_unhealthy` (with the last connect's error), `evicted`, `pool_closed`, or `connect_failed` (with the lookup's or spawn's error). The tool handler turns it into the call's error text.
+A server whose config sets the `Mcp-Session-Id` header, which would put every conversation in one session, is refused when it connects.
 
-- **Teardown.** `evict` (server removed) and `close` (shutdown) fail an in-flight connect's waiters, abort it, close any connection it still yields, and resolve once the server's connections are closed. `removeServer` deletes the row first, so a connect after the delete finds no server, and none spawns a process for it.
-- **Abort.** The MCP spec forbids cancelling `initialize`, so the SDK never sees the signal. While the handshake runs, the runner answers an abort by closing the connection, and rejects once it is closed, which for stdio is once the server process has exited. A spawn that has resolved ignores the signal, so a live connection keeps its connect's controller, aborted when it leaves the entry, which unsubscribes from its close and disarms its idle timer.
-- **Stale events.** `spawned`, `spawn_failed`, `transport_closed` and `idle` count only for the entry's own connect or connection; a connection from any other connect is closed.
-- **Bookkeeping.** `last_connected_at` and `last_error` are written after the caller has its outcome, so a slow `last_error` write for one connect can land after a quick retry's `last_connected_at`, leaving a stale error beside a newer connect time. Accepted: both columns are observability, and the next connect or failure rewrites them.
+**It relies on protocol sessions** (`Mcp-Session-Id`), which the 2026-07-28 spec removes and the SDK in use still has. Under a client without them, a separate HTTP connection isolates nothing by itself: moving to that revision needs another way to tell a server which conversation is calling.
+
+One entry per server, driven by a pure `transition(entry, event)` in `pool-state.ts` that returns the next entry and its effects as data; `McpConnectionPool` feeds it, supplying the `AbortController` a connect runs under, and carries them out. Same shape as the skills worker machine ([skills.md](../skills.md) → Host-side worker lifecycle). An entry holds the server's health and its sessions; a healthy server with nothing open has none.
+
+| Session | Meaning |
+|-|-|
+| none | Nothing open; the next call connects, unless the server is unhealthy |
+| `connecting` | One connect in flight, under its own `AbortController`; the conversation's concurrent calls wait on it |
+| `live` | A connection, watched for its transport closing and for idling out, with a count of the calls holding it |
+
+| Health | Meaning |
+|-|-|
+| `ok` | With the number of connects that failed in a row, 0 or 1 |
+| `unhealthy` | Two in a row failed, whichever conversations': no session opens until `reset` (`/mcp approve`). Live sessions keep serving |
+
+| Event | About | Does |
+|-|-|-|
+| `get` | session | Hands out the live connection, joins the connect, or starts one, making room at the cap |
+| `released` | session | The call is done with it; a `Symbol`'s session closes |
+| `spawned` | session, health | The session goes live; health is `ok` with no failures |
+| `spawn_failed` | session, health | The session ends and its waiters fail; the failure counts |
+| `transport_closed` | session | The session ends; the next call reconnects |
+| `idle` | session | Closes it, or re-arms its timer |
+| `reset` | health | `unhealthy` becomes `ok`, as it does when a connect already in flight succeeds |
+| `evict`, `pool_closed` | server | Ends every session and forgets the health |
+
+A connect that fails looking up its server spends no attempt. A failure counts only while the health is the one its connect started under, so connects that one outage fails together count once and leave the server its retry, and one from before a reset or a success doesn't count.
+
+`withSession(serverId, key, use)` runs `use` on the key's connection and releases it when `use` settles. What `use` throws passes through; having no connection is an `McpPoolError` value: `server_not_found`, `server_unhealthy` (with the last connect's error), `at_capacity`, `evicted`, `pool_closed`, or `connect_failed` (with the lookup's or spawn's error). The tool handler turns it into the call's error text.
+
+- **Cap.** A session with a stdio server is a subprocess, and with an HTTP server is state it holds, so a server has at most `MCP_MAX_SESSIONS_PER_SERVER` (default **10**) open or connecting. A new one past that closes the least recently used session no call holds, whose conversation loses its state as it would by idling; when calls hold them all, the new call fails with `at_capacity`. `/mcp approve`'s session counts, so it can displace one too. The replacement connects once the old one is closed. A session closing for another reason no longer counts, so for a moment there can be more processes than the cap.
+- **Teardown.** `evict` (server removed) and `close` (shutdown) close every live session, fail each in-flight connect's waiters, abort it, close any connection it still yields, and resolve once all are closed. Every close the pool makes, here, on idling or at the cap, sends an HTTP session's `DELETE`. `removeServer` deletes the row first, so a connect after the delete finds no server, and none spawns a process for it.
+- **Abort.** The MCP spec forbids cancelling `initialize`, so the SDK never sees the signal. While the handshake runs, the runner answers an abort by closing the connection, and rejects once it is closed, which for stdio is once the server process has exited. A spawn that has resolved ignores the signal, so a live session keeps its connect's controller, aborted when it leaves the entry, which unsubscribes from its close and disarms its idle timer.
+- **Stale events.** `spawned`, `spawn_failed`, `transport_closed` and `idle` count only for the session's own connect or connection, as `released` does; a connection from any other connect is closed.
+- **Bookkeeping.** `last_connected_at` and `last_error` are written after the caller has its outcome, so a slow `last_error` write for one connect can land after a quick retry's `last_connected_at`, leaving a stale error beside a newer connect time. So can conversations connecting at once. Accepted: both columns are observability, and the next connect or failure rewrites them.
 
 ### Idle eviction
 
-A live connection unused for `MCP_IDLE_EVICTION_MS` (default **10 min**) is closed; the next call respawns it. Bounds container / process count. Each live connection has one unref'd timer; when it fires on a connection used since, it re-arms for the rest of the period, so a call costs no timer work. Nothing runs while no connection is live. To keep connections open indefinitely, set a very large value: a delay past Node's timer ceiling (~24.8 days) is capped there and re-armed.
+A live session unused for `MCP_IDLE_EVICTION_MS` (default **10 min**) is closed, whatever the server's other sessions do; the conversation's next call opens a new one, without the old one's state. A call in flight keeps its session open. Each live connection has one unref'd timer; when it fires on a connection used since, or in use, it re-arms for the rest of the period, so a call costs no timer work. Nothing runs while no connection is live. To turn it off, set a very large value (the cap still applies): a delay past Node's timer ceiling (~24.8 days) is capped there and re-armed.
 
 ## Trust & sandboxing
 
@@ -303,7 +334,7 @@ Docker's research found 43% of public MCP servers have command-injection flaws (
 
 **Phases A / C — manual tokens.** `env` vars (stdio) and HTTP headers (streamable-http) carry secret references resolved at spawn / request time from the encrypted secrets table. Typed `SecretRef` instead of string interpolation. Header values are resolved once at transport construction and passed via `requestInit.headers` — the SDK merges them with per-request `accept`, `content-type`, and `mcp-session-id` automatically. `transport.terminateSession()` runs on close so server-side session state (Linear, Notion, Atlassian all keep state keyed by `Mcp-Session-Id`) is released cleanly; the call is best-effort. It takes no signal and undici sets no request timeout, so the transport's `fetch` puts an `AbortSignal.timeout` (2s) on the session's DELETE, the only DELETE the SDK sends. A failed DELETE, a missed deadline included, is logged twice: at warn through the transport's `onerror` (`MCP transport error`), and at debug by the close that continues past it.
 
-**Secret rotation cadence.** Resolved plaintext (env vars for stdio, header values for streamable-http) is captured at transport construction and held for the lifetime of the connection. A rotated secret is **not** picked up until the connection is evicted (idle eviction at 10min, explicit `/mcp` admin action, or process restart). This matches every consumer's mental model of "edit secret → restart" but is worth being explicit about — there is no per-request re-read of the secrets table.
+**Secret rotation cadence.** Resolved plaintext (env vars for stdio, header values for streamable-http) is captured at transport construction and held for the lifetime of the connection. A session opened after a rotation has the new secret; one already open keeps the old until it closes (idle eviction at 10min, the cap, the server's removal, or process restart). This matches every consumer's mental model of "edit secret → restart" but is worth being explicit about — there is no per-request re-read of the secrets table.
 
 **Phase D — OAuth 2.1.** Spec-mandated PKCE + Dynamic Client Registration ([dev.to/composiodev MCP OAuth 2.1](https://dev.to/composiodev/mcp-oauth-21-a-complete-guide-3g91)). Refresh tokens stored encrypted in `secrets`. Refresh **proactively** before tool dispatch (gemini-cli #23296: refresh failing mid-call is a real footgun).
 
@@ -314,7 +345,8 @@ Docker's research found 43% of public MCP servers have command-injection flaws (
 | Failure | Mitigation |
 |-|-|
 | Tool hang | 30s per-call timeout; the SDK cancels the request |
-| Transport drop (`-32000 Connection closed`) | Auto-reconnect once on next call; second failure marks server unhealthy |
+| Transport drop (`-32000 Connection closed`) | The conversation's next call reconnects; two failed connects in a row mark the server unhealthy |
+| One conversation reading another's state in a server | A session per conversation; a server that keeps state outside its sessions still shares it |
 | Schema rug-pull | SHA256 pin per tool; mismatch → `needs_reapproval`; tool calls fail until re-approved |
 | Stdout pollution | Stdio strictly through SDK transport; server stderr → structured log |
 | Tool count explosion | Hard budget (default 25 MCP tools) + glob filter |
@@ -377,7 +409,10 @@ Phase A only needs server-level approval. Per-call is deferred until a concrete 
 |-|-|
 | `mcp__<server>__<tool>` naming | Claude Code convention. Glob-friendly. Escape-safe through existing Telegram plain-text path. |
 | Per-request tool merge, not registry mutation | Stateless per invocation. Profile filtering composes naturally. |
-| Process-singleton lazy-connect pool | A factory per activity pays full cold-start every call (~100-500ms stdio). Singleton matches Claude Code, Cursor, Cline. |
+| Process-singleton lazy-connect pool, one session per server and conversation | A conversation pays one cold start (~100-500ms stdio) and shares no session state with another. |
+| Eliminated: one session per server for the process | The simplest pool, but conversations would share a server's tabs, cookies and logins. |
+| Eliminated: a session per call | A cold start every call, and a browser that forgets its page between a navigation and a click. |
+| Eliminated: a per-server setting to share a session | Saves processes for stateless stdio servers, but Cogmo can't tell which those are. Idle eviction and the cap bound the cost. |
 | Trust as code-level allowlist, not DB column | Auditable in PR; can't be flipped at runtime. |
 | Schema-hash pinning per tool | Defends against rug-pull. CyberArk MCPTox: Claude 3.7-Sonnet refused <3% of attacks ([practical-devsecops.com](https://www.practical-devsecops.com/mcp-security-vulnerabilities/)). |
 | Tools-only in v1 | 80% of real servers are tools-only. Resources / prompts deferred until concrete use case. |

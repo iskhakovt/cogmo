@@ -185,6 +185,7 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
                 idempotencyKey,
                 signal,
                 turnId,
+                conversationId: turn.conversationId,
                 attempt: { iteration, position, lease },
               }),
             async () => reject(NUL_IN_KEY_REJECTION),

@@ -232,6 +232,7 @@ async function runCalls(
           idempotencyKey: `test:i${iteration}:p${position}`,
           signal: new AbortController().signal,
           turnId: "test-turn",
+          conversationId: "test-conversation",
           attempt: { iteration, position, lease: 1 },
         })
         .then((outcome) =>

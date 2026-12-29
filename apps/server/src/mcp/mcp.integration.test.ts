@@ -48,6 +48,7 @@ beforeAll(async () => {
     runner: new HostRunner(),
     callTimeoutMs: 30_000,
     idleEvictionMs: 60_000,
+    maxSessionsPerServer: 10,
     toolBudget: 50,
   });
   await registry.start();
@@ -97,8 +98,7 @@ describe("MCP end-to-end against server-everything", () => {
     const echoSpec = tools[0]!;
     expect(echoSpec.inputSchema.type).toBe("object");
 
-    // Dispatch the tool through the spec's handler. The registry's pool
-    // re-uses the connection that approveServer opened.
+    // Dispatch the tool through the spec's handler, which spawns a server of its own.
     const result = (await echoSpec.handler({ message: "hello mcp" }, {} as never))._unsafeUnwrap();
     expect(result).toMatch(/hello mcp/);
   });

@@ -56,6 +56,11 @@ export async function createTransport(
         maxBufferSize: STDIO_MAX_BUFFER_BYTES,
       });
     case "http": {
+      // The SDK puts these headers over its own, so a fixed id would send
+      // every conversation to one session.
+      if (Object.keys(config.headers).some((name) => name.toLowerCase() === "mcp-session-id")) {
+        throw new Error("MCP header Mcp-Session-Id can't be configured: each session has its own");
+      }
       const headers = await resolveVarMap(config.headers, isHeaderValue, secrets, runInTx);
       // The endpoint must answer a POST carrying requests with a `Content-Type`
       // whose media type is exactly `application/json` or `text/event-stream`

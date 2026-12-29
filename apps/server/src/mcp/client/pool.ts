@@ -9,7 +9,13 @@ import type { McpServer } from "../config.js";
 import type { McpPoolError } from "../errors.js";
 import type { McpStore } from "../store/index.js";
 import type { McpConnection } from "./client.js";
-import { type EntryState, type PoolEffect, type PoolEvent, transition } from "./pool-state.js";
+import {
+  type PoolEffect,
+  type PoolEvent,
+  type ServerEntry,
+  type SessionKey,
+  transition,
+} from "./pool-state.js";
 import type { Runner } from "./runner.js";
 
 const log = logger.child({ component: "mcp.pool" });
@@ -24,6 +30,11 @@ export interface McpConnectionPoolOptions {
   runner: Runner;
   /** ms; a live connection unused this long is closed. */
   idleEvictionMs: number;
+  /**
+   * The most sessions one server may have open. A new one past it closes the
+   * least recently used that no call holds, or fails when calls hold them all.
+   */
+  maxSessionsPerServer: number;
 }
 
 /** Why a connect produced no connection, and whether it spent an attempt. */
@@ -33,19 +44,22 @@ interface ConnectFailure {
 }
 
 /**
- * Process-singleton connection pool for MCP servers. Each server's entry is
- * the machine in `pool-state.ts`; the pool feeds it events and carries out
- * the effects it returns.
+ * Process-singleton connection pool for MCP servers. A connection is one MCP
+ * session, and each conversation has its own with each server, since a server
+ * may keep state by session. Each server's entry is the machine in
+ * `pool-state.ts`; the pool feeds it events and carries out the effects it
+ * returns.
  *
- * - **Lazy connect.** A server is spawned on the first `getConnection`, and
- *   concurrent calls share the one connect.
- * - **Reconnect once.** After the transport closes, the next call reconnects;
- *   a second failed connect in a row leaves the server unhealthy, failing
- *   fast until `reset`.
+ * - **Lazy connect.** A conversation's session opens on its first
+ *   `withSession`, and its concurrent calls share the one connect.
+ * - **Reconnect once.** After the transport closes, the conversation's next
+ *   call reconnects; a second failed connect in a row, whoever's, leaves the
+ *   server unhealthy, opening no session until `reset`.
  * - **Idle eviction.** Each live connection has a timer, closing it once it
  *   has gone `idleEvictionMs` unused.
- * - **Teardown.** `evict` and `close` abort an in-flight connect, close what
- *   it still yields, and resolve once the connections are closed.
+ * - **Cap.** A server has at most `maxSessionsPerServer` sessions.
+ * - **Teardown.** `evict` and `close` abort in-flight connects, close what
+ *   they still yield, and resolve once the connections are closed.
  */
 export class McpConnectionPool {
   #store: McpStore;
@@ -53,7 +67,8 @@ export class McpConnectionPool {
   #runInTx: Transactor;
   #runner: Runner;
   #idleEvictionMs: number;
-  #entries = new Map<string, EntryState>();
+  #maxSessionsPerServer: number;
+  #entries = new Map<string, ServerEntry>();
   /** Effects still running per server: connects, closes and store writes. */
   #work = new Map<string, Set<Promise<void>>>();
   #closed = false;
@@ -64,31 +79,40 @@ export class McpConnectionPool {
     this.#runInTx = opts.runInTx;
     this.#runner = opts.runner;
     this.#idleEvictionMs = opts.idleEvictionMs;
-  }
-
-  async getConnection(serverId: string): Promise<Result<McpConnection, McpPoolError>> {
-    if (this.#closed) return err({ code: "pool_closed" });
-    const outcome = Promise.withResolvers<Result<McpConnection, McpPoolError>>();
-    this.#feed(serverId, {
-      type: "get",
-      waiter: outcome.resolve,
-      at: Date.now(),
-      abort: new AbortController(),
-    });
-    return outcome.promise;
+    this.#maxSessionsPerServer = opts.maxSessionsPerServer;
   }
 
   /**
-   * Forget a removed server: close its live connection, or abort its connect,
-   * whose waiters fail with `evicted` and whose connection is closed if it
-   * still arrives. Resolves once they are closed.
+   * Run `use` on `key`'s own session with the server, opening it if there is
+   * none. Idling and the cap leave it open until `use` settles; a symbol's
+   * session closes then. What `use` throws passes through.
+   */
+  async withSession<T>(
+    serverId: string,
+    key: SessionKey,
+    use: (connection: McpConnection) => Promise<T>,
+  ): Promise<Result<T, McpPoolError>> {
+    const session = await this.#getConnection(serverId, key);
+    if (session.isErr()) return err(session.error);
+    const connection = session.value;
+    try {
+      return ok(await use(connection));
+    } finally {
+      this.#feed(serverId, { type: "released", key, connection, at: Date.now() });
+    }
+  }
+
+  /**
+   * Forget a removed server: close every live connection to it, and abort every
+   * connect, whose waiters fail with `evicted` and whose connection is closed
+   * if it still arrives. Resolves once they are closed.
    */
   async evict(serverId: string): Promise<void> {
     const running = [...(this.#work.get(serverId) ?? [])];
     await Promise.all([...this.#feed(serverId, { type: "evict" }), ...running]);
   }
 
-  /** Let an unhealthy server's next `getConnection` connect afresh. Any other entry is untouched. */
+  /** Let an unhealthy server open sessions again. Its live sessions, and any other server, are untouched. */
   reset(serverId: string): void {
     this.#feed(serverId, { type: "reset" });
   }
@@ -105,8 +129,25 @@ export class McpConnectionPool {
   }
 
   /** Test seam — inspect entry state without exposing it as part of the public API. */
-  __getEntryState(serverId: string): EntryState | undefined {
+  __getEntryState(serverId: string): ServerEntry | undefined {
     return this.#entries.get(serverId);
+  }
+
+  async #getConnection(
+    serverId: string,
+    key: SessionKey,
+  ): Promise<Result<McpConnection, McpPoolError>> {
+    if (this.#closed) return err({ code: "pool_closed" });
+    const outcome = Promise.withResolvers<Result<McpConnection, McpPoolError>>();
+    this.#feed(serverId, {
+      type: "get",
+      key,
+      waiter: outcome.resolve,
+      at: Date.now(),
+      abort: new AbortController(),
+      maxSessions: this.#maxSessionsPerServer,
+    });
+    return outcome.promise;
   }
 
   /** Move the server's entry on `event` and carry out the effects; resolves with the ones still running. */
@@ -120,8 +161,8 @@ export class McpConnectionPool {
   #execute(serverId: string, effect: PoolEffect): ReadonlyArray<Promise<void>> {
     return match(effect)
       .returnType<ReadonlyArray<Promise<void>>>()
-      .with({ type: "connect" }, ({ signal }) => [
-        this.#track(serverId, this.#connect(serverId, signal)),
+      .with({ type: "connect" }, ({ key, signal, replaces }) => [
+        this.#track(serverId, this.#connect(serverId, key, signal, replaces)),
       ])
       .with({ type: "abort" }, ({ controller }) => {
         controller.abort();
@@ -134,12 +175,12 @@ export class McpConnectionPool {
       .with({ type: "close" }, ({ connection }) => [
         this.#track(serverId, this.#closeConnection(serverId, connection)),
       ])
-      .with({ type: "watch" }, ({ connection, signal }) => {
-        this.#watch(serverId, connection, signal);
+      .with({ type: "watch" }, ({ key, connection, signal }) => {
+        this.#watch(serverId, key, connection, signal);
         return [];
       })
-      .with({ type: "arm_idle" }, ({ connection, signal, delayMs }) => {
-        this.#armIdle(serverId, connection, signal, delayMs);
+      .with({ type: "arm_idle" }, ({ key, connection, signal, delayMs }) => {
+        this.#armIdle(serverId, key, connection, signal, delayMs);
         return [];
       })
       .with({ type: "record_connected" }, () => [
@@ -166,11 +207,17 @@ export class McpConnectionPool {
   }
 
   /** Resolves once its outcome is fed and the effects that set off are done. */
-  async #connect(serverId: string, signal: AbortSignal): Promise<void> {
+  async #connect(
+    serverId: string,
+    key: SessionKey,
+    signal: AbortSignal,
+    replaces: McpConnection | undefined,
+  ): Promise<void> {
+    if (replaces !== undefined) await this.#closeConnection(serverId, replaces);
     const spawned = await this.#spawn(serverId, signal);
     const event = spawned.match<PoolEvent>(
-      (connection) => ({ type: "spawned", signal, connection, at: Date.now() }),
-      ({ failure, spent }) => ({ type: "spawn_failed", signal, failure, spent }),
+      (connection) => ({ type: "spawned", key, signal, connection, at: Date.now() }),
+      ({ failure, spent }) => ({ type: "spawn_failed", key, signal, failure, spent }),
     );
     await Promise.all(this.#feed(serverId, event));
   }
@@ -195,17 +242,18 @@ export class McpConnectionPool {
   }
 
   /** Until `signal` aborts: feed the transport closing, and arm the idle timer. */
-  #watch(serverId: string, connection: McpConnection, signal: AbortSignal): void {
+  #watch(serverId: string, key: SessionKey, connection: McpConnection, signal: AbortSignal): void {
     const unsubscribe = connection.onClose(() => {
-      this.#feed(serverId, { type: "transport_closed", connection });
+      this.#feed(serverId, { type: "transport_closed", key, connection });
     });
     if (signal.aborted) unsubscribe();
     else signal.addEventListener("abort", unsubscribe, { once: true });
-    this.#armIdle(serverId, connection, signal, this.#idleEvictionMs);
+    this.#armIdle(serverId, key, connection, signal, this.#idleEvictionMs);
   }
 
   #armIdle(
     serverId: string,
+    key: SessionKey,
     connection: McpConnection,
     signal: AbortSignal,
     delayMs: number,
@@ -216,8 +264,10 @@ export class McpConnectionPool {
         signal.removeEventListener("abort", disarm);
         this.#feed(serverId, {
           type: "idle",
+          key,
           connection,
-          cutoff: Date.now() - this.#idleEvictionMs,
+          at: Date.now(),
+          idleMs: this.#idleEvictionMs,
         });
       },
       Math.min(delayMs, MAX_TIMER_DELAY_MS),
