@@ -27,8 +27,7 @@ export interface LocalMessage {
 
 /**
  * A turn's reply as its stream writes it, in the bubbles its stored rows will
- * have (`toChatHistory`): one for each step with text. The cards of a step
- * without text stand in the bubble before it, or in the reply's first.
+ * have (`toChatHistory`): one for each step with text.
  */
 export interface LiveReply {
   /** The stream key of the turn. */
@@ -155,23 +154,34 @@ function bubblesOf(reply: LiveReply): UiMessage[] {
  * calls it names; one that no row names stays on the last row. A row whose text
  * a live bubble has whole keeps that bubble's id, so the view goes on revealing
  * it where it was: under a new id the rest would appear at once. A provider may
- * repeat a call's id in a later step, so cards and bubbles are each used once,
- * in order.
+ * repeat a call's id in a later step, so a row looks in its own bubble first,
+ * and each card is used once.
  */
 function storedReply(
   rows: readonly ChatHistoryMessage[],
   reply: LiveReply,
 ): ReadonlyMap<string, UiMessage> {
-  const bubbles = bubblesOf(reply);
-  const cards = bubbles
-    .flatMap((bubble) => bubble.tools)
-    .filter((tool) => tool.result !== undefined);
-  const placed = rows.map((row) => {
-    const [seen] = takeFirst(bubbles, (bubble) => bubble.text === row.text);
-    const tools = (row.toolUseIds ?? []).flatMap((id) => takeFirst(cards, (t) => t.id === id));
-    return [row.id, { ...historyToUi(row), ...(seen && { id: seen.id }), tools }] as const;
+  const bubbles = bubblesOf(reply).map((bubble) => ({
+    ...bubble,
+    tools: bubble.tools.filter((tool) => tool.result !== undefined),
+  }));
+  const unpaired = [...bubbles];
+  const paired = rows.map((row) => {
+    const [bubble] = takeFirst(unpaired, ({ text }) => text === row.text);
+    const calls = (row.toolUseIds ?? []).map((id) => ({
+      id,
+      card: takeFirst(bubble?.tools ?? [], (tool) => tool.id === id),
+    }));
+    return { row, bubble, calls };
   });
-  placed.at(-1)?.[1].tools.push(...cards);
+  const loose = bubbles.flatMap((bubble) => bubble.tools);
+  const placed = paired.map(({ row, bubble, calls }) => {
+    const tools = calls.flatMap(({ id, card }) =>
+      card.length > 0 ? card : takeFirst(loose, (tool) => tool.id === id),
+    );
+    return [row.id, { ...historyToUi(row), ...(bubble && { id: bubble.id }), tools }] as const;
+  });
+  placed.at(-1)?.[1].tools.push(...loose);
   return new Map(placed);
 }
 
@@ -225,8 +235,11 @@ export function applyStreamEvent(reply: LiveReply, event: StreamEvent): LiveRepl
       const text = current.text.endsWith(event.text)
         ? current.text.slice(0, current.text.length - event.text.length)
         : current.text;
-      const retracted = new Set(event.toolUseIds);
-      const tools = current.tools.filter((t) => !retracted.has(t.id));
+      // An earlier step's call may have the same id, so only the last one goes.
+      const tools = event.toolUseIds.reduce((left, id) => {
+        const at = left.findLastIndex((tool) => tool.id === id);
+        return left.filter((_, i) => i !== at);
+      }, current.tools);
       const stepEnded = reply.stepEnded || event.text !== "";
       const before = earlier.at(-1);
       if (text !== "" || before === undefined) {
@@ -249,6 +262,12 @@ export function applyStreamEvent(reply: LiveReply, event: StreamEvent): LiveRepl
     default:
       return reply;
   }
+}
+
+/** The reply with a notice that its turn stopped, set as the stored one is: as text of the step it cut off, or of a new one. */
+export function endWithNotice(reply: LiveReply, message: string): LiveReply {
+  const apart = reply.stepEnded || reply.current.text === "" ? "" : "\n\n";
+  return applyStreamEvent(reply, { type: "text_delta", text: `${apart}⚠️ ${message}` });
 }
 
 /** Convert the SPA model into the shape assistant-ui renders. */

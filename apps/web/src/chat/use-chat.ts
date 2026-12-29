@@ -6,6 +6,7 @@ import { api } from "../orpc.js";
 import {
   applyStreamEvent,
   convertMessage,
+  endWithNotice,
   type LiveReply,
   type LocalMessage,
   mergeChat,
@@ -147,17 +148,7 @@ export function useChat(
         if (of === null) return;
         if (msg.event === "turn-abort") {
           const { message } = data as { message: string };
-          setLocal((prev) =>
-            updateReply(prev, of, (reply) => ({
-              ...reply,
-              current: {
-                ...reply.current,
-                text: [reply.current.text, `⚠️ ${message}`]
-                  .filter((part) => part !== "")
-                  .join("\n\n"),
-              },
-            })),
-          );
+          setLocal((prev) => updateReply(prev, of, (reply) => endWithNotice(reply, message)));
           endTurn();
           return;
         }

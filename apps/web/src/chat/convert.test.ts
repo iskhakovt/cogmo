@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyStreamEvent,
   convertMessage,
+  endWithNotice,
   historyToUi,
   type LiveReply,
   type LocalMessage,
@@ -117,6 +118,17 @@ describe("applyStreamEvent", () => {
     ]);
   });
 
+  it("retracts a call without the earlier step's finished one of the same id", () => {
+    const reply = stream([
+      delta("Looking"),
+      call("call_0", "a"),
+      answer("a"),
+      call("call_0", "a"),
+      { type: "retract", text: "", toolUseIds: ["call_0"] },
+    ]);
+    expect(live(reply)).toEqual([["Looking", "call_0"]]);
+  });
+
   it("retracts nothing on an empty retraction", () => {
     // The orchestrator sends no text when the streamed and persisted text
     // can't be lined up (the non-streaming replay path), and no ids when the
@@ -128,6 +140,17 @@ describe("applyStreamEvent", () => {
 
   it("drops a tool_result with no matching pending tool", () => {
     expect(live(stream([answer("nope")]))).toEqual([[""]]);
+  });
+});
+
+describe("endWithNotice", () => {
+  it("adds to the step it cut off, and stands apart after a finished one", () => {
+    const step = [delta("One"), call("t1", "a")];
+    expect(live(endWithNotice(stream(step), "Stopped."))).toEqual([["One\n\n⚠️ Stopped.", "t1…"]]);
+    expect(live(endWithNotice(stream([...step, answer("a")]), "Stopped."))).toEqual([
+      ["One", "t1"],
+      ["⚠️ Stopped."],
+    ]);
   });
 });
 
@@ -365,6 +388,15 @@ describe("mergeChat", () => {
       [seen],
     );
     expect(merged.map((m) => m.tools.map((t) => t.result))).toEqual([["first"], ["second"]]);
+  });
+
+  it("leaves a card in the step the tab saw it in when an earlier one has its id", () => {
+    const history = [
+      { ...row("m1", "assistant", "one"), turn: "t-1", toolUseIds: ["call_0"] },
+      { ...row("m2", "assistant", "two"), turn: "t-1", toolUseIds: ["call_0"] },
+    ];
+    const seen = stream([delta("two"), call("call_0", "a"), answer("a")]);
+    expect(shape(mergeChat(history, [seen]))).toEqual([["one"], ["two", "call_0"]]);
   });
 
   it("keeps a finished card no row names on the reply's last row", () => {
