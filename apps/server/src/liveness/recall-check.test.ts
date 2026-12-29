@@ -297,6 +297,27 @@ describe("recallCheck", () => {
     expect(h.probe.mock.calls.length).toBeGreaterThan(50);
   });
 
+  it("doesn't count a probe that began before a recall worked towards a later outage", async () => {
+    const h = harness();
+    const stale = Promise.withResolvers<void>();
+    h.probe.mockReturnValueOnce(stale.promise);
+    await h.tick();
+    await h.recall();
+    h.hindsight.turnsFail = true;
+    h.hindsight.probesFail = true;
+    await h.recall();
+    stale.reject(broken());
+    await settle();
+
+    // Past the first tick the boot probe took: two fresh probes, then the third.
+    await h.ticks(8);
+    expect(h.probe).toHaveBeenCalledTimes(3);
+    expect(h.check.available()).toBe(true);
+    await h.ticks(4);
+    expect(h.probe).toHaveBeenCalledTimes(4);
+    expect(h.check.available()).toBe(false);
+  });
+
   it("lets a recall that works settle one that failed beside it, until the next fails", async () => {
     const h = await working();
     const works = Promise.withResolvers<{ memories: [] }>();
