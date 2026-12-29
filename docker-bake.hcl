@@ -65,7 +65,7 @@ variable "NPM_VERSION" {
 // ahead of `stable` only for a model the stable build doesn't know: the 5.6
 // models need 2.1.354.
 variable "CLAUDE_CODE_VERSION" {
-  default = "2.1.355"
+  default = "2.1.358"
 }
 
 // Default group builds every image. The workflows name their targets.

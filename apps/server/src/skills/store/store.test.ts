@@ -1115,9 +1115,30 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T09:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due).toEqual([]);
+    });
+
+    it("passes over the ids it is given", async () => {
+      const seed = (name: string) =>
+        seedSkill({
+          name,
+          schedule: "0 8 * * *",
+          scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+        });
+      const passed = await seed("passed");
+      const due = await seed("due");
+
+      const rows = await tx((trx) =>
+        store.lockDueScheduledSkills(trx, {
+          now: new Date("2026-06-01T09:00:00Z"),
+          limit: 10,
+          except: [passed.id],
+        }),
+      );
+      expect(rows.map((row) => row.id)).toEqual([due.id]);
     });
 
     it("locks due rows in next_run_at order", async () => {
@@ -1135,6 +1156,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T09:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due.map((r) => r.id)).toEqual([b.id, a.id]);
@@ -1151,6 +1173,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T10:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due).toEqual([]);
@@ -1162,6 +1185,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-06-01T10:00:00Z"),
           limit: 10,
+          except: [],
         }),
       );
       expect(due).toEqual([]);
@@ -1179,6 +1203,7 @@ describe("DrizzleSkillStore", () => {
         store.lockDueScheduledSkills(trx, {
           now: new Date("2026-07-01T00:00:00Z"),
           limit: 2,
+          except: [],
         }),
       );
       expect(due).toHaveLength(2);

@@ -428,6 +428,7 @@ describe("built-in tools", () => {
     const { pipelineTools } = await import("./pipeline/tools.js");
     const { delegateCodingTool } = await import("./coding/tool.js");
     const { registerSkillTool } = await import("../skills/skills-tool.js");
+    const { draftSkillTool } = await import("../skills/draft/draft-skill-tool.js");
     const { createWebTools } = await import("./web-tools.js");
     const { createDocumentTools } = await import("./document-tools.js");
     return [
@@ -438,6 +439,7 @@ describe("built-in tools", () => {
       ...pipelineTools,
       delegateCodingTool,
       registerSkillTool,
+      draftSkillTool,
       ...createWebTools("tavily-key", "openrouter-key", unusedResolver),
       ...createDocumentTools({
         upload: async () => "path",
@@ -474,6 +476,7 @@ describe("built-in tools", () => {
       start_pipeline: "safe",
       delegate_coding: "safe",
       register_skill: "safe",
+      draft_skill: "safe",
       web_search: "safe",
       web_answer: "safe",
       fetch_url: "safe",
@@ -493,6 +496,7 @@ describe("built-in tools", () => {
       "core_memory_update",
       "define_pipeline",
       "delegate_coding",
+      "draft_skill",
       "register_skill",
       "remove_task",
       "schedule_task",

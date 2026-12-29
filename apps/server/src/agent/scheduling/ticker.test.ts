@@ -814,6 +814,67 @@ describe("advanceDueScheduledTasks's fires", () => {
     }
   });
 
+  it("tells the owner once which schedule was switched off and why", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const broken = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+    await db.execute(
+      sql`UPDATE scheduled_tasks SET cron = '0 25 * * *', prompt = 'Send the "daily" brief' WHERE id = ${broken.id}`,
+    );
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+
+    try {
+      await advanceDueScheduledTasks({
+        runInTx: tx,
+        store,
+        owedEvents: owedStore,
+        relay: { wake: async () => undefined },
+        now: () => NOW,
+      });
+
+      const notices = (await tx((trx) => store.listScheduledTasks(trx, userId))).filter(
+        (task) => task.id !== broken.id,
+      );
+      expect(notices).toEqual([
+        expect.objectContaining({
+          profileId,
+          kind: "one_off",
+          enabled: true,
+          nextRunAt: NOW,
+          lateness: { kind: "none" },
+        }),
+      ]);
+      const notice = expectDefined(notices[0], "notice");
+      expect(notice.prompt).toContain(`Its id is ${broken.id}`);
+      expect(notice.prompt).toContain('Send the \\"daily\\" brief');
+      expect(notice.prompt).toContain('The schedule is "0 25 * * *"');
+      expect(notice.prompt).toMatch(/The reason: ".*25.*"/);
+
+      // The next tick fires the notice, and writes no second one.
+      expect(
+        await tick({ runInTx: tx, store, now: () => new Date(NOW.getTime() + 60_000) }),
+      ).toEqual([{ taskId: notice.id, scheduledFor: NOW.toISOString() }]);
+      expect(await tx((trx) => store.listScheduledTasks(trx, userId))).toHaveLength(2);
+
+      // Enabled again unrepaired, it is switched off again without a second message.
+      await tx((trx) => store.enableScheduledTask(trx, broken.id));
+      await advanceDueScheduledTasks({
+        runInTx: tx,
+        store,
+        owedEvents: owedStore,
+        relay: { wake: async () => undefined },
+        now: () => new Date(NOW.getTime() + 120_000),
+      });
+      expect(await tx((trx) => store.getScheduledTask(trx, broken.id))).toMatchObject({
+        enabled: false,
+      });
+      expect(await tx((trx) => store.listScheduledTasks(trx, userId))).toHaveLength(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("disables a task whose cron is empty as one that does not parse, and advances the rest", async () => {
     const { userId, profileId } = await seedUserAndProfile();
     const broken = await seedRecurring(userId, profileId, {

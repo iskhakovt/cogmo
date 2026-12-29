@@ -13,7 +13,7 @@
  *      `superseded` at or below the task's highest dispatched slot;
  *      `no_reachable_channel`; otherwise `dispatched`. Hold the rows a
  *      dispatch was decided on; if a tab it counted has closed since, end the
- *      transaction, nothing written, and start again.
+ *      transaction, nothing written but the no-op claim, and start again.
  *   5. Write: for a dispatch, the task's `last_dispatched_for`, the fire's
  *      claim, the rotation, the inbound and its owed `inbound/arrived`, in
  *      that order; for a skip, the fire alone.

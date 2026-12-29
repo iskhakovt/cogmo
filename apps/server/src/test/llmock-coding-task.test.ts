@@ -67,6 +67,26 @@ describe("normalizeCodingTask", () => {
     );
   });
 
+  it("keys a fix prompt the same when only the time to find no tests differs", () => {
+    expect(normalizeCodingTask("no tests ran in 0.00s")).toBe(
+      normalizeCodingTask("no tests ran in 1.25s"),
+    );
+  });
+
+  it("keys a missing test file the same whichever of pytest's streams arrives first", () => {
+    const error = "ERROR: file or directory not found: skills/a/test_skill.py";
+    const keys = [
+      `pytest\n${error}\n\n\nno tests ran in 0.00s\nverify: a failed`,
+      `pytest\n\nno tests ran in 0.01s\n${error}\n\nverify: a failed`,
+      `pytest\n\nno tests ran in 0.01s${error}\n\n\nverify: a failed`,
+      `pytest\n${error}no tests ran in 0.01s\n\nverify: a failed`,
+    ].map(normalizeCodingTask);
+
+    expect(new Set(keys)).toEqual(
+      new Set([`pytest\n${error}\nno tests ran in [TIME]\nverify: a failed`]),
+    );
+  });
+
   it("keeps the suite's counts, so another outcome still misses", () => {
     expect(normalizeCodingTask("4 failed in 0.31s")).not.toBe(
       normalizeCodingTask("3 failed in 0.31s"),

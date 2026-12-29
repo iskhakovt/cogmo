@@ -4,6 +4,7 @@ import { err, ok } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { logger } from "../../../logger.js";
+import { buildDraftCardKeyboard } from "../../../skills/draft/draft-keyboard.js";
 import { buildSkillsApprovalKeyboard } from "../../../skills/skills-keyboard.js";
 import { assertKind, expectDefined, resolvesWithin } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
@@ -2393,6 +2394,43 @@ describe("TelegramAdapter", () => {
       expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
         42,
         "❌ The pre-submit refused the skill: ruff: E501\nBranch: cogmo/abc12345",
+      );
+    });
+
+    it("posts a skill draft's card with its buttons", async () => {
+      // The text is covered in draft-card-poster.test.ts.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_skill_draft_card",
+        platformAddress: "42",
+        draftId: FIXTURE_DEPLOY_ID,
+        parkSeq: 1,
+        skillName: "echo",
+        card: {
+          kind: "stuck",
+          reason: "main_moved",
+          findings: [],
+          taskFailure: null,
+          canRetry: true,
+        },
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_skill_draft_card",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
+        42,
+        expect.stringContaining("Skill echo"),
+        {
+          reply_markup: buildDraftCardKeyboard({ draftId: FIXTURE_DEPLOY_ID, parkSeq: 1 }, [
+            "retry",
+            "abandon",
+          ]),
+        },
       );
     });
 

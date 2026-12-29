@@ -22,6 +22,8 @@ export interface AssembleTurnContextArgs {
   /** The conversation's user, who owns the memory bank. */
   userId: string;
   autoRecallMode: AutoRecallMode;
+  /** False while recall is known to be down, when auto-recall is skipped (design/liveness.md → Recall). */
+  recallAvailable: boolean;
   substitutedMessages: ReadonlyArray<SubstitutedInbound>;
   transcript: TurnTranscript;
   /** The history as sent, before the turn context and the thinking strip. */
@@ -41,12 +43,19 @@ export interface AssembledTurnContext {
   messages: Message[];
   /** The turn context compaction counts, an upper bound on the stored one. */
   provisionalTurnContext: string;
-  /** Every memory auto-recall returned. */
-  recalledMemories: ReadonlyArray<string>;
+  recall: TurnRecall;
   /** When the turn was handled: its user row's `created_at`. */
   handledAt: Date;
   /** The conversation's epoch, when the turn continues it. */
   continuing: EpochSnapshot | null;
+}
+
+/** What auto-recall gave the turn. */
+export interface TurnRecall {
+  /** Every memory it returned. */
+  memories: ReadonlyArray<string>;
+  /** It failed, or was skipped because recall is down; a turn that asks for no recall isn't. */
+  unavailable: boolean;
 }
 
 /**
@@ -61,7 +70,7 @@ export async function assembleTurnContext(
 ): Promise<AssembledTurnContext> {
   const { transcript, loadedSystemPrompt } = args;
   const { history: turnHistory, turn } = transcript;
-  const recalledMemories = await recallForTurn(service, args);
+  const recall = await recallForTurn(service, args);
 
   // This turn's message, led by a provisional block carrying every
   // recalled memory: compaction counts that upper bound, and
@@ -80,7 +89,8 @@ export async function assembleTurnContext(
     handledAt,
     timezone: args.timezone,
     context: {
-      recalledMemories: [...recalledMemories],
+      recalledMemories: [...recall.memories],
+      ...(recall.unavailable && { recallUnavailable: true }),
       voiceMode: args.voiceMode,
       channelTypes,
       authority: args.authority,
@@ -117,7 +127,7 @@ export async function assembleTurnContext(
     withTurnContext<ContentBlock>(turnRow, provisionalTurnContext),
   );
 
-  return { messages, provisionalTurnContext, recalledMemories, handledAt, continuing };
+  return { messages, provisionalTurnContext, recall, handledAt, continuing };
 }
 
 /**
@@ -128,27 +138,36 @@ export async function assembleTurnContext(
  * to "no memories" and let the conversation proceed; the LLM-driven
  * `memory_recall` tool path still surfaces hard failures to the model.
  *
- * Each failed recall counts once. `bank_id` is the conversation user, who owns the bank
+ * While recall is known to be down the call isn't made: it would spend its
+ * retries on every message. Either way it counts once per
+ * preparation attempt. `bank_id` is the conversation user, who owns the bank
  * (`buildTurnService`).
  */
 async function recallForTurn(
   service: Service,
   args: Pick<
     AssembleTurnContextArgs,
-    "userId" | "autoRecallMode" | "substitutedMessages" | "turnLogger"
+    "userId" | "autoRecallMode" | "recallAvailable" | "substitutedMessages" | "turnLogger"
   >,
-): Promise<ReadonlyArray<string>> {
+): Promise<TurnRecall> {
   const recallQuery = recallQueryText(args.substitutedMessages);
-  if (shouldSkipRecall(args.autoRecallMode, recallQuery)) return [];
+  if (shouldSkipRecall(args.autoRecallMode, recallQuery)) {
+    return { memories: [], unavailable: false };
+  }
+  if (!args.recallAvailable) {
+    args.turnLogger.info("auto-recall skipped while memory recall is down");
+    memoryRecallFailures.add(1, { bank_id: args.userId });
+    return { memories: [], unavailable: true };
+  }
   try {
     const { memories } = await service.memory.recall(recallQuery, { maxTokens: 2000 });
-    return memories.map((m) => m.content);
+    return { memories: memories.map((m) => m.content), unavailable: false };
   } catch (err) {
     args.turnLogger.warn(
       { err: loggableError(err) },
       "auto-recall failed, proceeding without recalled context",
     );
     memoryRecallFailures.add(1, { bank_id: args.userId });
-    return [];
+    return { memories: [], unavailable: true };
   }
 }

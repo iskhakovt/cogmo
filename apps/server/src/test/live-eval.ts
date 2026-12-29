@@ -12,7 +12,9 @@
  * a later turn sees what an earlier one wrote. Every other handler returns a
  * canned result, or the caller's (`toolResult`), to arguments its schema
  * accepts: nothing is persisted and
- * nothing outside the model is called. `editSystemPrompt` rewrites the prompt.
+ * nothing outside the model is called. `editSystemPrompt` rewrites the prompt,
+ * and `extras` brings tools of the eval's own, with the `Service` parts they
+ * reach.
  *
  * `EVAL_REPEATS` (default 1) runs every case that many times. Summary rates
  * count every sample, and each repeat's own rate follows in brackets; the pure
@@ -36,7 +38,7 @@ import { DefaultPromptSource } from "../agent/prompt.js";
 import type { SectionedRule } from "../agent/rule-sections.js";
 import type { CoreMemoryBlock, Service } from "../agent/service.js";
 import type { Profile } from "../agent/store/index.js";
-import { createDefaultTools, reject, ToolRegistry } from "../agent/tools.js";
+import { createDefaultTools, reject, ToolRegistry, type ToolSpec } from "../agent/tools.js";
 import {
   NO_CORE_MEMORY_UPDATES,
   renderTurnContext,
@@ -211,12 +213,23 @@ export class EvalCoreMemory implements CoreMemoryNamespace {
   }
 }
 
+/** What an eval adds to the harness's turn. */
+export interface EvalExtras {
+  /** Registered as given, in place of the harness's tool of the same name or after its last. */
+  tools: ReadonlyArray<ToolSpec>;
+  /** What their handlers reach; the harness's own `Service` has none of it. */
+  service: Pick<Service, "coding" | "skills">;
+}
+
 /**
- * The production tool definitions. A handler other than core memory's refuses
- * the arguments production refuses, then returns the case's result or a
- * canned one.
+ * The production tool definitions, with `extra` over them. Any other handler
+ * than core memory's and `extra`'s refuses the arguments production refuses,
+ * then returns the case's result or a canned one.
  */
-export function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry {
+export function evalTools(
+  toolResult: EvalOverrides["toolResult"],
+  extra: ReadonlyArray<ToolSpec>,
+): ToolRegistry {
   const production = createDefaultTools(
     builtInToolSpecs({
       webTools: createWebTools(undefined, undefined, (hostname) => lookup(hostname, { all: true })),
@@ -225,7 +238,13 @@ export function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry
     EVAL_TIMEZONE,
   );
   const tools = new ToolRegistry();
-  for (const spec of production.snapshot()) {
+  const builtIn = production.snapshot();
+  for (const spec of builtIn) {
+    const replacement = extra.find((e) => e.name === spec.name);
+    if (replacement !== undefined) {
+      tools.register(replacement);
+      continue;
+    }
     tools.register(
       spec.name.startsWith("core_memory_")
         ? spec
@@ -242,6 +261,9 @@ export function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry
             },
           },
     );
+  }
+  for (const spec of extra) {
+    if (!builtIn.some((b) => b.name === spec.name)) tools.register(spec);
   }
   return tools;
 }
@@ -271,6 +293,7 @@ interface EvalOverrides {
   toolResult?: (tool: string, input: unknown) => string | undefined;
   /** Rewrites the assembled system prompt, for an arm that measures a section by leaving it out. */
   editSystemPrompt?: (prompt: string) => string;
+  extras?: EvalExtras;
 }
 
 /** One turn: assemble the prompt from the current core memory and `rules`, then run the loop. */
@@ -285,7 +308,7 @@ export async function runEvalTurn(
   },
 ): Promise<EvalTurn> {
   const { coreMemory } = params;
-  const tools = evalTools(params.toolResult);
+  const tools = evalTools(params.toolResult, params.extras?.tools ?? []);
   const assembled = await new DefaultPromptSource({
     serviceGuidance: BUILT_IN_SERVICE_GUIDANCE,
   }).assemble({
@@ -320,7 +343,12 @@ export async function runEvalTurn(
       log: logger,
     }),
     tools,
-    service: { memory: mock<Service["memory"]>(), files: mock<Service["files"]>(), coreMemory },
+    service: {
+      memory: mock<Service["memory"]>(),
+      files: mock<Service["files"]>(),
+      coreMemory,
+      ...params.extras?.service,
+    },
     maxTokens: resolveLimits(EVAL_MODEL).maxOutputTokens,
     cache: { key: params.cacheKey, retention: "short" },
     turnLogger: logger,

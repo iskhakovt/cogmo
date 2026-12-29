@@ -1,0 +1,45 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<turn_context>\nCurrent time: [NOW]\n\nReply modality: text\n</turn_context>\n\nWhat's bitcoin at? Use the btc-spot skill.",
+        "model": "claude-sonnet-5",
+        "turnIndex": 4,
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "Bitcoin is currently **$64,725 USD**.",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 173,
+          "cache_read_input_tokens": 15675,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 173
+          },
+          "output_tokens": 21
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 589,
+        "interChunkDelaysMs": [
+          0,
+          0,
+          0,
+          55,
+          15,
+          54,
+          0,
+          1,
+          0
+        ],
+        "totalDurationMs": 714
+      },
+      "metadata": {
+        "systemHash": "2f4521cb",
+        "toolsHash": "0394f6a2",
+        "requestHash": "29c1ff752596ba69"
+      }
+    }
+  ]
+}

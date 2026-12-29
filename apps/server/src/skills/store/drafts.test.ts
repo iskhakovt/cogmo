@@ -157,3 +157,17 @@ it("finds the open draft by name, and none once it ended", async () => {
   await move(draft, { state: { status: "abandoned" } });
   expect(await byName()).toBeUndefined();
 });
+
+describe("listOpenDraftIds", () => {
+  it("lists every draft that hasn't ended, whoever owns it, up to a bound", async () => {
+    const { draft: open } = await insert("k1", "a");
+    const { draft: ended } = await insert("k2", "b");
+    await move(ended, { state: { status: "abandoned" } });
+    const { draft: other } = await insert("k3", "c");
+
+    expect(await tx((trx) => store.listOpenDraftIds(trx))).toEqual([open.id, other.id]);
+    expect(
+      await tx((trx) => store.listOpenDraftIds(trx, { createdBefore: other.createdAt })),
+    ).toEqual([open.id]);
+  });
+});

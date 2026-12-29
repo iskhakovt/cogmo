@@ -1,4 +1,5 @@
 import type { PipelineRunStatus } from "../agent/pipeline/store/index.js";
+import type { SkillDraftStatus } from "../skills/store/drafts.js";
 
 export type TransportError =
   | { code: "session_not_found"; sessionId: string }
@@ -47,6 +48,12 @@ export type TransportError =
   /** A Roll back tap on a deploy whose version a later deploy, or a rollback to another version, replaced. */
   | { code: "skill_deploy_superseded"; deployId: string }
   | { code: "skill_rollback_failed"; deployId: string; reason: string }
+  | { code: "skill_draft_not_found"; draftId: string }
+  | { code: "skill_draft_none_open"; name: string }
+  /** The card is of a park the draft has left. */
+  | { code: "skill_draft_moved_on"; status: SkillDraftStatus }
+  | { code: "skill_draft_no_retry" }
+  | { code: "skill_draft_deploy_pending" }
   | { code: "pipelines_disabled" }
   | { code: "pipeline_run_not_found"; runId: string }
   | { code: "pipeline_gate_not_pending"; runId: string; status: PipelineRunStatus }

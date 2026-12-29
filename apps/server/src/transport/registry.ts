@@ -11,6 +11,7 @@ import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
+import type { SkillDraftStore } from "../skills/store/drafts.js";
 import type { SkillStore } from "../skills/store/index.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
@@ -60,6 +61,8 @@ export interface RegistryDeps {
   skillRunner?: SkillRunner;
   /** Skills store — paired with `skillRunner` for the Transport identity check. */
   skillStore?: SkillStore;
+  /** Skill drafts — paired with `codingStore`, for the cards' buttons and `/skills`. */
+  skillDraftStore?: SkillDraftStore;
   /** Run store behind the pipeline gate callback (`transport.pipelines`). */
   pipelineRunStore?: PipelineRunStore;
   /**
@@ -149,6 +152,7 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.reposDir && { reposDir: deps.reposDir }),
       ...(deps.skillRunner && { skillRunner: deps.skillRunner }),
       ...(deps.skillStore && { skillStore: deps.skillStore }),
+      ...(deps.skillDraftStore && { skillDraftStore: deps.skillDraftStore }),
       ...(deps.pipelineRunStore && { pipelineRunStore: deps.pipelineRunStore }),
       ...(deps.mcpRegistry && { mcpRegistry: deps.mcpRegistry }),
       ...(deps.triggerReflection && { triggerReflection: deps.triggerReflection }),

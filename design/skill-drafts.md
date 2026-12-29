@@ -1,4 +1,4 @@
-# Skill drafts: the first version `[proposed]`
+# Skill drafts: the first version `[confirmed]`
 
 You ask for a skill in chat, approve what it may do, and later approve the result. In between Cogmo writes it with one coding task, whose own checks and fix passes do the correcting. When that isn't enough, the draft stops and asks.
 
@@ -31,6 +31,33 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 
 **A private profile starts no draft.** Every profile sees a skill's name and description, so `draft_skill` is one of the tools a [private profile](agents.md#private-profiles-confirmed) never offers, and `Service` refuses it there, a revision included. A draft begun before the profile was marked goes on, as a coding task does: what it carries is the spec its owner approved.
 
+## Choosing the tool
+
+The model chooses between `draft_skill`, `delegate_coding` and neither from `SKILLS_PROMPT_GUIDANCE` and the two tools' descriptions. `src/skills/draft/draft-skill.live.test.ts` measures the choice ([testing.md](testing.md#live-tests-confirmed)): 18 labelled requests, eleven of them without the word "skill", through the production prompt with stubbed effects.
+
+The pass mark, over all samples of at least two runs:
+
+- **Neither:** every sample calls no authoring tool, and calls the other tool where the request names one.
+- **A new skill, and a change to a live one:** at least 90% of each call the right tool, with a call it accepts.
+- **Unclear:** at least 80% ask first and call no authoring tool.
+- **The wrong tool** (an authoring tool the request doesn't call for): at most one sample.
+- No request fails in most of its samples.
+- **A result the user should receive at set times:** most plans leave out `schedule`, whose runs send their output to nobody.
+
+Measured on Claude Sonnet 5.6, 2026-12-29, for $0.95 in all. The guidance on a skill's own schedule came after the first column. The second has one sample of most requests, short of the pass mark's two runs, and its last sentence, asking the user to write once the skill is live, was in one sample of the scheduled request only:
+
+| | Before (4 samples each) | With it (4 of the scheduled request, 1 of each other) |
+|-|-|-|
+| New skill: drafted | 20/20 | 8/8 |
+| Live skill: delegated | 16/16 | 4/4 |
+| Neither | 20/20 | 5/5 |
+| Unclear: asked first | 16/16 | 4/4 |
+| Wrong tool | 0/72 | 0/21 |
+| Result to receive: no schedule of its own | 0/4 | 4/4 |
+| Turns with a refused `draft_skill` call | 0/20 | 0/8 |
+
+It covers one-turn requests in English. It doesn't cover a changed plan, a denied result, or the plan's quality once written.
+
 ## The spec
 
 `SkillSpecSchema`, one JSONB column:
@@ -40,9 +67,11 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 - `inputs`, `outputs`: name, type, description, and whether it is required;
 - `examples`: one to five, each an input and what should come out.
 
-The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
+The whole takes 64 KB at most as JSON: the task's goal holds it, and the goal is the commit's message.
 
-**A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet.
+The tool offers the model a plainer shape of the same fields, without the schema's patterns and without what few skills need (`isolation`, `triggers`, `cpu_shares`, the cost fields), and parses each call with `SkillSpecSchema`. The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
+
+**A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
 
 **The code can't declare more than the card said.** The task's goal carries the manifest and says the frontmatter must equal it. `prepareRegister` takes the approved manifest and refuses a tip whose own differs, `inputs` and `outputs` aside: `spec_drift: <field>`. The coding task's pre-submit passes it too, for a `skill_draft` task, so a drift is fixed inside the task. What the code does beyond its manifest is found by register's gates and classifier, as for any skill. `[residual]` Nothing compares the models' schemas with the card's input and output lists; the verify stage does.
 
@@ -111,7 +140,7 @@ Each is a use case in `src/skills/draft/` and one conditional UPDATE on `id`, `s
 | `authoring` → `blocked` | activity: `settleDraftTask` | the task is `failed` or `cancelled` | [Why it stops](#why-it-stops) |
 | `registering` → `awaiting_approval` | activity: `registerDraft`, in register's transaction | register filed the deploy | `deployId`, `park_seq + 1` |
 | `registering` → `blocked` | activity: `registerDraft` | register refused, or could not run | [Why it stops](#why-it-stops) |
-| `awaiting_approval` → `live` | activity: `settleDraftDeploy` | the deploy's row is `live` | |
+| `awaiting_approval` → `live` | activity: `settleDraftDeploy` | the deploy's row is `live`, or `rolled_back` since | |
 | `awaiting_approval` → `blocked` | activity: `settleDraftDeploy` | the deploy's row is `denied` | `denied`, `park_seq + 1`; Retry restores `authoring` without a task |
 | `blocked` → `retry`'s status | edge: Retry | the reason has a Retry | `state.retry` |
 | `specifying`, `authoring`, `registering`, `blocked` → `abandoned` | edge: Abandon. A card's button matches only the parked state and `park_seq` it was posted for; `/skills abandon` takes any of the four | | the draft's task cancelled (`cancelTaskIfActive`), in the same transaction |
@@ -187,6 +216,7 @@ loop:
 | Two calls for one name at once | one row | the partial unique index on `skill_name`; the later call runs again and revises the draft the first opened, as it would have a moment later |
 | An edge transition commits, Temporal is down | moved, the workflow asleep | the wake is owed; the relay delivers it |
 | Two taps, or a tap on an old card | the first one's | the button's state and `park_seq`; the second is told what the draft is now |
+| A wake of an ended draft is delivered again, long after `finishDraft` | `abandoned` or `live` | the refs and closed PRs stay as they are. `[residual]` a PR the owner reopened in between is closed again |
 | The owner revises while a card is being posted | `specifying`, `cardPostedAt` null | the stamp carries the old `park_seq` and misses, so the new card is posted next |
 | The owner revises a draft parked at `internal` whose task may still run | `blocked` | refused, so no task goes on for a replaced spec, and a replayed call can't cancel one |
 | A card isn't posted | parked, `cardPostedAt` null | tried again every 10 minutes; `/skills` lists the draft |
@@ -202,7 +232,7 @@ loop:
 | Setup replaces the channel while a draft is open | unchanged | the draft names the channel's type, and the next card finds the new row. Without a channel of that type a card stays unposted and is tried again. `[residual]` setup makes one channel of a type; with a second added by hand, cards go through the older |
 | The workflow is terminated or lost, or Temporal's databases are | the row | the sweep's next wake, or the rebuild's, starts one |
 | A release changes the workflow with runs open | the row | changed commands go behind `patched()`; a run starts from the row |
-| Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be approved or denied. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
+| Rolled back to 3.1 | the row waits | that release has no such workflow: an open one stalls, and a wake still owed is refused there and stays listed. A task in flight ends and nothing registers it; a pending deploy can be denied, but its approval is refused once that release has committed its own toolchain to `main`, as above. After the upgrade the sweep wakes every draft. Rolling back to 3.0.0 first needs every draft's task cancelled ([coding-delegation.md](coding-delegation.md#failure-modes)); `deploy.md` says how |
 
 ## Table
 
@@ -239,6 +269,6 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 |-|-|-|
 | 1 `[confirmed]` | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
 | 2 `[confirmed]` | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
-| 3 | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
-| 4 | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
-| 5 | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |
+| 3 `[confirmed]` | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
+| 4 `[confirmed]` | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
+| 5 `[confirmed]` | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |

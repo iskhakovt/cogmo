@@ -2005,7 +2005,7 @@ If an auto-applied skill misbehaves:
 
 - **`/disable <skill>`** — channel command disables immediately (sets `skills.disabled = true`; running tasks finish, no new invocations accepted). Idempotent on already-disabled rows.
 - **`/enable <skill>`** — re-activates a previously disabled skill. Refuses with a "no live deploy" message if the skill was never live at its current sha (denied-on-first-deploy guard above).
-- **`/skills`** — operator inventory: lists every registered skill (enabled + disabled, with marker), tier, risk tier, short git sha, and a pending deploy's shas and id for `cogmo skills approve`. Discovery surface for the other two commands.
+- **`/skills`** — operator inventory: lists every registered skill (enabled + disabled, with marker), tier, risk tier, short git sha, and a pending deploy's shas and id for `cogmo skills approve`; then the caller's open [skill drafts](skill-drafts.md), where each is and since when. `/skills abandon <name>` ends a draft. Discovery surface for the other two commands.
 - **`/rollback <skill>`** — back to the prior deploy's version (Deploy lifecycle).
 - **Auto-disable** `[proposed]` on defect-class failures ([Notifications and undo](#notifications-and-undo)).
 
@@ -2016,7 +2016,7 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside the call's `toolCall` activity → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)) | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)). A schedule croner can't read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)). One with no occurrence after the tick fires its last occurrence and keeps it as `next_run_at`; with that one fired, the tick passes over it | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
 | **Event-driven** (future) | Event subscription | Same path as cron |
 
 Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. Cron invocations are fire-and-forget; skill output is whatever side effects the skill itself emits.
@@ -2094,7 +2094,7 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 - A fire left `dispatched` when its run reaches `executed` and the host stops before the finish.
 - Run-as, sha and schedule read in transactions separate from the claim, across a deploy or rollback.
 - Supersession after a deploy rewrites `next_run_at`: a task's guard is its highest dispatched slot on the task row ([scheduling.md → Admission](scheduling.md#admission)).
-- A schedule with no later occurrence, and a changed `USER_TIMEZONE` against a stored `next_run_at`.
+- A status that shows a schedule with no later occurrence as finished, and a changed `USER_TIMEZONE` against a stored `next_run_at`.
 
 **Per-state data.** `run_id` is set iff `dispatched` or `completed`, `skip_reason` iff `skipped`, `resolved_at` iff `skipped` or `completed` (CHECKs); `retry_owed` occurs only at attempt 1. Single fields, so they keep their natural types. `skills.last_fired_at` keeps recording the tick; the fire's own record is the row, so "why didn't the 09:00 digest run" is a query.
 

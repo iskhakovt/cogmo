@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../../db/index.js";
 import { findPgErrorByCode } from "../../../db/pg-errors.js";
@@ -17,6 +17,7 @@ import { insertSandboxInstance } from "../../../test/sandbox-instance.js";
 import { DrizzleAgentStore } from "../../store/index.js";
 import { PRESUBMIT_FIX_PASSES, type PresubmitVerdict } from "../types.js";
 import { type CodingBackend, type CodingTaskStatus, DrizzleCodingStore } from "./index.js";
+import { codingTasks } from "./schema.js";
 
 let db: Database;
 let tx: Transactor;
@@ -1713,6 +1714,38 @@ describe("DrizzleCodingStore", () => {
 
         await set(await seedDraftTask());
         expect(await violatedCheck(set(await seedTask()))).toBe("chk_coding_tasks_seed_from_draft");
+      });
+
+      it("is found by its draft, the latest that published among them", async () => {
+        const repoId = await seedRepo("skills");
+        const attempt = async (triggerRef: string, n: number) => {
+          const { row } = await tx((trx) =>
+            store.insertOrRecoverTask(trx, {
+              repoId,
+              goal: "g",
+              triggerSource: "skill_draft",
+              triggerRef,
+              backend: "claude",
+              idempotencyKey: `skill-draft:${triggerRef}:${n}`,
+            }),
+          );
+          await parkCodingTaskAt(tx, store, row.id, "failed");
+          return row.id;
+        };
+        const publish = (id: string) =>
+          db
+            .update(codingTasks)
+            .set({ publishedCommit: { commitSha: "a".repeat(40), treeSha: "b".repeat(40) } })
+            .where(eq(codingTasks.id, id));
+        const ids = [await attempt("d1", 1), await attempt("d1", 2), await attempt("d1", 3)];
+        const other = await attempt("d2", 1);
+        const lastPublished = () => tx((trx) => store.getLastPublishedDraftTaskId(trx, "d1"));
+
+        expect(await tx((trx) => store.listDraftTaskIds(trx, "d1"))).toEqual(ids);
+        expect(await lastPublished()).toBeUndefined();
+
+        for (const id of [...ids.slice(0, 2), other]) await publish(id);
+        expect(await lastPublished()).toBe(ids[1]);
       });
 
       it("takes only its own draft/ branch", async () => {

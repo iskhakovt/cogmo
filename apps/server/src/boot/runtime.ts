@@ -36,8 +36,13 @@ import {
   egressListenerCheck,
 } from "../liveness/egress-listener-check.js";
 import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
+import {
+  MEMORY_OPERATIONS_CHECK_BOUNDS,
+  memoryOperationsCheck,
+} from "../liveness/memory-operations-check.js";
 import { OPEN_TURN_CHECK_BOUNDS, openTurnCheck } from "../liveness/open-turn-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
+import { RECALL_CHECK_BOUNDS, recallCheck } from "../liveness/recall-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import {
   STALLED_WORKFLOWS_CHECK_BOUNDS,
@@ -48,6 +53,10 @@ import { sandboxReaperFunction } from "../sandbox/reaper.js";
 import { skillCronFireFunction } from "../skills/cron-fire.js";
 import { skillCronTickerFunction } from "../skills/cron-ticker.js";
 import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
+import {
+  createSkillDraftActivities,
+  skillDraftFunctions,
+} from "../skills/draft/draft-activities.js";
 import type { EgressListener } from "../skills/egress/listener.js";
 import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
@@ -74,6 +83,7 @@ import {
   createPipelineGatePromptActivities,
   pipelineGatePromptFunction,
 } from "../transport/pipeline-gate-prompt.js";
+import { postDraftCard } from "../transport/post-draft-card.js";
 import {
   createSkillDeployOutcomeActivities,
   skillDeployOutcomeFunction,
@@ -104,6 +114,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     skillRunsSweeperFunction,
     skillVenvsReaperFunction,
     skillsMirrorReconcileFunction,
+    ...skillDraftFunctions(),
     sandboxReaperFunction,
     directReplySweepFunction,
     ...modelCatalogFunctions(),
@@ -137,6 +148,7 @@ async function cutoverAtBoot(
     runStore: core.pipelineRunStore,
     stageRuns: core.stageRunStore,
     owedEvents: core.owedEventStore,
+    draftStore: core.skillDraftStore,
     dispatcher,
     idleTimeoutMs,
     coding: {
@@ -255,6 +267,13 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
+  // The owner's bank, the only one a deployment has.
+  const bankId = core.user.id;
+  const recall = recallCheck({
+    probe: (signal) => core.memory.probeRecall(bankId, signal),
+    monotonic: () => SYSTEM_CLOCK.monotonic(),
+    bounds: RECALL_CHECK_BOUNDS,
+  });
   const agent = createAgentFunctions(
     core,
     {
@@ -267,6 +286,8 @@ export async function bootstrapRuntime(
       skillRunner,
       mcpRegistry,
       owedRelay,
+      recall,
+      codingSandboxConfigured: sandbox.codingSandbox !== null,
       temporal: orchestration.temporal,
     },
     opts,
@@ -298,6 +319,11 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: STALLED_WORKFLOWS_CHECK_BOUNDS,
   });
+  const memoryOperations = memoryOperationsCheck({
+    read: (signal) => core.memory.listProcessingOperations(bankId, signal),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: MEMORY_OPERATIONS_CHECK_BOUNDS,
+  });
   // Before the worker's boot reconciles the Schedules, which the check's grace covers.
   const crons = scheduledFunctions(orchestration.registry);
   const cronHeartbeats = cronChecks({
@@ -313,6 +339,8 @@ export async function bootstrapRuntime(
       firesUnresolved,
       openTurns,
       stalledWorkflows,
+      recall,
+      memoryOperations,
       ...cronHeartbeats,
       ...(egressListener === null
         ? []
@@ -368,6 +396,34 @@ export async function bootstrapRuntime(
         transportStore: core.transportStore,
         channelActions: transport.channelActions,
         skillRunner,
+      }),
+      createSkillDraftActivities({
+        runInTx: core.runInTx,
+        draftStore: core.skillDraftStore,
+        codingStore: core.codingStore,
+        skillStore: core.skillStore,
+        secretsStore: core.secretsStore,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+        skillRunner,
+        sandboxAvailable: sandbox.codingSandbox !== null,
+        skillsRepoPath: env.COGMO_SKILLS_PATH,
+        githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
+        postCard: (draftId) =>
+          postDraftCard(
+            {
+              runInTx: core.runInTx,
+              draftStore: core.skillDraftStore,
+              codingStore: core.codingStore,
+              transportStore: core.transportStore,
+              secretsStore: core.secretsStore,
+              skillRunner,
+              channelActions: transport.channelActions,
+              proxied: egressListener !== null,
+            },
+            draftId,
+          ),
       }),
       createPipelineGatePromptActivities({
         runInTx: core.runInTx,

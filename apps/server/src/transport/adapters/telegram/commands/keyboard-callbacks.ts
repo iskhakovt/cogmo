@@ -1,8 +1,9 @@
-/** Taps on the plan, pipeline-gate and skill deploy keyboards, as what the adapter writes back. */
+/** Taps on the plan, pipeline-gate, skill deploy and skill draft keyboards, as what the adapter writes back. */
 
 import { match, P } from "ts-pattern";
 import type { ParsedPipelineGateCallback } from "../../../../agent/pipeline/gate-keyboard.js";
 import type { RolledBack } from "../../../../skills/deploy/rollback-deploy.js";
+import type { DraftCardTap } from "../../../../skills/draft/draft-keyboard.js";
 import type { ParsedSkillsDeployCallback } from "../../../../skills/skills-keyboard.js";
 import type { Transport } from "../../../transport.js";
 import type { TransportError } from "../../../transport-error.js";
@@ -203,7 +204,10 @@ export async function handleSkillsDeployCallback(
         };
       }
       return {
-        editText: "❌ Deploy denied — main did not move. Register again to retry.",
+        editText:
+          res.value.draftName === null
+            ? "❌ Deploy denied — main did not move. Register again to retry."
+            : `❌ Turned down this version of ${res.value.draftName}. The draft keeps its code.`,
         toast: "Denied",
         clearKeyboard: true,
       };
@@ -255,4 +259,42 @@ export async function handleSkillsDeployCallback(
       };
     })
     .exhaustive();
+}
+
+/** Taps on a skill draft's cards; `editText` replaces the card where the keyboard goes. */
+export async function handleDraftCardTap(
+  transport: Transport,
+  tap: DraftCardTap,
+  tapperPlatformHandle: string,
+): Promise<SkillsDeployCallbackOutcome> {
+  const res = await transport.skillDrafts.tap(tap, tapperPlatformHandle);
+  if (res.isErr()) {
+    const text = errorMessage(res.error);
+    return { editText: text, toast: text, clearKeyboard: !keepsDraftKeyboard(res.error) };
+  }
+  const { skillName } = res.value;
+  return match(tap.action)
+    .with("approve", () => ({
+      editText: `✍️ Skill ${skillName} is being written. The next message comes when it is ready or stuck; /skills shows where it is.`,
+      toast: "Approved",
+      clearKeyboard: true,
+    }))
+    .with("retry", () => ({
+      editText: `🔁 Skill ${skillName}: trying again. /skills shows where it is.`,
+      toast: "Trying again",
+      clearKeyboard: true,
+    }))
+    .with("abandon", () => ({
+      editText: `🗑️ Draft of ${skillName} abandoned.`,
+      toast: "Abandoned",
+      clearKeyboard: true,
+    }))
+    .exhaustive();
+}
+
+/** Whether the card's buttons still work after `error`: someone else's tap, or drafts not wired. */
+function keepsDraftKeyboard(error: TransportError): boolean {
+  return match(error)
+    .with({ code: P.union("identity_rejected", "access_denied", "skills_disabled") }, () => true)
+    .otherwise(() => false);
 }

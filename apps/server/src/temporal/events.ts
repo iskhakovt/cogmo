@@ -799,20 +799,23 @@ export const skillDraftWake = eventType("skills/draft.wake", {
 
 /**
  * What owes a draft's wake: the edge, with the park it leaves (`tap`) or makes
- * (`revise`), or the approve or deny of the deploy it waits on.
+ * (`revise`), the approve or deny of the deploy it waits on, or a `run` over
+ * every open draft: the hourly sweep's, or a Temporal rebuild's.
  */
 type SkillDraftWakeCause =
   | { kind: "insert" }
   | { kind: "abandon" }
   | { kind: "tap" | "revise"; parkSeq: number }
-  | { kind: "deploy"; deployId: string };
+  | { kind: "deploy"; deployId: string }
+  | { kind: "run"; runId: string };
 
-/** Build a `skills/draft.wake` under `skill-draft-wake-<draftId>-<cause>`: each edge happens once. */
+/** Build a `skills/draft.wake` under `skill-draft-wake-<draftId>-<cause>`, which happens once. */
 export function buildSkillDraftWakeEvent(data: { draftId: string; cause: SkillDraftWakeCause }) {
   const suffix = match(data.cause)
     .with({ kind: "insert" }, { kind: "abandon" }, ({ kind }) => kind)
     .with({ kind: "tap" }, { kind: "revise" }, ({ kind, parkSeq }) => `${kind}-p${parkSeq}`)
     .with({ kind: "deploy" }, ({ kind, deployId }) => `${kind}-${deployId}`)
+    .with({ kind: "run" }, ({ runId }) => runId)
     .exhaustive();
   return {
     ...skillDraftWake.create({ draftId: data.draftId }),

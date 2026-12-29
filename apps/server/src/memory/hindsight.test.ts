@@ -20,6 +20,7 @@ const mockRetainBatch = vi
 const mockRecallMemories = vi.fn();
 const mockReflect = vi.fn();
 const mockGetVersion = vi.fn();
+const mockListOperations = vi.fn();
 const fakeSdkClient = { __sdkClient: true };
 const mockClientConstructor = vi.fn();
 const mockCreateConfig = vi.fn();
@@ -45,6 +46,7 @@ vi.mock("@vectorize-io/hindsight-client", async (importOriginal) => {
     sdk: {
       recallMemories: (...args: unknown[]) => mockRecallMemories(...args),
       reflect: (...args: unknown[]) => mockReflect(...args),
+      listOperations: (...args: unknown[]) => mockListOperations(...args),
       getVersion: (...args: unknown[]) => mockGetVersion(...args),
     },
   };
@@ -421,7 +423,6 @@ describe("HindsightMemoryProvider", () => {
     mockRecallMemories.mockResolvedValue(errResp(400, "Query too long"));
 
     await expect(provider.recall("bank-1", "q")).rejects.toThrow(/recall 400/);
-    // Single attempt — AbortError opt-out kicked in
     expect(mockRecallMemories).toHaveBeenCalledTimes(1);
   });
 
@@ -462,6 +463,99 @@ describe("HindsightMemoryProvider", () => {
     });
 
     await expect(provider.recall("bank-1", "q")).rejects.toThrow(/recall 404/);
+  });
+
+  it("probeRecall makes one request and rejects when it fails", async () => {
+    const provider = createProvider();
+    const { signal } = new AbortController();
+    mockRecallMemories.mockResolvedValue(errResp(500, "embeddings down"));
+
+    await expect(provider.probeRecall("bank-1", signal)).rejects.toThrow(/recall 500/);
+
+    expect(mockRecallMemories).toHaveBeenCalledTimes(1);
+    expect(mockRecallMemories).toHaveBeenCalledWith({
+      client: fakeSdkClient,
+      path: { bank_id: "bank-1" },
+      body: {
+        query: "recall probe",
+        types: ["world", "experience", "observation"],
+        budget: "low",
+      },
+      signal,
+    });
+  });
+
+  it.each([
+    {},
+    "<html>down for maintenance</html>",
+    undefined,
+    { results: [null] },
+    { results: [{}] },
+  ])(
+    "fails recall and probeRecall alike on a 200 that is no list of memories: %j",
+    async (data) => {
+      vi.stubEnv("RETRY_DISABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const provider = createProvider();
+      mockRecallMemories.mockResolvedValue({ data, error: undefined, response: { status: 200 } });
+      const message = "recall: the reply is not a list of memories";
+      await expect(provider.recall("bank-1", "q")).rejects.toThrow(message);
+      await expect(provider.probeRecall("bank-1", new AbortController().signal)).rejects.toThrow(
+        message,
+      );
+    },
+  );
+
+  it("probeRecall passes on a bank that has never been created", async () => {
+    const provider = createProvider();
+    mockRecallMemories.mockResolvedValue(errResp(404, "Bank 'bank-1' not found"));
+    await expect(
+      provider.probeRecall("bank-1", new AbortController().signal),
+    ).resolves.toBeUndefined();
+  });
+
+  it("listProcessingOperations asks for what workers hold and dates each by its last move", async () => {
+    const provider = createProvider();
+    const { signal } = new AbortController();
+    mockListOperations.mockResolvedValue({
+      data: {
+        operations: [
+          {
+            id: "op-1",
+            task_type: "consolidation",
+            created_at: "2026-12-01T10:00:00+00:00",
+            updated_at: "2026-12-01T10:05:00.123456+00:00",
+            status: "processing",
+          },
+          { id: "op-2", task_type: "retain", created_at: "2026-12-01T11:00:00+00:00" },
+        ],
+      },
+      error: undefined,
+    });
+
+    await expect(provider.listProcessingOperations("bank-1", signal)).resolves.toEqual([
+      { id: "op-1", type: "consolidation", movedAt: new Date("2026-12-01T10:05:00.123Z") },
+      { id: "op-2", type: "retain", movedAt: new Date("2026-12-01T11:00:00.000Z") },
+    ]);
+    expect(mockListOperations).toHaveBeenCalledWith({
+      client: fakeSdkClient,
+      path: { bank_id: "bank-1" },
+      query: { status: "processing", exclude_parents: true, limit: 100 },
+      signal,
+    });
+  });
+
+  it("listProcessingOperations finds none in a bank never created, and rejects any other failure", async () => {
+    const provider = createProvider();
+    const { signal } = new AbortController();
+    mockListOperations.mockResolvedValueOnce(errResp(404, "Bank 'bank-1' not found"));
+    await expect(provider.listProcessingOperations("bank-1", signal)).resolves.toEqual([]);
+    mockListOperations.mockResolvedValueOnce(errResp(500, "boom"));
+    await expect(provider.listProcessingOperations("bank-1", signal)).rejects.toThrow(
+      /list operations 500/,
+    );
   });
 
   it("recall retries on 5xx errors", async () => {
