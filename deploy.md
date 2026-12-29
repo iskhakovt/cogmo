@@ -272,7 +272,10 @@ The owner asks for a new skill in a private Telegram chat, approves its plan on 
 |-|-|-|
 | `MCP_TOOL_BUDGET` | `25` | Maximum MCP tools surfaced to the LLM per turn after profile-glob filtering. Cap exists because LLM tool-selection accuracy degrades past ~30 tools and each tool definition costs ~250-400 prompt tokens. Native and skill tools don't count against this budget. |
 | `MCP_CALL_TIMEOUT_MS` | `30000` | Per-call timeout for MCP tool dispatch. |
-| `MCP_IDLE_EVICTION_MS` | `600000` (10 min) | A live MCP connection unused this long is closed. To keep connections open indefinitely, set a very large value, e.g. `31536000000` (a year). |
+| `MCP_IDLE_EVICTION_MS` | `600000` (10 min) | A conversation's MCP session unused this long is closed, and what the server kept in it (a browser's tabs and logins) is gone. To turn this off, set a very large value, e.g. `31536000000` (a year); the limit below still applies. |
+| `MCP_MAX_SESSIONS_PER_SERVER` | `10` | Most sessions open with one MCP server. Each conversation has its own, which for a stdio server is a process. A new one past the limit closes the least recently used that no call is using, and fails if calls are using them all. |
+
+Two conversations can use a server at once, so one that locks something on disk needs its option for running several sessions. Run Playwright MCP with `--isolated`: without it, a second conversation gets `Browser is already in use`.
 
 LLM provider keys, Telegram bot tokens and similar credentials are **not** env vars — they live encrypted in the DB after `cogmo setup`. `TAVILY_API_KEY`, `OPENROUTER_API_KEY` and `FAL_API_KEY` are read as fallbacks when the DB has no key (`FAL_API_KEY` is copied into the DB at boot); prefer `cogmo setup`. Putting secrets in env files is explicitly discouraged; use host secret management ([sops-nix](https://github.com/Mic92/sops-nix), [Vault](https://www.vaultproject.io/), systemd `LoadCredential`, Docker secrets via `_FILE`, etc.) for `COGMO_MASTER_KEY`, `DATABASE_URL` and `HINDSIGHT_API_KEY` — each accepts a `_FILE` variant.
 

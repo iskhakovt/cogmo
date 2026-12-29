@@ -231,6 +231,22 @@ async function probeServer({
   return { url: `http://127.0.0.1:${port}/mcp`, server };
 }
 
+describe("createTransport — streamable-http session id", () => {
+  it("refuses a configured session id, which would put every conversation in one session", async () => {
+    await expect(
+      createTransport(
+        {
+          transport: "http",
+          url: "http://127.0.0.1:1/mcp",
+          headers: { "MCP-Session-ID": { kind: "literal", value: "fixed" } },
+        },
+        mock<SecretsStore>(),
+        fakeRunInTx,
+      ),
+    ).rejects.toThrow(/Mcp-Session-Id can't be configured/);
+  });
+});
+
 describe("createTransport — streamable-http session end", () => {
   let running: Server | undefined;
 

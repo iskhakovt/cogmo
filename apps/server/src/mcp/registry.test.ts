@@ -1,7 +1,12 @@
 import { err } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { externalContent } from "../agent/envelope.js";
+import type { Service } from "../agent/service.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { expectDefined } from "../test/assertions.js";
+import { toolCallContext } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { McpConnection } from "./client/client.js";
 import type { Runner } from "./client/runner.js";
@@ -46,7 +51,7 @@ function makeRunner(toolsByServerName: Record<string, McpToolDescriptor[]>): Run
 
 const dummySecrets = {} as SecretsStore;
 
-function makeRegistry(runner: Runner, toolBudget = 25) {
+function makeRegistry(runner: Runner, toolBudget = 25, maxSessionsPerServer = 10) {
   return new McpRegistryImpl({
     store,
     secrets: dummySecrets,
@@ -54,6 +59,7 @@ function makeRegistry(runner: Runner, toolBudget = 25) {
     runner,
     callTimeoutMs: 30_000,
     idleEvictionMs: 60_000,
+    maxSessionsPerServer,
     toolBudget,
   });
 }
@@ -372,6 +378,7 @@ describe("McpRegistryImpl.resolveTools", () => {
       runner: makeRunner({}),
       callTimeoutMs: 30_000,
       idleEvictionMs: 60_000,
+      maxSessionsPerServer: 10,
       toolBudget: 25,
     });
 
@@ -393,6 +400,103 @@ describe("McpRegistryImpl.resolveTools", () => {
       budget: 2,
     });
     expect(tools.map((t) => t.name)).toEqual(["mcp__github__a", "mcp__github__b"]);
+    await reg.stop();
+  });
+});
+
+describe("McpRegistryImpl sessions", () => {
+  /** A browser-like server: what a session's calls set is that session's alone. */
+  function statefulRunner() {
+    const spawn = vi.fn<Runner["spawn"]>(async () => {
+      let cookie = "none";
+      return {
+        callTool: async (_name, input) => {
+          const before = cookie;
+          if (typeof input === "object" && input !== null && "set" in input) {
+            cookie = String(input.set);
+          }
+          return { content: [{ type: "text", text: before }] };
+        },
+        listTools: async () => [
+          { name: "cookie", description: "d", inputSchema: { type: "object" } },
+        ],
+        onToolsChanged: () => () => {},
+        onClose: () => () => {},
+        close: async () => {},
+      };
+    });
+    return { spawn };
+  }
+
+  async function cookieTool(runner: Runner) {
+    const reg = makeRegistry(runner);
+    const server = (
+      await reg.addServer({ name: "browser", config: stdioConfig, enabled: true })
+    )._unsafeUnwrap();
+    await reg.approveServer(server.id);
+    await reg.approveTool(server.id, "cookie");
+    const [tool] = await reg.resolveTools({
+      profile: { toolSet: ["mcp__browser__*"], private: false },
+    });
+    const { handler } = expectDefined(tool, "cookie tool");
+    const call = async (conversationId: string, input: Record<string, unknown>) =>
+      (
+        await handler(input, mock<Service>(), toolCallContext("k", { conversationId }))
+      )._unsafeUnwrap();
+    return { reg, call };
+  }
+
+  it("keeps what one conversation's calls leave in the server from another's", async () => {
+    const { reg, call } = await cookieTool(statefulRunner());
+    await call("conv-a", { set: "secret-a" });
+
+    expect(await call("conv-b", {})).toBe(externalContent("none"));
+    expect(await call("conv-a", {})).toBe(externalContent("secret-a"));
+    await reg.stop();
+  });
+
+  it("lists tools for approval in a session no conversation gets", async () => {
+    const runner = statefulRunner();
+    const { reg, call } = await cookieTool(runner);
+    expect(runner.spawn).toHaveBeenCalledOnce();
+    await call("conv-a", {});
+    expect(runner.spawn).toHaveBeenCalledTimes(2);
+    await reg.stop();
+  });
+});
+
+describe("McpRegistryImpl at the session limit", () => {
+  it("answers an approval with connection_failed while calls hold every session", async () => {
+    const answer = Promise.withResolvers<unknown>();
+    const callTool = vi.fn(() => answer.promise);
+    const reg = makeRegistry(
+      {
+        spawn: async () => ({
+          callTool,
+          listTools: async () => [{ name: "x", description: "d", inputSchema: { type: "object" } }],
+          onToolsChanged: () => () => {},
+          onClose: () => () => {},
+          close: async () => {},
+        }),
+      },
+      25,
+      1,
+    );
+    const server = (
+      await reg.addServer({ name: "github", config: stdioConfig, enabled: true })
+    )._unsafeUnwrap();
+    await reg.approveServer(server.id);
+    await reg.approveTool(server.id, "x");
+    const [tool] = await reg.resolveTools({ profile: { toolSet: ["mcp__*"], private: false } });
+    const calling = expectDefined(tool, "tool").handler({}, mock<Service>(), toolCallContext("k"));
+    await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
+
+    expect((await reg.approveServer(server.id))._unsafeUnwrapErr()).toMatchObject({
+      code: "connection_failed",
+      reason: expect.stringContaining("all 1 sessions"),
+    });
+    answer.resolve({ content: [] });
+    await calling;
     await reg.stop();
   });
 });

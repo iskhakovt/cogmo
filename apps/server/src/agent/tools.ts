@@ -41,6 +41,12 @@ export interface ToolCallContext {
    */
   turnId: string;
   /**
+   * The conversation the turn belongs to: a chat's, a scheduled fire's or a
+   * pipeline run's. State a tool keeps between calls is keyed by it, so that no
+   * other conversation reaches it.
+   */
+  conversationId: string;
+  /**
    * Which attempt of which call of the turn this is, unique within the turn:
    * a tool that writes an object keys it by attempt.
    */

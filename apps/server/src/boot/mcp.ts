@@ -11,8 +11,8 @@ import type { CoreDeps } from "./stages.js";
 /**
  * Single MCP registry shared by handle-message (per-turn `resolveTools`) and
  * every channel's Transport (admin `/mcp` operations). Constructed before
- * startChannels so the same connection pool is reused — duplicate registries
- * would each spawn their own subprocess on first use.
+ * startChannels so one pool holds every session: a duplicate registry would
+ * not see a server's removal, and would count its sessions apart.
  */
 export async function startMcpRegistry(core: CoreDeps): Promise<McpRegistryImpl> {
   const mcpRegistry = new McpRegistryImpl({
@@ -22,6 +22,7 @@ export async function startMcpRegistry(core: CoreDeps): Promise<McpRegistryImpl>
     runner: new McpHostRunner(),
     callTimeoutMs: env.MCP_CALL_TIMEOUT_MS,
     idleEvictionMs: env.MCP_IDLE_EVICTION_MS,
+    maxSessionsPerServer: env.MCP_MAX_SESSIONS_PER_SERVER,
     toolBudget: env.MCP_TOOL_BUDGET,
   });
   await mcpRegistry.start();

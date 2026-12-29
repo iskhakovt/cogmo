@@ -1,4 +1,5 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
+import { match, P } from "ts-pattern";
 import { uniqueViolationAs } from "../agent/store/errors.js";
 import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import type { ToolSpec } from "../agent/tools.js";
@@ -84,6 +85,8 @@ export interface McpRegistryOptions {
   callTimeoutMs: number;
   /** Idle eviction threshold (ms) — live connections idle longer get closed. */
   idleEvictionMs: number;
+  /** Most sessions one server may have open; see `McpConnectionPoolOptions`. */
+  maxSessionsPerServer: number;
   /** Maximum MCP tools surfaced per `resolveTools` call. */
   toolBudget: number;
 }
@@ -106,6 +109,7 @@ export class McpRegistryImpl implements McpRegistry {
       runInTx: opts.runInTx,
       runner: opts.runner,
       idleEvictionMs: opts.idleEvictionMs,
+      maxSessionsPerServer: opts.maxSessionsPerServer,
     });
   }
 
@@ -171,7 +175,7 @@ export class McpRegistryImpl implements McpRegistry {
 
   /**
    * The row goes first: a connect that starts after it finds no server, and
-   * the eviction then ends the one in flight or live.
+   * the eviction then ends those in flight and closes the live sessions.
    */
   async removeServer(id: string): Promise<void> {
     await this.#runInTx((tx) => this.#store.removeServer(tx, id));
@@ -187,32 +191,41 @@ export class McpRegistryImpl implements McpRegistry {
     if (!server) return err({ code: "server_not_found", serverId: id });
 
     // Operator action — clear any prior unhealthy state so connect retries.
-    // `reset` is narrow by design: it only clears `unhealthy` entries, so
-    // a live connection here is reused by the subsequent `getConnection`
-    // (no orphaned subprocess) and a closed entry already self-recovers
-    // via the pool's reconnect-once policy.
+    // `reset` is narrow by design: it only clears `unhealthy`, and leaves
+    // conversations' live sessions open.
     this.#pool.reset(id);
 
-    const conn = await this.#pool.getConnection(id);
-    if (conn.isErr()) {
-      // Removed since the lookup above: before the connect, or during it.
-      if (conn.error.code === "server_not_found" || conn.error.code === "evicted") {
-        return err({ code: "server_not_found", serverId: id });
-      }
-      return err({
-        code: "connection_failed",
-        serverId: id,
-        reason: describeMcpPoolError(conn.error),
-      });
-    }
-    const listed = await ResultAsync.fromPromise(
-      conn.value.listTools(),
-      (e): McpApproveServerError => ({
-        code: "connection_failed",
-        serverId: id,
-        reason: describeError(e),
-      }),
+    // A session of its own: the listing never runs in a conversation's.
+    const session = await this.#pool.withSession(id, Symbol("approveServer"), async (connection) =>
+      ResultAsync.fromPromise(
+        connection.listTools(),
+        (e): McpApproveServerError => ({
+          code: "connection_failed",
+          serverId: id,
+          reason: describeError(e),
+        }),
+      ),
     );
+    const listed = session
+      .mapErr((error) =>
+        match(error)
+          .returnType<McpApproveServerError>()
+          // Removed since the lookup above: before the connect, or during it.
+          .with({ code: P.union("server_not_found", "evicted") }, () => ({
+            code: "server_not_found",
+            serverId: id,
+          }))
+          .with(
+            { code: P.union("server_unhealthy", "at_capacity", "pool_closed", "connect_failed") },
+            (e) => ({
+              code: "connection_failed",
+              serverId: id,
+              reason: describeMcpPoolError(e),
+            }),
+          )
+          .exhaustive(),
+      )
+      .andThen((tools) => tools);
     if (listed.isErr()) return err(listed.error);
 
     const snapshots = listed.value.map((tool) => {

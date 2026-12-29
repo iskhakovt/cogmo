@@ -1104,6 +1104,7 @@ export function toolCallContext(
     idempotencyKey,
     signal: new AbortController().signal,
     turnId: "turn-1",
+    conversationId: "conversation-1",
     attempt: { iteration: 1, position: 0, lease: 1 },
     ...overrides,
   };

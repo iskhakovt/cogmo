@@ -41,7 +41,7 @@ function makeDescriptor(name = "create_pr"): McpToolDescriptor {
   };
 }
 
-function makePool(callTool: (...args: unknown[]) => Promise<unknown>): McpConnectionPool {
+function makePool(callTool: (...args: unknown[]) => Promise<unknown>) {
   const conn = {
     callTool: vi.fn(callTool),
     listTools: vi.fn(),
@@ -49,10 +49,9 @@ function makePool(callTool: (...args: unknown[]) => Promise<unknown>): McpConnec
     onClose: vi.fn(() => () => {}),
     close: vi.fn(),
   };
-  return {
-    getConnection: vi.fn(async () => ok(conn)),
-    // The adapter only uses getConnection — the rest are unused but typed.
-  } as unknown as McpConnectionPool;
+  const pool = mock<McpConnectionPool>();
+  pool.withSession.mockImplementation(async (_serverId, _key, use) => ok(await use(conn)));
+  return pool;
 }
 
 describe("mcpDescriptorToToolSpec", () => {
@@ -66,12 +65,15 @@ describe("mcpDescriptorToToolSpec", () => {
       `could not connect to the MCP server: ${externalContent("HTTP 403: go away")}`,
     ],
     [{ code: "evicted" }, "MCP server was removed"],
+    [
+      { code: "at_capacity", maxSessions: 3 },
+      "all 3 sessions Cogmo may have open with this MCP server are in use; try again shortly",
+    ],
   ])(
     "rejects the call with the pool's reason when it has no connection: %o",
     async (error, message) => {
-      const pool = {
-        getConnection: vi.fn(async () => err(error)),
-      } as unknown as McpConnectionPool;
+      const pool = mock<McpConnectionPool>();
+      pool.withSession.mockResolvedValue(err(error));
       const spec = mcpDescriptorToToolSpec({
         server: makeServer(),
         descriptor: makeDescriptor(),
@@ -132,12 +134,39 @@ describe("mcpDescriptorToToolSpec", () => {
 
     const out = (await spec.handler({ repo: "iskhakovt/cogmo" }, {} as never))._unsafeUnwrap();
     expect(out).toBe(externalContent("PR opened"));
-    expect(pool.getConnection).toHaveBeenCalledWith("server-1");
     expect(callTool).toHaveBeenCalledWith(
       "create_pr",
       { repo: "iskhakovt/cogmo" },
       { timeoutMs: 12_345 },
     );
+  });
+
+  it("goes through the session of the call's conversation", async () => {
+    const pool = makePool(async () => ({ content: [] }));
+    const spec = mcpDescriptorToToolSpec({
+      server: makeServer(),
+      descriptor: makeDescriptor(),
+      pool,
+      timeoutMs: 30_000,
+    });
+    await spec.handler({}, {} as never, toolCallContext("k", { conversationId: "conv-7" }));
+    expect(pool.withSession).toHaveBeenCalledWith("server-1", "conv-7", expect.any(Function));
+  });
+
+  it("gives each call with no conversation a session of its own", async () => {
+    const pool = makePool(async () => ({ content: [] }));
+    const spec = mcpDescriptorToToolSpec({
+      server: makeServer(),
+      descriptor: makeDescriptor(),
+      pool,
+      timeoutMs: 30_000,
+    });
+    await spec.handler({}, {} as never);
+    await spec.handler({}, {} as never);
+    const [first, second] = pool.withSession.mock.calls.map(([, key]) => key);
+    expect(typeof first).toBe("symbol");
+    expect(typeof second).toBe("symbol");
+    expect(first).not.toBe(second);
   });
 
   it("passes the call's signal to the request beside the timeout", async () => {

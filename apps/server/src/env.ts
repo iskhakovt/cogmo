@@ -450,6 +450,12 @@ export const env = createEnv({
       .int()
       .positive()
       .default(10 * 60_000),
+    /**
+     * MCP connection pool: most sessions open with one server. Each
+     * conversation has its own, a subprocess for a stdio server. A new one
+     * past it closes the least recently used that no call holds.
+     */
+    MCP_MAX_SESSIONS_PER_SERVER: z.coerce.number().int().positive().default(10),
   },
   createFinalSchema: (shape) => z.object(shape).superRefine(refineTemporalTlsEnv),
   runtimeEnv: resolved,

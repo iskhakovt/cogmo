@@ -573,7 +573,7 @@ Every call is an activity, and the turn reads `ToolSpec.retry`: `"safe"` where a
 |-|-|-|
 | File-freshness map | `agent/files.ts` `createFileWorkspace`, one per process, keyed `conversationId:path`; a skill run outside a conversation keeps its own | Emptied: a later edit gets `not_read` and the model re-reads |
 | Delivery handles and sent-media sets | `transport/adapters/telegram/adapter.ts` `#activeStreams`, `#sentMedia`; `transport/adapters/web/index.ts` `#active`, `#finished` | The stream resumes in a new message; the session is not covered, so final delivery sends it the reply and the turn's media |
-| MCP connection pool | `mcp/client/pool.ts` | Reconnects; a stateful server's session is lost; an in-flight call settles `unknown` |
+| MCP connection pool | `mcp/client/pool.ts` | Reconnects; every conversation's session, and what the server kept in it, is lost; an in-flight call settles `unknown` |
 | Skill workers | `skills/worker-container/pool.ts`, `skills/worker-wasm/pyodide-worker.ts` | The run dies; the keyed retry resumes from its recovery point or reports it lost |
 | LLM resolver memo, image adapter cache | `llm/resolver.ts`, `agent/image-tools-loader.ts` | Rebuilt |
 | Attachment render memo, parse memo | `agent/attachments/attachment-reader.ts`, `agent/tools.ts` | Recomputed |
