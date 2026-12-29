@@ -128,42 +128,51 @@ async function windowStatuses(conversationId: string): Promise<string[]> {
   return statuses;
 }
 
-interface WindowTimer {
-  /** When the window's workflow set it, by its own clock. */
-  setAt: number;
-  /** How long after the window opened it was due. */
-  due: number;
+interface HeldWindow {
+  timers: {
+    /** When the window's workflow set it, by its own clock. */
+    setAt: number;
+    /** How long after the window opened it was due. */
+    due: number;
+  }[];
+  /** Whether the window handed its run on. */
+  fired: boolean;
 }
 
 /**
- * The timers of each window a workflow run held open, from its history. A
- * stalled runner moves when a timer is set, not when it is due.
+ * Each window a workflow run held open, from its history. A stalled runner
+ * moves when a timer is set, not when it is due.
  */
-async function windowTimers(conversationId: string, runId: string): Promise<WindowTimer[][]> {
+async function heldWindows(conversationId: string, runId: string): Promise<HeldWindow[]> {
   const { events } = await flow.temporal.client.workflow
     .getHandle(`debounce:debounce-router:${conversationId}`, runId)
     .fetchHistory();
-  const windows: WindowTimer[][] = [];
+  const windows: HeldWindow[] = [];
+  let startedAt = 0;
   let now = 0;
   let arrived = false;
-  let openedAt: number | null = null;
-  let timers: WindowTimer[] = [];
+  let open: { at: number; window: HeldWindow } | null = null;
   for (const event of events ?? []) {
     if (event.workflowExecutionSignaledEventAttributes) arrived = true;
-    if (event.workflowTaskStartedEventAttributes) {
-      now = tsToMs(event.eventTime);
-      // The first arrival handled opens the window, also while it hands on a run.
-      if (arrived) openedAt ??= now;
+    if (event.workflowTaskStartedEventAttributes) startedAt = tsToMs(event.eventTime);
+    // The workflow's clock is the start of the attempt that completed. The
+    // first arrival handled opens the window, also while another hands on.
+    if (event.workflowTaskCompletedEventAttributes) {
+      now = startedAt;
+      if (arrived && open === null) {
+        open = { at: now, window: { timers: [], fired: false } };
+        windows.push(open.window);
+      }
       arrived = false;
     }
-    if (event.activityTaskScheduledEventAttributes) {
-      openedAt = null;
-      timers = [];
-    }
     if (event.timerStartedEventAttributes) {
-      if (timers.length === 0) windows.push(timers);
+      const { at, window } = expectDefined(open, "open window");
       const length = tsToMs(event.timerStartedEventAttributes.startToFireTimeout);
-      timers.push({ setAt: now, due: now + length - expectDefined(openedAt, "window opening") });
+      window.timers.push({ setAt: now, due: now + length - at });
+    }
+    if (event.activityTaskScheduledEventAttributes) {
+      expectDefined(open, "open window").window.fired = true;
+      open = null;
     }
   }
   return windows;
@@ -223,9 +232,11 @@ describe("debounce router", () => {
         await wait(IDLE_MS / 2);
       }
       const [, runId] = runOf(expectDefined(wakes(conv)[0], "wake")).split(":");
-      const windows = await windowTimers(conv, expectDefined(runId, "window run id"));
-      for (const { due } of windows.flat()) expect(due).toBe(MAX_WAIT_MS);
-      extended = windows.some((timers) => new Set(timers.map(({ setAt }) => setAt)).size > 1);
+      const windows = await heldWindows(conv, expectDefined(runId, "window run id"));
+      for (const { due } of windows.flatMap(({ timers }) => timers)) expect(due).toBe(MAX_WAIT_MS);
+      extended = windows.some(
+        ({ timers, fired }) => fired && new Set(timers.map(({ setAt }) => setAt)).size > 1,
+      );
     }
     expect(extended).toBe(true);
   });
