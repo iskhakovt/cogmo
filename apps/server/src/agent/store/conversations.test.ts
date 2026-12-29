@@ -145,64 +145,6 @@ describe("DrizzleConversationStore", () => {
     });
   });
 
-  describe("findMostRecentConversationForUserProfile", () => {
-    it("returns the latest private conversation with its last-message timestamp", async () => {
-      const { userId, profileId, stamp } = await seedConversation(tx);
-      // Second conversation for the same user+profile, created later
-      // (UUIDv7 = time-ordered) so this is the "most recent" one.
-      const newer = (
-        await tx((trx) => store.createConversation(trx, { userId, profileId, isPrivate: true }))
-      ).id;
-      await tx((trx) =>
-        transcriptStore.insertMessage(trx, {
-          conversationId: newer,
-          role: "user",
-          content: "hi",
-          lastInboundMessageId: "019d0000-0000-7000-8000-00000000abcd",
-          firstInboundMessageId: null,
-          ...stamp,
-        }),
-      );
-
-      const result = await tx((trx) =>
-        store.findMostRecentConversationForUserProfile(trx, userId, profileId),
-      );
-      expect(result?.id).toBe(newer);
-      expect(result?.lastMessageAt).toBeInstanceOf(Date);
-    });
-
-    it("returns lastMessageAt: null when the latest conversation has no messages yet", async () => {
-      const { userId, profileId, conversationId } = await seedConversation(tx);
-
-      const result = await tx((trx) =>
-        store.findMostRecentConversationForUserProfile(trx, userId, profileId),
-      );
-      expect(result?.id).toBe(conversationId);
-      expect(result?.lastMessageAt).toBeNull();
-    });
-
-    it("returns undefined when the user has no private conversation on this profile", async () => {
-      const userId = await seedUser(tx);
-      const profileId = await seedProfile(tx);
-
-      const result = await tx((trx) =>
-        store.findMostRecentConversationForUserProfile(trx, userId, profileId),
-      );
-      expect(result).toBeUndefined();
-    });
-
-    it("ignores non-private (group) conversations", async () => {
-      const userId = await seedUser(tx);
-      const profileId = await seedProfile(tx);
-      await tx((trx) => store.createConversation(trx, { userId, profileId, isPrivate: false }));
-
-      const result = await tx((trx) =>
-        store.findMostRecentConversationForUserProfile(trx, userId, profileId),
-      );
-      expect(result).toBeUndefined();
-    });
-  });
-
   describe("conversation admin", () => {
     it("listConversationsForUser returns user's private conversations with alias + last message preview", async () => {
       const { userId, profileId, conversationId, stamp } = await seedConversation(tx);
@@ -252,6 +194,26 @@ describe("DrizzleConversationStore", () => {
 
       const [conversation] = await tx((trx) => store.listConversationsForUser(trx, userId));
       expect(conversation?.lastMessagePreview).toBe("Fwd from Alice: see you at 8");
+    });
+
+    it("findNewestPrivateConversation returns the user's newest private one, empty or not", async () => {
+      const userId = await seedUser(tx);
+      const other = await seedUser(tx);
+      const profileId = await seedProfile(tx);
+      const open = (owner: string, isPrivate: boolean) =>
+        tx((trx) => store.createConversation(trx, { userId: owner, profileId, isPrivate }));
+      expect(await tx((trx) => store.findNewestPrivateConversation(trx, userId))).toBeUndefined();
+
+      await open(userId, true);
+      const newest = await open(userId, true);
+      await open(userId, false);
+      await open(other, true);
+
+      expect(await tx((trx) => store.findNewestPrivateConversation(trx, userId))).toEqual({
+        id: newest.id,
+        profileId,
+        createdAt: expect.any(Date),
+      });
     });
 
     it("listConversationsForUser excludes conversations from other users", async () => {

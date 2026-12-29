@@ -36,6 +36,17 @@ describe("WebStreamRegistry", () => {
     expect(reg.send("tab-1", { data: "x" })).toBe(false);
   });
 
+  it("has an address while its latest connection is registered", () => {
+    const reg = new WebStreamRegistry();
+    expect(reg.has("tab-1")).toBe(false);
+    const offFirst = reg.register("tab-1", recorder());
+    const offSecond = reg.register("tab-1", recorder());
+    offFirst();
+    expect(reg.has("tab-1")).toBe(true);
+    offSecond();
+    expect(reg.has("tab-1")).toBe(false);
+  });
+
   it("a reconnect replaces the connection and the stale deregister is a no-op", () => {
     const reg = new WebStreamRegistry();
     const first = recorder();

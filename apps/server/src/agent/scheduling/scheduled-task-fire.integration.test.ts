@@ -59,12 +59,11 @@ beforeAll(async () => {
         runInTx,
         agentStore,
         transportStore: {
-          getActiveSessionsForConversation: (tx, conversationId) =>
-            transportStore.getActiveSessionsForConversation(tx, conversationId),
           findReachableChannelsForUserProfile: (tx, userId, profileId) =>
             transportStore.findReachableChannelsForUserProfile(tx, userId, profileId),
           findInboundByIdempotencyKey: (tx, key) =>
             transportStore.findInboundByIdempotencyKey(tx, key),
+          lockSession: (tx, sessionId) => transportStore.lockSession(tx, sessionId),
           moveSession: (tx, channelId, address, session) =>
             transportStore.moveSession(tx, channelId, address, session),
           persistInbound: async (tx, params) => {
@@ -74,6 +73,7 @@ beforeAll(async () => {
           },
         },
         owedEvents: owedStore,
+        isTabOpen: () => false,
         idleTimeoutMs: 5 * 60_000,
         clock: () => NOW,
         relay,

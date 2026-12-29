@@ -88,6 +88,10 @@ import {
   createSkillDeployOutcomeActivities,
   skillDeployOutcomeFunction,
 } from "../transport/skill-deploy-outcome.js";
+import {
+  createSkillRunReturnedActivities,
+  skillRunReturnedFunction,
+} from "../transport/skill-run-returned.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { BootCheckError } from "./checks.js";
 import { codingLeafActivities, createCodingRuntime } from "./coding.js";
@@ -124,6 +128,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     codingProgressFunction,
     codingFailureNoticeFunction,
     skillDeployOutcomeFunction,
+    skillRunReturnedFunction,
     idleTimerFunction(sessionTiming().idleTimeoutMs),
     debounceRouterFunction(sessionTiming().debounceConfig),
     ...pipelineStageFunctions(),
@@ -274,6 +279,7 @@ export async function bootstrapRuntime(
     monotonic: () => SYSTEM_CLOCK.monotonic(),
     bounds: RECALL_CHECK_BOUNDS,
   });
+  const isTabOpen = (platformAddress: string) => transport.webStreamRegistry.has(platformAddress);
   const agent = createAgentFunctions(
     core,
     {
@@ -281,6 +287,7 @@ export async function bootstrapRuntime(
       agentTools,
       timing,
       deliveryRouter: transport.deliveryRouter,
+      isTabOpen,
       codingServiceFactory: coding.codingServiceFactory,
       skillRunner,
       mcpRegistry,
@@ -395,6 +402,17 @@ export async function bootstrapRuntime(
         transportStore: core.transportStore,
         channelActions: transport.channelActions,
         skillRunner,
+      }),
+      createSkillRunReturnedActivities({
+        runInTx: core.runInTx,
+        agentStore: core.agentStore,
+        transportStore: core.transportStore,
+        runMessages: core.skillRunMessageStore,
+        channelActions: transport.channelActions,
+        skillRunner,
+        isTabOpen,
+        idleTimeoutMs: timing.idleTimeoutMs,
+        clock: () => new Date(),
       }),
       createSkillDraftActivities({
         runInTx: core.runInTx,

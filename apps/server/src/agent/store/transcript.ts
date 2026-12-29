@@ -8,6 +8,7 @@ import {
   inArray,
   isNull,
   lt,
+  max,
   ne,
   not,
   or,
@@ -24,6 +25,7 @@ import type { TranscriptHead } from "../transcript-head.js";
 import type { SkillResult, TurnContext } from "../turn-context.js";
 import {
   conversationSummaries,
+  conversations,
   type MessageRole,
   messages,
   type SummarySourceValue,
@@ -361,8 +363,18 @@ export interface TranscriptStore {
     afterMessageId: string,
   ): Promise<ReadonlyArray<TranscriptRow>>;
 
-  /** Get the timestamp of the most recent message in a conversation (any role). `undefined` when no messages. */
+  /**
+   * When the conversation last moved: its newest message of any role or, when
+   * later, the newest scheduled skill's result in it, which the user may be
+   * about to answer. `undefined` when it has no messages, whatever results it holds.
+   */
   getLastMessageTime(tx: Transaction, conversationId: string): Promise<Date | undefined>;
+
+  /** {@link getLastMessageTime} of each conversation, one with no messages left out. */
+  getLastMessageTimes(
+    tx: Transaction,
+    conversationIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, Date>>;
 
   /**
    * The scheduled skills' results in the conversation that no turn has shown,
@@ -876,13 +888,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
   }
 
   async getLastMessageTime(tx: Transaction, conversationId: string): Promise<Date | undefined> {
-    const rows = await tx
-      .select({ createdAt: messages.createdAt })
-      .from(messages)
-      .where(eq(messages.conversationId, conversationId))
-      .orderBy(desc(messages.id))
-      .limit(1);
-    return rows[0]?.createdAt;
+    return (await this.getLastMessageTimes(tx, [conversationId])).get(conversationId);
   }
 
   async listUnshownSkillResults(
@@ -946,6 +952,40 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .where(eq(skillRunMessages.conversationId, conversationId))
       .orderBy(asc(skillRunMessages.id));
     return rows.map((row) => ({ ...row, text: placedText(row.id, row.text) }));
+  }
+
+  async getLastMessageTimes(
+    tx: Transaction,
+    conversationIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, Date>> {
+    // One index entry per conversation, however long it is.
+    const last = tx
+      .select({ createdAt: messages.createdAt })
+      .from(messages)
+      .where(eq(messages.conversationId, conversations.id))
+      .orderBy(desc(messages.id))
+      .limit(1)
+      .as("last");
+    const rows = await tx
+      .select({ conversationId: conversations.id, createdAt: last.createdAt })
+      .from(conversations)
+      .crossJoinLateral(last)
+      .where(inArray(conversations.id, [...conversationIds]));
+    const results = await tx
+      .select({
+        conversationId: skillRunMessages.conversationId,
+        createdAt: max(skillRunMessages.createdAt),
+      })
+      .from(skillRunMessages)
+      .where(inArray(skillRunMessages.conversationId, [...conversationIds]))
+      .groupBy(skillRunMessages.conversationId);
+    const lastResult = new Map(results.map((row) => [row.conversationId, row.createdAt]));
+    return new Map(
+      rows.map(({ conversationId, createdAt }) => {
+        const result = lastResult.get(conversationId);
+        return [conversationId, result && result > createdAt ? result : createdAt];
+      }),
+    );
   }
 
   async getLastTokens(

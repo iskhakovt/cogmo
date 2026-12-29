@@ -4,6 +4,7 @@ import { logger } from "../../../logger.js";
 import { buildDraftCardKeyboard } from "../../../skills/draft/draft-keyboard.js";
 import type { SkillsInlineKeyboardMarkup } from "../../../skills/skills-keyboard.js";
 import { loggableError } from "../../../util/loggable-error.js";
+import { fitTo } from "../../../util/string.js";
 import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 import { fitTail, fitTaskFailure } from "./coding-failure-notice-poster.js";
 import { fitTelegramMessage, TELEGRAM_MAX_MESSAGE_LENGTH } from "./message-limit.js";

@@ -1,7 +1,7 @@
 import { type DeployDeps, requireRepo } from "../deploy/deploy-deps.js";
+import { secretName } from "../secret-binding.js";
 import { renderSkillResult } from "../skill-result.js";
 import { readSkillSource } from "../skill-source.js";
-import { secretName } from "../types.js";
 
 /** A successful run's result as its message carries it, and who the run acted for. */
 export interface LoadedRunResult {

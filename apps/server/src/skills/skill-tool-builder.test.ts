@@ -23,6 +23,7 @@ function makeRunner(overrides: Partial<SkillRunner> = {}): SkillRunner {
     rollback: vi.fn(),
     rollbackDeploy: vi.fn(),
     loadDeployOutcome: vi.fn(),
+    loadRunResult: vi.fn(),
     mirrorStatus: vi.fn(),
     deregister: vi.fn(),
     enable: vi.fn(),

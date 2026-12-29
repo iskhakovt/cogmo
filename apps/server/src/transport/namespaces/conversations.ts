@@ -1,7 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { CompactConversationResult } from "../../agent/conversation/compact-conversation.js";
-import { toChatHistory } from "../../agent/conversation/to-chat-history.js";
+import { toChatHistory, withSkillResults } from "../../agent/conversation/to-chat-history.js";
 import { admitsFirstParty } from "../../agent/core-memory/scope.js";
 import type { AutoRecallMode } from "../../agent/recall-gate.js";
 import type {
@@ -229,6 +229,7 @@ export function createConversations(
       return runInTx(async (tx) => {
         const identity = await transportStore.resolveUser(tx, channelId, platformUserHandle);
         if (!identity) return err({ code: "identity_rejected" as const });
+        if (opts.isPrivate) await agentStore.claimNewestConversation(tx, identity.userId);
         const opened = await openConversation({ transportStore, agentStore }, tx, {
           channelId,
           platformAddress,
@@ -261,7 +262,9 @@ export function createConversations(
             reason: "conversation not owned by caller",
           });
         }
-        return ok(toChatHistory(await agentStore.listMessages(tx, conversationId)));
+        const history = toChatHistory(await agentStore.listMessages(tx, conversationId));
+        const results = await agentStore.listSkillResults(tx, conversationId);
+        return ok(withSkillResults(history, results));
       });
     },
 

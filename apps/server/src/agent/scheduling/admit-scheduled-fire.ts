@@ -6,11 +6,14 @@
  *   1. Lock the task `FOR UPDATE`, then read the fire. No task or no fire:
  *      `not_found`, nothing written.
  *   2. A fire past `owed` returns its committed verdict.
- *   3. Read the destination: the most recent private conversation, its
- *      active sessions, and every reachable channel.
+ *   3. Read the destination: every reachable chat, the conversation each is
+ *      on, and when each was last active. A Web UI tab counts while it is
+ *      open; with nothing but closed ones, the newest conversation does.
  *   4. Sample the clock, then decide, the first match winning: `expired`;
  *      `superseded` at or below the task's highest dispatched slot;
- *      `no_reachable_channel`; otherwise `dispatched`.
+ *      `no_reachable_channel`; otherwise `dispatched`. Hold the rows a
+ *      dispatch was decided on; if a tab it counted has closed since, end the
+ *      transaction, nothing written but the no-op claim, and start again.
  *   5. Write: for a dispatch, the task's `last_dispatched_for`, the fire's
  *      claim, the rotation, the inbound and its owed `inbound/arrived`, in
  *      that order; for a skip, the fire alone.
@@ -23,8 +26,7 @@ import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
-import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
-import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
+import type { TransportStore } from "../../transport/store/index.js";
 import {
   type AgentStore,
   type FireTransition,
@@ -33,29 +35,25 @@ import {
   type ScheduledTaskFire,
   type ScheduledTaskFireSkipReason,
 } from "../store/index.js";
+import {
+  type Destination,
+  type DestinationDeps,
+  holdDestination,
+  type Landing,
+  landingConversation,
+  readDestination,
+} from "./destination.js";
 
-export interface AdmitScheduledFireDeps {
+export interface AdmitScheduledFireDeps extends DestinationDeps {
   runInTx: Transactor;
-  agentStore: Pick<
-    AgentStore,
-    | "lockScheduledTask"
-    | "findFire"
-    | "claimFire"
-    | "skipFire"
-    | "setLastDispatchedFor"
-    | "findMostRecentConversationForUserProfile"
-    | "createConversation"
-  >;
-  transportStore: Pick<
-    TransportStore,
-    | "getActiveSessionsForConversation"
-    | "findReachableChannelsForUserProfile"
-    | "findInboundByIdempotencyKey"
-    | "moveSession"
-    | "persistInbound"
-  >;
+  agentStore: DestinationDeps["agentStore"] &
+    Pick<
+      AgentStore,
+      "lockScheduledTask" | "findFire" | "claimFire" | "skipFire" | "setLastDispatchedFor"
+    >;
+  transportStore: DestinationDeps["transportStore"] &
+    Pick<TransportStore, "findInboundByIdempotencyKey" | "persistInbound">;
   owedEvents: Pick<OwedEventStore, "record">;
-  idleTimeoutMs: number;
   /** Wall clock: sampled after the lock wait and the reads, on every attempt. */
   clock: () => Date;
 }
@@ -71,16 +69,20 @@ export type AdmissionVerdict =
   | { kind: "skipped"; reason: ScheduledTaskFireSkipReason }
   | { kind: "not_found" };
 
-/** Where a dispatch lands. */
-type Destination =
-  | { kind: "reuse"; conversationId: string }
-  | { kind: "rotate"; channels: ReadonlyArray<ReachableChannel> }
-  | { kind: "none" };
+/** A tab a dispatch was decided on closed before its writes. */
+const TAB_CLOSED = { kind: "tab_closed" } as const;
+
+interface OwedFire {
+  task: ScheduledTask;
+  fire: Extract<ScheduledTaskFire, { status: "owed" }>;
+  /** The fire's own event id, which keys its inbound. */
+  eventId: string;
+}
 
 /** What step 4 decides for an `owed` fire. */
 type Decision =
   | { kind: "skip"; reason: "expired" | "superseded" | "no_reachable_channel" }
-  | { kind: "dispatch"; destination: Exclude<Destination, { kind: "none" }> };
+  | { kind: "dispatch"; destination: Landing };
 
 export async function admitScheduledFire(
   deps: AdmitScheduledFireDeps,
@@ -92,10 +94,23 @@ export async function admitScheduledFire(
     throw new Error(`fire of task ${args.taskId}: slot ${args.scheduledFor} is no instant`);
   }
 
-  return deps.runInTx(async (tx): Promise<AdmissionVerdict> => {
-    const task = await deps.agentStore.lockScheduledTask(tx, args.taskId);
+  let outcome: AdmissionVerdict | typeof TAB_CLOSED;
+  do {
+    outcome = await admitOnce(deps, args.taskId, scheduledFor);
+  } while (outcome.kind === "tab_closed");
+  return outcome;
+}
+
+/** One admission transaction. */
+async function admitOnce(
+  deps: AdmitScheduledFireDeps,
+  taskId: string,
+  scheduledFor: Date,
+): Promise<AdmissionVerdict | typeof TAB_CLOSED> {
+  return deps.runInTx(async (tx) => {
+    const task = await deps.agentStore.lockScheduledTask(tx, taskId);
     if (task === undefined) return { kind: "not_found" };
-    const fire = await deps.agentStore.findFire(tx, args.taskId, scheduledFor);
+    const fire = await deps.agentStore.findFire(tx, taskId, scheduledFor);
     if (fire === undefined) return { kind: "not_found" };
     // The inbound's key is the fire's own, whatever spelling of the slot the event carried.
     const eventId = buildScheduledTaskFireEvent({
@@ -104,21 +119,32 @@ export async function admitScheduledFire(
     }).id;
     if (fire.status !== "owed") return committedVerdict(tx, deps, fire, eventId);
 
-    const destination = await readDestination(tx, deps, task);
-    const now = deps.clock();
-    const decision = decide(fire, task, destination(now), now);
-
-    return match(decision)
-      .with({ kind: "skip" }, async ({ reason }): Promise<AdmissionVerdict> => {
-        const skipped = await deps.agentStore.skipFire(tx, fire.id, { reason, resolvedAt: now });
-        assertTransitioned(skipped, fire.id);
-        return { kind: "skipped", reason };
-      })
-      .with({ kind: "dispatch" }, (dispatch) =>
-        writeDispatch(tx, deps, { task, fire, eventId, now, ...dispatch }),
-      )
-      .exhaustive();
+    return resolveOwed(tx, deps, { task, fire, eventId });
   });
+}
+
+/** Steps 3 to 5 for an `owed` fire. */
+async function resolveOwed(
+  tx: Transaction,
+  deps: AdmitScheduledFireDeps,
+  owed: OwedFire,
+): Promise<AdmissionVerdict | typeof TAB_CLOSED> {
+  const { task, fire } = owed;
+  const destination = await readDestination(tx, deps, task);
+  const now = deps.clock();
+
+  return match(decide(fire, task, destination(now), now))
+    .with({ kind: "skip" }, async ({ reason }): Promise<AdmissionVerdict> => {
+      const skipped = await deps.agentStore.skipFire(tx, fire.id, { reason, resolvedAt: now });
+      assertTransitioned(skipped, fire.id);
+      return { kind: "skipped", reason };
+    })
+    .with({ kind: "dispatch" }, async (dispatch) => {
+      const held = await holdDestination(tx, deps, task, dispatch.destination);
+      if (held === "tab_closed") return TAB_CLOSED;
+      return writeDispatch(tx, deps, { ...owed, now, ...dispatch });
+    })
+    .exhaustive();
 }
 
 /** Step 4, over what steps 1–3 read: the first match wins. */
@@ -145,71 +171,18 @@ function decide(
     .exhaustive();
 }
 
-/**
- * Step 3's reads, returning the destination as of a clock sampled after
- * them: the most recent private conversation when it has an active session
- * and is engaged (last message inside the idle timeout) or empty; otherwise
- * every reachable channel, rotated onto a fresh conversation.
- */
-async function readDestination(
-  tx: Transaction,
-  deps: AdmitScheduledFireDeps,
-  task: ScheduledTask,
-): Promise<(now: Date) => Destination> {
-  const conversation = await deps.agentStore.findMostRecentConversationForUserProfile(
-    tx,
-    task.userId,
-    task.profileId,
-  );
-  const sessions =
-    conversation === undefined
-      ? []
-      : await deps.transportStore.getActiveSessionsForConversation(tx, conversation.id);
-  const channels = await deps.transportStore.findReachableChannelsForUserProfile(
-    tx,
-    task.userId,
-    task.profileId,
-  );
-  return (now) => {
-    if (conversation !== undefined && sessions.length > 0) {
-      const { lastMessageAt } = conversation;
-      if (lastMessageAt === null || now.getTime() - lastMessageAt.getTime() < deps.idleTimeoutMs) {
-        return { kind: "reuse", conversationId: conversation.id };
-      }
-    }
-    return channels.length === 0 ? { kind: "none" } : { kind: "rotate", channels };
-  };
-}
-
 /** Step 5 for a dispatch, in the design's order. */
 async function writeDispatch(
   tx: Transaction,
   deps: AdmitScheduledFireDeps,
-  args: {
-    task: ScheduledTask;
-    fire: Extract<ScheduledTaskFire, { status: "owed" }>;
-    eventId: string;
-    now: Date;
-    destination: Exclude<Destination, { kind: "none" }>;
-  },
+  args: OwedFire & { now: Date; destination: Landing },
 ): Promise<AdmissionVerdict> {
   const { task, fire } = args;
   // Above every slot dispatched so far: a lower one is superseded in step 4.
   await deps.agentStore.setLastDispatchedFor(tx, task.id, fire.scheduledFor);
   assertTransitioned(await deps.agentStore.claimFire(tx, fire.id, args.now), fire.id);
 
-  const conversationId = await match(args.destination)
-    .with({ kind: "reuse" }, ({ conversationId }) => Promise.resolve(conversationId))
-    .with({ kind: "rotate" }, async ({ channels }) => {
-      const created = await deps.agentStore.createConversation(tx, {
-        userId: task.userId,
-        profileId: task.profileId,
-        isPrivate: true,
-      });
-      await rotateSessions(deps, tx, { conversationId: created.id, channels });
-      return created.id;
-    })
-    .exhaustive();
+  const conversationId = await landingConversation(tx, deps, task, args.destination);
 
   const slot = fire.scheduledFor.toISOString();
   const inbound = await deps.transportStore.persistInbound(tx, {
