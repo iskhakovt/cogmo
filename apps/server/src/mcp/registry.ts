@@ -197,13 +197,15 @@ export class McpRegistryImpl implements McpRegistry {
 
     // A session of its own: the listing never runs in a conversation's.
     const session = await this.#pool.withSession(id, Symbol("approveServer"), async (connection) =>
-      ResultAsync.fromPromise(
-        connection.listTools(),
-        (e): McpApproveServerError => ({
-          code: "connection_failed",
-          serverId: id,
-          reason: describeError(e),
-        }),
+      ok(
+        await ResultAsync.fromPromise(
+          connection.listTools(),
+          (e): McpApproveServerError => ({
+            code: "connection_failed",
+            serverId: id,
+            reason: describeError(e),
+          }),
+        ),
       ),
     );
     const listed = session
@@ -216,7 +218,15 @@ export class McpRegistryImpl implements McpRegistry {
             serverId: id,
           }))
           .with(
-            { code: P.union("server_unhealthy", "at_capacity", "pool_closed", "connect_failed") },
+            {
+              code: P.union(
+                "server_unhealthy",
+                "at_capacity",
+                "pool_closed",
+                "connect_failed",
+                "session_ended",
+              ),
+            },
             (e) => ({
               code: "connection_failed",
               serverId: id,

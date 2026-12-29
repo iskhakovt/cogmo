@@ -6,7 +6,7 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { describeError } from "../../util/describe-error.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { McpServer } from "../config.js";
-import type { McpPoolError } from "../errors.js";
+import type { McpPoolError, McpSessionEnded } from "../errors.js";
 import type { McpStore } from "../store/index.js";
 import type { McpConnection } from "./client.js";
 import {
@@ -56,6 +56,8 @@ interface ConnectFailure {
  * - **Reconnect once.** After the transport closes, the conversation's next
  *   call reconnects; a second failed connect in a row, whoever's, leaves the
  *   server unhealthy, opening no session until `reset`.
+ * - **Ended session.** A call the server answered with `session_ended` runs
+ *   once more in a new session, shared with the conversation's other calls answered so.
  * - **Idle eviction.** Each live connection has a timer, closing it once it
  *   has gone `idleEvictionMs` unused.
  * - **Cap.** A server has at most `maxSessionsPerServer` sessions.
@@ -86,21 +88,44 @@ export class McpConnectionPool {
   /**
    * Run `use` on `key`'s own session with the server, opening it if there is
    * none. Idling and the cap leave it open until `use` settles; a symbol's
-   * session closes then. What `use` throws passes through.
+   * session closes then. When `use` finds that the server has ended the
+   * session, it runs once more, `repeated`, on a new one. What it throws
+   * passes through.
    */
   async withSession<T>(
     serverId: string,
     key: SessionKey,
-    use: (connection: McpConnection) => Promise<T>,
+    use: (
+      connection: McpConnection,
+      run: { repeated: boolean },
+    ) => Promise<Result<T, McpSessionEnded>>,
+  ): Promise<Result<T, McpPoolError>> {
+    return this.#run(serverId, key, use, { repeated: false });
+  }
+
+  async #run<T>(
+    serverId: string,
+    key: SessionKey,
+    use: (
+      connection: McpConnection,
+      run: { repeated: boolean },
+    ) => Promise<Result<T, McpSessionEnded>>,
+    run: { repeated: boolean },
   ): Promise<Result<T, McpPoolError>> {
     const session = await this.#getConnection(serverId, key);
     if (session.isErr()) return err(session.error);
     const connection = session.value;
     try {
-      return ok(await use(connection));
+      const used = await use(connection, run);
+      if (used.isOk()) return used;
+      this.#feed(serverId, { type: "session_ended", key, connection });
+      if (run.repeated) return used;
     } finally {
       this.#feed(serverId, { type: "released", key, connection, at: Date.now() });
     }
+    // Nothing is awaited between the old session leaving and this asking for
+    // the new one, so no other caller takes its place at the cap.
+    return this.#run(serverId, key, use, { repeated: true });
   }
 
   /**

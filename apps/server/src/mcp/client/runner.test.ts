@@ -49,6 +49,19 @@ lines.on("line", (line) => {
 });
 `;
 
+/** `SILENT_SERVER`, except that it fails the handshake and takes a while to exit. */
+const LINGERING_SERVER = `
+const fs = require("node:fs");
+const log = process.argv[1];
+process.on("exit", () => fs.appendFileSync(log, "exit\\n"));
+const lines = require("node:readline").createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const result = { protocolVersion: "1999-01-01", capabilities: {}, serverInfo: { name: "probe", version: "0" } };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(line).id, result }) + "\\n");
+});
+lines.on("close", () => setTimeout(() => process.exit(0), 300));
+`;
+
 describe("HostRunner.spawn", () => {
   const dirs: string[] = [];
 
@@ -98,6 +111,19 @@ describe("HostRunner.spawn", () => {
     expect(log.lines().filter((line) => line.includes("notifications/cancelled"))).toEqual([]);
     expect(exitedBeforeRejecting).toBe(true);
     expect(result).toMatchObject({ name: "AbortError" });
+  });
+
+  it("rejects a failed handshake once the server has exited", async () => {
+    const log = logFile();
+    await expect(
+      new HostRunner().spawn(
+        stdioServer(process.execPath, ["-e", LINGERING_SERVER, log.path]),
+        mock<SecretsStore>(),
+        fakeRunInTx,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("protocol version is not supported");
+    expect(log.lines()).toEqual(["exit"]);
   });
 
   it("ignores the signal once the spawn has resolved", async () => {

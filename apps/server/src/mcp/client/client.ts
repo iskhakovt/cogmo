@@ -1,11 +1,16 @@
 import { createInterface } from "node:readline";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { err, ok, type Result } from "neverthrow";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { McpToolDescriptor } from "../config.js";
+import type { McpSessionEnded } from "../errors.js";
 
 /**
  * The connection-shape the rest of the MCP module depends on. Decoupled
@@ -13,12 +18,15 @@ import type { McpToolDescriptor } from "../config.js";
  * fake `McpConnection` (no subprocess required).
  */
 export interface McpConnection {
-  /** `signal` cancels the request, as `timeoutMs` does. */
+  /**
+   * `signal` cancels the request, as `timeoutMs` does. `session_ended` says the
+   * tool did not run; it may have on any failure this throws.
+   */
   callTool(
     name: string,
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
-  ): Promise<unknown>;
+  ): Promise<Result<unknown, McpSessionEnded>>;
   listTools(): Promise<readonly McpToolDescriptor[]>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
@@ -38,6 +46,7 @@ export class SdkMcpConnection implements McpConnection {
   #transport: Transport;
   #serverId: string;
   #closed = false;
+  #sessionEnded = false;
   #closing: Promise<void> | undefined;
   #closeListeners = new Set<() => void>();
   #toolsChangedListeners = new Set<() => void>();
@@ -99,8 +108,27 @@ export class SdkMcpConnection implements McpConnection {
     name: string,
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
-  ): Promise<unknown> {
+  ): Promise<Result<unknown, McpSessionEnded>> {
     if (this.#closed) throw new Error("MCP connection is closed");
+    // The spec has a server answer an ended session's id with 404. Without an
+    // id, a 404 is about the address.
+    const inSession = this.#transport.sessionId !== undefined;
+    try {
+      return ok(await this.#callTool(name, input, opts));
+    } catch (e) {
+      if (inSession && e instanceof StreamableHTTPError && e.code === 404) {
+        this.#sessionEnded = true;
+        return err({ code: "session_ended", error: e });
+      }
+      throw e;
+    }
+  }
+
+  async #callTool(
+    name: string,
+    input: unknown,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<unknown> {
     const params = { name, arguments: (input ?? {}) as Record<string, unknown> };
     const caller = opts.signal;
     if (caller === undefined) {
@@ -163,8 +191,10 @@ export class SdkMcpConnection implements McpConnection {
     // state keyed by `Mcp-Session-Id`; the DELETE tells the server to release
     // it rather than hold it until server-side expiry. Best-effort: the server
     // may answer 405 (per spec), be gone, or miss the deadline `createTransport`
-    // puts on the request. Other transports have no session to end.
-    if (this.#transport instanceof StreamableHTTPClientTransport) {
+    // puts on the request. Other transports have no session to end. One the
+    // server has ended gets none: a server that reuses ids would end whichever
+    // session has the id by now.
+    if (!this.#sessionEnded && this.#transport instanceof StreamableHTTPClientTransport) {
       try {
         await this.#transport.terminateSession();
       } catch (err) {

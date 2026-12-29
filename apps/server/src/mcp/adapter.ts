@@ -4,7 +4,7 @@ import {
   ErrorCode,
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
-import { ok } from "neverthrow";
+import { ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { externalContent } from "../agent/envelope.js";
@@ -16,7 +16,7 @@ import { loggableError } from "../util/loggable-error.js";
 import type { McpConnection } from "./client/client.js";
 import type { McpConnectionPool } from "./client/pool.js";
 import { composeMcpToolName, type McpServer, type McpToolDescriptor } from "./config.js";
-import { describeMcpPoolError, type McpPoolError } from "./errors.js";
+import { describeMcpPoolError, type McpPoolError, type McpSessionEnded } from "./errors.js";
 
 export interface McpToolAdapterOptions {
   server: McpServer;
@@ -46,7 +46,10 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
       const called = await opts.pool.withSession(
         opts.server.id,
         ctx?.conversationId ?? Symbol("a call with no conversation"),
-        (connection) => callTool(opts, connection, input, ctx),
+        async (connection, { repeated }) => {
+          const outcome = await callTool(opts, connection, input, ctx);
+          return repeated ? outcome.map(inNewSession) : outcome;
+        },
       );
       return called.isOk() ? called.value : reject(poolFailure(called.error));
     },
@@ -58,8 +61,8 @@ async function callTool(
   connection: McpConnection,
   input: Record<string, unknown>,
   ctx: ToolCallContext | undefined,
-): Promise<ToolOutcome> {
-  let result: unknown;
+): Promise<Result<ToolOutcome, McpSessionEnded>> {
+  let result: Result<unknown, McpSessionEnded>;
   try {
     result = await connection.callTool(opts.descriptor.name, input, {
       timeoutMs: opts.timeoutMs,
@@ -69,11 +72,27 @@ async function callTool(
     // The SDK rejects an aborted call with the timeout's code, so a
     // cancelled call is told apart by its signal and throws its abort.
     ctx?.signal.throwIfAborted();
-    if (isRefusedCall(e)) return reject(`${CALL_FAILED} ${externalContent(e.message)}`);
+    if (isRefusedCall(e)) {
+      return ok(reject(`${CALL_FAILED} ${externalContent(e.message)}`));
+    }
     logger.warn({ err: loggableError(e), serverId: opts.server.id }, "mcp tool call threw");
     throw new McpCallError(e);
   }
-  return serializeCallToolResult(result);
+  return result.map(serializeCallToolResult);
+}
+
+/**
+ * The outcome of a call sent again because the server had ended the session.
+ * Its success would otherwise hide that the state earlier calls set, such as a
+ * selected project or a login, may not have been there when it ran. A server
+ * that keeps nothing by session has lost nothing, so the note claims no loss.
+ */
+function inNewSession(outcome: ToolOutcome): ToolOutcome {
+  const note =
+    "\nThe MCP server had ended its session with this conversation, so this call was sent again in a new one. What earlier calls set up in the old one, such as open pages, logins or selections, may be gone.";
+  return outcome
+    .map((text) => `${text}${note}`)
+    .mapErr(({ message }) => ({ message: `${message}${note}` }));
 }
 
 /** `describeMcpPoolError` with what the server or its spawn said enveloped. */
@@ -86,6 +105,11 @@ function poolFailure(error: McpPoolError): string {
     .with(
       { code: "connect_failed" },
       (e) => `could not connect to the MCP server: ${externalContent(describeError(e.error))}`,
+    )
+    .with(
+      { code: "session_ended" },
+      (e) =>
+        `${CALL_FAILED} the server answered 404, as if it had ended the session, and again in a new session: ${externalContent(describeError(e.error))}`,
     )
     .with(
       { code: P.union("server_not_found", "at_capacity", "evicted", "pool_closed") },

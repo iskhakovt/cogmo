@@ -204,7 +204,7 @@ return composeTurnTools({ builtIns, skillTools, mcpTools, profile });
 
 ```ts
 interface McpConnection {
-  callTool(name: string, input: unknown, opts: { timeoutMs: number }): Promise<unknown>;
+  callTool(name: string, input: unknown, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<Result<unknown, McpSessionEnded>>;
   listTools(): Promise<readonly McpToolDescriptor[]>;
   onToolsChanged(cb: () => void): () => void;
   onClose(cb: () => void): () => void;
@@ -234,6 +234,7 @@ On first call to a server's tool:
 - Per-call timeout (default **30s** — Claude Code's #1 failure mode is the missing timeout, [issue #15945](https://github.com/anthropics/claude-code/issues/15945)).
 - On timeout: the SDK sends `notifications/cancelled` and stops waiting, as the MCP spec directs; the connection stays open and the handler rejects the call, so the model gets an `is_error` tool_result.
 - A JSON-RPC error answering the call with `InvalidParams` or `MethodNotFound` is the server refusing it, and rejects the same way. Any other `McpError` (a closed connection, a server-internal error) throws.
+- A call in an HTTP session that is answered 404 runs once more, in a new session ([Connection pool](#connection-pool-confirmed) → Ended session).
 - On transport close, the in-flight call fails with a tool error and the next call reconnects; two failed connects in a row mark the server unhealthy.
 - A settled MCP call is never run again: the server is non-deterministic, and the turn reads the stored result back. One whose result was lost follows its `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)).
 
@@ -261,7 +262,7 @@ A server whose config sets the `Mcp-Session-Id` header, which would put every co
 
 **It relies on protocol sessions** (`Mcp-Session-Id`), which the 2026-07-28 spec removes and the SDK in use still has. Under a client without them, a separate HTTP connection isolates nothing by itself: moving to that revision needs another way to tell a server which conversation is calling.
 
-One entry per server, driven by a pure `transition(entry, event)` in `pool-state.ts` that returns the next entry and its effects as data; `McpConnectionPool` feeds it, supplying the `AbortController` a connect runs under, and carries them out. Same shape as the skills worker machine ([skills.md](../skills.md) → Host-side worker lifecycle). An entry holds the server's health and its sessions; a healthy server with nothing open has none.
+One entry per server, driven by a pure `transition(entry, event)` in `pool-state.ts` that returns the next entry and its effects as data; `McpConnectionPool` feeds it, supplying the `AbortController` a connect runs under, and carries them out. Same shape as the skills worker machine ([skills.md](../skills.md) → Host-side worker lifecycle). An entry holds the server's health, its sessions, and the connections of ended sessions that calls still hold; a healthy server with nothing open has none.
 
 | Session | Meaning |
 |-|-|
@@ -281,18 +282,28 @@ One entry per server, driven by a pure `transition(entry, event)` in `pool-state
 | `spawned` | session, health | The session goes live; health is `ok` with no failures |
 | `spawn_failed` | session, health | The session ends and its waiters fail; the failure counts |
 | `transport_closed` | session | The session ends; the next call reconnects |
+| `session_ended` | session | The session leaves; its connection closes once the last call holding it lets go |
 | `idle` | session | Closes it, or re-arms its timer |
 | `reset` | health | `unhealthy` becomes `ok`, as it does when a connect already in flight succeeds |
 | `evict`, `pool_closed` | server | Ends every session and forgets the health |
 
 A connect that fails looking up its server spends no attempt. A failure counts only while the health is the one its connect started under, so connects that one outage fails together count once and leave the server its retry, and one from before a reset or a success doesn't count.
 
-`withSession(serverId, key, use)` runs `use` on the key's connection and releases it when `use` settles. What `use` throws passes through; having no connection is an `McpPoolError` value: `server_not_found`, `server_unhealthy` (with the last connect's error), `at_capacity`, `evicted`, `pool_closed`, or `connect_failed` (with the lookup's or spawn's error). The tool handler turns it into the call's error text.
+`withSession(serverId, key, use)` runs `use` on the key's connection and releases it when `use` settles. What `use` throws passes through; a call the pool could not run is an `McpPoolError` value: `server_not_found`, `server_unhealthy` (with the last connect's error), `at_capacity`, `evicted`, `pool_closed`, `connect_failed` (with the lookup's or spawn's error), or `session_ended` (with the 404, when the new session's call got one too). The tool handler turns it into the call's error text.
 
 - **Cap.** A session with a stdio server is a subprocess, and with an HTTP server is state it holds, so a server has at most `MCP_MAX_SESSIONS_PER_SERVER` (default **10**) open or connecting. A new one past that closes the least recently used session no call holds, whose conversation loses its state as it would by idling; when each is held by a call or still connecting, the new call fails with `at_capacity`. `/mcp approve`'s session counts, so it can displace one too. The replacement connects once the old one is closed. A session closing for another reason no longer counts, so for a moment there can be more processes than the cap.
-- **Teardown.** `evict` (server removed) and `close` (shutdown) close every live session, fail each in-flight connect's waiters, abort it, close any connection it still yields, and resolve once all are closed. Every close the pool makes, here, on idling or at the cap, sends an HTTP session's `DELETE`. `removeServer` deletes the row first, so a connect after the delete finds no server, and none spawns a process for it.
-- **Abort.** The MCP spec forbids cancelling `initialize`, so the SDK never sees the signal. While the handshake runs, the runner answers an abort by closing the connection, and rejects once it is closed, which for stdio is once the server process has exited. A spawn that has resolved ignores the signal, so a live session keeps its connect's controller, aborted when it leaves the entry, which unsubscribes from its close and disarms its idle timer.
-- **Stale events.** `spawned`, `spawn_failed`, `transport_closed` and `idle` count only for the session's own connect or connection, as `released` does; a connection from any other connect is closed.
+- **Ended session.** An HTTP server answers a session it has ended, as by restarting, with 404, and the spec has the client initialize again. The SDK only throws, so `SdkMcpConnection.callTool` returns `session_ended` for a 404 to a call that carried a session id.
+  - `withSession` then runs `use` once more on a new session. By the spec, 404 is the server refusing the session id, and the server SDKs refuse it before running a tool. A proxy that answered 404 for a call its server had run would break this. A second 404 goes to the model. Nothing else is repeated: after a timeout, a lost connection or a 5xx the tool may have run, and a 404 without a session id is about the address.
+  - The old connection stays open, outside the cap, for its other calls. Closing it would fail them without saying whether they ran; each gets its own answer, and those answered 404 share the new session. Another conversation's session is left until its own call finds out.
+  - The new session takes the old one's place at the cap in the same step, before any other caller can.
+  - An ended session is sent no `DELETE`: a server that reuses ids would end whichever session has the id by then.
+  - Session ids are assumed unique across a server's restarts, as the spec recommends. A server that counts them from 1 again can give one conversation's new session the id another still holds, and the two then share it.
+  - The server's health doesn't change; a reconnect that fails counts as any connect does.
+  - A result the repeated call gets tells the model that the old session's state may be gone; a server that keeps nothing by session has lost nothing. The repeat hides the failure, and a call that relied on that state (a selected project, a login) can succeed on the wrong thing.
+  - Only a 404 to a call still waiting counts; after a timeout or a cancel, the conversation's next call finds out. One on the optional GET stream doesn't, since a server without that stream may answer 404 instead of 405. Nor does a 400, with which some servers answer an unknown session: it has other causes, told apart only by its text.
+- **Teardown.** `evict` (server removed) and `close` (shutdown) close every live session and every ended one's connection, fail each in-flight connect's waiters, abort it, close any connection it still yields, and resolve once all are closed. Every close the pool makes, here, on idling or at the cap, sends an HTTP session's `DELETE`, unless the server has ended the session. `removeServer` deletes the row first, so a connect after the delete finds no server, and none spawns a process for it.
+- **Abort.** The MCP spec forbids cancelling `initialize`, so the SDK never sees the signal. While the handshake runs, the runner answers an abort by closing the connection, and rejects once it is closed, which for stdio is once the server process has exited or, if it ignored SIGTERM, been sent SIGKILL. A handshake that fails by itself rejects then too. A spawn that has resolved ignores the signal, so a live session keeps its connect's controller, aborted when it leaves the entry, which unsubscribes from its close and disarms its idle timer.
+- **Stale events.** `spawned`, `spawn_failed`, `transport_closed`, `session_ended` and `idle` count only for the session's own connect or connection, as `released` does; a connection from any other connect is closed.
 - **Bookkeeping.** `last_connected_at` and `last_error` are written after the caller has its outcome, so a slow `last_error` write for one connect can land after a quick retry's `last_connected_at`, leaving a stale error beside a newer connect time. So can conversations connecting at once. Accepted: both columns are observability, and the next connect or failure rewrites them.
 
 ### Idle eviction

@@ -46,7 +46,7 @@ export async function createTransport(
 ): Promise<Transport> {
   switch (config.transport) {
     case "stdio":
-      return new StdioClientTransport({
+      return new StdioTransport({
         command: config.command,
         args: config.args,
         env: await resolveVarMap(config.env, isEnvValue, secrets, runInTx),
@@ -84,6 +84,21 @@ export async function createTransport(
       throw new Error(
         `MCP sse transport is not supported; use transport: "http" for remote servers (Streamable HTTP)`,
       );
+  }
+}
+
+/**
+ * Every `close()` shares one teardown, which ends once the server process has
+ * exited or, if it ignored SIGTERM, been sent SIGKILL. The SDK's own second
+ * `close()` returns at once, and its client makes the first itself, unawaited,
+ * when the handshake fails.
+ */
+class StdioTransport extends StdioClientTransport {
+  #closing: Promise<void> | undefined;
+
+  override close(): Promise<void> {
+    this.#closing ??= super.close();
+    return this.#closing;
   }
 }
 

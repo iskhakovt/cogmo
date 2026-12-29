@@ -41,16 +41,18 @@ function makeDescriptor(name = "create_pr"): McpToolDescriptor {
   };
 }
 
-function makePool(callTool: (...args: unknown[]) => Promise<unknown>) {
+function makePool(callTool: (...args: unknown[]) => Promise<unknown>, repeated?: boolean) {
   const conn = {
-    callTool: vi.fn(callTool),
+    callTool: vi.fn(async (...args: unknown[]) => ok(await callTool(...args))),
     listTools: vi.fn(),
     onToolsChanged: vi.fn(() => () => {}),
     onClose: vi.fn(() => () => {}),
     close: vi.fn(),
   };
   const pool = mock<McpConnectionPool>();
-  pool.withSession.mockImplementation(async (_serverId, _key, use) => ok(await use(conn)));
+  pool.withSession.mockImplementation(async (_serverId, _key, use) =>
+    use(conn, { repeated: repeated === true }),
+  );
   return pool;
 }
 
@@ -63,6 +65,10 @@ describe("mcpDescriptorToToolSpec", () => {
     [
       { code: "connect_failed", error: new Error("HTTP 403: go away") },
       `could not connect to the MCP server: ${externalContent("HTTP 403: go away")}`,
+    ],
+    [
+      { code: "session_ended", error: new Error("go away") },
+      `the MCP call failed: the server answered 404, as if it had ended the session, and again in a new session: ${externalContent("go away")}`,
     ],
     [{ code: "evicted" }, "MCP server was removed"],
     [
@@ -119,6 +125,32 @@ describe("mcpDescriptorToToolSpec", () => {
     // An MCP server's effect is unknown and the contract has no key slot.
     expect(spec.retry).toBe("once");
   });
+
+  it.each([true, false])(
+    "tells the model its session was replaced only on a repeated call: %o",
+    async (repeated) => {
+      const outcomes = [false, true].map((isError) => {
+        const spec = mcpDescriptorToToolSpec({
+          server: makeServer(),
+          descriptor: makeDescriptor(),
+          pool: makePool(
+            async () => ({ content: [{ type: "text", text: "x" }], isError }),
+            repeated,
+          ),
+          timeoutMs: 30_000,
+        });
+        return spec.handler({}, {} as never);
+      });
+      const [succeeded, failed] = await Promise.all(outcomes);
+      const told = expect.stringMatching(
+        /<\/external_content>\n.*sent again in a new one.*may be gone/,
+      );
+      expect(succeeded?._unsafeUnwrap()).toEqual(repeated ? told : externalContent("x"));
+      expect(failed?._unsafeUnwrapErr().message).toEqual(
+        repeated ? told : `the MCP tool reported an error: ${externalContent("x")}`,
+      );
+    },
+  );
 
   it("dispatches via the pool with the SDK-shaped timeout option", async () => {
     const callTool = vi.fn(async () => ({
