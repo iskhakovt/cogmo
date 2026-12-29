@@ -884,6 +884,33 @@ describe("McpConnectionPool sessions by conversation", () => {
     await pool.close();
   });
 
+  it.each([
+    { ended: "evict", code: "evicted", end: (pool: McpConnectionPool) => pool.evict("s1") },
+    { ended: "close", code: "pool_closed", end: (pool: McpConnectionPool) => pool.close() },
+  ])("$ended during a displaced session's close waits for no server lookup", async (c) => {
+    const { spawn, connections } = freshRunner();
+    const store = makeStore([makeServer("s1")]);
+    const pool = makePool({ spawn }, store, 60_000, 1);
+    await connected(pool, "s1", "conv-a");
+    const closed = Promise.withResolvers<void>();
+    vi.mocked(expectDefined(connections[0], "connection").close).mockReturnValue(closed.promise);
+    const lookup = Promise.withResolvers<McpServer | undefined>();
+    vi.mocked(store.getServerById).mockReturnValue(lookup.promise);
+
+    const failed = failure(pool, "s1", "conv-b");
+    await flush();
+    const ending = settledFlag(c.end(pool));
+    expect(await failed).toEqual({ code: c.code });
+    await flush();
+    expect(ending.settled).toBe(false);
+
+    closed.resolve();
+    await flush();
+    expect(ending.settled).toBe(true);
+    expect(store.getServerById).toHaveBeenCalledOnce();
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it("fails a new conversation at the cap while calls hold every session, and serves it after", async () => {
     const { spawn, connections } = freshRunner();
     const pool = makePool({ spawn }, undefined, 60_000, 1);
