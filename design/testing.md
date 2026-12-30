@@ -203,7 +203,7 @@ Reference: `src/sandbox/supervisor.test.ts` "stopTask wipes the askpass dir even
 
 Cross-module contracts that no single module test can verify:
 - Every coding task that enters `failed` owes one `coding/task/failed` event, recorded in the same transaction.
-- A `ctx.*` skill RPC records a `skill_context_calls` audit row with method + target. That audit is best-effort: a failed write is logged and the call goes on, and a dispatch that throws records none. A `ctx.http` call through the egress proxy is audited in `skill_egress` instead, and isn't sent when its row can't be written.
+- A `ctx.*` skill RPC records a `skill_context_calls` audit row with method + target. That audit is best-effort: a failed write is logged and the call goes on, and a dispatch that throws records none. A `ctx.http` call through the egress proxy is audited in `skill_egress` instead, and isn't sent when its row can't be written. Where the proxy's answer doesn't say it recorded the call, or is lost, the handler writes its own row too, so one call can leave both.
 
 These belong in **integration tests** that exercise the workflow, the publisher and the audit table together, not in module-isolated unit tests.
 

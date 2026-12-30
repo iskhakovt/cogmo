@@ -97,7 +97,7 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 | **Container E2E** | On every push to `main` and every PR that changes code, calls `.github/workflows/container-e2e.yml`: the suites that run task containers, on amd64 and arm64 runners, under `runc` on a rootless Docker daemon, against the skills and devbase images the commit builds. A skipped test fails it |
 | **Required Checks** | Aggregates the jobs above; the merge gate |
 
-Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, which waits for the PR's newest CI run. If that run already ran E2E, passed or not, nothing more happens. Otherwise, if it passed, it is rerun; the rerun includes E2E when the PR changes code. Wait for that rerun before merging: until it starts, the earlier green run stands, and auto-merge can merge on it. If the run failed before E2E, the request reruns nothing and fails: push a fix, or use "Re-run all jobs" ("Re-run failed jobs" keeps the earlier label read).
+Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, which waits for the PR's newest CI run. If that run's latest attempt already ran E2E, passed or not, nothing more happens. Otherwise, if it passed, it is rerun; the rerun includes E2E when the PR changes code. Wait for that rerun before merging: until it starts, the earlier green run stands, and auto-merge can merge on it. If the run failed before E2E, the request reruns nothing and fails: push a fix, or use "Re-run all jobs" ("Re-run failed jobs" keeps the earlier label read).
 
 ## Release process
 
