@@ -133,7 +133,7 @@ The turn ends with one assistant message, written by [tools-free synthesis](#too
 | | Persisted |
 |-|-|
 | Earlier iterations, with their tool calls and results | Yes: their effects happened |
-| The iteration that triggered the degrade | No: it would feed the model its own broken output. At the iteration cap there is none to drop. A Class D trip drops the iteration that tripped, results included. Its calls all failed or were of tools that declare no side effect. A failed call may still have had one, which the transcript then doesn't show: a `once` call settled `unknown`, or a skill that wrote a file and then failed output validation |
+| The iteration that triggered the degrade | No: it would feed the model its own broken output. At the iteration cap there is none to drop. A Class D trip drops the iteration that tripped, results included. Its calls all failed or were of tools that declare no side effect. Failures are matched by call id, so where a provider repeats an id within a round, one failure hides another call's success. A failed call may still have had one, which the transcript then doesn't show: a `once` call settled `unknown`, or a skill that wrote a file and then failed output validation |
 | The continuation prompt | Yes, tagged as harness-authored, but only with a kept reply after it. The reply's thinking is bound to it, so dropping it is a history edit, refused where preserved thinking is enforced ([prompt-caching.md → Validation](prompt-caching.md#validation-confirmed)). The tag keeps it out of the web history, the Observer and the turn-row lookup ([Stored shapes](prompt-caching.md#stored-shapes-confirmed)) |
 | The degraded reply | Yes, as the turn's last assistant message |
 
@@ -197,7 +197,7 @@ hash(sorted [(tool_use.name, sha256(canonical-json(tool_use.input)))])
 - **Sorted:** parallel calls in another order are the same work.
 - **Without the assistant's text:** a new opener on the same calls would hide the repetition.
 
-It trips on **three consecutive** tool rounds with one fingerprint, or **five in all** in the turn (`stuck_loop`, `stuck_loop_cumulative`), when every call in them failed or was of a tool with no side effect. An iteration with no tool call between them, such as an empty reply's continuation, doesn't reset the count. The count in all is per fingerprint, so it catches alternation: strict `A, B, A, B, …` trips on the ninth iteration, A's fifth. The turn then degrades. It also bounds a model that repeats the same invalid arguments, since a rejected call counts as no progress.
+It trips on **three consecutive** tool rounds with one fingerprint, or **five in all** in the turn (`stuck_loop`, `stuck_loop_cumulative`), when every call in them failed (matched by call id) or was of a tool with no side effect. An iteration with no tool call between them, such as an empty reply's continuation, doesn't reset the count. The count in all is per fingerprint, so it catches alternation: strict `A, B, A, B, …` trips on the ninth iteration, A's fifth. The turn then degrades. It also bounds a model that repeats the same invalid arguments, since a rejected call counts as no progress.
 
 **`DEFAULT_MAX_ITERATIONS` (20) is the backstop**, degrading with `iteration_cap`. Every degraded turn has a reason on its row; none is silent.
 
