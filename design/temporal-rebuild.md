@@ -31,7 +31,7 @@ CREATE UNIQUE INDEX uq_orchestration_cutovers_current ON orchestration_cutovers 
   WHERE status IN ('rearming', 'done');                                      -- one current row
 ```
 
-The predicates name no added enum value, so one migration holds everything. No release has the table, so `namespace_id` needs no backfill; the migration fails on a train build's database that holds a row.
+The predicates name no added enum value, so one migration holds everything. No release before 3.0.0 has the table, so `namespace_id` needed no backfill.
 
 ## States
 
@@ -79,7 +79,7 @@ Both kinds run one list, in this order, over rows created before the handover ro
 | 4 | **Waiting inbounds** | `inbound/arrived` for each conversation's newest, `inbound-arrived-<inboundId>` | Unchanged |
 | 5 | **Cooldown lapses**: one consecutive failure, a waiting row, `lastErroredAt` within the bound | `conversation/cooldown/lapse-armed`, `cooldown-lapse-armed-<writeKey>`, unless `owed_events` holds it. The workflow sleeps the cooldown's length (60 s) and checks the epoch, so it wakes the rows whether the deadline is ahead or past | A cooldown the last release wrote has no `writeKey`: skipped |
 | 6 | **Scheduled fires** still `owed` | `agent/scheduled-task.fire`, `<taskId>:<slot>`; admission skips an expired one | None exist |
-| 7 | **Parked gates** | `gate(w)` → `gate(w + 1)` with its owed `pipeline/gate.pending`, w read under the row's lock | w is 0 |
+| 7 | **Parked gates** | `gate(w)` → `gate(w + 1)` with its owed `pipeline/gate.pending`, w read from the listing and compared under the row's lock, so a gate that has moved on is left | w is 0 |
 | 8 | **Coding tasks** | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) | Unchanged |
 | 9 | **Running stages** | [Stages](#stages) | Every run is `none` |
 | 10 | **Open skill drafts** | `skills/draft.wake`, `skill-draft-wake-<draftId>-handover-<cutoverId>`. The draft's workflow reads its row and goes on ([skill-drafts.md → The workflow](skill-drafts.md#the-workflow)), after step 8 has settled its task or owed the task's next run | None exist |
@@ -88,7 +88,7 @@ Steps 1, 2, 5, 6, 7, 9 and 10 record owed events, which the relay publishes afte
 
 **The fence.** The bootstrap lock is lost with its connection, and another boot can then finish and start serving while this one runs on. So each transaction a step writes in first reads its handover row `FOR SHARE` and stops the boot unless it is still `rearming`. The move to `done` needs that row, so it waits for a step's transaction in flight; a transaction whose snapshot predates it raises `40001`, retries, and reads `done`. An effect outside any transaction, a dispatcher call or one step of a task's sandbox teardown (a kill, a container, network or volume removal, the askpass release), reads the row just before. Residual: the one effect already past its check when the row moves. It sends one item twice, under its fixed id, or takes one object, or the askpass dir, of a task the other boot is running, which can fail its run.
 
-**Repeats.** A boot that runs the steps again abandons what turns of steps 1 and 9 the last pass left held; records the same owed ids, still pending; and lands on the same workflow ids. A gate moves once more, as after repeated `cogmo pipeline resume`: an earlier waiter stops at the next check that succeeds, and a timeout it still sends when that check fails is refused as another waiter's. An event already recorded is left as it is, whatever its payload. One found `refused` is not counted as re-armed: the step logs its id at error, for `cogmo events owed retry`. Settlements, cooldown lapses and scheduled fires are recorded in batches, a transaction each, so a backlog fits a statement's parameters, and a pass that stops between two is completed by the next.
+**Repeats.** A boot that runs the steps again abandons what turns of steps 1 and 9 the last pass left held; records the same owed ids, still pending; and lands on the same workflow ids. A gate moves once more, as after repeated `cogmo pipeline resume`: an earlier waiter stops at the next check that succeeds, and a timeout it still sends when that check fails is refused as another waiter's. An event already recorded is left as it is, whatever its payload. One found `refused` is not counted as re-armed: the step logs its id at error, for `cogmo events owed retry`. Settlements, cooldown lapses, scheduled fires and skill-draft wakes are recorded in batches, a transaction each, so a backlog fits a statement's parameters, and a pass that stops between two is completed by the next.
 
 **Bounds.** The cutover keeps its loss policy: an hour before the stop for inbounds, the idle timeout for replies, and at most 24 hours. Its stop is the newest message before the row, but `serve` can accept messages for hours after Temporal is lost, so a rebuild uses the 24 hours alone, for steps 3 to 5; the other steps have no bound. A message accepted during the outage has its `inbound/arrived` in `owed_events`, so the relay publishes it whatever its age.
 
@@ -130,7 +130,7 @@ The run and its finished stages stay, and only the current stage starts again:
 
 ## The command
 
-`cogmo temporal rebuild`, run while `serve` is stopped, once the new namespace exists. It takes no option, sends nothing, and checks in this order, from the second row under the bootstrap lock:
+`cogmo temporal rebuild`, run while `serve` is stopped, once the new namespace exists. It takes no option, sends nothing, and checks in this order, from the second row under the bootstrap lock. After the first row it runs the core stage, so even a refusal may have applied migrations or committed to the skills repo:
 
 | Finding | Answer | Exit |
 |-|-|-|
@@ -185,11 +185,11 @@ The counts are taken in the transaction that writes the row, under each step's n
 
 | Lost | Then |
 |-|-|
-| A coding task's work in `planning`, `executing`, `verifying` or `pushed` | `failed` `cutover_abandoned`, announced; its tree stays, and a `pushed` task's open PR is attached |
+| A coding task's work in `planning`, `executing`, `verifying` or `pushed` | `failed` `cutover_abandoned`, announced; its tree stays, and a `pushed` task's open PR is attached. With no coding sandbox configured, so do the tasks that would otherwise continue: `queued`, `pending_fix`, `pending_verify`, and `awaiting_approval` once approved or needing no approval |
 | A message waiting over 24 hours | `turns:open` warns, since it reads rows after the cutover from Inngest, whatever rebuilds follow; the next message or `cogmo turn wake <conversation-id>` |
 | A gate tap accepted and not resolved; a gate's keyboard published and not posted | The gate's timeout, or a tap on a keyboard that is there |
 | A skill cron fire its ticker had advanced and published | The next slot |
-| **A skill's registration** after its coding task reached `pr_open` | Until `cogmo skills register <branch>` by hand, whose schedule runs as the install's owner with the default profile, not as the task's user and profile |
+| **A skill's registration** after its coding task reached `pr_open` | Until `cogmo skills register <branch>` by hand, whose schedule runs as the install's owner with the default profile, not as the task's user and profile. A skill draft's task isn't affected: the draft's workflow registers it |
 | A scheduled skill's result, published and not sent | `skill_runs` keeps the output |
 | A failure or skill deploy notice, or a boundary prompt's edit, published and not run | The row says what happened |
 
@@ -224,7 +224,7 @@ The operator's steps are in `deploy.md`: [Losing Temporal's databases](../deploy
 |-|-|
 | The indexes; the supersede from both states; an insert that conflicts on the namespace leaves the old row current | Unit, PGlite |
 | The boot's four cases; a refusal runs no step, writes no handover and sends nothing. Bounds: the cutover's; a rebuild's 24 hours with messages accepted after the loss | Unit |
-| Each row of the command's table; a refusal writes nothing; an absent table is answered before any migration. `withPublisher` refuses a namespace not handed to, and publishes when the table is empty | Unit |
+| Each row of the command's table; a refusal writes no handover row; an absent table is answered before any migration. `withPublisher` refuses a namespace not handed to, and publishes when the table is empty | Unit |
 | Held chat turns: `open`, `paused` and with an interrupt request abandoned; settlements `owed` and `redriven` recorded, `consumed` not. Cooldown lapses: the deadline ahead and past, two failures, no waiting row, no `writeKey` | Unit, PGlite |
 | Gates at waiter 0 and 3 move; a second run moves them again and one waiter acts | Unit, PGlite; integration |
 | Stages: each phase; a restart from `open` and `paused` leaves T `failed`, the run `running` `none`, its outputs kept, a deferred chat row's wake owed; a second run writes nothing; a `refused` row is reported and not counted | Unit, PGlite |

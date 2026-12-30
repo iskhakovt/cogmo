@@ -16,6 +16,7 @@ A function is a `defineFunction` declaration in the module that owns its work, a
 | Wait for a person, up to a deadline | A workflow that sleeps until the deadline and then checks the row; the answer is written to the row, and the event it owes ends the wait early through `cancelOn` | `pipeline-gate-waiter`, `boundary-waiter` |
 | Wait for a person, with no deadline | No wait: the function ends with the row parked, and the answer's event starts the next function | `coding-task-start` parks the plan; `coding/task/plan-approved` starts `coding-task-execute` |
 | Run on a clock | `cron`, a Temporal Schedule with overlap `SKIP` | `sandbox-reaper`, `skill-runs-sweeper` |
+| Drive one row through its states | `entity: { key }`: one workflow per row, which reads the row again on every wake | `skill-draft` |
 | React to a run that failed | `trigger: "flow/function.failed"` with a `where` naming the functions it concerns | `report-turn-failure` |
 
 ### Fan-out cron (per-item retry lanes) `[confirmed]`
@@ -26,9 +27,11 @@ A cron that touches N independent items emits one event per item instead of loop
 
 Temporal records activity arguments and results in workflow history in the clear, so neither carries a secret. An activity takes ids, resolves the credential inside its body, uses it and returns a verdict: `src/agent/coding/auto-register-skill.ts` and verify's activities take the task's id and resolve the identity themselves.
 
-## Agent Self-Scheduling `[proposed]`
+<a id="agent-self-scheduling-proposed"></a>
 
-One primitive — `scheduled_tasks` — covers both agent-authored reminders ("remind me to take meds at 9am every day") and user/wizard-authored recurring jobs (morning briefing, ingestion polling). Morning briefings, calendar/email polling, and "every weekday at 9am check X" are all instances of the same primitive, not cron functions of their own.
+## Agent Self-Scheduling `[confirmed]`
+
+One primitive, `scheduled_tasks`, holds the tasks an agent creates with `schedule_task` ("remind me to take meds at 9am every day", "every weekday at 9am check X") and the server's own message about a schedule it can't read. A morning briefing set up by the wizard and email or calendar polling are to use the same rows, not cron functions of their own. `[proposed]`: nothing writes `source` `wizard` or `manual` yet.
 
 ### Why not a Temporal Schedule per task
 
@@ -51,7 +54,7 @@ scheduled_tasks (
   lateness        JSONB NOT NULL,                -- LatenessSchema, the fire's deadline policy (Fires → Lateness)
   last_dispatched_for TIMESTAMPTZ,               -- nullable: the highest slot dispatched (Fires)
   source          schedule_source NOT NULL,      -- pgEnum: 'agent' | 'wizard' | 'manual'
-  idempotency_key TEXT UNIQUE,                   -- caller-supplied deterministic-per-request token from the tool call's ToolCallContext; null for callers with no retry semantics (wizard, CLI), which Postgres's NULL-not-equal unique semantics let coexist. A duplicate schedule fires on every tick from then on, so this is the tool whose crash window matters most — see design/crash-recovery.md → Per-tool idempotency.
+  idempotency_key TEXT UNIQUE,                   -- caller-supplied deterministic-per-request token: the tool call's, from its ToolCallContext, or the unreadable-schedule message's; null for a caller that passes none, which Postgres's NULL-not-equal unique semantics let coexist. A duplicate schedule fires on every tick from then on, so this is the tool whose crash window matters most — see design/crash-recovery.md → Per-tool idempotency.
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
@@ -113,9 +116,9 @@ schedule_task({
     | { kind: "one_off", runAt: string, lateness?: Exclude<Lateness, { kind: "next_occurrence" }> },  // default { kind: "none" }
   prompt: string,
   timezone?: string,
-}) → Result<{ id, nextRunAt }, ValidationError>
-list_tasks() → Array<{ id, cron, prompt, nextRunAt, enabled }>
-remove_task({ id }) → Result<void, NotFound>
+}) → Result<{ id, nextRunAt }, SchedulingError>
+list_tasks() → Array<{ id, kind, cron, timezone, prompt, nextRunAt, enabled }>
+remove_task({ id }) → Result<void, SchedulingError>
 ```
 
 Both leave out the tasks of a [private profile](agents.md#private-profiles-confirmed) other than the caller's; `/schedules`, which only the user reads, shows them all, up to its display cap; the web UI's System page lists them, with their ids and no cap.
@@ -147,7 +150,7 @@ Residual: a process that can't see a tab's stream takes it for closed. That is `
 
 **Dispatch idempotency.** `[confirmed]` The fire's row is the guard ([Fires](#fires-confirmed)): the admission claims it in the transaction that rotates and persists the inbound, and a retry that lands after the commit reads the claim and returns the committed inbound's `(conversationId, inboundId)` without writing. The partial unique index on `idempotency_key` is the database-level safety net.
 
-**Routing for scheduled turns.** `RoutingContext.kind` is `'broadcast'` when any inbound in the turn's range is `source='scheduled'`. `DeliveryRouter.prepare()` skips source routing in this mode and delivers to every reachable session on the conversation — source routing would find nothing for a synthetic inbound with no originating session. The `receive: 'all'` overlay for private conversations still applies, so Web UI tabs watching the conversation receive the response too. `broadcast` is rejected on `isPrivate=false` conversations to prevent leaking proactive context into group threads; scheduled fires only target private conversations.
+**Routing for scheduled turns.** A turn whose `batch_source` is `scheduled` or `pipeline` routes as `broadcast` (`turnRouting`, `agent/handle-message/inbound-batch.ts`). The router (`resolveSessions`, `transport/delivery-router.ts`) skips source routing in this mode and delivers to every reachable session on the conversation — source routing would find nothing for a synthetic inbound with no originating session. The `receive: 'all'` overlay for private conversations still applies, so Web UI tabs watching the conversation receive the response too. `broadcast` is rejected on `isPrivate=false` conversations to prevent leaking proactive context into group threads; scheduled fires only target private conversations.
 
 **Authority for scheduled turns** `[confirmed]`. `source='scheduled'` also limits what the turn's tools may do ([agents.md → Turn Authority](agents.md#turn-authority-confirmed)). The limit comes from the turn's `batch_source`, not from who created the task: a wizard or CLI task's fire reads content no more trusted than an agent-created one's.
 
@@ -176,7 +179,7 @@ scheduled_tasks
   CHECK chk_scheduled_tasks_lateness: kind = 'recurring' OR lateness->>'kind' <> 'next_occurrence'
 ```
 
-- **Owner:** `agent/store/`. A skipped fire's one datum is its reason, so the fire's per-state data stays single columns under CHECKs, the exception `skill_cron_fires` takes.
+- **Owner:** `agent/store/`. A skipped fire's one datum is its reason, so the fire's per-state data stays single columns under CHECKs, the exception `skill_cron_fires` is designed to take too (S12, not built).
 - **Event:** `agent/scheduled-task.fire` carries `taskId` and `scheduledFor` only, id `${taskId}:${scheduledFor}`. The tick owes it only on the fire's insert arm, so one id never meets two payloads. The admission takes user, profile and prompt from the task row.
 - **The inbound** of a dispatched fire is the `inbound_messages` row whose `idempotency_key` is the event id. The fire holds no reference: a foreign key from the agent schema to the transport schema would be an import cycle.
 - **Retention:** the sweep deletes fires resolved more than 30 days ago, at most 1,000 a tick. `last_dispatched_for` outlives them.
@@ -193,7 +196,7 @@ stateDiagram-v2
 
 #### Lateness
 
-Each schedule has a deadline policy, `lateness`, set by `schedule_task` and the operator. A fire is expired when `expires_at <= now`.
+Each schedule has a deadline policy, `lateness`, set by `schedule_task`. The operator has no command for it yet. A fire is expired when `expires_at <= now`.
 
 | `lateness` | `expires_at` | Default for | Allowed for |
 |-|-|-|-|
@@ -256,13 +259,13 @@ It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_
 
 #### Unresolved fires
 
-A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it; the operator does:
+A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it but a [handover to another Temporal](temporal-rebuild.md#the-steps), which records the event again for every fire still `owed`; otherwise the operator does:
 
 - `cogmo schedules fires list` shows `owed` fires with their age, and the fires skipped in the last 24 hours with their reasons, so a short-period fire that failed and expired inside the warning's threshold is still seen.
 - `cogmo schedules fires retry <id>` calls the admission. An expired fire is resolved `expired` and reported, not run. A dispatched one's arrival is published by `serve`'s relay.
 - `cogmo schedules fires discard <id>` writes `skipped: discarded` on the fire alone, `WHERE status = 'owed'`.
 
-Neither command touches `owed_events`. A refused trigger keeps `events:owed` warning until `cogmo events owed discard`; retried there instead, it is delivered and reads whatever the fire has become.
+Neither command touches the fire's trigger in `owed_events`. A refused trigger keeps `events:owed` warning until `cogmo events owed discard`; retried there instead, it is delivered and reads whatever the fire has become.
 
 **`fires:unresolved`** is one check in the registry ([liveness.md](liveness.md#surface-confirmed)), component id `scheduled-task-fires`, from a store read of the oldest `owed` fire's age, under the read rules of `events:owed` ([owed-events.md](owed-events.md#liveness-confirmed)): a 10 s deadline, one read in flight, the last result aged. It warns `stale` when no read has succeeded for over 5 minutes, `observedValue` the seconds since the last success (or the check's start), as `events:owed` does, or when the oldest `owed` fire is over 15 minutes old, `observedValue` its age in seconds; it passes otherwise.
 
