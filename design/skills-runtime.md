@@ -74,7 +74,7 @@ JSON-RPC over stdin and stdout, one JSON object per line. It was chosen over HTT
 | `task_invoke` | host → worker | Starts a task. `run` holds the run's id and the invocation's logical key, which `ctx.run()` returns ([Contracts](skills.md#contracts-confirmed)) |
 | `ctx_call` / `ctx_result` | worker → host / back | A `ctx.*` call, correlated by `id` |
 | `task_result` | worker → host | The outcome; a failure names its `errorKind` ([Run failures](skills-runs.md#run-failures-confirmed)) |
-| `task_exited` | worker → host | Every process of the task is reaped and what it could write is empty. The wasm transport makes it up after the result. The worker is reusable after it and not before |
+| `task_exited` | worker → host | Every process of the task is reaped and what it could write is empty. A container worker is reusable after it and not before. The wasm transport makes it up after the result, and the host then ends that child |
 
 - Every `ctx_call` and `ctx_result` carries the `taskId`, set by the relay or the wasm bridge, **never by skill code**. The dispatcher serves a call only when it names the task in flight and that task has not returned its result; anything else is refused and logged.
 - If the channel fails between `task_result` and `task_exited`, the host reports the delivered result, since its side effects happened, and discards the worker.
@@ -96,7 +96,7 @@ Each worker channel, in both tiers, is a pure state machine (`src/skills/worker-
 
 - A frame that is JSON but not of the protocol is refused during the handshake, and logged and ignored after it. A line from a container that isn't JSON is dropped silently.
 - `invoke()` resolves to the task's outcome and its exit (`confirmed` or `unconfirmed`). A result delivered before the worker died is kept. A worker is reused only after a confirmed exit.
-- `dead` records who ended the worker, `host` or `worker`; the pool counts only the second as an early death.
+- The `died` effect says who ended the worker, `host` or `worker`; the pool counts only the second as an early death.
 
 ### Pool lifecycle `[confirmed]`
 

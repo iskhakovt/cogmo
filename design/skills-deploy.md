@@ -75,7 +75,7 @@ Each deploy gets a tier from its manifest and a static read of its code. The tie
 
 ### Classifier
 
-`computeRiskTier` is deterministic. It reads the declared effects, the number of the declared secrets (it logs their names, and reads no binding), the dependencies, whether there is a `network:` block, the tier, the capability flags, and what the static pass found. The result goes to `skills.risk_tier` and, with every reason that applies, to `skill_deploys.classifier_log`.
+`computeRiskTier` is deterministic. It reads the declared effects, the number of the declared secrets (it logs their names, and reads no binding), the dependencies, whether there is a `network:` block, the tier, the capability flags, and what the static pass found. The result and every reason that applies go to `skill_deploys.classifier_log`; a draft's deploy is raised to `approve`. `skills.risk_tier` takes it from a first deploy at once and from a redeploy when that goes live, so a pending redeploy leaves the live skill's tier as it was.
 
 **The static pass** walks the tree-sitter parse of `skill.py` (the WASM build, so no native build step) for imports and calls that show an effect: `subprocess`, `smtplib`, `stripe`, `os.remove`, `open(…, "w")`, and calls on `ctx`. The rules are data in `ast-rules.ts`; one of an existing shape is one row.
 
@@ -180,7 +180,7 @@ A coding task's auto-register runs once. `register_skill` is `retry: "safe"`, so
 | Deny or approve of an unknown or resolved row (a second tap) | nothing written | the guarded UPDATE matches no row; the caller gets the row's status |
 | Approve racing a deny or another approve | one resolution | the loser's first UPDATE raises `40001`, and its retry reads the winner's status |
 | Two registers of one skill at once | may be: a live deploy beside a stranded pending row; two pending rows; a thrown `23505` for two first deploys | **Residual**, until the advisory-lock audit (`todo.md`). A stranded row blocks register until it is denied; approving it is refused unless `main` already holds its tip. Only a lock taken before the snapshot closes the mixed case |
-| `register_skill` runs again after its commit | `branch_not_found` after a live deploy, which deletes its branch; with the branch still there `no_op`, or `non_fast_forward` once `main` has moved on; `pending_deploy_exists` after a pending one | the database is consistent; only the reply misleads. **Residual:** a crash between the commit and the emit posts no notification; `/skills` names the pending id |
+| `register_skill` runs again after its commit | `branch_not_found` after a live deploy, which deletes its branch; with the branch still there `no_op`, or `non_fast_forward` once `main` has moved on; after a pending one the checks and tests run again, then `pending_deploy_exists`, or a refusal if one of them now fails | the database is consistent; only the reply misleads. **Residual:** a crash between the commit and the emit posts no notification; `/skills` names the pending id |
 | `main` moves between the checks and `update-ref` | nothing committed | the compare-and-swap throws inside the transaction, and the caller retries |
 | `update-ref` lands, then the commit fails or the process dies | `main` at the new sha; the database as before | **the database decides what runs**, so the code doesn't execute. A repeat of the register, approve or rollback converges. **Residual** until then: every other branch is `non_fast_forward`, and if the operator denies instead, `main` keeps a denied commit. See the repair below |
 | Deleting the branch after a register fails | the deploy is live, the branch lingers | logged; delete it by hand |
@@ -368,7 +368,7 @@ A reply carries 100 findings, each cut at 400 characters and masked.
 
 **The reply is the tests' own claim.** Code under test runs beside the runner and can forge it. A forged pass is one an assertion-free test earns too, and a forged failure holds back only its own tip.
 
-**Determinism.** A suite can be flaky, so one tip can get two verdicts. A tip equal to `main` skips it, which keeps every repeat that must converge off the suite: a register whose commit failed after `update-ref`, and a `register_skill` whose result was lost.
+**Determinism.** A suite can be flaky, so one tip can get two verdicts. A tip equal to `main` skips it, which keeps off the suite a register whose commit failed after `update-ref`, and a `register_skill` whose result was lost after a live deploy. After a pending one the branch is still ahead of `main`, so a repeat runs the suite again.
 
 | Residual | |
 |-|-|

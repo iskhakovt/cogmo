@@ -172,7 +172,7 @@ When to use it, and what it does, in prose.
 ```
 
 - **`inputs` and `outputs`** come from `skill.py`'s pydantic models ([Contracts](#contracts-confirmed)). A skill with no `Input` model declares `inputs` here, as an object schema, since tool-call APIs take only objects.
-- **A binding** names its `destination` and one `location`: `header`, with the whole header the skill sends (not one of the connection's own); `query`, with a parameter whose whole value it is; or `path`, with segments that are literals or `*`, exactly one holding `{{value}}`. One that names no location leaves the secret raw, except an older `substitute: "header:<template>"`, which is enforced as that header. Never a body: a credential that must travel there stays raw. `exchange: oauth_refresh` is `[proposed]` and doesn't parse ([skills-egress.md](skills-egress.md#oauth-refresh-proposed)).
+- **A binding** names its `destination` and one `location`: `header`, with the whole header the skill sends (not one of the connection's own); `query`, with a parameter whose whole value it is; or `path`, with segments that are literals or `*`, exactly one holding `{{value}}`. One that names no location leaves the secret raw, unless its older `substitute: "header:<template>"` and its destination together form a valid header binding, which is then enforced. Never a body: a credential that must travel there stays raw. `exchange: oauth_refresh` is `[proposed]` and doesn't parse ([skills-egress.md](skills-egress.md#oauth-refresh-proposed)).
 
 ## Invocation `[confirmed]`
 
@@ -293,7 +293,7 @@ async def run(inputs: Input, ctx: Ctx) -> Output: ...
 
 - Each deploy keeps its schemas, so approve and rollback run no skill code. A rollback target from before schemas were recorded uses its frontmatter's; with neither it is refused, `schemas_unknown`.
 - A skill that doesn't import, or whose `Input` isn't an object, is `schema_import_failed`; an import that could not run is `schema_import_unavailable`. Both reject the register. `[residual]` A timeout reads as the second even when the skill's own module code ran too long.
-- A schema has one source: frontmatter `inputs` beside an `Input` model is refused (`inputs_declared_twice`), as is `outputs`. With neither model nor `inputs` it is `missing_inputs`. Without a shared venv volume a skill with dependencies is refused before its import (`registrar_unavailable`) wherever a sandbox is configured.
+- A schema has one source: frontmatter `inputs` beside an `Input` model is refused (`inputs_declared_twice`), as is `outputs`. With neither model nor `inputs` it is `missing_inputs`. Without a shared venv volume a skill with dependencies is refused before its import (`registrar_unavailable`) wherever a sandbox is configured. With no sandbox a container skill isn't imported: its frontmatter's `inputs` are required, and a model beside them goes unseen.
 - **The runner validates again** with the models: pydantic applies defaults and formats, so a cron fire's `{}` works, and what it refuses is `input_invalid` before `run` starts. An output the model refuses, or that its JSON would change, is `output_invalid`.
 - `[residual]` ajv reads draft-07 and ignores the `prefixItems` of a fixed tuple, so the model refuses such inputs instead. A nested model whose alias settings differ from its root's is described under the root's. An output Python can't dump for comparison (a set of frozen models) isn't compared.
 
@@ -332,7 +332,7 @@ skills (                          -- derived from git; written in the deploy's t
   schedule TEXT,                  -- nullable: null = not scheduled
   next_run_at, last_fired_at,     -- nullable: next_run_at set iff schedule is; last_fired_at null until the first fire
   run_as_user_id, run_as_profile_id,   -- nullable: set iff schedule is set and the row enabled
-  git_sha TEXT,                   -- the live version; on a disabled row, a first deploy still pending or denied
+  git_sha TEXT,                   -- the live version, a disabled skill's last one included; else a first deploy still pending or denied
   lockfile_hash TEXT,             -- nullable: null with no dependencies; keys the venv cache
   inputs JSONB, outputs JSONB,    -- outputs nullable: a side-effect-only skill
   disabled BOOLEAN
