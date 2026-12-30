@@ -217,7 +217,7 @@ It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_
 
 #### Unresolved fires
 
-A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it but a [handover to another Temporal](temporal-rebuild.md#the-steps), which records the event again for every fire still `owed` that has none on record, so not for one whose event was refused; otherwise the operator does:
+A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it but a [handover to another Temporal](temporal-rebuild.md#the-steps), which records the event again for every fire still `owed` that has none on record, so not for one whose refused event hasn't been discarded; otherwise the operator does:
 
 - `cogmo schedules fires list` shows `owed` fires with their age, and the fires skipped in the last 24 hours with their reasons, so a short-period fire that failed and expired inside the warning's threshold is still seen.
 - `cogmo schedules fires retry <id>` calls the admission. An expired fire is resolved `expired` and reported, not run. A dispatched one's arrival is published by `serve`'s relay.
