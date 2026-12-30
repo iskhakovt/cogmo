@@ -45,7 +45,15 @@ stateDiagram-v2
   ready --> rejected: a provider refused it
 ```
 
-Only JavaScript checks (the byte cap, the HEIC brand sniff) run before the marker commits, so a crafted header that kills the process inside libvips leaves a `decoding` record. sharp refusing an input is an outcome, recorded `ready` with its placeholder; a timeout says as much about the host's load as about the input, so it deletes the record and the row gets its placeholder unrecorded, unless another attempt has recorded a result, which the row then adopts. A decoder that throws leaves the record, so the next claim counts it like a death; a failed upload of the normalized copy deletes it, since storage failing says nothing about the input. A process death isn't proof of a poison input either (a deploy or an OOM kills a healthy decode too), hence the second decode. Arrival records only images; a rejection records any original. One table carries both markers because each is per original, must commit on its own and outlive a failed run, and is read at arrival and with the transcript's rows; S3 metadata can't change without rewriting the object, and message rows are immutable.
+**Why each state exists:**
+
+- **`decoding`, committed before libvips runs.** Only JavaScript checks (the byte cap, the HEIC brand sniff) come first, so a crafted file that kills the process leaves a record. A death isn't proof of a poison input, since a deploy or an OOM kills a healthy decode too, hence the second try.
+- **A refusal by sharp is an outcome**, recorded `ready` with its placeholder.
+- **A timeout isn't**: it says as much about the host's load as about the file. The record is deleted and the row gets its placeholder unrecorded, unless another attempt has recorded a result, which the row then takes.
+- **A decoder that throws** leaves the record, so the next claim counts it like a death.
+- **A failed upload of the normalized copy** deletes it, since storage failing says nothing about the file.
+
+Arrival records only images; a rejection records any original. One table holds both markers, since each is per original, commits on its own, outlives a failed run, and is read at arrival and with the transcript. Message rows are immutable, and object metadata can't change without rewriting the object.
 
 ```
 attachment_originals
@@ -84,7 +92,7 @@ A stale `ready` UPDATE (another attempt finished first) uses the record's result
 
 ### Rejected attachments `[confirmed]`
 
-A turn whose first count or first iteration the provider refuses with a 400 or a 413 marks the originals its rows carry `rejected`. The attempt that receives the refusal (`prepareTurn` for the count, `llmIteration` for the iteration) marks them in the transaction that finds the turn unsettled and, for `llmIteration`, the iteration still under its lease and the attempt not cancelled, before the turn's exit runs Fail and the failure notice, so the marks commit before the user is asked to try again ([turn-workflow.md → Activities](../turn-workflow.md#activities)). The turn's rows are the user rows after the conversation's last reply up to the turn's own user row: its own and the failed batches it re-sent. One repeatable-read transaction reads them and marks, so a row or reply that commits after its snapshot goes unseen. An original a later turn's row re-sent is left to that turn: its reply shows the provider takes it, and its own refusal marks it. From then on a ref to a rejected original loads as the rejection placeholder, and arrival stores the original as that placeholder, so the next turn sends neither and the conversation recovers.
+A turn whose first count or first iteration the provider refuses with a 400 or a 413 marks the originals its rows carry `rejected`. The attempt that receives the refusal (`prepareTurn` for the count, `llmIteration` for the iteration) marks them in the transaction that finds the turn unsettled and, for `llmIteration`, the iteration still under its lease and the attempt not cancelled, before the turn's exit runs Fail and the failure notice, so the marks commit before the user is asked to try again ([turn-workflow.md → Activities](../turn-workflow.md#activities)). The turn's rows are the user rows after the conversation's last reply up to the turn's own user row: its own and the failed batches it re-sent. An original a later turn's row re-sent is left to that turn: its reply shows the provider takes it, and its own refusal marks it. From then on a ref to a rejected original loads as the rejection placeholder, and arrival stores the original as that placeholder, so the next turn sends neither and the conversation recovers.
 
 - **The refusal** is the provider's own error, its status and the request it refused, read in the attempt that received it (`rejectionOf`, `agent/handle-message/mark-rejected-attachments.ts`).
 - **Classification.** Only a refusal of the turn's first count or first iteration marks: a later count or iteration carried the rows after the provider accepted them. 413 is a request over the size cap, which attachments reach; `rejection` records `too_large`. A 400 records `bad_request`, and one from anything else, such as a tool schema the provider refuses, turns the turn's attachments into placeholders too, and the user re-sends them. No other status marks.
@@ -162,18 +170,9 @@ libvips and its codecs run native code in the server process over bytes anyone c
 
 ## Tests `[confirmed]`
 
-- **Unit**, on fixtures sharp generates in the test:
-  - EXIF orientation 6 comes out rotated, without EXIF; 4000 × 3000 becomes 2000 × 1500, and a small image isn't enlarged.
-  - Transparency keeps PNG, and a fully opaque alpha channel gives JPEG; an animated GIF gives its first frame; WebP and CMYK come out as sRGB JPEG; chroma follows the source; a noise image over the cap steps down under 3,750,000 bytes.
-  - Every placeholder case, HEIC by media type and by brand. TIFF, AVIF and SVG are refused by the allowlist, the regression test for an unblocked loader; a truncated JPEG, zero bytes and a 144-megapixel header are refused before decoding.
-  - A mislabelled media type decodes by content, and an Ultra HDR JPEG decodes through the JPEG loader.
-  - `writeTurnUserRow` uploads inline originals and normalized copies under derived keys and writes refs and labels; a re-run after its commit does neither. The cap follows the turn's route, and text documents are truncated to it.
-  - Original records: a `decoding` record left behind decodes again and after two deaths records the decode-crash placeholder, a thrown or timed-out decode leaves no record, and a re-batched original reuses its result without decoding.
-  - Rejected attachments: a 400 or 413 to the turn's first count or iteration marks, in the transaction that settles the refusal, the originals in its rows up to its own user row, except those a later turn re-sent; a 401, or a later count's or iteration's refusal, marks nothing. A rejected PDF loads as the placeholder in the failed turn's row and arrives as it in the re-batched row, without reading the original, and an inline document's rejection is found by its upload key. The turn after a rejection passes the head check under `throw`, and fails it once the reply before the rejected row is edited.
-  - The Telegram adapter emits a named block for an image document, and a size-only block for a document over 20 MB; it replies to a voice note over 20 MB and to `getFile` refusing a file as too big.
-- **Boot.** The boot check covers the built image ([infrastructure.md](../infrastructure.md#image-processing-confirmed)).
-- **Integration.** `prompt-caching.integration.test.ts`'s image turn runs through sharp and the test bucket, and the turn after it extends the image turn's request ([prompt-caching.md](../prompt-caching.md#integration-tier-replay-every-pr)).
-- **Live.** One request of 21 normalized 2000-px images returns 200 on Haiku 4.5 and Sonnet 5, which pins the many-image rule for this output. It costs cents.
+The unit tests run on fixtures sharp generates. Two pin more than their name says: TIFF, AVIF and SVG being refused is the regression test for an unblocked loader, and the turn after a rejection passes the head check under `throw`. The boot check covers the built image ([infrastructure.md](../infrastructure.md#image-processing-confirmed)), and `prompt-caching.integration.test.ts` runs an image turn and the turn after it ([prompt-caching.md](../prompt-caching.md#integration-tier-replay-every-pr)).
+
+- **Live.** One request of 21 normalized 2000-px images returns 200 on Haiku 4.5 and Sonnet 5, which pins the many-image rule for this output.
 
 ## Sources
 
