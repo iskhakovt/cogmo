@@ -69,13 +69,13 @@ INGESTION (scheduled, planned)               RETRIEVAL (interactive)
 | Tier | Contents | Storage |
 |-|-|-|
 | Private | Per-agent conversation context, scratchpad | Session-scoped rows in PostgreSQL |
-| Shared | Facts, preferences, decisions, people, events | Hindsight (PostgreSQL + pgvector). All agents read/write. `agent_id` column tracks provenance |
+| Shared | Facts, preferences, decisions, people, events | Hindsight (PostgreSQL + pgvector). All agents read and write; each memory's tags and metadata (`source`, `skill`) record its provenance |
 
-## Multi-Agent Memory Consistency `[proposed]`
+## Multi-Agent Memory Consistency `[confirmed]`
 
 Additive-only writes. Never fail a write. Hindsight consolidates each `retain()` into existing observations ([memory.md](memory.md)).
 
-## Component Map `[proposed]`
+## Component Map `[confirmed]`
 
 | Component | Implementation | Runs as |
 |-|-|-|
@@ -89,10 +89,15 @@ Additive-only writes. Never fail a write. Hindsight consolidates each `retain()`
 | Orchestration | Temporal (self-hosted; [orchestration-temporal.md](orchestration-temporal.md)) | Service beside the main process |
 | Interfaces | Channel adapters (`AdapterModule` contract) | Table-driven: direct (HTTP routes and a reply feed on the in-process server, [transport/direct-ingress.md](transport/direct-ingress.md)), Telegram (long polling), Web UI (oRPC + SSE from the in-process server, [web-ui.md](web-ui.md)) |
 | MCP integrations | MCP client SDK | Per-integration MCP servers |
-| Skills runtime | Pyodide workers and containers ([skills.md](skills.md)) | Worker threads in main process; sibling containers |
+| Skills runtime | Pyodide workers and containers ([skills.md](skills.md)) | One child process per wasm task; sibling containers |
+| Skills egress proxy | `src/skills/egress/`, on when `COGMO_SKILLS_EGRESS_DIR` is set ([skills.md](skills.md) → Egress proxy) | Child process |
 | Sandbox | containers on a rootless Docker daemon behind a Docker API proxy ([sandbox.md](sandbox.md)) | Sibling containers reaped by `sandbox-reaper` |
 | Coding delegation | `coding-task-*` functions driving `claude -p` ([coding-delegation.md](coding-delegation.md)) | CLI subprocess inside a sandbox container |
 | Pipelines | `pipeline-stage-runner` on its conversation's turn lane, and the gate functions ([pipelines.md](pipelines.md)) | Workflows and activities in main process |
+| Connector server | gRPC over h2c for processes that dial in ([connectors.md](connectors.md)) | Main process, on `CONNECTOR_PORT` |
+| Owed-event relay | Publishes the events a committed transaction owes ([owed-events.md](owed-events.md)) | Main process |
+| Voice | Speech-to-text and text-to-speech providers ([voice.md](voice.md)) | Main process |
+| Liveness checks | Check registry behind `/health` and the check gauge ([liveness.md](liveness.md)) | Main process |
 
 ## Orchestration Coupling `[confirmed]`
 
@@ -110,36 +115,4 @@ A fully engine-neutral layer is not built. Replacing the engine means re-decidin
 
 ## Hindsight Deployment `[confirmed]`
 
-Hindsight is a **client-server system**. `@vectorize-io/hindsight-client` is a pure HTTP client; the server (`ghcr.io/vectorize-io/hindsight`) is a self-hosted Python service that manages its own PostgreSQL + pgvector storage. Runs as a Docker service alongside our app.
-
-- **Server image:** `ghcr.io/vectorize-io/hindsight:latest`
-- **Ports:** 8888 (API), 9999 (UI)
-- **LLM provider:** Configurable — supports Anthropic, OpenAI, Ollama, etc. Uses LLM for memory extraction and reflection.
-- **Storage:** Can share our PostgreSQL instance (separate database/schema) or use its embedded Postgres.
-- **Client config:** Just `baseUrl` + optional `apiKey`. No database connections from our app.
-
-## Background Tasks: Claude Code Agent SDK `[research]`
-
-Not adopted: background work runs on the provider-routed API tier, and coding delegation drives the `claude -p` CLI inside a sandbox container ([coding-delegation.md](coding-delegation.md)). Kept as research.
-
-Three tiers of LLM calls:
-
-| Tier | When | How | Cost |
-|-|-|-|-|
-| Anthropic SDK (`client.messages.create`) | Interactive chat (user waiting) | In-process, per-token billing | ~$80-400/mo |
-| Claude Agent SDK (`claude-agent-sdk`) | Background tasks (extraction, ingestion) | Subprocess via SDK, subscription auth | $0 (subscription) |
-| Claude Agent SDK (long-running) | Coding tasks (refactor, fix tests) | Subprocess, isolated worktree, 30+ min | $0 (subscription) |
-
-### Claude Agent SDK (not raw `claude -p`)
-
-Reference: `claude-code-telegram` uses `claude-agent-sdk` Python SDK, which drives the Claude Code CLI as a subprocess. The SDK provides:
-- Session resumption (multi-turn via `options.resume = session_id`)
-- Streaming (real-time `AssistantMessage`, `ToolUseBlock`, `ResultMessage`)
-- Tool permission callbacks (`can_use_tool` for security gating)
-- Cost tracking (`total_cost_usd` on `ResultMessage`)
-- MCP server passthrough
-- Built-in sandbox support (`sandbox.enabled`)
-
-TypeScript equivalent: `@anthropic-ai/claude-agent-sdk` — verify maturity before adopting.
-
-Architecture: `Our app → claude-agent-sdk → claude CLI process → Anthropic API`
+Hindsight is a self-hosted Python server that keeps its own PostgreSQL + pgvector storage. Cogmo reaches it only over HTTP, through `@vectorize-io/hindsight-client`, with `HINDSIGHT_URL` and `HINDSIGHT_API_KEY`, both required. The server's version must be inside `cogmo.hindsightCompat` (`apps/server/package.json`), or boot refuses it. It calls an LLM of its own for extraction and reflection. How to run it: [deploy.md](../deploy.md); how it is configured: [memory.md](memory.md) → Hindsight Provider Configuration.
