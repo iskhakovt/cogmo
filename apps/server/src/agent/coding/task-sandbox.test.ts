@@ -89,7 +89,7 @@ describe("taskSessionSpec", () => {
     expect(spec.homeVolume).toEqual({ volumeName: `cogmo-task-home-${TASK_ID}` });
   });
 
-  it("keeps the container past the longest CLI session, then for the idle TTL", () => {
+  it("keeps the container past a late start of the longest CLI session, then for the idle TTL", () => {
     vi.useFakeTimers({ now: NOW });
     const spec = specFor({
       type: "host-path",
@@ -97,7 +97,7 @@ describe("taskSessionSpec", () => {
       worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
     });
 
-    expect(spec.expiresAt).toEqual(new Date(NOW.getTime() + 35 * 60_000 + 60_000));
+    expect(spec.expiresAt).toEqual(new Date(NOW.getTime() + 40 * 60_000 + 60_000));
   });
 
   it("gives the coding session the Docker socket", () => {
@@ -118,7 +118,7 @@ describe("tryResumeTaskSandbox", () => {
 
     expect(await tryResumeTaskSandbox({ sandbox }, { taskId: TASK_ID })).not.toBeNull();
     expect(sandbox.tryResumeByTaskId).toHaveBeenCalledExactlyOnceWith(TASK_ID, {
-      minLifeMs: 35 * 60_000,
+      minLifeMs: 40 * 60_000,
     });
   });
 });
@@ -147,13 +147,18 @@ describe("verifySessionSpec", () => {
   }
 
   it.each<[VerifySession, number]>([
-    [{ phase: "stage", scratch }, 30],
-    [{ phase: "suite", scratch }, 45],
-    [{ phase: "publish", askpass }, 25],
-  ])("keeps the container past the longest $phase, then for the idle TTL", (session, minutes) => {
-    vi.useFakeTimers({ now: NOW });
-    expect(specFor(session).expiresAt).toEqual(new Date(NOW.getTime() + minutes * 60_000 + 60_000));
-  });
+    [{ phase: "stage", scratch }, 35],
+    [{ phase: "suite", scratch }, 50],
+    [{ phase: "publish", askpass }, 30],
+  ])(
+    "keeps the container past a late start of the longest $phase, then for the idle TTL",
+    (session, minutes) => {
+      vi.useFakeTimers({ now: NOW });
+      expect(specFor(session).expiresAt).toEqual(
+        new Date(NOW.getTime() + minutes * 60_000 + 60_000),
+      );
+    },
+  );
 
   it("stages in the worktree beside the scratch tree and cache, with no Docker socket", () => {
     const spec = specFor({ phase: "stage", scratch });

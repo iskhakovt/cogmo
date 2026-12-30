@@ -263,7 +263,7 @@ describe("runPlanSession", () => {
     expect(result._unsafeUnwrap()).toBe("completed");
     // Only a container that outlives the session is attached to.
     expect(fake.sandbox.tryResumeByTaskId).toHaveBeenCalledWith(taskId, {
-      minLifeMs: 35 * 60_000,
+      minLifeMs: 40 * 60_000,
     });
     expect(fake.sandbox.create).toHaveBeenCalledTimes(1);
     const row = await tx((trx) => store.getTask(trx, taskId));

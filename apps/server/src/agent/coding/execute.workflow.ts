@@ -218,8 +218,8 @@ function ownerIds(owner: ExecuteOwner): RunOwner {
 
 /**
  * The forward path, from the sandbox to the hand-off. The approved plan's
- * run resumes the plan's container when this process started it; a fix
- * pass always creates one.
+ * run resumes the plan's container when this process started it and it
+ * outlives another session; a fix pass always creates one.
  */
 async function execute(
   owner: ExecuteOwner,

@@ -20,3 +20,11 @@ export const PUBLISH_TREE_TIMEOUT_MS = 25 * MINUTE_MS;
 export function suiteTimeoutMs(verifyTimeoutSeconds: number): number {
   return verifyTimeoutSeconds * 1000 + 5 * MINUTE_MS;
 }
+
+/** The most a session waits for a worker once its container is created or found. */
+const START_ALLOWANCE_MS = 5 * MINUTE_MS;
+
+/** The life a container needs for an activity of `timeoutMs` still to start in it. */
+export function containerLifeMs(timeoutMs: number): number {
+  return START_ALLOWANCE_MS + timeoutMs;
+}

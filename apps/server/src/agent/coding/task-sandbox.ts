@@ -19,6 +19,7 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
 import {
   CLI_SESSION_TIMEOUT_MS,
+  containerLifeMs,
   PUBLISH_TREE_TIMEOUT_MS,
   STAGE_TREE_TIMEOUT_MS,
   suiteTimeoutMs,
@@ -84,11 +85,11 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
 
 /**
  * When the reaper may remove a session's container: the idle TTL past the
- * longest its work may take, so a run is never cut short and a container
- * nothing released still goes.
+ * latest its work can end, so the reaper doesn't cut the work short and a
+ * container nothing released still goes.
  */
 function expiryAfter(workMs: number, taskTtlMs: number): Date {
-  return new Date(Date.now() + workMs + taskTtlMs);
+  return new Date(Date.now() + containerLifeMs(workMs) + taskTtlMs);
 }
 
 /**
@@ -209,7 +210,7 @@ export async function tryResumeTaskSandbox(
   args: { taskId: string },
 ): Promise<SandboxSessionState | null> {
   const live = await deps.sandbox.tryResumeByTaskId(args.taskId, {
-    minLifeMs: CLI_SESSION_TIMEOUT_MS,
+    minLifeMs: containerLifeMs(CLI_SESSION_TIMEOUT_MS),
   });
   return live?.state ?? null;
 }
