@@ -20,7 +20,10 @@ import type { MemoryTurnOutcome } from "./turn-outcome.js";
 
 export interface RetainTurnMemoriesDeps {
   runInTx: Transactor;
-  store: Pick<AgentStore, "getTurnObservation" | "getMemoryRules" | "transitionExtractedTurn">;
+  store: Pick<
+    AgentStore,
+    "getTurnObservation" | "getMemoryRules" | "getMessageCreatedAt" | "transitionExtractedTurn"
+  >;
   memory: Pick<MemoryProvider, "retainBatch">;
 }
 
@@ -36,7 +39,7 @@ export type RetainUnavailable = Extract<ObserverStepError, { kind: "retain_unava
 type RetainRead =
   | { kind: "moved"; status: ObservationStatusValue }
   | { kind: "hold" }
-  | { kind: "retain"; extraction: TurnExtraction };
+  | { kind: "retain"; extraction: TurnExtraction; saidAt: Date };
 
 export async function retainTurnMemories(
   deps: RetainTurnMemoriesDeps,
@@ -57,17 +60,24 @@ export async function retainTurnMemories(
       userId: fire.userId,
     });
     // An extraction with no facts has nothing a rule could forbid.
-    return extraction.items.length > 0 && bindsUnseenUserRule(rules, extraction.seesUserRules)
-      ? { kind: "hold" }
-      : { kind: "retain", extraction };
+    if (extraction.items.length > 0 && bindsUnseenUserRule(rules, extraction.seesUserRules)) {
+      return { kind: "hold" };
+    }
+    const saidAt = await deps.store.getMessageCreatedAt(tx, turn.firstMessageId);
+    return { kind: "retain", extraction, saidAt };
   });
   return match(read)
     .returnType<Promise<Result<MemoryTurnOutcome, RetainUnavailable>>>()
     .with({ kind: "moved" }, async ({ status }) => ok({ kind: "taken", status }))
     .with({ kind: "hold" }, async () =>
-      ok(await moveExtracted(deps, observationId, "held_extracted", () => ({ kind: "held" }))),
+      ok(
+        await moveExtracted(deps, observationId, "held_extracted", () => ({
+          kind: "held",
+          extracted: true,
+        })),
+      ),
     )
-    .with({ kind: "retain" }, ({ extraction }) => retain(deps, args, extraction))
+    .with({ kind: "retain" }, ({ extraction, saidAt }) => retain(deps, args, extraction, saidAt))
     .exhaustive();
 }
 
@@ -95,11 +105,12 @@ async function retain(
   deps: RetainTurnMemoriesDeps,
   args: RetainTurnMemoriesArgs,
   extraction: TurnExtraction,
+  saidAt: Date,
 ): Promise<Result<MemoryTurnOutcome, RetainUnavailable>> {
   const { fire, turn } = args;
   const { items, dropped } = extraction;
   // Built before the call, so only the call's own throw reads as unavailable.
-  const batch = retainItems(extraction, turn.cursor);
+  const batch = retainItems(extraction, turn.cursor, saidAt);
   if (batch.length > 0) {
     try {
       await beforeDeadline(deps.memory.retainBatch(fire.userId, batch), RETAIN_DEADLINE_MS);
@@ -138,8 +149,11 @@ async function moveExtracted(
     .exhaustive();
 }
 
-/** Item `i` of a turn's extraction retains under `observer:turn:<cursor>:<i>`. */
-function retainItems(extraction: TurnExtraction, cursor: string): RetainBatchItem[] {
+/**
+ * Item `i` of a turn's extraction retains under `observer:turn:<cursor>:<i>`,
+ * dated by the turn: it may be read long after it was said.
+ */
+function retainItems(extraction: TurnExtraction, cursor: string, saidAt: Date): RetainBatchItem[] {
   const { profileClass } = extraction;
   return extraction.items.map((m, i) => ({
     content: m.fact,
@@ -153,5 +167,6 @@ function retainItems(extraction: TurnExtraction, cursor: string): RetainBatchIte
     ],
     metadata: { source: "conversation" },
     observationScopes: "per_tag",
+    timestamp: saidAt,
   }));
 }

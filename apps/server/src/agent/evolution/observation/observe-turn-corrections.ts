@@ -34,6 +34,7 @@ export interface ObserveTurnDeps extends Omit<ExtractionDeps, "store"> {
       | "getTurnObservation"
       | "findAnsweredCursorBefore"
       | "listTurnMessages"
+      | "getMessageCreatedAt"
       | "transitionPendingTurn"
       | "recordTurnAttempt"
     >;
@@ -53,6 +54,7 @@ interface LoadedTurn {
   /** The cursor of the turn answered before this one: the context. */
   previous: string | undefined;
   rows: ReadonlyArray<TurnMessage>;
+  saidAt: Date;
 }
 
 /** An extraction that failed for a reason that isn't the turn's: the row stays as it is. */
@@ -89,7 +91,8 @@ export async function observeTurnCorrections(
           );
           const cursors = previous === undefined ? [turn.cursor] : [turn.cursor, previous];
           const rows = await store.listTurnMessages(tx, conversationId, cursors);
-          return { kind: "loaded", attempts: row.attempts, previous, rows };
+          const saidAt = await store.getMessageCreatedAt(tx, turn.firstMessageId);
+          return { kind: "loaded", attempts: row.attempts, previous, rows, saidAt };
         })
         .exhaustive()
     );
@@ -154,6 +157,7 @@ async function observeLoaded(
   return ok(
     await applyTurnCorrections(deps, {
       observationId,
+      saidAt: loaded.saidAt,
       corrections: { items: evidenced, rulesByLabel: corrections.rulesByLabel },
       droppedNoEvidence,
       scope: args.scope,

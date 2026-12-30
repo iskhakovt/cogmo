@@ -21,13 +21,13 @@ After a conversation goes idle, the Observer extracts the user's corrections fro
 
 | Aspect | Behaviour |
 |-|-|
-| Trigger | `conversation/idle`, or `/reflect` ([observation.md](observation.md) → One Fire) |
-| Reach | At most 10 turns a phase on idle and 3 on `/reflect`. The rest wait for the conversation's next idle fire, **which a conversation that has ended never gets** ([observation.md](observation.md#how-far-a-fire-reads-confirmed)). A [private profile's](agents.md#private-profiles-confirmed) conversation is never observed |
+| Trigger | `conversation/idle`, `/reflect`, or a fire that left turns ([observation.md](observation.md) → One Fire) |
+| Reach | At most 10 turns a phase on idle and 3 on `/reflect`; [follow-up fires](observation.md#follow-ups-confirmed) read the rest, under a chain and a daily budget. A [private profile's](agents.md#private-profiles-confirmed) conversation is never observed |
 | Extraction | One `chatTyped()` call per turn, after the exchange before it as context. A correction counts only when its evidence quotes the user's words in that turn ([observation.md](observation.md) → Rendering a turn) |
 | Persistence | A turn's rule writes commit with its `turn_observations` row, so each turn applies once |
 | Graduation | `observation_count >= 2` moves a rule from `learning` to `live` ([Lifecycle](#lifecycle-confirmed)) |
 | Consolidation | When live learned rules exceed 20, a model merges similar ones, summing their counts ([Observer and Consolidation](#observer-and-consolidation-confirmed)) |
-| Contradiction | Logged and not applied against a live rule. Against a learning one, the first resets its count and one from another turn retires it |
+| Contradiction | Logged and not applied against a live rule. Against a learning one, the first resets its count and one from another turn retires it, each weighed by its turn's date ([Read late](observation.md#read-late)) |
 | Safety | `safety` rules are never extracted; only an operator writes them |
 | Scope | Two nullable axes, `profile_id` and `channel_type`, where null means everywhere. Extracted rules are global across profiles (`profile_id` null). The model tags a medium-specific one with one of the conversation's active channel types ([agents.md](agents.md) → Observation Lineage) |
 
@@ -120,7 +120,8 @@ One row per `processed` fire; a skipped one writes none. Schema in `agent/store/
 | `id` | UUIDv7 PK | DB-generated |
 | `conversation_id` | UUID NOT NULL | FK → `conversations.id`; the conversation observed. Never re-pointed |
 | `user_id` | UUID NOT NULL | FK → `users.id`; denormalised from the conversation to make `/learned` lookups a single index scan. |
-| `triggered_by` | pgEnum NOT NULL | `"idle"` (autonomous fire on `conversation/idle`) or `"manual"` (`/reflect`). pgEnum `evolution_trigger`. |
+| `run_id` | text UNIQUE | The fire's `<workflowId>@<runId>`, or a fresh uuid per `/reflect`: a repeated write returns the first one's row. NULL on a row written before the column |
+| `triggered_by` | pgEnum NOT NULL | `"idle"` (autonomous fire on `conversation/idle`), `"follow_up"` (a fire that reads on after one) or `"manual"` (`/reflect`). pgEnum `evolution_trigger`. |
 | `payload` | JSONB NOT NULL | The `ObserverResult` extended with the trigger metadata; validated via `EvolutionEventPayloadSchema`. |
 | `created_at` | TIMESTAMPTZ NOT NULL | `now()` default. |
 
@@ -131,24 +132,24 @@ Index: `(user_id, created_at DESC)`, for `/learned`.
 - **Undo appends.** There is no `outcome` or `reverted_at` column: an undo adds a reverse event, never a rewrite.
 - **Deleting a conversation** is refused by the FK (`ON DELETE no action`), as by `turn_observations`' own, so a delete path has to choose: refuse while audit rows exist, null the reference, or keep a tombstone. Nothing deletes one today. Deleting the user cascades.
 
-**Payload** (`EvolutionEventPayloadSchema`, `agent/evolution/event-schema.ts`): the corrections, consolidation, memories and drain counts, the message count, the fire's profile and its duration. Fields added later default or stay optional, so older rows parse. `failedPhases` lists the phases that failed after their retries. A listed phase's counts are an empty fallback, not a finding, except a turn walk's (`corrections`, `memories`), which count the turns it finished. A row without the field is from before outcomes were recorded, and unknown is not success.
+**Payload** (`EvolutionEventPayloadSchema`, `agent/evolution/event-schema.ts`): the corrections, consolidation, memories and drain counts, the message count, the fire's profile and its duration; `turns`, per turn phase the turns left to read (null when they couldn't be listed) and the model calls, which the daily budget sums; and `followUp`, what reads the turns left (`none`, `immediate`, `delayed`, `daily_budget`, `chain_budget`). Fields added later default or stay optional, so older rows parse. `failedPhases` lists the phases that failed after their retries. A listed phase's counts are an empty fallback, not a finding, except a turn walk's (`corrections`, `memories`), which count the turns it finished. A row without the field is from before outcomes were recorded, and unknown is not success.
 
-**What the row misses:** the turns left past the cap, a failed classification in the drain, which reads as a clean 0 ([observation.md](observation.md#failure-modes-confirmed) row p), and any per-item reasoning.
+**What the row misses:** a failed classification in the drain, which reads as a clean 0 ([observation.md](observation.md#failure-modes-confirmed) row p), and any per-item reasoning.
 
 ### Observer integration
 
-Phases fail independently: a step out of attempts is logged, its phase reports the fallback, and the fire goes on to the next phase and the audit row. Two steps do fail the whole fire, with no row: `loadObserverFire` and `recordObserverEvent`. The write is at least once, so a retry after its commit adds a second row ([observation.md](observation.md#failure-modes-confirmed) row o).
+Phases fail independently: a step out of attempts is logged, its phase reports the fallback, and the fire goes on to the next phase and the audit row. Two steps do fail the whole fire, with no row: `loadObserverFire` and `recordObserverEvent`. The write is keyed on `run_id`, so a retry after its commit returns the row ([observation.md](observation.md#failure-modes-confirmed) row o).
 
 ### Manual trigger (`/reflect`)
 
-`transport.evolution.triggerReflection` calls `runObserver` in-process, each step once, and replies with a digest and its `/learned` id, or says there is nothing new, no conversation, or a private profile. A throw reports the failure to the user and writes no row.
+`transport.evolution.triggerReflection` calls `runObserver` in-process, each step once, and replies with a digest, its `/learned` id and the turns left with what reads them, or that the follow-up couldn't be started, or says there is nothing new, no conversation, or a private profile. A throw reports the failure to the user and writes no row.
 
 - **Synchronous on purpose.** The user asked and is waiting, and one tap costs little to lose. It takes 10–60 s, longer on a slow provider, and a wedged provider call holds the reply until the SDK times out: there is no overall deadline.
 - **Beside the lane.** The idle fire runs one at a time per conversation; `/reflect` doesn't take that lane. Two at once are safe, since each turn's rows move once, and cost a duplicate model call per contested turn and a second audit row ([observation.md](observation.md#failure-modes-confirmed) row h). If that ever matters, claim the conversation in a row; the lane would make the reply asynchronous.
 
 ### Read surface (`/learned`)
 
-`/learned` lists the user's last 10 events: rule changes (resets included), memory writes, withheld and deferred rows, failed phases. `/learned <id>` shows one in full. The web cockpit's evolution table shows the same.
+`/learned` lists the user's last 10 events: rule changes (resets included), memory writes, withheld and deferred rows, failed phases, and the turns left with what reads them; a follow-up fire is tagged `[follow-up]`. `/learned <id>` shows one in full. The web cockpit's evolution table shows the same, except the tag and the turns left.
 
 Not built, on purpose: a "noted" pill on the next reply (noise on every fire), undo of one rule, and per-item reasoning, which the extractors would have to return.
 
@@ -208,7 +209,7 @@ A user's instruction beats a channel default, which is only the operator's guess
 | Learned from your user | `correction`, `evolution` |
 | Channel defaults | `seed`: what `seedChannelRules` writes, when the channel has no `seed` row yet (`hasChannelDefaults`), whatever other rules it has |
 
-Within a section, rules order by `profile_id IS NULL`, `channel_type IS NULL`, `priority`, then newest `id`: the narrower of two rules comes first, and on equal scope and priority a later instruction supersedes an earlier one. In Always, `safety` comes first.
+Within a section, rules order by `profile_id IS NULL`, `channel_type IS NULL`, `priority`, then newest `stated_at` and `id`: the narrower of two rules comes first, and on equal scope and priority a later statement supersedes an earlier one, in whatever order the turns were read. A consolidated rule takes the date of its newest part. In Always, `safety` comes first.
 
 ```
 # Rules
@@ -315,15 +316,15 @@ The Observer runs on the conversation's profile's model, so its extraction shows
 | A `new` correction whose text a live instruction rule of the user's covers, in the scope it would get | Dropped with a warning (`hasInstructionRule`). The check reads the store, not the prompt, so it holds in a third-party fire too. A persona's own instruction so keeps its text out of a global learned rule |
 | A reinforcement of an instruction rule | Adds to `observation_count`; never a promotion |
 | A contradiction of an instruction rule or a live learned one | Logged, not applied: the user retracts those in the turn |
-| A contradiction of a rule still learning | The first resets its count and records the turn in `contradicted_in_turn_id`. One from any other turn, in this conversation or another, retires it. One from the recorded turn changes nothing. So a mislabelled contradiction costs the rule its evidence, not the rule. A rule on a channel the conversation isn't active on is skipped and counted, for reinforcements too |
-| A retired rule | Not listed, and the reinforce UPDATE matches only unretired rows. The same reaction later starts a new learning row |
+| A contradiction of a rule still learning | The first resets its count and records the turn in `contradicted_in_turn_id`. One from any other turn, in this conversation or another, retires it. One from the recorded turn changes nothing. A turn read late is weighed by its own date ([observation.md](observation.md#read-late)): one older than the rule's last statement is recorded and takes no count (`recorded`), and one from before the rule was withdrawn is dropped. So a mislabelled contradiction costs the rule its evidence, not the rule. A rule on a channel the conversation isn't active on is skipped and counted, for reinforcements too |
+| A retired rule | Not listed, and the reinforce UPDATE matches only unretired rows. The same reaction in a later turn starts a new learning row; one from a turn before the retirement is dropped |
 | Memory extraction under live `memory` rules of any source | The prompt lists those the profile sees, so "Don't save anything about my health" binds extraction at idle as it binds the turn. A rule's channel isn't applied: extraction can't tell where a fact came from |
 | The [drain](memory.md#live-retains-via-staging-confirmed) under them | Each staged row is classified under the `memory` rules that bind its staging profile, and the classifier may answer `withhold` for a `live_retain` or `skill` row, which is then deleted without a retain and counted. `migration` rows pass. **Gap:** a row whose staging profile was deleted is classified under no rule, though global ones should bind it |
 | Consolidation | Loads live `correction` and `evolution` rows only. `replaceRules` deletes a group only while every row in it is an unretired learned rule; otherwise it returns `rule_group_changed` and the merge rolls back, so a rule retired during the model call is never folded into a live one |
 
 ### Prompt Caching
 
-A rule change alters the configuration digest of every conversation whose prompt renders the rule, so the next turn of each opens an epoch and the rule keeps system authority ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed) → Rules open an epoch). That costs about two uncached requests' input per change and conversation. In the turn that sets a rule, the tool result carries it. A reinforcement that only adds to the count changes no rendered text and opens none; one that promotes a rule does.
+A rule change alters the configuration digest of every conversation whose prompt renders the rule, so the next turn of each opens an epoch and the rule keeps system authority ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed) → Rules open an epoch). That costs about two uncached requests' input per change and conversation. In the turn that sets a rule, the tool result carries it. A reinforcement changes no rendered text unless it promotes the rule, but it dates the rule by its turn (`stated_at`), so one that moves the rule ahead of an equal opens an epoch too.
 
 ### Lifecycle `[confirmed]`
 
@@ -355,13 +356,13 @@ Writes are what a transition changes besides `status`. The writers built today a
 
 | From | To | Guard | Writes | Where |
 |-|-|-|-|-|
-| — | `learning` | A `new` correction no live instruction of the user's covers | `observation_count = 1` | `upsertCorrection` |
+| — | `learning` | A `new` correction no live instruction of the user's covers, and no rule of its text and channel retired since its turn | `observation_count = 1`; `stated_at` the turn's date | `upsertCorrection` |
 | — | `live` | A channel default; an operator's insert; a consolidation merge; a `rule_set` with no live twin, keyed on `uq_steering_rules_instruction` | `observation_count` 0, 0, the group's sum, 1 | `insertSeedRule`; by hand, `cogmo rules add` once it ships; `replaceRules`; `setInstructionRule` |
-| `learning` | `learning` | A reinforcement short of 2; a first contradiction | `observation_count + 1`; `observation_count = 0` and `contradicted_in_turn_id` | `upsertCorrection`, `contradictLearningRule` |
-| `learning` | `live` | A reinforcement that brings `observation_count` to 2 or more, `WHERE status = 'learning'` | `observation_count + 1`; `contradicted_in_turn_id` cleared | `upsertCorrection`, reported as `promoted` |
-| `learning` | `retired` | A contradiction from a turn other than the recorded one; an instruction set with the same text and scope; `/rules` or Transport `retire` by id; `cogmo rules retire` | `retracted_at`; `retired_reason` `contradicted`, `superseded`, or `removed_by_user` for a retire by id or `cogmo rules retire`; `contradicted_in_turn_id` set to that turn, or cleared | `contradictLearningRule`, `setInstructionRule`; the rest once they ship |
-| `live` | `live` | A reinforcement | `observation_count + 1` | `upsertCorrection` |
-| `live` | `retired` | `rule_remove` by text on a removable source the scope sees, `WHERE status = 'live'`; an instruction set with the same text and scope; `replaces`, on the matches the new rule's scope covers; `/rules` and Transport `retire` by id, and `cogmo rules retire` on any source | `retracted_at`; `retired_reason` `removed_by_user` for `rule_remove` and every retire by id, `superseded` for an instruction set or `replaces` | `retireRulesByText`, `setInstructionRule`; the rest once they ship |
+| `learning` | `learning` | A reinforcement short of 2, from no earlier than the recorded contradiction's turn; a first contradiction; one no older than the recorded contradiction but older than `stated_at` | `observation_count + 1`, `stated_at` moved forward to the turn's date; `contradicted_in_turn_id`, `stated_at`, and `observation_count = 0` unless the rule was stated since; `contradicted_in_turn_id` alone | `upsertCorrection`, `contradictLearningRule` |
+| `learning` | `live` | A reinforcement that brings `observation_count` to 2 or more, `WHERE status = 'learning'`, from no earlier than the recorded contradiction's turn | `observation_count + 1`; `contradicted_in_turn_id` cleared; `stated_at` moved forward | `upsertCorrection`, reported as `promoted` |
+| `learning` | `retired` | A contradiction from a turn other than the recorded one and no older than `stated_at`; an instruction set with the same text and scope; `/rules` or Transport `retire` by id; `cogmo rules retire` | `retracted_at`; `retired_reason` `contradicted`, `superseded`, or `removed_by_user` for a retire by id or `cogmo rules retire`; `contradicted_in_turn_id` set to that turn, or cleared; `stated_at` that turn's date, or now | `contradictLearningRule`, `setInstructionRule`; the rest once they ship |
+| `live` | `live` | A reinforcement | `observation_count + 1`; `stated_at` moved forward | `upsertCorrection` |
+| `live` | `retired` | `rule_remove` by text on a removable source the scope sees, `WHERE status = 'live'`; an instruction set with the same text and scope; `replaces`, on the matches the new rule's scope covers; `/rules` and Transport `retire` by id, and `cogmo rules retire` on any source | `retracted_at`; `retired_reason` `removed_by_user` for `rule_remove` and every retire by id, `superseded` for an instruction set or `replaces`; `stated_at` now | `retireRulesByText`, `setInstructionRule`; the rest once they ship |
 | `live` | `disabled`, and back | An operator's switch, on `manual` and `seed` rows only | — | By hand; `cogmo rules` once it ships |
 | `disabled` | `retired` | `cogmo rules retire` | `retracted_at`; `retired_reason` `removed_by_user`, the operator being the user | Once it ships |
 | `live` | row deleted | A consolidation whose group is still, every row of it, a live or learning learned rule; consolidation groups live rows only | The merged `live` row | `replaceRules`, in a savepoint |
@@ -393,7 +394,8 @@ Any other transition is illegal: a retired rule stays retired, and the same text
 | `retracted_at` | Set exactly on retired rows |
 | `user_id` | FK → `users`, `ON DELETE CASCADE`. Set on every instruction rule and on no other, so one user's instructions stay out of another's prompt |
 | `quote` | The `rule_set` quote, on instruction rules only |
-| `contradicted_in_turn_id` | FK → `turn_observations`, `ON DELETE SET NULL`. The turn that reset a learning rule, then the one that retired it. Graduation and any other retirement clear it, so a turn is never credited with a retirement it didn't make |
+| `stated_at` | NOT NULL, default `now()`. When the user last said what the row's state rests on: the turn's date for a learned rule, the write's for the rest. It keeps a turn read late from undoing what was said since, and orders `# Rules` within a priority. Migration 0144 dates existing rows by the turn that contradicted them, else by `retracted_at`, else by `created_at`; a learning rule reinforced since its contradiction gets the migration's own time |
+| `contradicted_in_turn_id` | FK → `turn_observations`, `ON DELETE SET NULL`. The latest turn to contradict the rule while it was learning, whether that reset the count, retired the rule or, for a turn older than the last statement, neither. Graduation and any other retirement clear it, so a turn is never credited with a retirement it didn't make |
 
 - **`chk_steering_rules_lifecycle`** ties `retracted_at` and `retired_reason` to `retired`, the contradiction marker to `learning` or `retired`, `learning` to learned sources, `disabled` to `manual` and `seed`, and `user_id` and `quote` to instruction rules.
 - **`uq_steering_rules_instruction`** is a partial unique index over live instruction rules: normalized text, user, profile, channel. COALESCE stands in for NULLS NOT DISTINCT, which Drizzle's index builder can't emit. Its text expression is the one **normalization** (lowercase, trimmed, whitespace collapsed), applied in SQL to every text match. `setInstructionRule` inserts through raw `sql`, since `onConflictDoUpdate` takes column targets only.

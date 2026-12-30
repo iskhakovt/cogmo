@@ -1,25 +1,23 @@
 # Observation by Turn `[confirmed]`
 
-The Observer extracts corrections and memories from a conversation one **turn** at a time, in order. Each turn has a state row per phase in `turn_observations`, and every write is keyed on the turn, never on anything a model produced. A fire starts when the conversation goes idle, or on `/reflect`, and works through the turns no fire has observed, up to a cap.
+The Observer extracts corrections and memories from a conversation one **turn** at a time, in order. Each turn has a state row per phase in `turn_observations`, and every write is keyed on the turn, never on anything a model produced. A fire starts when the conversation goes idle, or on `/reflect`, and works through the turns no fire has observed, up to a cap. A fire that leaves turns starts a [follow-up](#follow-ups-confirmed).
 
 [evolution.md](evolution.md#observer-and-consolidation-confirmed) says what a correction is and what it does to a rule; [memory.md](memory.md#observer-pattern-post-conversation-extraction-confirmed) says what a fact is. This document says how the Observer moves through a conversation. Paths are relative to `apps/server/src/agent/evolution/`.
 
 | Part | State |
 |-|-|
-| Turn rows, discovery, per-turn corrections and memories, stored extractions, held turns, counted failures, the drain | Built |
-| Follow-up fires for a backlog, delayed retries, a daily budget, the turn's own profile and channels, a token budget for context, per-turn counts in the audit row and `/learned` | [Designed only](#rollout-step-1b-the-rest-of-the-design-proposed) |
+| Turn rows, discovery, per-turn corrections and memories, stored extractions, held turns, counted failures, the drain, follow-up fires for a backlog, delayed retries, a daily budget, the operator's catch-up | Built |
+| The turn's own profile and channels, a token budget for context, the rest of the per-turn counts in the audit row and `/learned` | [Designed only](#rollout-step-1b-the-rest-of-the-design-proposed) |
 | Letting Hindsight extract from raw turns | [Researched only](#hindsight-raw-retain-research) |
 
 ## How Far a Fire Reads `[confirmed]`
 
-**A fire observes at most `TURNS_PER_PHASE` turns in each phase: 10 on idle, 3 on `/reflect`. The rest wait for the conversation's next idle fire, and a conversation that has ended never gets one.** Its unobserved turns stay in Postgres indefinitely: nothing sweeps them, no timer retries them, and nothing ages them out.
+**A fire observes at most `TURNS_PER_PHASE` turns in each phase: 10 on an idle or follow-up fire, 3 on `/reflect`. [Follow-ups](#follow-ups-confirmed) read the rest, under a chain and a daily budget.** Turns that a spent budget or a lasting failure leaves stay in Postgres until the conversation's next fire: nothing sweeps them and nothing ages them out.
 
-- **What starts a fire.** One chat reply arms one idle timer. A pipeline stage's reply arms none. So the turns past the cap, and turns a failure left behind, are read only after another chat or scheduled turn is answered there, or on a `/reflect`.
-- **How to recover them.** `/resume` the conversation, then send `/reflect` (3 turns per phase each time) or a message.
-- **It is silent.** The number left is logged, and is neither in the audit row nor in `/reflect`'s reply.
+- **What starts a fire.** One chat reply arms one idle timer. A pipeline stage's reply arms none. A fire that leaves turns starts the next, and `/reflect` and a [catch-up](#catch-up) start one too.
+- **How to recover turns left behind.** `cogmo observer backlog` lists them and `--send` has them read; or `/resume` the conversation and send `/reflect` or a message.
+- **What shows it.** The audit row records the turns left and what reads them, `/learned` and `/reflect`'s reply say so, and a budget that stops a chain logs a warning.
 - **What isn't affected.** Discovery inserts rows for every undiscovered turn, so the cap limits extraction only. Held turns take no place in it. The drain of [staged memories](memory.md#live-retains-via-staging-confirmed) is per user, so any later fire of the user's picks those up.
-
-Follow-ups, which would close this, are [designed and not built](#follow-ups-proposed).
 
 ## The Unit `[confirmed]`
 
@@ -125,7 +123,7 @@ stateDiagram-v2
 
 **Keys.** A turn's rule writes commit with its row's move to `applied`, so a correction counts once per turn that carries it, however many fires read the conversation. One extraction moves a rule once: a contradiction wins over a reinforcement, and repeats collapse.
 
-`steering_rules.contradicted_in_turn_id` keys a contradiction on the turn. The first contradiction of a rule still learning resets it and records the turn. One from any other turn, in this conversation or another, retires it. One from the recorded turn changes nothing.
+`steering_rules.contradicted_in_turn_id` keys a contradiction on the turn. The first contradiction of a rule still learning resets it and records the turn. One from any other turn, in this conversation or another, retires it, unless the rule was stated since. One from the recorded turn changes nothing. A turn read late is weighed by its own date ([Read late](#read-late)).
 
 <a id="slice-2a"></a>
 
@@ -186,7 +184,7 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 
 `runObserver` (`observer.ts`) is one pure sequence over the fire's steps. Two callers run it:
 
-- **`conversation/idle`** starts `observerWorkflow`, on a lane of one run per conversation, each step an activity with 2 attempts. Database steps time out after 1 minute, model and Hindsight steps after 15, heartbeating every 10 seconds under a one-minute timeout. `runId` is the workflow id.
+- **`conversation/idle`** and **`observer/backlog`** start `observerWorkflow`, as the functions `observer` and `observer-backlog`, on one lane of one run per conversation, each step an activity with 2 attempts. Database steps time out after 1 minute, model and Hindsight steps after 15, heartbeating every 10 seconds under a one-minute timeout. `runId` is the workflow id.
 - **`/reflect`** (`trigger-reflection.ts`) calls each step once, in-process and beside the lane, with a fresh uuid as `runId`. A step that throws reaches the user who asked and counts nothing; a failure the turn caused is [counted](#which-failures-count) as on idle.
 
 | | Step | What it does |
@@ -198,7 +196,8 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 | 5 | `discoverMemoryTurns` | Releases held turns, then discovers and plans `pending` and `extracted` ones |
 | 6 | `observeMemoryTurn`, per planned turn | Holds, skips or extracts; then retains, outside any transaction, waiting at most two minutes. The wait ends and the request goes on, so Hindsight can still accept a retain the fire reported as `retain_unavailable`; the re-send names the same documents |
 | 7 | `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The [drain](memory.md#live-retains-via-staging-confirmed) of at most 100 staged rows. Each step re-reads its rows by id |
-| 8 | `recordObserverEvent` | The [audit row](evolution.md#audit-log--manual-trigger-confirmed), unless nothing was planned or staged and no phase failed (`nothing_new`) |
+| 8 | `recordObserverEvent` | The [audit row](evolution.md#audit-log--manual-trigger-confirmed), unless nothing was planned or staged and no phase failed (`nothing_new`). It is keyed on the workflow's execution, `<workflowId>@<runId>`, since a rebuilt Temporal can start a workflow id again |
+| 9 | The [follow-up](#follow-ups-confirmed)'s send | After the audit row, so the next fire's daily budget counts this one |
 
 `recordObservationAttempt` runs after a turn's step that failed for good for a [counted](#which-failures-count) reason.
 
@@ -242,7 +241,7 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | c | After `extracted` commits, before Hindsight acknowledges | `extracted` | The retry retains the stored items without a model call |
 | d | Hindsight acknowledges, then the step fails before `applied` commits | `extracted` | The retry re-sends the same documents. Residual: a rule binding the extracting profile set in between moves the row to `held_extracted` with its facts already retained |
 | e | A counted failure, and a crash after its count commits | `attempts + 1`, or `failed` | The re-run is the next attempt, so a crash can spend one early |
-| f | A failure that isn't the turn's, for as long as its cause lasts | Unchanged | The conversation's walk stalls at that turn. Residual: a request the provider will always reject for a reason the classifier doesn't place (an overflow worded otherwise), or a batch Hindsight always refuses, stalls it for good. [Step 1b](#pauses-and-counted-refusals) decides it |
+| f | A failure that isn't the turn's, for as long as its cause lasts | Unchanged | The conversation's walk stalls at that turn, and delayed follow-ups retry it within the chain's budget. Residual: a request the provider will always reject for a reason the classifier doesn't place (an overflow worded otherwise), or a batch Hindsight always refuses, stalls it for good. [Step 1b](#pauses-and-counted-refusals) decides it |
 | g | A turn that keeps failing outside the extraction and its inputs (a throw while loading the provider, the compartments or the class reads as `extraction_unavailable`, row f; a provider that isn't configured as `config`) | `failed` after 3 fires | It holds the later turns for 3 fires, each up to 2 attempts of 3 provider calls. A memories turn can take a fourth: a step that stored its extraction before failing moved the row past the status the plan read, so that fire counts nothing. A memories row can reach `failed` with its facts retained |
 | h | Two fires at once: `/reflect` beside a lane run | Each row moves once | Both may call the model for one turn. The second's guarded write raises `40001`, retries and finds the row moved: `taken`. Residual: one duplicate model call; and a retain beside a run that moves the row to `held_extracted` or `failed` leaves its facts retained |
 | h′ | Between the release of held turns and discovery, which commit separately | Rows released, no plan recorded | The step's retry finds nothing to release and plans the released rows, up to the cap; its count of releases reads 0 |
@@ -252,7 +251,7 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | l | A memory rule set after the extraction read the rules, under a profile that sees them | `applied` | Residual: it binds from the next turn on |
 | m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the rules and carry the class of the later profile |
 | n | Hindsight accepts an async retain, then fails to process it | `applied` | Residual ([liveness.md](liveness.md) watches stuck operations) |
-| o | `recordObserverEvent` commits, then its attempt fails | Two audit rows | Residual: `evolution_events` has no key for the fire |
+| o | `recordObserverEvent` commits, then its attempt fails | One audit row | The row is keyed on `evolution_events.run_id`, so the retry returns it. Residual: a call scheduled by a release without the key carries no run id, and its retry inserts a second row |
 | p | The classifier fails for a staged row in the drain | The row stays staged | Residual: no count and no failed phase, so an outage reads as a drain of 0, and a row that always fails takes a place in every batch |
 | q | A worker rebuilds the workflow, or a deploy finds one open | Unchanged | It replays. A changed step result is additive, and changed steps go behind `patched()` |
 | r | A worker shutting down on a step's last attempt | `attempts + 1` | Residual: read as `internal`, so a deploy can count against a turn |
@@ -267,58 +266,74 @@ A conversation under a [private profile](agents.md#private-profiles-confirmed) i
 - A fire the mark overtakes may finish the turns it had planned.
 - The drain is part of the fire, so it waits for the next idle of a conversation whose profile isn't private. A user who chats only in private ones leaves a scheduled skill's writes staged.
 
-## Follow-ups `[proposed]`
+<a id="follow-ups-proposed"></a>
 
-**Progress.** A fire made progress when it moved at least one row into `extracted`, `applied`, `held`, `held_extracted`, `skipped` or `failed`, or released a held one.
+## Follow-ups `[confirmed]`
 
-**Event.** For an immediate follow-up, `request-follow-up` sends `observer/backlog { conversationId, chain }` with event id `observer-follow-up:<runId>`. One run sends at most one follow-up: a repeated send has the same id, which starts nothing while Temporal retains the run it started. Every new run has a new id, so a fire that planned the same turns as the last one is never deduplicated away.
+A fire takes at most `TURNS_PER_PHASE` turns per phase, and a conversation that has ended gets no further idle fire. So a fire that leaves turns asks for the next one itself, on the conversation's lane, until the turns are read or a budget stops it. `decideFollowUp` (`observation/follow-up.ts`) reads where each turn phase ended:
 
 | Fire ends with | Follow-up |
 |-|-|
-| `remaining > 0` in a phase and progress | Immediate |
-| A phase stopped on `retryLater`, `paused` or a thrown step | Delayed by `FOLLOW_UP_DELAY` (30 min). `daily_budget` delays until the oldest counted audit row leaves the 24-hour window. |
-| Neither | None. The next idle fire resumes. |
+| The daily budget spent, and turns waiting | `daily_budget`: delayed until enough of the counted fires leave the 24-hour window, plus up to 30 minutes by conversation id, so that waiting conversations don't all start in one second |
+| A phase that failed, or stopped on `retryLater` or `taken` | `delayed`, by 30 minutes |
+| Turns left in a phase that moved at least one | `immediate` |
+| None of these, or only held turns | `none` |
+| Any but `none`, at chain 20 | `chain_budget`: nothing is sent |
 
-**Delay.** An event carries no delivery time, so a function of its own holds the delay, as `cooldown-lapse-wake` does for a cooldown (`src/agent/cooldown-lapse-wake.workflow.ts`). For a delayed follow-up, `request-follow-up` sends `observer/backlog-delayed { conversationId, chain, runId, delaySeconds }` with event id `observer-follow-up-delay:<runId>`. The function `observer-backlog-delay` sleeps `delaySeconds` on a server timer, then sends `observer/backlog` with event id `observer-follow-up:<runId>`, `<runId>` being the Observer run's in both. It takes no lane, so a sleeping follow-up holds up no other fire of the conversation. The delay travels in the event, so a run keeps the one it started with. A run terminated in its sleep sends nothing, and the backlog waits as **Dormant conversations** below says.
+A phase that moved no turn starts nothing by itself, since the next fire would plan the same ones. A held turn has left the plan, so it neither counts as left nor keeps a chain going. A fire that fails as a whole (its model doesn't resolve, its audit row can't be written) asks for a delayed follow-up before it fails; under `/reflect` it asks for none: the error is logged, and the turns wait for the next idle fire.
 
-**One lane.** A function has one trigger, so a second one runs the same workflow on `observer/backlog`. Both name one lane scope, one run per conversation, so a trigger that arrives mid-run queues behind it. The scope has to be named: it defaults to the function's id, which would give each its own lane.
+**Events.** The `observer-backlog` function runs `observerWorkflow` on `observer/backlog { conversationId, chain }`, in the lane `observer` uses, so one run per conversation reads at a time and a message that arrives during a chain is read after the turns before it. A conversation can have two chains, an idle fire's and a catch-up's: their fires take turns on the lane, and each chain ends once nothing is left. The event's id is `observer-follow-up:<runId>`, where `runId` is the fire's workflow id: one run sends at most one, and a repeated send starts nothing. A delayed one goes first to `observer-backlog-delay`, as `observer/backlog-delayed { conversationId, chain, runId, delaySeconds }` with id `observer-follow-up-delay:<runId>`. That function sleeps on a server timer and then sends `observer/backlog`. It takes no lane, so it holds up no other fire. Whether the profile is private is read when a fire starts, not when it was queued.
 
-**Chain budget.** `conversation/idle` and `/reflect` start a chain at 0. A follow-up carries `chain + 1`, and none is sent at `MAX_FOLLOW_UP_CHAIN` (20, about 200 turns per phase). An idle fire starts a new chain, so an active conversation keeps draining.
+**Chain budget.** `conversation/idle`, `/reflect` and a catch-up start a chain at 0, and each follow-up carries `chain + 1` up to `MAX_FOLLOW_UP_CHAIN` (20), about 200 turns per phase. Delayed follow-ups count too, so an outage longer than about ten hours ends the chain. The turns left then wait for the next idle fire or a catch-up.
 
-**Daily budget.** `discover-turns` counts the user's turn model calls in the last 24 hours: `EvolutionEventStore.countTurnCallsSince` sums `turns.corrections.modelCalls + turns.memories.modelCalls` over the audit rows of the user's conversations created in the window. A fire counts `modelCalls` from its recorded extract results: one per `extracted`, `taken` or `Err` other than `daily_budget`, which overcounts a turn that failed before its call. Row state can't serve: a row has one `updated_at`, so a retried attempt and a `taken` loser's call leave no trace on it. At `OBSERVER_TURN_CALLS_PER_DAY` (400), both phases pause as `daily_budget`. The check runs once per fire, in `discover-turns`, so a fire under the cap makes up to `2 × TURNS_PER_PHASE` (20) calls past it, and concurrent fires of different conversations each do: the overshoot is at most 20 per fire in flight at the crossing. Residual undercount: calls of fires still in flight or that died before their audit row (at most `2 × TURNS_PER_PHASE` per such fire), and transient throws Temporal retried inside a step (at most one per planned turn).
+**Daily budget.** Discovery sums the turn model calls in the audit rows of the user's fires of the last 24 hours (`listFireCalls`, `dailyBudget`), and at `OBSERVER_TURN_CALLS_PER_DAY` (400) plans nothing. A fire's `modelCalls` counts one per turn whose step went as far as the extraction call, including a turn held after it and one already finished, by a lost attempt or by a `/reflect` beside the fire. So it can overcount, as it does for a turn that failed before the call. A fire under the budget may pass it by its plan, at most 20 calls per fire in flight. Not counted: a fire that died before its audit row, and a step's own retries and repairs.
 
-**Dormant conversations.** Discovery runs only when a fire runs, and fires follow `conversation/idle` (after `response/ready`, `src/agent/idle-timer.ts`), a follow-up, or `/reflect`. A transient failure on a conversation's last fire is retried by the delayed follow-up, within the chain budget. Past that, and for the pending backlog of a conversation nobody returns to, the policy is: no sweep. The backlog waits for the conversation's next turn or a `/reflect`, and the migrations that created the rows skipped turns then older than 30 days.
+**Visible.** The audit row records the turns left and the follow-up's kind, and `/learned` shows both. Either budget stopping a chain logs a warning with the turns left per phase.
 
-**Steps and outcomes.** The names are the design's; [One Fire](#one-fire-confirmed) has what runs today.
+<a id="catch-up"></a>
 
-| Step | Body |
-|-|-|
-| `discover-turns` | `discoverTurns` (list open turn groups in SQL, insert rows for undiscovered turns, reopen answered `unanswered` skips), then `releaseHeldTurns`, then one read for the daily budget and the plan of both phases. Each runs in its own transaction and is idempotent. |
-| `request-follow-up` | Sends `observer/backlog` with event id `observer-follow-up:<runId>` and `chain + 1`, or, for a delayed one, the event of the function that sends it later ([Follow-ups](#follow-ups-proposed)) |
+**Catch-up.** Nothing sweeps old conversations on its own. `cogmo observer backlog` lists every conversation with unread turns and how many each phase has, and changes nothing: it doesn't migrate the database either. It counts what a fire would read, so a held turn counts once no rule holds it, and the conversations of private profiles are left out. With `--send` it starts a chain for each, oldest first, 15 seconds apart, as far as the user's daily budget has room for their unread turns; the rest wait for another run of the command. The last conversation started may pass the budget, and its chain then waits for it.
 
-| Outcome | Then |
-|-|-|
-| `Err` `paused` | Stop the phase; delayed follow-up |
-| A step that throws (after its attempts) | Stop the phase as `paused` (`unavailable`); delayed follow-up |
+<a id="read-late"></a>
+
+**Read late.** A follow-up or a catch-up can read a turn long after it took place, so each phase uses the turn's own date, its first message's `created_at`:
+
+- **Facts** go to Hindsight with it as their `timestamp`, and the extraction prompt gives it as the day to read "tomorrow" or "last week" against, in the user's time zone.
+- **Corrections** don't override what was said since. `steering_rules.stated_at` is when the statement a rule rests on was made. A reinforcement from before the recorded contradiction is `stale`. A correction, contradictions included, whose rule was withdrawn after its turn is dropped. The recorded contradiction is never newer than the last statement, so a contradiction of a rule still learning falls in one of three places (`contradictLearningRule`):
+
+  | The contradicting turn is | Outcome |
+  |-|-|
+  | Older than the recorded contradiction | `unchanged` |
+  | Older than the last statement only | `recorded`: it replaces the recorded one, and the statement keeps its count |
+  | Newer than both | `reset`, or `retired` when another turn was recorded before |
+
+  `# Rules` orders ties by `stated_at`, so a rule learned late from an old turn doesn't lead a newer one.
+
+Residuals:
+
+- An old correction worded unlike the rule withdrawn since is learned as a new rule, which stays out of the prompt until a second turn repeats it.
+- A contradiction acts only on a rule still learning when it is read. Read before the rule exists, or once it is live, it leaves no trace; read before the statement that would first have taken the rule live, it counts. The rule then comes to the statements since the last contradiction that did act. In every other order it comes to what reading in order does (`apply-corrections-order.test.ts`).
+- Going live drops the recorded contradiction, so a statement from before it, read later still, adds to a live rule's count. That count only weighs a merge.
+- Read out of order, a contradiction can retire a rule where in order it only resets it, or the reverse. Either way no statement from before counts, and it takes two new ones.
+- Rules from before `stated_at` that nothing contradicted or retired are dated by their row's `created_at`, and a learning one reinforced since a contradiction by the migration.
 
 **Failure modes**
 
 | Crash or retry point | Resulting state | Why it is safe, or the residual |
 |-|-|-|
-| A transient throw (provider, Hindsight, database) out of the step's retries | Unchanged, no attempt | The phase pauses (`unavailable`), with a delayed follow-up. An `extracted` row is re-sent from the stored extraction, with no model call. |
-| Turn-caused failure (`parse`, `rejected`) | `pending`/`extracted`, `attempts + 1`; `failed` at 3 | The phase stops for this fire to keep order, with a delayed follow-up. A turn that always fails holds its phase for at most 3 fires, then is passed. |
-| Account or config failure (`auth`, `billing`, `model_not_found`, `config`) | Unchanged | No attempt. The phase pauses for this fire, so an expired key or removed model fails no turns. Delayed follow-ups retry within the chain budget, then the next idle resumes. |
-| `observer-backlog-delay` is terminated in its sleep, or its send is repeated | Unchanged | Terminated, it sends no follow-up: the next turn's idle fire or a `/reflect` resumes. A repeated send has the same event id and starts nothing while Temporal retains the run it started; after that, the extra fire only moves rows still open. |
+| The audit row commits, then the worker dies before the follow-up is sent | The row | The workflow resumes at `emit`, which is retried until Temporal takes it. Under `/reflect` a send that fails is logged and named in the reply, though the row still says `immediate`, and the turns wait for the next idle fire |
+| `observer-backlog-delay` is terminated in its sleep, or its send is repeated | Unchanged | Terminated, it sends no follow-up: the next turn's idle fire, a `/reflect` or a catch-up resumes. A repeated send has the same event id and starts nothing while Temporal retains the run it started; after that, the extra fire only moves rows still open |
+| A deploy finds a fire open from before follow-ups existed | The run finishes without one | Its `emit` is behind `patched("observer-follow-ups")` |
 
 <a id="rollout"></a>
 
 ## Rollout step 1b: The Rest of the Design `[proposed]`
 
-None of this is built. `todo.md` calls it step 1b. The [Follow-ups](#follow-ups-proposed) above are part of it.
+None of this is built, except where marked. `todo.md` calls it step 1b.
 
 ### Pauses and counted refusals
 
-`PhasePause` names why a phase stopped without the turn's fault: `auth` (401, 403), `billing` (402, or a billing 400), `model_not_found` (404), `config`, `unavailable`, `daily_budget`. Any 4xx no rule places, from the provider or Hindsight, becomes a counted `rejected` failure, so a request that is always refused fails its turn after three fires instead of stalling the walk (row f).
+`PhasePause` names why a phase stopped without the turn's fault: `auth` (401, 403), `billing` (402, or a billing 400), `model_not_found` (404), `config`, `unavailable`, `daily_budget`. Each counts no attempt and gets a delayed follow-up. Any 4xx no rule places, from the provider or Hindsight, becomes a counted `rejected` failure, so a request that is always refused fails its turn after three fires instead of stalling the walk (row f).
 
 ### The turn's own profile and channels
 
@@ -338,7 +353,7 @@ Extraction, apply and the counted attempt become steps of their own, and correct
 
 ### Audit and Read Surface
 
-`EvolutionEventPayloadSchema` gains `turns`, optional so older rows parse:
+`EvolutionEventPayloadSchema` gains `turns`, optional so older rows parse. `remaining` (null when discovery failed) and `modelCalls` are built, beside `followUp`; the other counts are not:
 
 ```typescript
 interface PhaseTurnCounts {
@@ -351,17 +366,16 @@ interface PhaseTurnCounts {
   readonly truncated: number;
   readonly droppedNoEvidence: number;
   readonly paused: PhasePause["kind"] | null;
-  readonly remaining: number;     // non-terminal turns beyond this fire's plan
+  readonly remaining: number | null;  // non-terminal turns beyond this fire's plan
   readonly modelCalls: number;    // extraction calls this fire made; the daily budget sums it
 }
 interface TurnsPayload { readonly corrections: PhaseTurnCounts; readonly memories: PhaseTurnCounts }
 ```
 
-`corrections` and `memories` keep their item counts. `failedPhases` keeps meaning a phase-level failure: consolidation, drain, a plan that couldn't be read, or a turn phase stopped by a thrown step. `messageCount` is the conversation's message count ([One Fire](#one-fire-confirmed)). `triggered_by` gains `follow_up`.
+`corrections` and `memories` keep their item counts. `failedPhases` keeps meaning a phase-level failure: consolidation, drain, a plan that couldn't be read, or a turn phase stopped by a thrown step. `messageCount` is the conversation's message count ([One Fire](#one-fire-confirmed)).
 
 - **Fires that write a row.** A fire writes a row when it made progress, made a model call, paused a phase, or the drain moved rows. Otherwise it returns `skipped: "nothing_new"`, which replaces `too_short` and `MIN_MESSAGES_FOR_EXTRACTION`. A short conversation's turns are observed like any other's.
-- **`/learned`.** The digest line adds `turns 3 (1 held, 2 left)`, and a pause (`paused: auth`). The detail view lists the per-reason counts.
-- **`/reflect`.** Runs the same loop in-process with a fresh run id and `REFLECT_TURNS_PER_PHASE = 3` (at most 6 model calls before the reply), then sends `observer/backlog` when work remains and says how many turns are left. It answers "Nothing new since the Observer last ran." for `nothing_new`.
+- **`/learned`.** It says how many turns a fire left and what reads them; the turns held and a pause (`paused: auth`) join the digest line, and the per-reason counts the detail view.
 
 ## Hindsight Raw Retain `[research]`
 
@@ -383,4 +397,4 @@ Could Hindsight extract facts from raw turns, instead of Cogmo extracting them a
 - **Scheduled and pipeline turns are observed for memories.** The evidence check filters restated output, and the cap bounds the cost.
 - **No operator retry for a `failed` turn** until a real one needs it.
 - **`/reflect` is synchronous,** capped at 3 turns a phase.
-- **No sweep of dormant conversations.** The backlog waits for the conversation's next turn or a `/reflect`.
+- **No sweep of dormant conversations.** What follow-ups leave waits for the conversation's next turn, a `/reflect` or the operator's catch-up.

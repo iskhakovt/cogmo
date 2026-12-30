@@ -6,7 +6,7 @@
  */
 
 import * as R from "remeda";
-import type { Transactor } from "../../../db/index.js";
+import type { Transaction, Transactor } from "../../../db/index.js";
 import { type AgentStore, bindsUnseenUserRule, memoryRulesFor } from "../../store/index.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
 
@@ -18,6 +18,29 @@ export interface ReleaseHeldTurnsDeps {
   >;
 }
 
+/** What of a conversation's held turns no rule binds any more. */
+export async function findReleasable(
+  store: Pick<AgentStore, "getMemoryRules" | "listHeldExtractedTurns">,
+  tx: Transaction,
+  fire: ObserverFire,
+): Promise<{ held: boolean; extractedIds: ReadonlyArray<string> }> {
+  const { conversationId } = fire;
+  const heldExtracted = await store.listHeldExtractedTurns(tx, { conversationId });
+  const profileIds = R.unique([
+    fire.profileId,
+    ...heldExtracted.map((t) => t.extraction.profileId),
+  ]);
+  const rules = await store.getMemoryRules(tx, { profileIds, userId: fire.userId });
+  const binds = (profileId: string, seesUserRules: boolean) =>
+    bindsUnseenUserRule(memoryRulesFor(rules, profileId), seesUserRules);
+  return {
+    held: !binds(fire.profileId, fire.seesUserRules),
+    extractedIds: heldExtracted
+      .filter((t) => !binds(t.extraction.profileId, t.extraction.seesUserRules))
+      .map((t) => t.id),
+  };
+}
+
 export async function releaseHeldTurns(
   deps: ReleaseHeldTurnsDeps,
   args: { fire: ObserverFire },
@@ -25,23 +48,11 @@ export async function releaseHeldTurns(
   const { fire } = args;
   const { conversationId } = fire;
   return deps.runInTx(async (tx) => {
-    const heldExtracted = await deps.store.listHeldExtractedTurns(tx, { conversationId });
-    const profileIds = R.unique([
-      fire.profileId,
-      ...heldExtracted.map((t) => t.extraction.profileId),
-    ]);
-    const rules = await deps.store.getMemoryRules(tx, { profileIds, userId: fire.userId });
-    const rulesFor = (profileId: string) => memoryRulesFor(rules, profileId);
-
-    const held = bindsUnseenUserRule(rulesFor(fire.profileId), fire.seesUserRules)
-      ? 0
-      : await deps.store.releaseHeldTurns(tx, { conversationId });
-    const unbound = heldExtracted
-      .filter(
-        (t) => !bindsUnseenUserRule(rulesFor(t.extraction.profileId), t.extraction.seesUserRules),
-      )
-      .map((t) => t.id);
-    const extracted = await deps.store.releaseHeldExtractedTurns(tx, { ids: unbound });
+    const releasable = await findReleasable(deps.store, tx, fire);
+    const held = releasable.held ? await deps.store.releaseHeldTurns(tx, { conversationId }) : 0;
+    const extracted = await deps.store.releaseHeldExtractedTurns(tx, {
+      ids: releasable.extractedIds,
+    });
     return { released: held + extracted };
   });
 }

@@ -91,13 +91,14 @@ type AgentTools = ReturnType<typeof createAgentTools>;
 /** In-process `/reflect` and `/compact`, injected into every Transport. */
 export function createConversationTriggers(
   core: CoreDeps,
+  publisher: EventPublisher,
   { promptSource, attachmentReader }: Pick<AgentTools, "promptSource" | "attachmentReader">,
 ) {
   // Sync Observer driver injected into every Transport so `/reflect` can
   // run the Observer in-process and reply with the digest in the same turn.
   // Shares deps and `runObserver` with the Observer's Temporal function.
   const reflectionTrigger = (conversationId: string) =>
-    triggerReflection(conversationId, observerDeps(core));
+    triggerReflection(conversationId, { ...observerDeps(core), publisher });
 
   // Sync compaction driver injected into every Transport so `/compact` can
   // summarize and store in-process, ahead of the budget pressure that would
@@ -357,5 +358,6 @@ function observerDeps(core: CoreDeps) {
     transportStore: core.transportStore,
     resolveProvider: core.resolveProvider,
     memory: core.memory,
+    timezone: env.USER_TIMEZONE,
   };
 }

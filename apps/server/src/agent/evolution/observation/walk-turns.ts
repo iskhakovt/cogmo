@@ -21,6 +21,8 @@ type OutcomeKind = TurnOutcome["kind"] | MemoryTurnOutcome["kind"];
 export interface WalkablePlan {
   turns: ReadonlyArray<OpenTurn>;
   remaining: number;
+  /** Seconds until the user's daily budget admits calls again, when it stopped the phase. */
+  budgetResumesInSeconds?: number;
 }
 
 /** What counting a failed turn's attempt takes: the status and count its plan read. */
@@ -39,6 +41,12 @@ export interface WalkedPhase<P, O> {
   failed: boolean;
   /** Turns still `pending` or `extracted` after the walk. */
   remaining: number;
+  /** Whether a turn left the plan for good, so that the next fire plans others. */
+  progressed: boolean;
+  /** Whether the walk stopped at a turn to try again later: a counted failure, or another run's. */
+  stalled: boolean;
+  /** Turns that may have cost a model call. A step's own retries and repairs are not counted. */
+  modelCalls: number;
 }
 
 export async function walkTurns<P extends WalkablePlan, O extends { kind: OutcomeKind }>(args: {
@@ -61,14 +69,24 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
   const discovered = await args.discover();
   if (!discovered.ok) {
     exhausted(discovered.failure);
-    return { plan: null, outcomes, failed: true, remaining: 0 };
+    return {
+      plan: null,
+      outcomes,
+      failed: true,
+      remaining: 0,
+      progressed: false,
+      stalled: false,
+      modelCalls: 0,
+    };
   }
   const plan = discovered.value;
   let failed = false;
+  let modelCalls = 0;
   for (const turn of plan.turns) {
     const observed = await args.observe(turn);
     if (!observed.ok) {
       const { failure } = observed;
+      if (turn.status === "pending") modelCalls++;
       exhausted(failure);
       failed = true;
       // Guarded on the plan's status and count, so a re-run counts once and a
@@ -86,6 +104,7 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
       break;
     }
     outcomes.push(observed.value);
+    if (turn.status === "pending" && callsModel(observed.value)) modelCalls++;
     if (!continuesPhase(observed.value.kind)) break;
   }
   const finished = R.sumBy(outcomes, (o) => (finishesTurn(o.kind) ? 1 : 0));
@@ -94,7 +113,22 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
     outcomes,
     failed,
     remaining: plan.remaining + plan.turns.length - finished,
+    progressed: finished > 0,
+    stalled: outcomes.some((o) => !finishesTurn(o.kind)),
+    modelCalls,
   };
+}
+
+/**
+ * Whether a turn planned as `pending` may have cost a model call. `done`
+ * counts: an attempt that applied the turn and lost its result reads so.
+ */
+function callsModel(outcome: { kind: OutcomeKind; extracted?: true }): boolean {
+  return match(outcome.kind)
+    .with("applied", "done", "taken", "retryLater", "failed", () => true)
+    .with("held", () => outcome.extracted === true)
+    .with("skipped", () => false)
+    .exhaustive();
 }
 
 /**

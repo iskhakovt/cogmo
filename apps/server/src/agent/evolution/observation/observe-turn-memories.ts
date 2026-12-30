@@ -45,6 +45,7 @@ export interface ObserveTurnMemoriesDeps extends MemoryExtractionDeps, RetainTur
       AgentStore,
       | "findAnsweredCursorBefore"
       | "listTurnMessages"
+      | "getMessageCreatedAt"
       | "transitionPendingTurn"
       | "recordTurnAttempt"
     >;
@@ -68,6 +69,7 @@ type Loaded =
       /** The cursor of the turn answered before this one: the context. */
       previous: string | undefined;
       rows: ReadonlyArray<TurnMessage>;
+      saidAt: Date;
     };
 
 /** A failure that isn't the turn's: the row stays as it is. */
@@ -103,7 +105,8 @@ export async function observeTurnMemories(
         );
         const cursors = previous === undefined ? [turn.cursor] : [turn.cursor, previous];
         const rows = await store.listTurnMessages(tx, fire.conversationId, cursors);
-        return { kind: "pending", attempts: row.attempts, rules, previous, rows };
+        const saidAt = await store.getMessageCreatedAt(tx, turn.firstMessageId);
+        return { kind: "pending", attempts: row.attempts, rules, previous, rows, saidAt };
       })
       .exhaustive();
   });
@@ -139,7 +142,7 @@ async function observePending(
   };
   let extracted: ReadonlyArray<ExtractedMemory>;
   try {
-    extracted = await extractTurnMemories(text, loaded.rules, deps);
+    extracted = await extractTurnMemories(text, loaded.saidAt, loaded.rules, deps);
   } catch (error) {
     const failure = classifyTurnFailure(error);
     const attrs = { err: loggableError(error), conversationId: fire.conversationId, observationId };
