@@ -69,11 +69,11 @@ INGESTION (scheduled, planned)               RETRIEVAL (interactive)
 | Tier | Contents | Storage |
 |-|-|-|
 | Private | Per-agent conversation context, scratchpad | Session-scoped rows in PostgreSQL |
-| Shared | Facts, preferences, decisions, people, events | Hindsight (PostgreSQL + pgvector). All agents read and write; each memory's tags and metadata (`source`, `skill`) record its provenance |
+| Shared | Facts, preferences, decisions, people, events | Hindsight (PostgreSQL + pgvector). Which facts an agent reads and writes follows its profile's scope and class, and a private profile writes none; each memory's tags and metadata (`source`, `skill`) record its provenance |
 
 ## Multi-Agent Memory Consistency `[confirmed]`
 
-Additive-only writes. Never fail a write. Hindsight consolidates each `retain()` into existing observations ([memory.md](memory.md)).
+Additive-only writes: agents never overwrite each other's memories, so concurrent writes need no coordination. A write Hindsight can't take is retried later from Postgres. Hindsight consolidates each `retain()` into existing observations ([memory.md](memory.md)).
 
 ## Component Map `[confirmed]`
 

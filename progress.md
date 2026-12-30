@@ -38,7 +38,7 @@ The minimum useful system: talk to it, it remembers things.
 - [x] Memory: route intention gate — profile-level `auto_recall` setting; the heuristic gate skips greetings, acks and continuations. `llm` behaves as `always` until an LLM gate is built (todo.md)
 - [x] `memory_recall` and `memory_retain` tools for the agent
 - [x] Core memory blocks — DB table, `core_memory_update`/`core_memory_read` tools, injected into system prompt
-- [x] Auto-recall — embed user message each turn, show the memories in the turn's context block (user-role, stored with the turn, deduplicated against earlier turns)
+- [x] Auto-recall — search memory with the user's message on turns the gate lets through, show the memories in the turn's context block (user-role, stored with the turn, deduplicated against earlier turns)
 - [x] Post-conversation Observer — Temporal function triggered by `conversation/idle` event (Stage 1 evolution)
 - [x] Instruction file (Stage 1 evolution) — correction extraction via chatTyped(), persisted to steeringRules with graduation + consolidation
 - [x] Steering rules table in PostgreSQL — injected into system prompt per invocation
@@ -47,7 +47,7 @@ The minimum useful system: talk to it, it remembers things.
 - [x] Crash recovery — a turn resumes from its stored iterations and tool results; contract documented in `design/crash-recovery.md`
 - [x] Session lifecycle — idle timer, resolveSession staleness, `/new` command, debounce wiring
 - [x] Context window management — countTokens() on LlmProvider, model registry, three-layer compaction pipeline, pair-aware compaction, durable summaries (`conversation_summaries`) written by the 80%-budget strategy and by `/compact`
-- [x] Full tool invocation history — messages.content stores ContentBlock[] (text, tool_use, tool_result, image, thinking), not just final text
+- [x] Full tool invocation history — `messages.content` stores content blocks (text, tool calls and results, thinking, attachment references), not just final text
 - [x] Message batching — the debounce router on Temporal, with turns admitting by explicit batch membership and a busy policy (design/turn-batching.md)
 - [x] Response routing — source routing via DeliveryRouter, getSourceSessions + getReceiveAllSessions
 - [x] Telegram auth — user ID allowlist via `user_identities` DB rows, enforced by the adapter's sender gate (`senders.admits`), which drops a stranger's update silently
@@ -61,8 +61,8 @@ The minimum useful system: talk to it, it remembers things.
 - [x] Transport layer — `Adapter`, `Transport` interfaces, event-driven inbound pipeline (`inbound/arrived`, `response/ready`)
 - [x] Unified delivery — `DeliveryRouter` replaces per-channel respond functions, handles streaming + batch
 - [x] neverthrow at Transport boundary — `emit()` and `createConversation()` return `Result<T, TransportError>`
-- [x] `#private` fields + `private constructor` + `static async create()` on all classes
-- [x] Console script — `scripts/console.ts`, standalone readline + DB polling client
+- [x] `#private` fields, and a private constructor with an async factory where a class initializes asynchronously
+- [x] Console script — `scripts/console.ts`, a readline client of the Direct HTTP API
 - [x] Encrypted secrets at rest ([design/infrastructure.md](design/infrastructure.md) → Secrets)
 - [x] Multi-provider LLM ([design/providers.md](design/providers.md))
 - [x] Channel management — `createIdentity`, `updateChannelCredentials`, `removeChannel` on transport store, identity resolution wired in `createConversation`
@@ -103,13 +103,13 @@ The agent extends its own capabilities — authors small Python programs ("skill
 ### P3.2 — Runtime
 
 - [x] Worker JSON-RPC protocol
-- [x] Wasm-tier worker (Pyodide) — one child process per task under Node's permission model; its memory is unbounded until the per-child cgroup (`wasmMemoryBounded`)
+- [x] Wasm-tier worker (Pyodide) — one child process per task under Node's permission model; WebAssembly memory growth is capped, and a hard limit on the whole process waits on the per-child cgroup (`wasmMemoryBounded`)
 - [x] Container-tier worker — a Python subprocess inside a sandbox container
 - [x] Dispatcher — one task over the transport, with concurrent ctx calls
   - [x] Pool warming and sizing, container tier; a wasm-tier pool is deferred (todo.md)
   - [x] Pre-fork supervisor, container tier; PEP 734 subinterpreters are deferred (todo.md)
   - [ ] Deep-walk PyProxy destruction in `pyodide-worker.ts` — needed only once a wasm worker runs more than one task
-- [x] Python `ctx` SDK — one `cogmo_ctx` package for both tiers, gated by the manifest, with an audit row per call
+- [x] Python `ctx` SDK — one `cogmo_ctx` package for both tiers, gated by the manifest and audited
   - [x] `http.request` — limited to the manifest's `network.allow`; sent through the egress proxy where that is on
   - [ ] `attachments.upload/download` (Service.files via S3) — needed before image-producing skills
   - [ ] `llm.complete` — needed before any skill calls an LLM through Cogmo's provider routing (also unblocks cost tracking in P3.5)
@@ -119,9 +119,9 @@ The agent extends its own capabilities — authors small Python programs ("skill
 ### P3.3 — Deployment pipeline
 
 - [x] Risk classifier — an AST walk over `skill.py` against the manifest's declared effects. A UX gate, not a security boundary: the container and the per-secret allowlists are
-- [x] `register` — checks a branch and moves `main` to it, live or pending approval
+- [x] `register` — checks a branch, then moves `main` to it at once, or on approval where the risk tier asks for one
 - [x] `approveDeploy`, `denyDeploy`, `rollback`
-  - [x] Deploy outcome notifications on every active chat, with Disable or Approve / Deny; `auto` is capped at `notify` until `reviewPanel`
+  - [x] Deploy outcome notifications on active Telegram chats, with Disable or Approve / Deny; `auto` is capped at `notify` until `reviewPanel`
 - [x] `register_skill` agent tool
 - [x] `cogmo skills` CLI
 - [x] `/disable`, `/enable` and `/skills` channel commands
@@ -137,7 +137,7 @@ The agent extends its own capabilities — authors small Python programs ("skill
 
 ### P3.5 — Telemetry & cost
 
-- [x] `skill_context_calls` audit log — every `ctx.*` RPC by method and target, never the value; retention is undecided
+- [x] `skill_context_calls` audit log — `ctx.*` RPCs by method and target, never the value, best effort; retention is undecided
 - [x] `skill_runs` tracking — sha, run-as user and profile, error kind, resource usage
 - [ ] Cost accounting — LLM tokens via `ctx.llm.complete()` (pricing table per model), declared `cost_per_call_usd` summed per run, dispatcher enforces daily/monthly budgets from `SKILL.md.budget`. Blocked on `ctx.llm.complete` (P3.2 remainder).
 
@@ -183,7 +183,7 @@ The agent improves its own prompts.
 
 ## Phase 6: Autonomous Coding + Sandbox
 
-Cogmo delegates heavy coding tasks (and evolution-driven code changes) to `claude -p` / `codex exec` running in isolated containers. Design: [sandbox.md](design/sandbox.md), [coding-delegation.md](design/coding-delegation.md).
+Cogmo delegates heavy coding tasks (and evolution-driven code changes) to `claude -p` running in isolated containers; `codex exec` is planned. Design: [sandbox.md](design/sandbox.md), [coding-delegation.md](design/coding-delegation.md).
 
 ### P1 — core loop
 
@@ -217,9 +217,9 @@ Some need infrastructure the integration tier lacks (a Telegram Test DC, a real 
 
 - [ ] **Reaper on real Docker** — containers past their TTL are gone from Docker, and their rows are `reaped`.
 - [ ] **Container teardown on task failure** — the container is stopped through the Docker API, not only `stopTask()` mocked.
-- [ ] **Container memory limit** — a memory hog in a task container is OOM-killed on the rootless daemon. Slice-wide limits aren't set.
+- [ ] **Container memory limit** — a memory hog in a task container is OOM-killed on the rootless daemon. A limit on the whole task's slice isn't set; once it is, test that the kernel enforces it there.
 - [ ] **Buildx siblings** — inside a task container, run `docker buildx build`; verify a buildkitd sibling appears with correct `cogmo.*` labels and the proxy's HTTP/1.1 upgrade handler proxies the gRPC-over-HTTP/2 traffic. Covers the slice 3 `/session` upgrade path end-to-end.
-- [ ] **Full delegate→PR e2e** — single test exercising the full flow: real Temporal + real Postgres + real Docker + Claude Code CLI + Gitea (or GitHub test repo). Today each phase has its own integration test; nothing covers all four phases as one flow.
+- [ ] **Full delegate→PR e2e** — a run on an ordinary repo with a real PR API. The skill-authoring integration test covers plan to PR on real Docker and Temporal with a stubbed GitHub API and a replayed model.
 - [ ] **Octokit real-API smoke** — at minimum, validate the `pulls.create` request payload shape against octokit's schema locally (without a real API call). Optionally a manual job against a test-org repo with a stored PAT.
 - [ ] **Telegram message delivery integration** — real Telegram Test DC + tgintegration (TypeScript/mtcute), validate progress-message editing, plan-approval keyboard tap. Already noted as `p3` in `todo.md`.
 - [ ] **PR-open → Telegram audit invariant** — cross-module test asserting `status === pr_open` produces `coding/task/pr-opened` event AND a Telegram message reaches the conversation's session.
