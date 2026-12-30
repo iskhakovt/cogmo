@@ -235,7 +235,7 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 | `COGMO_WORKTREES_DIR` | `/var/lib/cogmo/worktrees` | Host root for per-task git clones. |
 | `COGMO_DEVBASE_IMAGE` | `ghcr.io/iskhakovt/cogmo-devbase:<VERSION>` | Image for task containers, unless the repo's database row names one. A repo added with `/repo add` names none, whatever its `.devcontainer/` says. Defaults to the matched-version image inside the cogmo container, or `:latest` outside. Override at deploy time to pin or roll back. |
 | `CODING_CLAUDE_MODEL` | `opus` | Claude Code model for coding tasks: an alias or a full model id. A `model` in the target repo's `.claude/settings.json` wins over it. Set `sonnet` for an account without Opus, or to use up a Claude plan more slowly. For Haiku, use the full id: the CLI ignores the alias as a default. |
-| `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Lifetime of a task container from its creation. Work doesn't extend it, so a longer run loses its container. |
+| `CODING_TASK_IDLE_TTL_MINUTES` | `20` | How long a task container is kept beyond the longest its work may take, counted from its creation. |
 
 Each task pushes a branch of its own, `cogmo/<task-id>`. The tasks of [skill drafts](#skill-drafts) push `draft/<task-id>` to the skills repo's remote. If a remote's rules limit which branches Cogmo's identity can create and push, allow `cogmo/*`, and on the skills repo's remote `draft/*` too.
 
