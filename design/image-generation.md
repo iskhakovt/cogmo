@@ -10,8 +10,8 @@ The agent needs to generate images (illustrations, diagrams, creative visuals) w
 
 ```
 Agent calls generate_image tool
-  → tool calls generateImage() (Vercel AI SDK)
-  → AI SDK adapter calls fal.ai (or future provider)
+  → tool calls the picked model's provider: generateImage() (Vercel AI SDK)
+      for fal and openai_compatible, VeniceImageProvider for venice
   → normalized result returned (base64 + mediaType)
   → tool uploads to AttachmentStore (generated/ prefix, keyed by turn, call and attempt: turn-workflow.md → Generated objects)
   → tool returns text result to LLM (path + metadata)
@@ -30,7 +30,7 @@ Three layers, each independent:
 
 | Layer | Responsibility | Changes when... |
 |-|-|-|
-| Vercel AI SDK `generateImage()` + provider package | Call provider API, return normalized bytes | Switching/adding providers (swap `@ai-sdk/fal` → `@ai-sdk/openai`) |
+| Provider adapter: Vercel AI SDK `generateImage()` + provider package, or a native one (Venice) | Call provider API, return normalized bytes | Switching/adding providers |
 | `generate_image` tool | Validate input, call SDK, store result, return text | Changing tool UX (params, description, model catalog) |
 | Outbound delivery | Parse tool result, deliver alongside text | Adding channels |
 
@@ -62,13 +62,13 @@ Swap `fal.image(...)` for `openai.image("gpt-image-1")` — zero tool code chang
 
 We evaluated the AI SDK for replacing our `LlmProvider` interface (`AnthropicProvider` + `OpenAICompatibleProvider`). It covers 8 of 10 requirements — prompt caching via `providerOptions`, extended thinking, streaming with tool accumulation, custom headers, programmatic provider construction. But two gaps block adoption:
 
-**1. `countTokens` — missing.** The AI SDK has no `countTokens` function. PR [#12176](https://github.com/vercel/ai/pull/12176) has been open since January 2026, not merged. Our context management pipeline calls `countTokens` before every agent turn to decide whether compaction is needed. Without it, we'd keep a parallel raw Anthropic SDK client just for token counting, defeating the abstraction benefit.
+**1. `countTokens` — missing.** The AI SDK has no `countTokens` function. PR [#12176](https://github.com/vercel/ai/pull/12176) has been open since January 2026, not merged. Our context management pipeline calls `countTokens` when a request nears a compaction trigger. Without it, we'd keep a parallel raw Anthropic SDK client just for token counting, defeating the abstraction benefit.
 
 **2. Thinking block signatures — bug [#11602](https://github.com/vercel/ai/issues/11602).** During multi-step tool calls, `response.messages` can lose the `providerMetadata` containing Anthropic's cryptographic signatures for thinking blocks. Our agent loop preserves these signatures in conversation history for multi-turn thinking continuity. Partially fixed (PR #11688, #12433) but not fully resolved.
 
 **Additionally:** the AI SDK uses its own content block model (`TextPart`, `ToolCallPart`, `ReasoningPart`) rather than Anthropic's native shape. Our canonical types (`ContentBlock`, `Message`) mirror Anthropic directly — adopting AI SDK types would require a mapping layer or a larger migration of our conversation history format.
 
-**Decision:** Use the AI SDK where it's a clear win (image gen) and keep raw SDKs where we need features it doesn't yet support (text LLMs). Revisit when `countTokens` lands and the signature bug is resolved — the AI SDK would then eliminate ~400 lines of adapter code in `src/llm/`.
+**Decision:** Use the AI SDK where it's a clear win (image gen) and keep raw SDKs where we need features it doesn't yet support (text LLMs). Revisit when `countTokens` lands and the signature bug is resolved — the AI SDK would then replace most of the adapter code in `src/llm/`.
 
 ## Providers `[confirmed]`
 
@@ -80,11 +80,11 @@ Three provider types. Two go through Vercel AI SDK adapters; one is hand-rolled.
 | `openai_compatible` | `@ai-sdk/openai-compatible` | OpenAI's `/images/generations`, custom inference servers, anything exposing an OpenAI-shaped images endpoint |
 | `venice` | hand-rolled (`src/llm/venice.ts`) | Venice.ai's native `/api/v1/image/generate` — supports `safe_mode`, `negative_prompt`, response-header content-policy signals |
 
-The `openai_compatible` adapter calls `provider.imageModel(modelString)` against `${baseURL}/images/generations`. Pin a version of `@ai-sdk/openai-compatible` that exposes `.imageModel()` — verify on upgrade. If a provider's API diverges from the OpenAI shape (bespoke async polling, non-standard size parameter), write a thin `ImageModelV2` (~100 LoC) instead of mangling it through openai-compatible.
+The `openai_compatible` adapter calls `provider.imageModel(modelString)` against `${baseURL}/images/generations`. Pin a version of `@ai-sdk/openai-compatible` that exposes `.imageModel()` — verify on upgrade. If a provider's API diverges from the OpenAI shape (bespoke async polling, non-standard size parameter), write a native adapter, as for Venice, instead of mangling it through openai-compatible. The adapter asks for `response_format: b64_json`, except from the `gpt-image-*` models, which always answer in base64 and refuse the field.
 
 ### fal.ai (seeded default)
 
-`@ai-sdk/fal`. fal.ai offers the broadest open-source model catalog (Flux, SDXL, Seedream, Ideogram, Qwen — 1000+ models total, with ~6 curated and seeded by default), reasonable pricing ($0.02–$0.04/image, no subscription), and a simple SDK. Seeded via `ensureFalImageDefaults` (`src/setup/seed.ts`) — runs from the wizard after the user provides a `fal_api_key`, and is manually re-runnable.
+`@ai-sdk/fal`. fal.ai offers the broadest open-source model catalog (Flux, SDXL, Seedream, Ideogram, Qwen — 1000+ models total, with nine curated and seeded by default), reasonable pricing ($0.02–$0.04/image, no subscription), and a simple SDK. `ensureFalImageDefaults` (`src/setup/seed.ts`) seeds them at every `cogmo serve` boot when a `fal_api_key` secret exists. The operator's edits to a seeded row survive; a deleted default comes back at the next boot. An operator's model whose slug collides with a default's fails the boot until one is renamed.
 
 ```typescript
 import { fal } from "@ai-sdk/fal";
@@ -93,19 +93,9 @@ import { fal } from "@ai-sdk/fal";
 const model = fal.image("fal-ai/flux/dev");
 ```
 
-**Auth:** API key stored in `secrets` table (encrypted), referenced by `image_providers.secret_id`. Passed at provider construction via `createFal({ apiKey })`. The `@ai-sdk/fal` package also reads `FAL_KEY` env var as fallback for dev.
+**Auth:** API key stored in `secrets` table (encrypted), referenced by `image_providers.secret_id`. Passed at provider construction via `createFal({ apiKey })`. For dev, boot stores the `FAL_API_KEY` env var as the `fal_api_key` secret when there is none.
 
-**Provider-specific params** go through `providerOptions.fal` at the SDK level:
-
-| Param | Type | Notes |
-|-|-|-|
-| `numInferenceSteps` | number | Default 28 for Flux Dev |
-| `guidanceScale` | number | Default 3.5 |
-| `negativePrompt` | string | What to avoid |
-| `enableSafetyChecker` | boolean | Default true |
-| `outputFormat` | `"jpeg"` \| `"png"` | Default jpeg |
-
-These are escape hatches — not exposed in the tool schema. The LLM shouldn't tune inference hyperparameters; the prompt is the lever.
+**Provider-specific params** go through `providerOptions.fal`; cogmo sends one, `negative_prompt`. The rest (steps, guidance scale, output format, safety checker) stay at fal's defaults: the LLM shouldn't tune inference hyperparameters, the prompt is the lever.
 
 ### Venice.ai (native adapter) `[confirmed]`
 
@@ -120,7 +110,7 @@ Hand-rolled, not via the AI SDK. Venice exposes an OpenAI-compat path (`/v1/imag
 | `hide_watermark` | boolean | Strip the Venice watermark (model-dependent). |
 | `style_preset` | string | Venice style preset name (e.g. `"Anime"`). Free-form; the upstream list evolves. |
 
-**Negative prompt** is a per-call field on the `generate_image` tool input gated by `image_models.capabilities.negativePrompt`. Venice forwards it directly as the body's `negative_prompt`; fal forwards via `providerOptions.fal.negative_prompt` at the AI SDK boundary; `openai_compatible` drops it (the SDK has no documented surface). Capability-absent models silently drop the field at the tool handler so the LLM contract stays honest: ask for the field, it's forwarded; capability false, it's a no-op.
+**Negative prompt** is a per-call field on the `generate_image` tool input gated by `image_models.capabilities.negativePrompt`. Venice forwards it directly as the body's `negative_prompt`; fal forwards via `providerOptions.fal.negative_prompt` at the AI SDK boundary; `openai_compatible` sends it as `negative_prompt` in the request body, for a server that takes it; OpenAI itself refuses the field, so leave the capability off there. Capability-absent models silently drop the field at the tool handler so the LLM contract stays honest: ask for the field, it's forwarded; capability false, it's a no-op.
 
 **Response-header content-policy signals.** Venice emits two boolean headers; the adapter classifies them:
 
@@ -157,101 +147,17 @@ Two layers, for `openai_compatible` and `venice` providers:
 
 ## Tool Definition `[confirmed]`
 
-The catalog is loaded **live** from `image_models WHERE user_selectable = true`, joined with their `image_providers`. The `ImageToolsLoader` (`src/agent/image-tools-loader.ts`) re-queries when a turn's inputs are frozen, which fixes the tool the model sees for that turn, and again in each `toolCall` activity, for the handler. It rebuilds the Zod enum + tool description from the current rows — so wizard / CLI CRUD takes effect on the next message, not the next process restart, and a model deleted mid-turn is gone for that turn's later calls. Provider adapter instances (`buildImageProvider` output) are cached inside the loader by row id and a fingerprint of the row, so each SDK client is decrypted + constructed once per process until its row changes; only the catalog rows themselves are re-read each time (two cheap selects on small tables). The same hot-reload posture is on the roadmap for `LlmProviderResolver` and the voice provider — they share the same fix shape.
+The catalog is loaded **live** from `image_models WHERE user_selectable = true`, joined with their `image_providers`. The `ImageToolsLoader` (`src/agent/image-tools-loader.ts`) re-queries when a turn's inputs are frozen, which fixes the tool the model sees for that turn, and again in each `toolCall` activity, for the handler. It rebuilds the Zod enum + tool description from the current rows — so wizard / CLI CRUD takes effect on the next message, not the next process restart, and a model deleted mid-turn is gone for that turn's later calls. Provider adapter instances (`buildImageProvider` output) are cached inside the loader by row id and a fingerprint of the row, so each SDK client is decrypted + constructed once per process until its row changes; only the catalog rows themselves are re-read each time (two cheap selects on small tables). Voice reloads the same way ([voice.md](voice.md#hot-reload-confirmed)); `LlmProviderResolver` doesn't yet (`todo.md`).
 
-```typescript
-// src/agent/image-tools.ts
+The model picks by slug, the last path segment of a model's `name`.
 
-import { generateImage } from "ai";
+**Retry semantics:** `generateImage` is wrapped in `withRetry({ retries: 2 })`. A provider error the SDK marks not retryable (`APICallError.isRetryable === false`: 400, 401, 403, 422) ends the retries as an `ImageFailure` value. 429 (rate limit) and 5xx fall through to the default exponential-backoff retry. This mirrors `web-tools.ts` for transport-level external API calls.
 
-interface ImageModelRow {
-  name: string;                          // LLM-facing key, unique
-  modelString: string;                   // API-facing identifier
-  description: string;                   // one-line "use when..."
-  capabilities: ImageModelCapabilities;  // aspectRatios, seed, future knobs
-  providerId: UUID;
-}
+**Closure injection** (like `createWebTools`), not through `Service`. Image generation is a shared capability, not per-user scoped. The loader caches provider adapters, not the catalog.
 
-type ImageProvider =
-  | { kind: "fal"; provider: FalProvider }
-  | { kind: "oai"; provider: OpenAICompatibleProvider };
+**Single image per call.** The tool generates one image. For several images, the LLM calls it several times, and calls in one batch run in parallel. Its `invocationBudget` is 2, since every call is paid: a batch past the turn's second isn't run, and the model is told to stop. No `n` exposed in the tool schema.
 
-function createImageTools(deps: {
-  models: ReadonlyArray<ImageModelRow>;
-  providers: ReadonlyMap<UUID, ImageProvider>;
-  attachments: AttachmentStore;
-}): ToolSpec[] {
-  if (deps.models.length === 0) return [];   // no models configured → tool not registered
-
-  const modelNames = deps.models.map(m => m.name);
-  const modelByName = new Map(deps.models.map(m => [m.name, m]));
-
-  // Union, not intersection — a fixed-size model would otherwise collapse
-  // every other model's options. Per-model narrowing happens in the handler.
-  const ratioUnion = new Set<string>();
-  for (const m of deps.models) for (const r of m.capabilities.aspectRatios ?? []) ratioUnion.add(r);
-
-  const description = buildToolDescription(deps.models);  // includes per-model ratios
-
-  return [defineTool({
-    name: "generate_image",
-    description,
-    schema: z.object({
-      prompt: z.string().min(1),
-      model: z.enum(modelNames as [string, ...string[]])
-        .default(modelNames[0])
-        .describe("Model — choose based on task (see tool description)"),
-      aspectRatio: ratioUnion.size > 0
-        ? z.enum([...ratioUnion] as [string, ...string[]]).optional()
-        : z.undefined(),
-      seed: z.number().int().optional(),
-    }),
-    handler: async (input) => {
-      const row = modelByName.get(input.model);
-      if (!row) return reject(`unknown model ${input.model}`);
-      // Treat absent and [] identically — both mean "model accepts no
-      // aspectRatio". Both surface as a text error the LLM can recover from
-      // (re-pick a ratio or pick a different model), not as silent drop.
-      const supported = row.capabilities.aspectRatios ?? [];
-      if (input.aspectRatio && !supported.includes(input.aspectRatio)) {
-        const hint = supported.length > 0
-          ? `Supported: ${supported.join(", ")}.`
-          : "This model does not accept a custom aspect ratio.";
-        return reject(`model ${row.name} does not support aspect ratio ${input.aspectRatio}. ${hint}`);
-      }
-      const provider = deps.providers.get(row.providerId)!;
-      const imageModel = provider.kind === "fal"
-        ? provider.provider.image(row.modelString)
-        : provider.provider.imageModel(row.modelString);
-      const shouldForwardAspect = input.aspectRatio && supported.includes(input.aspectRatio);
-      const shouldForwardSeed = input.seed !== undefined && row.capabilities.seed === true;
-      const { image } = await withRetry(
-        () => generateImage({
-          model: imageModel,
-          prompt: input.prompt,
-          ...(shouldForwardAspect && { aspectRatio: input.aspectRatio }),
-          ...(shouldForwardSeed && { seed: input.seed }),
-        }),
-        { retries: 2, context: `image.generate.${row.name}` },
-      );
-      const path = await deps.attachments.upload(
-        Buffer.from(image.uint8Array),
-        image.mediaType,
-        "generated",
-      );
-      return JSON.stringify({ path, mediaType: image.mediaType, model: row.name });
-    },
-  })];
-}
-```
-
-**Retry semantics:** `generateImage` is wrapped in `withRetry({ retries: 2 })`. The handler classifies provider 4xx errors (400 bad request, 401 unauthorized, 403 forbidden, 422 validation) as `AbortError` via `APICallError.isRetryable === false` — these are futile to retry. 429 (rate limit) and 5xx fall through to the default exponential-backoff retry. This mirrors `web-tools.ts` for transport-level external API calls.
-
-**Closure injection** (like `createWebTools`), not through `Service`. Image generation is a shared capability, not per-user scoped. The provider map and model catalog are loaded at bootstrap and reused across all turns.
-
-**Single image per call.** The tool generates one image. For multiple images, the LLM calls the tool multiple times — it already handles this via the agentic loop. No `n` exposed in the tool schema.
-
-**Tool exposes a small surface.** Only `prompt`, `model`, `aspectRatio`, `seed`. Advanced params (steps, guidance_scale, negative_prompt) are intentionally omitted — the LLM shouldn't tune inference hyperparameters. If the user asks for specific tuning, the prompt description is the right lever.
+**Tool exposes a small surface.** `prompt`, `model`, `aspectRatio`, `seed`, `referenceImage` and `negativePrompt`. Inference parameters (steps, guidance scale) are intentionally omitted — the LLM shouldn't tune inference hyperparameters. If the user asks for specific tuning, the prompt description is the right lever.
 
 **Per-model capability narrowing.** The Zod `aspectRatio` enum is the union of `capabilities.aspectRatios` across all user-selectable models. The handler narrows per the picked model and rejects the call with a message the LLM can act on (re-pick a ratio or a different model) — not an exception. `seed` similarly: handler drops it for models whose `capabilities.seed` is false/absent. The LLM sees per-model support inline in the tool description.
 
@@ -270,12 +176,13 @@ interface ImageFailure {
   kind: "moderation_blocked" | "blur_unexpected" | "placeholder_size" | "provider_error";
   reason: string;          // LLM-facing message
   provider: "fal" | "oai" | "venice";
+  httpStatus?: number;     // absent when no response refused the request
 }
 ```
 
-`ImageGenerationFailedError(failure)` carries an adapter-thrown failure (Venice). On the AI SDK path the tool handler classifies a non-retryable `APICallError` into an `ImageFailure` value directly, which ends the retry loop without a throw; it logs the `APICallError` (request URL, status, response body) at the classification site, since the `ImageFailure` keeps only the message.
+`ImageGenerationFailedError(failure)` carries an adapter-thrown failure (Venice). On the AI SDK path the tool handler classifies a non-retryable `APICallError` into an `ImageFailure` value directly, which ends the retry loop without a throw; it logs the error's class and codes there, never its URL or body, which hold the prompt.
 
-Two surfaces produce it:
+Three surfaces produce it:
 
 1. **Post-generation inspection** (`detectImageFailure`) runs against a successful `generateImage` response. Returns `{ ok: false, failure }` when:
    - `providerMetadata.fal.images[i].nsfw === true` for any returned image (fal's per-image NSFW flag) → `kind: "moderation_blocked"`. Concept names from `providerMetadata.fal.nsfw_concepts` ride in `reason` when available.
@@ -290,9 +197,9 @@ Two surfaces produce it:
 
 All three paths converge in the tool handler's `surfaceFailure(failure, row, slug)` helper: it emits one `logger.warn` carrying `{ kind, provider, rowName, providerId, slug, httpStatus }` for operator filtering, and rejects the call with `reason`, which the LLM reads as `Error: <reason>` on an `is_error` tool_result. The LLM sees one shape regardless of which surface detected the failure, and can rephrase, switch model, or report back to the user. No bytes touch the attachment store on failure; no Telegram delivery is attempted.
 
-**Non-goal: pixel-level analysis.** No runtime image-processing dependency. Decoding bytes to inspect luminance variance or detect a known-stub bitmap is deferred until production traffic shows a real case the cheap signals miss — the heavy decode dep isn't worth carrying for hypothetical coverage.
+**Non-goal: pixel-level analysis.** Generated images aren't decoded to inspect luminance variance or detect a known-stub bitmap, until production traffic shows a real case the cheap signals miss.
 
-**Graceful absence.** If `image_models` has zero `user_selectable` rows, the tool is not registered at all — no "configured but unavailable" middle state. Same intent as the prior `FAL_API_KEY`-missing branch, but cleaner now that the tool's presence is data-driven.
+**Graceful absence.** If `image_models` has zero `user_selectable` rows, the tool is not registered at all — no "configured but unavailable" middle state. 
 
 ## Outbound Image Delivery `[confirmed]`
 
@@ -340,7 +247,7 @@ After the reply persists, each session the stream didn't cover, or whose adapter
 
 **Direct adapter** writes the reply to its client's feed, naming each image by its `generated/` key; a poll inlines the bytes as base64 `images: { data, mediaType }[]` ([transport/direct-ingress.md → Replies](transport/direct-ingress.md#replies)). Console clients opt into rendering.
 
-**Web UI (future):** Inline `<img>` tag with base64 data URI or served from AttachmentStore via signed URL.
+**Web UI:** not built (`todo.md`). The chat shows the tool call, not the image.
 
 ## Configuration `[confirmed]`
 
@@ -348,8 +255,8 @@ After the reply persists, each session the stream didn't cover, or whose adapter
 |-|-|-|
 | Provider credentials | `secrets` table | Encrypted (AES-256-GCM). One row per provider: `image_provider:<name>`, and `fal_api_key` for the built-in fal provider ([infrastructure.md](infrastructure.md#encrypted-db-storage) → Secret names). |
 | Provider routing | `image_providers` table | `(name, type, base_url, secret_id, attrs)`. `type` is `pgEnum image_provider_type`. CHECK constraint pins the `base_url` invariant: `openai_compatible ↔ NOT NULL`, `venice ↔ NOT NULL`, `fal ↔ NULL`. `attrs.imageGenerationDefaults` carries provider-level call defaults (`safe_mode`, `cfg_scale`, etc. — see ImageGenerationDefaultsSchema). |
-| Model catalog | `image_models` table | `(name, model_string, description, capabilities, user_selectable, provider_id)`. `name` is the LLM-facing key (`UNIQUE`), `model_string` is the API-facing identifier, `description` is read by the LLM at every turn, `capabilities` validated by `ImageModelCapabilitiesSchema` at the store boundary. |
-| fal defaults | `ensureFalImageDefaults` (`src/setup/seed.ts`) | Idempotent (`ON CONFLICT (name) DO NOTHING`). Wizard calls it after `fal_api_key` is provided; manually re-runnable. User edits to existing rows are preserved on re-run. |
+| Model catalog | `image_models` table | `(name, model_string, description, capabilities, user_selectable, provider_id)`. `name` is the operator-facing key (`UNIQUE`), and the model sees its last path segment, the slug, which must be unique too (`image_model_slug_collision`); `model_string` is the API-facing identifier, `description` is read by the LLM at every turn, `capabilities` validated by `ImageModelCapabilitiesSchema` at the store boundary. |
+| fal defaults | `ensureFalImageDefaults` (`src/setup/seed.ts`) | Runs at every `cogmo serve` boot ([fal.ai](#falai-seeded-default)). Idempotent (`ON CONFLICT (name) DO NOTHING`). |
 
 ### Why two tables instead of one
 
@@ -357,15 +264,15 @@ The same provider serves many models; routing (`type`, `base_url`, `secret_id`) 
 
 ### Why no `model_providers`-style routing table
 
-Image gen has no fallback chain (see [Fallback decision](#decisions)). One model = one provider. The relationship lives directly on `image_models.provider_id` with no position column — adding a "second provider for the same model" is just adding another `image_models` row with a different `name` pointing at the alternate provider.
+Image gen has no fallback chain (see [Fallback decision](#decisions)). One model = one provider. The relationship lives directly on `image_models.provider_id` with no position column — adding a "second provider for the same model" is just adding another `image_models` row, with a `name` whose last path segment differs, pointing at the alternate provider.
 
 ### Why `name` separate from `model_string`
 
-The identifier the provider API expects is provider-specific (`fal-ai/flux/dev` for fal, `flux-dev` for Venice). The LLM-facing key needs to be (a) globally unique across the operator's catalog, (b) stable across `model_string` changes the provider might make, (c) self-describing in logs. Two columns gives the wizard freedom to pick a clean `name` (e.g. `fal/flux-dev`, `venice/flux-dev`) while `model_string` matches whatever the provider expects.
+The identifier the provider API expects is provider-specific (`fal-ai/flux/dev` for fal, `flux-dev` for Venice). The key needs to be (a) globally unique across the operator's catalog, (b) stable across `model_string` changes the provider might make, (c) self-describing in logs. Two columns gives the wizard freedom to pick a clean `name` (e.g. `fal/flux-dev`, `venice/flux-dev-venice`) while `model_string` matches whatever the provider expects.
 
 ### Why `capabilities JSONB`, not separate columns
 
-Aspect ratio support varies across providers (Venice's `image_size` presets, recraft-v3's fixed sizes, future 21:9 cinematic). Seed support varies. Future knobs (image-to-image, negative prompt, max prompt length, output mediaType) will land as new providers do. A `capabilities` JSONB bag validated by `ImageModelCapabilitiesSchema` absorbs all of these without further migrations — same pattern as `profiles.memory_scope`, `coding_tasks.worktree_assignment`.
+Support for aspect ratios, a seed, a reference image and a negative prompt varies by model, and new providers bring new knobs. A `capabilities` JSONB bag validated by `ImageModelCapabilitiesSchema` absorbs them without migrations.
 
 ### Adding a provider via the wizard
 
@@ -420,25 +327,6 @@ test/fixtures/recorded/suites/pipeline/
 - **Replay (default, CI):** handler loads `{key}.json` from disk, returns it (with pre-rewritten mock CDN URL `https://fal.media-mock.test/{key}.{ext}`). The SDK then fetches that URL, which routes back to the same handler and returns `{key}.{ext}` bytes. Unmatched fal URLs return 503 (strict).
 - **Record (local, `RECORD=1 FAL_API_KEY=...`):** handler passes through to real fal, captures response, downloads CDN image bytes, writes both fixtures with URL rewritten, returns rewritten response to the SDK. Replay-ready immediately.
 
-### Multi-turn tool flows via llmock's `sequenceIndex`
-
-llmock's Anthropic→ChatCompletion conversion turns tool_result user messages into role=`tool`, so the **original user question remains the "last user message"** on every iteration. Without intervention this causes the tool fixture to match forever until the 20-iteration cap — producing 20 generate_image calls and 20 S3 uploads.
-
-**Fix:** hand-written fixture with `match.sequenceIndex` — fixtures with the same `userMessage` match in order of invocation:
-
-```json
-{
-  "fixtures": [
-    { "match": { "userMessage": "draw me a cat in a hat", "sequenceIndex": 0 },
-      "response": { "toolCalls": [{ "name": "generate_image", "arguments": "...", "id": "..." }] } },
-    { "match": { "userMessage": "draw me a cat in a hat", "sequenceIndex": 1 },
-      "response": { "content": "Here's your cat in a hat!" } }
-  ]
-}
-```
-
-First call → tool_use. Second call → final text. Loop ends cleanly.
-
 ### Record workflow
 
 ```
@@ -464,19 +352,10 @@ The `ai` package also exports `generateText`/`streamText` which we don't use for
 
 ## Decisions
 
+Each choice is argued in the section it belongs to; these have none of their own.
+
 | Decision | Choice | Rationale |
 |-|-|-|
-| Abstraction layer | Vercel AI SDK `generateImage()` | Image gen is simple request/response — no streaming, caching, or token counting. AI SDK covers 12+ providers with zero adapter code. Adding a provider = `pnpm add @ai-sdk/<name>`. Own interface would replicate what the SDK already does. |
-| Not for text LLMs | Keep raw `LlmProvider` wrappers | Missing `countTokens` (PR #12176 open, not merged), thinking signature bug (#11602), different content block model requiring mapping layer. Revisit when these are resolved. |
-| First provider | fal.ai via `@ai-sdk/fal` | 1000+ models, $0.02-$0.04/image, good SDK, queue system. Best breadth for open-source models. |
-| Tool injection | Closure (`createImageTools(model, store)`) | Same as `createWebTools`. Not per-user scoped — no need for `Service` namespace. |
-| Image extraction | Convention-based (parse tool results) | Pure function, no interface changes. Replace when a second tool produces non-text output. |
-| Delivery — streaming channels | Mid-stream via `tool_result` event | The image arrives before the final text, through the existing `tool_result` event (parsed by adapter). Dedup on stream key, chat and path; what the stream didn't send goes out with the session's owed row. |
-| Delivery — batch channels | The session's `owed` `text` row, sent by a `deliverToSession` activity through the batch `deliver` | Non-streaming adapters (Direct, future) get images with the reply. An activity per session and part (5 attempts) retries one session's send alone, at least once; a stream session gets only the media its stream didn't send. `Promise.allSettled` for per-image resilience. |
-| No new `StreamEvent` type | Reuse existing `tool_result` event | Adapter recognizes `name === "generate_image"`, parses output JSON. Zero changes to agent loop or tool handler signatures. |
-| Catalog storage | `image_providers` + `image_models` tables, `pgEnum` for `type` | User-defined models without redeploy. Mirrors `llm_providers` precedent. Wizard manages the rows. Adding a new provider type is always a code change *and* a migration anyway, so enum vs text costs the same and the enum gives exhaustive `switch` checking. |
-| OpenAI-compat second provider type | `@ai-sdk/openai-compatible` with per-provider `baseURL` | Venice's image endpoint is OpenAI-shaped; the AI SDK adapter covers it without bespoke code. Custom `ImageModelV2` is the fallback for non-OAI-shaped endpoints. |
-| Per-model capabilities | `capabilities JSONB` validated by `ImageModelCapabilitiesSchema` | Aspect ratio support varies across providers/models; future knobs (seed, image input, negative prompt, max prompt length) land without migrations. Tool description lists per-model ratios; handler narrows the LLM's pick per model and rejects with errors the LLM can recover from. Zod-validated at the store boundary on read and write. |
-| Tool surface | prompt, model (enum), aspectRatio, seed | LLM picks model per-call from the configured user-selectable catalog. Inference hyperparameters omitted — prompt is the lever. |
-| Storage prefix | `generated/` for tool output | A turn's object is keyed by turn, call and attempt through `AttachmentStore.put`; any other gets a random key through `upload`, whose `prefix` is required. |
-| Test mock | Scoped `fetch` interceptor (`createFalFetch`) passed via `createFal({ fetch })` | llmock is LLM-API-specific and can't cover fal. MSW was tried first but `onUnhandledRequest: "bypass"` mangled Anthropic streaming auth headers through llmock. Per-library fetch injection via the SDK's own `fetch` option avoids that class of interaction and touches nothing outside fal. Record/replay fixtures follow llmock's spirit. |
+| First provider | fal.ai via `@ai-sdk/fal` | Best breadth for open-source models, good SDK, queue system. |
+| No new `StreamEvent` type | Reuse the `tool_result` event | The adapter recognizes `generate_image` and parses its output, with no change to the agent loop or to tool handler signatures. |
+| No fallback chain | One model, one provider | A failed call is reported to the LLM, which can pick another model. |

@@ -19,7 +19,7 @@ Voice slots into the existing pipeline at four points, each consistent with how 
 
 | Concern | Mechanism | Location |
 |-|-|-|
-| **Capability** | adapter capability flag (code-level) | `AdapterModule.supportsVoice` (or duck-typed via voice methods) |
+| **Capability** | the adapter implements `sendVoice` | Telegram and Direct do; the web adapter doesn't |
 | **Cost ceiling** | per-channel column | `channels.voice_max_reply_chars` |
 | **User preference** | profile default + per-conversation override | `profiles.voice_mode`, nullable `conversations.voice_mode` |
 | **Per-turn resolution** | pure helper called at turn-start | `resolveVoiceMode(...)` |
@@ -100,17 +100,17 @@ voice_config (
   tts_provider    tts_provider_type NOT NULL,
   tts_model       TEXT NOT NULL,                      -- 'gpt-4o-mini-tts' / 'eleven_turbo_v2_5'
   tts_voice       TEXT NOT NULL,                      -- 'alloy' / 11labs voice UUID
-  tts_base_url    TEXT,                               -- NULL = SDK default; required for openai_compatible
+  tts_base_url    TEXT,                               -- NOT NULL for openai_compatible, NULL otherwise (CHECK)
   stt_provider    stt_provider_type NOT NULL,
   stt_model       TEXT NOT NULL,                      -- 'gpt-4o-mini-transcribe' / 'whisper-large-v3'
-  stt_base_url    TEXT,                               -- NULL = SDK default; required for openai_compatible
+  stt_base_url    TEXT,                               -- NOT NULL for openai_compatible, NULL otherwise (CHECK)
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 ```
 
-**Singleton enforced (UNIQUE + CHECK)** — exactly zero or one row, pinned at the DB level via a `singleton boolean NOT NULL DEFAULT TRUE` column with `UNIQUE` and `CHECK (singleton = TRUE)`. A second insert violates the unique constraint at write time rather than relying on convention; `getVoiceConfig` also `ORDER BY created_at DESC` as defense-in-depth in case the constraint is somehow bypassed (manual psql, broken migration). The wizard creates the row when the operator opts into voice; reads return null when voice is unconfigured. If a future need for multiple voice configs emerges (per-profile voice character, per-channel TTS provider), promote to `voice_providers` + `voice_models` mirroring `llm_providers` + `model_providers` — but don't pre-build that machinery.
+**Singleton enforced (UNIQUE + CHECK)** — exactly zero or one row, pinned at the DB level via a `singleton boolean NOT NULL DEFAULT TRUE` column with `UNIQUE` and `CHECK (singleton = TRUE)`. A second insert violates the unique constraint at write time rather than relying on convention; `getVoiceConfig` also `ORDER BY created_at DESC` as defense-in-depth in case the constraint is somehow bypassed (manual psql, broken migration). The wizard creates the row when the operator opts into voice; `getVoiceConfig` returns `undefined` when voice is unconfigured. If a future need for multiple voice configs emerges (per-profile voice character, per-channel TTS provider), promote to `voice_providers` + `voice_models` mirroring `llm_providers` + `model_providers` — but don't pre-build that machinery.
 
-**Credential entry.** The wizard configures TTS and STT independently, each with a provider-type select and (for `openai_compatible`) a base-URL prompt. When both directions hit the same provider type and base URL, the wizard offers a "use the same key" shortcut and stores one `secrets` row referenced by both FKs. Otherwise two distinct secrets are stored (`voice_tts_key`, `voice_stt_key`) — the historical `openai_voice_key` name is preserved on the openai+openai reuse path so existing rows aren't orphaned. The FK split was always there for ElevenLabs/Groq mix-and-match; with the resolver it's exercised now.
+**Credential entry.** The wizard configures TTS and STT independently, each with a provider-type select and (for `openai_compatible`) a base-URL prompt. When both directions hit the same provider type and base URL, the wizard offers a "use the same key" shortcut and stores one `secrets` row referenced by both FKs. A shared key is one secret: `openai_voice_key` for OpenAI, `voice_tts_key` for a compatible provider. Otherwise two are stored, `voice_tts_key` and `voice_stt_key`. The wizard makes one billed TTS call before saving; it doesn't check STT.
 
 ### Data model `[confirmed]`
 
@@ -195,7 +195,7 @@ The orchestrator resolves `voice_ref` blocks to text in `prepareTurn` (`transcri
 ### Inbound flow (Telegram voice → text)
 
 ```
-bot.on("message:voice" | "message:audio")
+bot.on("message:voice")   // not message:audio: a music file isn't transcribed, and doesn't turn `auto` to voice
   ↓ downloadTelegramFile (existing helper, validates file_path + response.ok)
   ↓ transport.uploadAttachment(buffer, "audio/ogg")
   ↓ emit inbound: [{ type: "voice", path, mediaType: "audio/ogg", durationMs }]
@@ -220,8 +220,8 @@ handle-message orchestrator (per-turn):
 **Voice plus transcript** — text streams normally to the Telegram message edit-loop, then the voice clip arrives as a follow-up. Mirrors the image-generation pattern (text + photo). Trade: mildly noisy (user gets both modalities), but TTS failures don't strand the user — text is already delivered.
 
 ```
-TelegramStreamHandle.finish()  // finishes the streamed text message
-  ↓ if voiceMode: the session's `voice` row in reply_deliveries (deliverToSession)
+the turn ends → a session whose adapter has sendVoice is owed a `voice` row in reply_deliveries, if voiceMode
+  ↓ deliverToSession takes the row
       if reply.text.length > the smallest voice_max_reply_chars of the conversation's channels and the session's own:
         // Above cap → text-only fallback with one-line note
         "(text reply too long for voice — see above)"
@@ -247,16 +247,14 @@ When it says "Reply modality: voice", your reply will be spoken aloud. Keep it s
 ### `/voice` Telegram command `[confirmed]`
 
 ```
-/voice                    — show current effective mode + provider info
+/voice                    — show the conversation's override, or "follow profile default"
 /voice auto               — mirror inbound modality
 /voice always             — TTS every reply
 /voice off | /voice never — text only
 /voice clear              — clear conversation override; follow profile default
 ```
 
-Per-conversation. Mutates `conversations.voice_mode`. New `Transport.conversations.setVoiceMode(handle, conversationId, mode | null)` mirroring `setAlias` / `setProfile` — same identity check + ACL.
-
-New `TransportError` code: `voice_unsupported` — adapter doesn't support voice (Direct CLI). Shown to the user as "voice replies aren't available on this channel." A profile-level `voice_mode = "always"` on a non-voice channel silently degrades to text rather than erroring per-turn.
+Per-conversation. Mutates `conversations.voice_mode` through `Transport.conversations.setVoiceMode(handle, conversationId, mode | null)`, with the identity check and ACL of `setAlias` / `setProfile`. The mode is accepted whatever the channel: a session whose adapter has no `sendVoice` gets text only, without an error.
 
 ## Edge cases & policies `[confirmed]`
 
@@ -264,14 +262,14 @@ New `TransportError` code: `voice_unsupported` — adapter doesn't support voice
 - **Generated artifact + voice.** Agent calls `send_document` while in voice mode. Document goes through the existing `sendDocument` path; voice plays only the `result.text` preamble. No special case needed.
 - **Mixed turn (voice in, image out).** Generated image + assistant text. Image goes through `sendPhoto`; text goes to TTS as voice. Three Telegram messages: streamed text, voice clip, photo. Same shape as today's image-in-stream pattern.
 - **Voice in on a `never` profile.** STT still runs (we need the text); reply is text. No special "you sent voice but voice replies are off" hint — adds noise; the user's setting is the user's setting.
-- **Voice config absent.** No voice_config row → `resolveVoiceMode` returns false unconditionally. Voice messages still arrive (they're content blocks); `prepareTurn` reads a voice batch with no speech-to-text configured as `auth` ([turn-workflow.md → Activities](turn-workflow.md#activities)), so the turn sends no reply and the user gets a notice. (Operationally: if the wizard hasn't run, voice can't be in use either, so this is a misconfiguration path more than a runtime path.)
+- **Voice config absent.** No voice_config row → `resolveVoiceMode` returns false unconditionally. Voice messages still arrive (they're content blocks); `prepareTurn` reads a voice batch with no speech-to-text configured as `auth` ([turn-workflow.md → Activities](turn-workflow.md#activities)), so the turn pauses, the user gets a notice, and the conversation's later messages wait until voice is configured. If the pause runs out after 24 hours the turn fails, and the next one pauses on the same voice message. Known gap, in `todo.md`.
 - **Cost runaway.** No automatic budget cap in slice 1. Operator's lever: shrink `channels.voice_max_reply_chars`, or `UPDATE profiles SET voice_mode = 'never'` to disable. Slice 2 can wire a per-day cost ceiling if needed.
 
 ## Telegram-specific encoding
 
-Telegram's `sendVoice` requires OGG with Opus codec (other formats render as documents, not voice clips). OpenAI's TTS supports `response_format: "opus"` returning OGG/Opus directly — no ffmpeg dependency. ElevenLabs supports `output_format=opus_48000_192` similarly.
+Telegram's `sendVoice` requires OGG with Opus codec (other formats render as documents, not voice clips). OpenAI's TTS supports `response_format: "opus"` returning OGG/Opus directly — no ffmpeg dependency. ElevenLabs supports `output_format=opus_48000_128` similarly.
 
-If a future provider doesn't support OGG (e.g. Deepgram Aura returns MP3), the adapter falls back to `sendAudio` which delivers as a regular audio file (still playable, just not the voice-bubble UI). Slice 1 doesn't bundle ffmpeg.
+For any other format (a provider that returns only MP3, say), the Telegram adapter sends a regular audio file with `sendAudio`: still playable, without the voice-bubble UI. No ffmpeg is bundled.
 
 ## Latency
 
@@ -291,9 +289,9 @@ For STT: `gpt-4o-mini-transcribe` is sub-second on Telegram-sized voice clips (t
 | Telegram inbound voice handler | Successful upload → emit voice block; missing file_path / non-OK fetch → no upload (existing helper) |
 | Telegram outbound voice path | `voiceMode=true` → sendVoice with OGG; cap exceeded → text-only fallback note; `false` → existing text path |
 | `/voice` command | All five flag values + bare; identity check; bare `/voice` shows mode |
-| Transport `setVoiceMode` | Identity check; valid + invalid modes; null clears override; voice_unsupported error path |
+| Transport `setVoiceMode` | Identity check; valid + invalid modes; null clears override |
 
-**Integration testing for OpenAI voice** is **deferred**. `@copilotkit/aimock` speaks Anthropic Messages and OpenAI chat/embeddings — not `/v1/audio/speech` or `/v1/audio/transcriptions`. Slice 1 stays at unit-test level (mock the OpenAI SDK directly via `vi.mock("openai")`, same as `anthropic.test.ts`). When voice integration tests become valuable, build a `createOpenAIVoiceFetch` parallel to `createFalFetch` (`design/image-generation.md` → "fal-mock"): per-library fetch injection (the OpenAI SDK accepts a `fetch` option), record/replay fixtures keyed on `(model, sha256(text|audio_bytes), voice)`, strict-mode 503 on unmatched calls.
+**Integration tests** use `createOpenAIVoiceFetch` (`src/test/openai-voice-mock.ts`), since `@copilotkit/aimock` doesn't speak `/v1/audio/*`: a `fetch` given to the OpenAI SDK that records and replays the two audio endpoints from `test/fixtures/voice/`, and answers a call it has no fixture for with a 503.
 
 ## Ecosystem context
 
