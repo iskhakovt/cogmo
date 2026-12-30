@@ -15,24 +15,24 @@ A workflow replays: a worker that rebuilds one re-runs its code against the reco
 | A model iteration | The iteration in flight, billed again under a larger lease; a stored one is read back | [turn-workflow.md → Activities](turn-workflow.md#activities) |
 | A tool call | By the tool's `retry` class; a settled call never | [turn-workflow.md → Tools under activities](turn-workflow.md#tools-under-activities) |
 | Streaming | The stream resumes in a new message, and final delivery covers the session | [turn-workflow.md → Per-process state a restart loses](turn-workflow.md#per-process-state-a-restart-loses) |
-| The ending | Nothing: Complete and Fail replay from the turn's row | [turn-workflow.md → Failure modes](turn-workflow.md#failure-modes) |
+| The ending | Nothing: Complete, Interrupt and Fail replay from the turn's row | [turn-workflow.md → Failure modes](turn-workflow.md#failure-modes) |
 | Delivery | A send whose settle was lost, once more | [stage-workflow.md → Reply delivery](stage-workflow.md#reply-delivery) |
 | A stage's conversion and advance | The conversion, billed again, until its transaction commits | [stage-workflow.md → Failure modes](stage-workflow.md#failure-modes) |
 
 ## Turn inputs are frozen `[confirmed]`
 
-The model limits and compaction policy, the core-memory scope, the tool table, the voice mode and the view's pins are stored in the turn's `turn_inputs` row ([turn-workflow.md → Storage](turn-workflow.md#storage)), so every later activity builds the requests its first iteration sent, over a deploy, a settings change or a pause.
+The profile, the model and the summarization model, the limits and compaction policy, the core-memory scope, the tool table, the voice mode, the previous reply's token counts and the view's pins are stored in the turn's `turn_inputs` row ([turn-workflow.md → Storage](turn-workflow.md#storage)), so every later activity builds the requests its first iteration sent, over a deploy, a settings change or a pause.
 
-- **The tool table** is each spec's data half, the provider-facing definition plus `parallelSafe`, `sideEffectful`, `invocationBudget` and `retry`, kept as JSON text (`agent/turn-tools.ts`). Each activity builds the live catalog, where a skill whose source is unreadable is skipped, and `bindFrozenTools` attaches its handlers to the frozen table. A frozen tool missing from the live catalog answers with an `is_error` result, as does one whose live tool may run only once where the frozen class repeats it; a live tool the turn didn't freeze isn't offered. A tool edited mid-turn keeps its frozen definition while the live handler serves the call.
-- **The turn context** is rendered once and stored on the turn's user row ([prompt-caching.md → Turn Context](prompt-caching.md#turn-context-confirmed)).
+- **The tool table** is each spec's data half, the provider-facing definition plus `parallelSafe`, `sideEffectful`, `invocationBudget` and `retry`, kept as JSON text (`agent/turn-tools.ts`). Each activity builds the live catalog, where a skill whose source is unreadable is skipped, and `bindFrozenTools` attaches its handlers, `requires` and input normalization to the frozen table. A frozen tool missing from the live catalog answers with an `is_error` result, as does one whose live tool may run only once where the frozen class repeats it; a live tool the turn didn't freeze isn't offered. A tool edited mid-turn keeps its frozen definition while the live handler serves the call.
+- **The turn context** is rendered once and stored in `turn_contexts`, keyed on the turn's user row ([prompt-caching.md → Turn Context](prompt-caching.md#turn-context-confirmed)).
 
 ## A failed summarization falls back to truncation `[confirmed]`
 
-`compactMessages` catches a failed summarization, logs a warning and truncates: degraded context beats a failed turn. A stored summary is reused by every later attempt ([context-management.md → Durable summaries](context-management.md#durable-summaries-confirmed)).
+`compactMessages` catches a failed summarization, logs a warning and goes on to truncation, which cuts only a view past its own trigger: degraded context beats a failed turn. A failed token count, or a summarization model that doesn't resolve while the turn is prepared, fails preparation with its provider kind instead. A stored summary is reused by every later attempt ([context-management.md → Durable summaries](context-management.md#durable-summaries-confirmed)).
 
 ## Per-tool idempotency `[confirmed]`
 
-A retried call hands its handler the same `ToolCallContext.idempotencyKey`, derived from the turn, the iteration, the position and a digest of the call, never from the model's `tool_use_id`, which a re-run iteration mints anew. The table of tools, their `retry` classes and the keys downstream is [turn-workflow.md → Tools under activities](turn-workflow.md#tools-under-activities). A rejection is a result ([agents.md → Handler signature](agents.md#handler-signature-confirmed)): it settles like a success and isn't run again.
+A retried call hands its handler the same `ToolCallContext.idempotencyKey`, derived from the batch's first inbound, the iteration, the position and a digest of the call, never from the model's `tool_use_id`, which a re-run iteration mints anew. The table of tools, their `retry` classes and the keys downstream is [turn-workflow.md → Tools under activities](turn-workflow.md#tools-under-activities). A rejection is a result ([agents.md → Handler signature](agents.md#handler-signature-confirmed)): it settles like a success and isn't run again.
 
 ## Adding work to a turn `[confirmed]`
 

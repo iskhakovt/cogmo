@@ -10,22 +10,22 @@ Every provider failure falls into one of four classes. The class determines the 
 
 | Class | Examples | Response |
 |-|-|-|
-| **A. Transport / infra** | DNS/TLS timeout, 408, 425, 429, any 5xx, mid-stream socket reset, a stream that ends before the provider marks the reply complete | Provider chain (`FallbackLlmProvider`) tries the next candidate. The activity's attempts retry it if the chain exhausts; out of attempts, the turn fails `provider_unavailable` or `timed_out`. |
-| **B. Provider-permanent** | 4xx auth/quota, model deprecated, malformed tool schema (ours), `ProviderConfigError` | A non-retryable activity failure. The turn's Fail writes a `cooldown_state` blob on the conversation (see [Auto-repair](#auto-repair-confirmed)). New inbounds get an in-cooldown reply until the cooldown elapses or a clear-trigger command (`/repair`, `/model`, `/profile`) runs. |
+| **A. Transport / infra** | DNS/TLS timeout, 408, 425, 429, any 5xx, mid-stream socket reset, a stream that ends before the provider marks the reply complete | Provider chain (`FallbackLlmProvider`) tries the next candidate. The activity's attempts retry it if the chain exhausts; out of attempts, the turn pauses and retries ([turn-workflow.md → Pauses](turn-workflow.md#pauses)). It fails `provider_unavailable` or `timed_out`, arming the cooldown, only at the pause ceiling or `MAX_PAUSES`. |
+| **B. Provider-permanent** | 4xx auth/quota, model deprecated, malformed tool schema (ours), `ProviderConfigError` | A non-retryable activity failure. `auth` (401, 403, `ProviderConfigError`) and `billing` (402) pause the turn at once; `bad_request` fails it at once. The turn's Fail writes a `cooldown_state` blob on the conversation (see [Auto-repair](#auto-repair-confirmed)). New inbounds get an in-cooldown reply until the cooldown elapses or a clear-trigger command (`/repair`, `/model`, `/profile`) runs. |
 | **C. Model misbehavior, recoverable** | Empty `content` + `end_turn`, truncated tool-arg JSON, schema-invalid `chatTyped` output, model refusal (`stop_reason: "refusal"` / `finish_reason: "content_filter"` / a filled `refusal` field / 400 with content-policy class), reply cut off at the output cap (`stop_reason: "max_tokens"`) | **In-loop per-subtype repair budgets** (most subtypes: 1; refusal and context overflow: 0, immediate degrade). On exhaustion: degraded reply, conversation stays `active`. A text reply cut off at `max_tokens` is the exception: it is kept and marked, and the turn ends on the normal off-ramp (see [Truncated reply](#truncated-reply-confirmed)). |
-| **D. Loop pathology** | N consecutive turns producing the same tool calls with no successful side effect; iteration cap hit | Progress fingerprint trips → degraded reply, conversation stays `active`. |
+| **D. Loop pathology** | N consecutive iterations producing the same tool calls with no successful side effect; iteration cap hit | Progress fingerprint trips → degraded reply, conversation stays `active`. |
 
 Class A and B are provider-layer concerns and live in `FallbackLlmProvider` + `resolveOrFail`. This doc covers C and D.
 
 ## Off-ramps `[confirmed]`
 
-A turn ends in one of three states. Degraded and Errored are recorded on the turn's rows, where a downstream reader (the proposed evolution failure-reflector) can find them.
+A turn ends in one of three states below, or `interrupted` ([turn-workflow.md → Busy policy and interrupt](turn-workflow.md#busy-policy-and-interrupt)); while it is `paused` it hasn't ended. The kinds `abandoned`, `cancelled`, `terminated`, `operator`, `rows_deleted` and `released` fail a turn and arm nothing, and a pipeline stage's turn never arms the cooldown. Degraded and Errored are recorded on the turn's rows, where a downstream reader (the proposed evolution failure-reflector) can find them.
 
 | Off-ramp | Signal | Trigger |
 |-|-|-|
 | Normal | `response/ready` | Turn produced a usable assistant reply — including one cut off at the output cap, which is kept and marked (see [Truncated reply](#truncated-reply-confirmed)) |
 | Degraded | `turn_iterations.degrade_reason` | Class C repair budget exhausted, or Class D fingerprint tripped. User sees a system-generated apology; can retry. |
-| Errored | `turns.failure_kind`, a kind that arms the cooldown | Class B failure, activity attempts exhausted on Class A, history-invariant violation, programmer-bug exception. Enters auto-repair cooldown — see [Auto-repair](#auto-repair-confirmed). |
+| Errored | `turns.failure_kind`, a kind that arms the cooldown | A `bad_request`, a pause that reached its ceiling, history-invariant violation, programmer-bug exception. Enters auto-repair cooldown — see [Auto-repair](#auto-repair-confirmed). |
 
 The Errored off-ramp is the conversation-level circuit breaker: it sets an exponentially-backing-off cooldown that holds off new turns until either the cooldown elapses or an explicit clear-trigger command runs. `degraded` is a soft recovery for "the model wouldn't cooperate" — conversation continues. Class C never escalates to Errored — repeated Class C exhaustion on the same conversation produces repeated degraded turns, each with its reason on its iteration row.
 
@@ -50,10 +50,10 @@ Standard three-state circuit breakers reserve `HALF-OPEN` to gate concurrent pro
 - **Base:** 60 seconds. Sub-minute backoffs belong inside the activities' retry budget, not the conversation layer.
 - **Multiplier:** 2× per consecutive failure.
 - **Cap:** 3600 seconds (1 hour). Past an hour the user has either fixed something themselves or moved on; longer cooldowns don't buy more recovery.
-- **Reset:** Any successful turn clears `cooldown_state` to `NULL`. The next failure starts the curve over at 60s, not where it left off.
+- **Reset:** A turn that completes, degraded included, clears the cooldown it probed. The next failure starts the curve over at 60s, not where it left off.
 - **No jitter.** Industry guidance adds jitter to anti-correlate retries across a fleet; at single-user scale there's no fleet.
 
-Sequence: `60s → 120s → 240s → 480s → 960s → 1920s → 3600s` (capped). Seven consecutive failures reach the cap in ~2.5 hours of accumulated wait.
+Sequence: `60s → 120s → 240s → 480s → 960s → 1920s → 3600s` (capped). The seventh consecutive failure sets the cap, after about an hour of accumulated waits.
 
 Defaults align with LiteLLM Router's `cooldown_time: 60` and AWS Bedrock retry guidance ("max backoff cap: 10-60s for user-facing operations, longer for background"). Conversation-level cooldown sits between these — LLM responses are user-facing, but the user's tolerance for "I had an error, give me a minute" is measured in minutes, not seconds.
 
@@ -99,7 +99,7 @@ Fail runs in one transaction behind the conversation write ([turn-batching.md �
 
 Inbound arriving in the Open state gets a terse system-generated reply rather than a stalled response. Shape:
 
-> I hit an error on the last message and I'm waiting before trying again. Try once more in ~3 minutes.
+> I hit an error on the last message and I'm waiting before trying again. Try again in 3 minutes.
 
 Rules:
 
@@ -144,7 +144,7 @@ A cooldown emits no telemetry event. `conversations.cooldown_state` holds the op
 | Jitter on cooldown | Anti-thundering-herd measure. Single user, no herd to anti-correlate. |
 | Explicit half-open probe state in storage | The next inbound IS the probe at single-user scale; persisting an explicit state adds writes for nothing. |
 | Degraded → cooldown escalation | Degraded means the loop produced something usable. Cooldown is for "couldn't produce anything." Escalating one to the other conflates two distinct off-ramps. |
-| Per-error-class thresholds (LiteLLM-style `AuthenticationErrorAllowedFails: 1`) | Conversation-level cooldown has a single trigger (Fail runs for any class that escapes the loop). Per-class thresholds live one layer down in the provider resolver — orthogonal concern. |
+| Per-error-class thresholds (LiteLLM-style `AuthenticationErrorAllowedFails: 1`) | Conversation-level cooldown has a single trigger, a Fail of an arming kind. Per-class thresholds live one layer down in the provider resolver — orthogonal concern. |
 
 ## Class C: model misbehavior `[confirmed]`
 
@@ -154,9 +154,9 @@ Class C has two handling surfaces. Most callsites are inside the agent loop, whe
 
 #### Classifier
 
-The loop classifies each iteration at two points:
+The loop classifies each iteration at three points. A **stream error** (`classifyStreamError`) covers tool arguments that don't parse, arguments cut off at the cap and a refusal the adapter throws. The other two:
 
-1. **Post-stream**, in `llmIteration` (`decideIteration`), after content blocks are reconstructed and before any tool runs. Detects: empty content, truncation mid-`tool_use`, explicit refusal signal from the SDK adapter (see model-refusal subtype below), context overflow, and a reply stopped at the output cap (`max_tokens`).
+1. **Post-stream**, in `llmIteration` (`decideIteration`), after content blocks are reconstructed and before any tool runs. Detects: empty content, explicit refusal signal from the SDK adapter (see model-refusal subtype below), context overflow, and a reply stopped at the output cap (`max_tokens`).
 2. **Post-tools**, in `completeIteration` (`closeIteration`), over the iteration's results. Detects: the Class D trips. Tool args that fail schema validation (Zod failed after `tool-input-coercion` and `jsonrepair`) need no classifier: the tool's handler rejects them inside `toolCall`, and the model reads the `is_error` result.
 
 Classifier returns a discriminated union:
@@ -190,8 +190,8 @@ The repair runs inside `llmIteration`, and its verdict is stored with the iterat
 | Subtype | Repair |
 |-|-|
 | Empty `content` + `end_turn` | Append a user turn with a continuation nudge ("Please complete your response."). Per Anthropic's [stop-reason guidance](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons), naive same-prompt retry does not help — the continuation prompt is the documented recovery. `[confirmed]` The prompt is persisted with the turn, tagged harness-authored (see [Degraded reply](#degraded-reply) → Persistence boundary). |
-| Truncated / invalid JSON in tool-arg stream | Run `jsonrepair` on the buffered chunks before declaring failure. If repair produces valid JSON, validate against Zod and proceed. If repair fails, the tool_use surfaces as a tool-arg validation failure — which uses the existing unbounded `is_error: true` feedback channel, not a Class C budget entry. |
-| Stream truncated mid-`tool_use` (`stop_reason: "max_tokens"` with partial JSON) | Replay non-streaming with the same params. Single-shot token budget often completes where the chunked stream did not. If the replay itself hits a Class A failure, normal Class A handling applies (provider chain → the error escapes `llmIteration` and the activity's retry policy takes over); if the replay raises another Class C signal (`ProviderProtocolError` or `RefusalError`), the loop maps it to a `degrade` with the matching subtype rather than letting it surface as `errored` — the documented recovery was attempted and didn't work. A replay that parses but stops at `max_tokens` again reaches the post-stream classifier like any drained iteration, so its trailing call is answered rather than run. When the adapter can tell the arguments were cut off by the cap rather than malformed — the failed call is the response's last block and it stopped at `max_tokens` (`ToolArgsCutOffError`) — there is no replay at all: it would send the same request into the same cap. That path degrades with subtype `max_tokens` rather than answering the call, because a stream that threw has no reconstructed `tool_use` block to answer. The Anthropic adapter holds a parse failure until the next event to learn this; the OpenAI-compatible adapter parses after `finish_reason` arrives. The budget decrement is outcome-driven: the loop decrements when the stored iteration outcome says a replay was consumed (`repaired`), so a retried activity reads the same count. One consequence: if the failed iteration's *activity* is retried (Class A during the replay) and the retry's fresh stream succeeds cleanly, no budget was consumed — the iteration never needed the repair. |
+| Truncated / invalid JSON in tool-arg stream | Run `jsonrepair` on the buffered chunks before declaring failure. If repair produces valid JSON, validate against Zod and proceed. If repair fails, the adapter throws `ProviderProtocolError`, the stream-truncation case below. |
+| Tool arguments that don't parse even after `jsonrepair` and weren't cut off by the cap, or a NUL in a tool's id or name or in a thinking block | Replay non-streaming with the same params. Single-shot token budget often completes where the chunked stream did not. If the replay itself hits a Class A failure, normal Class A handling applies (provider chain → the error escapes `llmIteration` and the activity's retry policy takes over); if the replay raises another Class C signal (`ProviderProtocolError` or `RefusalError`), the loop maps it to a `degrade` with the matching subtype rather than letting it surface as `errored` — the documented recovery was attempted and didn't work. A replay that parses but stops at `max_tokens` again reaches the post-stream classifier like any drained iteration, so its trailing call is answered rather than run. When the adapter can tell the arguments were cut off by the cap rather than malformed — the failed call is the response's last block and it stopped at `max_tokens` (`ToolArgsCutOffError`) — there is no replay at all: it would send the same request into the same cap. That path degrades with subtype `max_tokens` rather than answering the call, because a stream that threw has no reconstructed `tool_use` block to answer. The Anthropic adapter holds a parse failure until the next event to learn this; the OpenAI-compatible adapter parses after `finish_reason` arrives. The budget decrement is outcome-driven: the loop decrements when the stored iteration outcome says a replay was consumed (`repaired`), so a retried activity reads the same count. One consequence: if the failed iteration's *activity* is retried (Class A during the replay) and the retry's fresh stream succeeds cleanly, no budget was consumed — the iteration never needed the repair. |
 | Output cap (`max_tokens`) ending in a `tool_use` | Answer that one call with a synthetic `is_error` tool_result — *"The arguments for `T` were cut off at the model's output limit, so the call was not run … split the work into smaller calls"* — and carry on with the iteration. Blocks are generated in order, so the trailing call is the only one that can be incomplete; `jsonrepair` closes its arguments into an object that still validates, and running it would act on truncated input. Earlier calls in the iteration are whole and run normally. The synthetic result rides the volume-cluster interception channel, so the tool_use/tool_result pairing holds. On budget exhaustion: degrade, subtype `max_tokens`. |
 | Output cap (`max_tokens`) ending in text or reasoning, with earlier `tool_use` blocks | `ok` — those calls completed before the cap; they run, and their results give the model the room to finish what it was saying. |
 | Third response of one turn to stop at the output cap (`MAX_OUTPUT_CAPPED_ITERATIONS`), with `tool_use` blocks | Degrade, subtype `max_tokens`, running none of its calls. Each capped response bills a full cap of output on top of the grown input, and Class D doesn't trip on responses that differ. The count is over the whole turn, from the stored stop reasons, and includes a response whose cut-off call was answered. |
@@ -254,7 +254,7 @@ Decided against covering, with the reason and the cheap fix if one ever bites:
 - **A complete call can be refused at the boundary.** If the cap lands exactly at the end of a `tool_use` block, that call is whole but indistinguishable from a cut-off one, so it is answered rather than run. Costs an iteration; the alternative is running calls whose arguments may be truncated.
 - **Block order is a guess on `openai-compat`** — see the note under [Per-subtype repair](#per-subtype-repair) above.
 - **OpenAI-compatible providers conflate the two limits.** A context-window overrun arrives as `finish_reason: "length"`, the same value as an output-cap stop, so an overrun there is handled as a cut-off reply and the advice points at length rather than at `/new`. Distinguishing them needs a signal the wire format doesn't carry: `completion_tokens` against the requested cap misfires on providers that silently clamp it, and the resolved context window isn't reliable for self-hosted servers.
-- **Nothing bounds how often one turn may end at the cap.** The `ok` arm continues the loop each time; only `DEFAULT_MAX_ITERATIONS` stops it, and Class D can't, because each iteration generates different output. Tracked in `todo.md`.
+
 
 #### Tools-free synthesis on degrade `[confirmed]`
 
@@ -275,18 +275,18 @@ Provider for the synthesis call is the same one the failing turn was using — t
 Telemetry:
 
 ```typescript
-{ event: "agent.degrade.synthesis", reason, subtype?, tokens_in, tokens_out, ok: boolean }
+{ event: "agent.degrade.synthesis", reason, subtype?, tokensIn?, tokensOut?, durationMs, ok: boolean, fallback? }
 ```
 
-Single event name, `ok: boolean` for outcome — no separate `synthesis_failed` event. Downstream queries count failures as `event == "agent.degrade.synthesis" AND ok == false`. The underlying `agent.degrade` log fires regardless of synthesis outcome (the turn is degrading either way); the synthesis event is the per-attempt forensic record.
+Single event name, `ok: boolean` for outcome — no separate `synthesis_failed` event. Downstream queries count failures as `event == "agent.degrade.synthesis" AND ok == false`. The underlying `agent.degrade` log fires regardless of synthesis outcome, except at the iteration cap, which logs only the synthesis event.
 
 **Provider-outage falls through cleanly.** When the synthesis call hits a Class A failure on a dead provider, it returns `ok: false` and the fixed string is posted. A spike in `synthesis ok: false` correlated with provider-outage telemetry is *not* a synthesis-logic bug — the synthesis path inherits the failing turn's provider, so any upstream unavailability propagates here. Investigate the upstream symptom in that case, not the synthesis code.
 
-**Cost amplification on long contexts.** The synthesis call re-sends the full conversation history to produce a 1–3 sentence reply. For iteration-cap degrades — where the turn ran long *because the context grew* — that's a non-trivial re-send. The `tokens_in` field on `agent.degrade.synthesis` quantifies it per call; if a future telemetry pass shows a fat tail (large `tokens_in` correlated with `subtype: null` / `reason: "iteration_cap"`), the response is to compact before synthesis, not to skip it — the user is still owed an explanation. Skipping synthesis on long contexts trades a known cost for an unknown UX regression.
+**Cost amplification on long contexts.** The synthesis call re-sends the full conversation history to produce a 1–3 sentence reply. For iteration-cap degrades — where the turn ran long *because the context grew* — that's a non-trivial re-send. The `tokensIn` field on `agent.degrade.synthesis` quantifies it per call; if a future telemetry pass shows a fat tail (large `tokensIn` correlated with `subtype: null` / `reason: "iteration_cap"`), the response is to compact before synthesis, not to skip it — the user is still owed an explanation. Skipping synthesis on long contexts trades a known cost for an unknown UX regression.
 
 ### Outside the agent loop
 
-`chatTyped` callsites in evolution background jobs — `drain-pending-memories.ts` (`classifyOne`), `extract-corrections.ts` (`extractTurnCorrections`), `extract-memories.ts` (`extractTurnMemories`), `consolidate-rules.ts:121` — and untyped non-loop calls like the summarization call in `handle-message/compact-turn.ts` are still Class C surfaces, but they're not inside the agent loop and have no user to degrade to. They use **single-call retry-with-feedback** semantics:
+`chatTyped` callsites in evolution background jobs — `drain-pending-memories.ts` (`classifyOne`), `extract-corrections.ts` (`extractTurnCorrections`), `extract-memories.ts` (`extractTurnMemories`), `consolidate-rules.ts` — and in `pipeline/compile.ts`, with `pipeline/extract-artifact.ts`'s own one-retry loop, are still Class C surfaces, but they're not inside the agent loop and have no user to degrade to. They use **single-call retry-with-feedback** semantics. The summarization call (`handle-message/compact-turn.ts`) is one call with no retry.
 
 | Aspect | In-loop | Outside the loop |
 |-|-|-|
@@ -297,7 +297,7 @@ Single event name, `ok: boolean` for outcome — no separate `synthesis_failed` 
 
 A reply cut off at the output cap is re-requested once at a higher cap; one cut off again or at the context window, or a refusal, throws before the parse and spends no retry. A tool-path reply that makes no tool call spends the feedback retry on a re-ask, and one the provider ends with `schema_enforcement_failed` spends it on the same request again. A schema past Anthropic's grammar compile limits is re-sent once on the tool path inside the adapter, spending no retry. See [providers.md](providers.md) → Structured output.
 
-The repair logic itself is shared. `chatTyped`'s implementation in `src/llm/chat-typed.ts` (or wherever it lives) grows a `repair: { jsonrepair: true, maxRetries: 1, onZodFailure: "feedback" }` option that both surfaces consume. The in-loop classifier invokes it with the same options; the in-loop budget interacts only with the classifier's outcome, not with `chatTyped`'s internal retry. Background jobs invoke `chatTyped` directly and get the same repair behavior without the loop-level wrapper.
+`chatTyped` (`src/llm/typed.ts`) takes a `repair` option. The loop never calls it; the two share only the JSON pre-pass (`parseProviderJson`).
 
 ## Class D: loop pathology `[confirmed]`
 
@@ -324,7 +324,7 @@ The cumulative trigger catches alternating patterns (`A, B, A, B, A` — three `
 
 When either trigger fires:
 
-- Loop exits with `{ kind: "degraded", reason: "stuck_loop" }`
+- `completeIteration` returns `{ kind: "degrade", reason }`
 - Orchestrator posts the degraded reply
 - `turn_iterations.degrade_reason` is `stuck_loop` (consecutive) or `stuck_loop_cumulative` (cumulative)
 
@@ -339,7 +339,8 @@ The side-effect gate reads `ToolSpec.sideEffectful`, an optional boolean (`src/a
 - File reads: `read_file`, `list_files`
 - Web reads: `web_search`, `web_answer`, `fetch_url`
 - Memory reads: `memory_recall`, `memory_reflect`, `core_memory_read`
-- Scheduling reads: `list_tasks`
+- Scheduling and pipeline reads: `list_tasks`, `list_pipelines`
+- Sub-agent tools: text in, text out
 - Clock: `get_current_time`
 
 `memory_reflect` is read-only despite being billable — its synthesis writes nothing, and a stuck loop calling it with identical args is exactly what Class D should catch. `core_memory_read` reads agent-owned state (blocks the agent itself writes via `core_memory_update`); identical repeat calls also make no progress and should trip the gate.
@@ -360,15 +361,17 @@ A per-tool **batch** counter increments once per *iteration* that emits any `too
 
 **Per-iteration, not per-block.** The cluster trigger targets the model's *decision pattern* across iterations, not the parallelism within one decision. An iteration emitting 10 parallel `tool_use` blocks for `T` is one batch — the model made a single decision to call `T` with 10 arguments. A user requesting "generate 10 images" usually produces either one iteration with 10 parallel blocks (one batch, admitted) or ten sequential iterations (ten batches, intercepted starting at the budget). The failure mode the trigger catches — "model didn't see this result and decide it was enough, then decided to call again anyway" — is per-iteration behavior. Counting per-block would conflate that failure with legitimate user-explicit batches and parallel-safe tool fan-out, producing false positives like "I can only generate 2 of your 10 requested images."
 
-A by-product: an admitted batch can contain arbitrarily many parallel calls. The trigger isn't a cost control; per-call cost ceilings belong to per-tool rate limits / cost caps elsewhere. The trigger's job is loop-pathology detection.
+A by-product: an admitted batch can contain up to 64 parallel calls, past which a call is answered `call_cap`. The trigger isn't a cost control; per-call cost ceilings belong to per-tool rate limits / cost caps elsewhere. The trigger's job is loop-pathology detection.
 
 **Implementation note: derive, don't store.** The batch counter must be recomputed by scanning the iteration's accumulated message array on each check, not maintained as a closure variable. Each iteration is an activity of its own, and may run in another process — a counter held in memory would reset to zero, silently letting the budget reset mid-turn. Deriving from the message array reflects the actual current state, and the scan is O(N) over a single-turn message array (cheap at the iteration count cap).
 
 Nudge text branches on outcome mix in the existing history:
 
-- **All failures:** "Every attempt to call `T` this turn failed (reasons: …). Do not call `T` again — change strategy."
-- **Mixed:** "K of N `T` calls produced results. Do not call `T` again — decide from what you have."
-- **All success:** "You have N results from `T`. Do not call `T` again — synthesize and reply."
+- **All failures:** "You have called `T` N times this turn and every attempt failed. Reasons: …"
+- **Mixed:** "You have called `T` N times this turn — K succeeded, M failed. Reasons: …"
+- **All success:** "You have called `T` N times this turn — K succeeded."
+
+Each ends: "Do NOT call `T` again this turn. Either reply to the user with what you have, ask a clarifying question, or use a different tool."
 
 The batch counter persists across the whole turn regardless of per-call outcome. Volume is the signal: successful same-tool results dilute attention the same as failed ones (the softmax weight on the original user intent shrinks either way), so the budget is a volume cap, not a failure cap. A model that wants more bandwidth for one tool than its budget allows should ask the user or switch tools — that's the redirect the nudge text enforces. The reset happens at the turn boundary, not within a turn.
 
@@ -383,7 +386,7 @@ Budgets cap **iterations**, not individual calls. A budget of `B` admits the fir
 | Image generation | 2 | 2 iterations of image-gen attempts before the trigger fires. Each iteration can be one call or a parallel batch — the across-iteration count is what catches the retry-loop failure mode. |
 | `web_search`, `fetch_url` | 5 | 5 iterations — genuine multi-source research distributed across iterations is normal up to ~5. |
 | `read_file`, `list_files` | 10 | 10 iterations. Codebase exploration usually batches multiple reads per iteration, so this is a generous across-iteration cap. |
-| `memory_recall` | 3 | Repeated recall iterations on one turn usually means the model isn't finding what it wants — nudge to switch tactics earlier. |
+| `memory_recall`, sub-agent tools | 3 | Repeated recall iterations on one turn usually means the model isn't finding what it wants — nudge to switch tactics earlier. |
 | Default | 5 | Conservative fail-safe; tune from telemetry. |
 
 The field is keyed on `tool` not on `(tool, args)` — ten `read_file` iterations against ten different paths is normal exploration (10 batches against budget 10), but ten different prompts to `generate_image` across ten iterations is the failure mode this catches. Distinguishing by args at the budget layer would re-create the fingerprint's blind spot.
@@ -423,12 +426,12 @@ No separate degrade event — the cluster trigger is a repair. The follow-on deg
 
 ## Telemetry `[confirmed]`
 
-Every repair attempt and every degrade decision emits a structured log line (Pino `logger.warn`, **not** a published event, so it needs no `id`):
+Every repair attempt, and every degrade decision but the iteration cap's, emits a structured log line (Pino `logger.warn`, **not** a published event, so it needs no `id`):
 
 ```typescript
 { event: "agent.repair", subtype, instructions: { kind: "continuation_prompt" | "stream_replay" | "tool_args_cut_off" } }
 { event: "agent.repair", subtype: "volume_cluster", batchCount, callCount, blocksInBatch, budget, outcomeMix }  // Class D, no instructions
-{ event: "agent.degrade", reason, subtype? }
+{ event: "agent.degrade", reason, subtype?, consecutiveCount?, cumulativeCount? }  // the counts for Class D
 { event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
 ```
 
@@ -453,7 +456,7 @@ Each layer handles one class. None of them double-handles another layer's class:
 - `FallbackLlmProvider` tries next provider on Class A; propagates everything else. Its `isRetriableProviderError` predicate stays binary (`true` = try next, `false` = propagate); the trick is an `instanceof ProviderProtocolError` guard placed before the `status == null → true` rule, so Class C escapes the chain without changing the predicate's two-way shape. This is the **only** Class C interaction with the provider layer — once propagated, the in-loop classifier owns the rest.
 - The in-loop classifier owns all Class C/D handling for callsites inside the agent loop.
 - Non-loop Class C callsites (evolution drains, summarization — see "Outside the agent loop" above) use single-call retry inside `chatTyped` / wrapper; they never reach the classifier.
-- Class A failures that escape the provider chain (a mid-stream socket reset or an unfinished stream after the first event) fail the `llmIteration` attempt; its retry re-runs just that iteration, rebuilding the earlier ones from their stored rows. Out of attempts, the turn fails and Fail arms the cooldown.
+- Class A failures that escape the provider chain (a mid-stream socket reset or an unfinished stream after the first event) fail the `llmIteration` attempt; its retry re-runs just that iteration, rebuilding the earlier ones from their stored rows. Out of attempts, the turn pauses ([turn-workflow.md → Pauses](turn-workflow.md#pauses)).
 
 ## Out of scope / explicit non-goals `[confirmed]`
 
@@ -471,7 +474,7 @@ Each layer handles one class. None of them double-handles another layer's class:
 Decisions taken with their follow-up trigger. Not blockers — listed so the rationale is durable and reviewers don't relitigate.
 
 1. **Per-conversation repair budget.** Current design budgets per-turn. Per-conversation would catch "this conversation keeps repairing" without an extra signal but risks one bad model burning budget across many turns. Wire if telemetry shows the same conversation repairing on most turns.
-2. **`repair_attempts` column on `messages`.** Today the design persists only the final degraded reply plus successful intermediate iterations. A JSONB column would let the failure-reflector query historically by SQL. In the interim the `agent.repair` / `agent.degrade` structured logs (see [Telemetry](#telemetry-confirmed)) carry the same forensic data — the reflector joins logs to turns by `turnId` without an extra column. Wire when SQL access becomes necessary.
+2. **`repair_attempts` column on `messages`.** `turn_iterations.outcome` records a consumed replay and the post-stream verdict until the retention sweep. A JSONB column would keep that for good, for the failure-reflector to query by SQL. In the interim the `agent.repair` / `agent.degrade` structured logs (see [Telemetry](#telemetry-confirmed)) carry the same forensic data — the reflector joins logs to turns by `turnId` without an extra column. Wire when SQL access becomes necessary.
 3. **Per-provider Class C rate counter with paging threshold.** A per-provider counter (`agent.classC.rate{provider}`) with a threshold ("rate > 10% over 1h → page") would surface a degraded provider before the bill. Wire when there's a metrics sink to attach to.
 4. **Per-adapter `decodeRefusal` hook for OpenAI-compat.** OpenAI-compat refusals that don't take an OpenAI shape are not detected in v1, and an empty one degrades through the empty-content path (see [Class C](#class-c-model-misbehavior-confirmed)). Wire a permissive regex-default hook when telemetry shows the wasted continuation-prompt budget is a real cost driver.
 5. **Telemetry-driven degraded → cooldown escalation.** Today repeated degrades on the same conversation surface in the logs but never escalate. A threshold ("5 degrades within 10 minutes → enter cooldown") would treat chronic in-loop failure as equivalent to a Class B failure for circuit-breaker purposes. Wire when telemetry shows real conversations stuck in repeat-degrade loops.
