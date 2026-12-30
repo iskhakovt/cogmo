@@ -24,5 +24,9 @@ export type MemoryTurnOutcome =
       droppedNoEvidence: number;
     }
   /** A user's memory rule binds a profile that can't see it: `held` or `held_extracted`. */
-  | { kind: "held" }
+  | {
+      kind: "held";
+      /** Set when the hold came after the turn's extraction. */
+      extracted?: true;
+    }
   | TurnSettled;

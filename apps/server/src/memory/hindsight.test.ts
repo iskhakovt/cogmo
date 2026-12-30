@@ -183,6 +183,19 @@ describe("HindsightMemoryProvider", () => {
     expect(items[0]?.document_id).not.toBe(items[1]?.document_id);
   });
 
+  it("retainBatch dates an item by its timestamp, and leaves one without undated", async () => {
+    const provider = createProvider();
+
+    await provider.retainBatch("bank-1", [
+      { content: "moved to Porto", timestamp: new Date("2026-02-03T10:00:00Z") },
+      { content: "prefers tea" },
+    ]);
+
+    const items = mockRetainBatch.mock.calls[0]?.[1];
+    expect(items[0]).toMatchObject({ timestamp: "2026-02-03T10:00:00.000Z" });
+    expect(items[1]).not.toHaveProperty("timestamp");
+  });
+
   it("retainBatch sends an item's documentId as its document_id and mints one for an item without", async () => {
     const provider = createProvider();
 

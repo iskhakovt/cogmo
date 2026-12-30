@@ -4,6 +4,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation, seedUser } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import type { FireTurns } from "../evolution/event-schema.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { DrizzleEvolutionEventStore } from "./evolution-events.js";
 
@@ -84,6 +85,7 @@ describe("DrizzleEvolutionEventStore", () => {
 
       const first = await tx((trx) =>
         store.recordEvolutionEvent(trx, {
+          runId: null,
           conversationId,
           userId,
           triggeredBy: "idle",
@@ -92,6 +94,7 @@ describe("DrizzleEvolutionEventStore", () => {
       );
       const second = await tx((trx) =>
         store.recordEvolutionEvent(trx, {
+          runId: null,
           conversationId,
           userId,
           triggeredBy: "manual",
@@ -110,6 +113,7 @@ describe("DrizzleEvolutionEventStore", () => {
       for (let i = 0; i < 5; i++) {
         await tx((trx) =>
           store.recordEvolutionEvent(trx, {
+            runId: null,
             conversationId,
             userId,
             triggeredBy: "idle",
@@ -135,6 +139,7 @@ describe("DrizzleEvolutionEventStore", () => {
       ).id;
       await tx((trx) =>
         store.recordEvolutionEvent(trx, {
+          runId: null,
           conversationId: a.conversationId,
           userId: a.userId,
           triggeredBy: "idle",
@@ -143,6 +148,7 @@ describe("DrizzleEvolutionEventStore", () => {
       );
       await tx((trx) =>
         store.recordEvolutionEvent(trx, {
+          runId: null,
           conversationId: otherConv,
           userId: otherUserId,
           triggeredBy: "idle",
@@ -154,10 +160,68 @@ describe("DrizzleEvolutionEventStore", () => {
       expect(aEvents[0]?.userId).toBe(a.userId);
     });
 
+    it("writes one row per run, however often the run records it", async () => {
+      const { userId, conversationId } = await seedConversation(tx);
+      const record = (runId: string | null) =>
+        tx((trx) =>
+          store.recordEvolutionEvent(trx, {
+            runId,
+            conversationId,
+            userId,
+            triggeredBy: "follow_up",
+            payload: samplePayload(),
+          }),
+        );
+
+      const first = await record("run-1");
+
+      expect(await record("run-1")).toEqual(first);
+      expect(await record("run-2")).not.toEqual(first);
+      await record(null);
+      await record(null);
+      expect(await tx((trx) => store.listEvolutionEvents(trx, userId))).toHaveLength(4);
+    });
+
+    it("listFireCalls sums each of the user's fires in the window over both phases", async () => {
+      const mine = await seedConversation(tx);
+      const otherUserId = await seedUser(tx);
+      const record = (userId: string, turns?: FireTurns) =>
+        tx((trx) =>
+          store.recordEvolutionEvent(trx, {
+            runId: null,
+            conversationId: mine.conversationId,
+            userId,
+            triggeredBy: "idle",
+            payload: { ...samplePayload(), ...(turns !== undefined && { turns }) },
+          }),
+        );
+      const calls = (corrections: number, memories: number): FireTurns => ({
+        corrections: { remaining: 0, modelCalls: corrections },
+        memories: { remaining: null, modelCalls: memories },
+      });
+      const { id: past } = await record(mine.userId, calls(9, 9));
+      await db.execute(
+        sql`UPDATE evolution_events SET created_at = now() - interval '25 hours' WHERE id = ${past}`,
+      );
+      await record(mine.userId, calls(3, 4));
+      await record(mine.userId);
+      await record(otherUserId, calls(5, 5));
+
+      const fires = await tx((trx) =>
+        store.listFireCalls(trx, {
+          userId: mine.userId,
+          since: new Date(Date.now() - 24 * 60 * 60 * 1000),
+        }),
+      );
+
+      expect(fires.map((f) => f.modelCalls).sort()).toEqual([0, 7]);
+    });
+
     it("getEvolutionEvent returns the row when it belongs to the user", async () => {
       const { userId, conversationId } = await seedConversation(tx);
       const { id } = await tx((trx) =>
         store.recordEvolutionEvent(trx, {
+          runId: null,
           conversationId,
           userId,
           triggeredBy: "idle",
@@ -174,6 +238,7 @@ describe("DrizzleEvolutionEventStore", () => {
       const otherUserId = await seedUser(tx);
       const { id } = await tx((trx) =>
         store.recordEvolutionEvent(trx, {
+          runId: null,
           conversationId: a.conversationId,
           userId: a.userId,
           triggeredBy: "idle",
@@ -189,6 +254,7 @@ describe("DrizzleEvolutionEventStore", () => {
       const { userId, conversationId } = await seedConversation(tx);
       const { id } = await tx((trx) =>
         store.recordEvolutionEvent(trx, {
+          runId: null,
           conversationId,
           userId,
           triggeredBy: "idle",
@@ -217,7 +283,13 @@ describe("DrizzleEvolutionEventStore", () => {
       const payload = { ...samplePayload(), failedPhases: ["reflection"] } as never;
       await expect(
         tx((trx) =>
-          store.recordEvolutionEvent(trx, { conversationId, userId, triggeredBy: "idle", payload }),
+          store.recordEvolutionEvent(trx, {
+            runId: null,
+            conversationId,
+            userId,
+            triggeredBy: "idle",
+            payload,
+          }),
         ),
       ).rejects.toThrow();
     });
@@ -231,6 +303,7 @@ describe("DrizzleEvolutionEventStore", () => {
       await expect(
         tx((trx) =>
           store.recordEvolutionEvent(trx, {
+            runId: null,
             conversationId,
             userId,
             triggeredBy: "idle",

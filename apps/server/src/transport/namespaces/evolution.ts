@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import { type FollowUpKind, turnsLeft } from "../../agent/evolution/event-schema.js";
 import type { TriggerReflectionResult } from "../../agent/evolution/trigger-reflection.js";
 import type { EvolutionEventRow } from "../../agent/store/index.js";
 import type { TransportError } from "../transport-error.js";
@@ -43,6 +44,12 @@ export type TriggerReflectionOutcome =
       skippedForUnseenRules: number;
       /** Staged rows left pending for a first-party fire. */
       deferredToFirstParty: number;
+      /** Turns this fire left to read; null when they couldn't be listed. */
+      turnsLeft: number | null;
+      /** What reads them next. */
+      followUp: FollowUpKind;
+      /** False when that follow-up couldn't be sent, so nothing reads them until the next idle fire. */
+      followUpSent: boolean;
     };
 
 /**
@@ -132,6 +139,9 @@ export function createEvolution(
         withheld: result.drained.withheld,
         skippedForUnseenRules: result.memories.skippedForUnseenRules,
         deferredToFirstParty: result.drained.deferredToFirstParty,
+        turnsLeft: turnsLeft(result.turns),
+        followUp: result.followUp,
+        followUpSent: result.followUpSent,
       });
     },
   };

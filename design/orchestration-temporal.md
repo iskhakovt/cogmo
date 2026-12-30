@@ -411,7 +411,7 @@ How the functions moved from Inngest to Temporal, on the release train. Other do
 | 3 | The debounce router, with the inbound re-arm. |
 | 4 | The Observer; `recover-conversation`, with the keyed cooldown write; the skills cron fire; the pipeline gate resolver and gate waiter, with the gate re-arm. |
 | 5 | The coding orchestrators and Telegram's coding progress ([coding-delegation.md → Orchestration on Temporal](coding-delegation.md#orchestration-on-temporal-confirmed)). The lane's report replaced the reconciler's `inngest/function.failed` trigger, and their events are owed ([owed-events.md → Rollout](owed-events.md#rollout)). |
-| 6 | `handle-message` as `turnWorkflow` ([turn-workflow.md → Build order](turn-workflow.md#build-order)). |
+| 6 | `handle-message` as `turnWorkflow` ([turn-workflow.md](turn-workflow.md)). |
 | 6b | `pipeline-stage-runner` as `pipelineStageWorkflow`, on the conversation's turn lane, with the stage re-arm ([stage-workflow.md → Build order](stage-workflow.md#build-order)). |
 | 7 | The Direct channel's HTTP edge ([transport/direct-ingress.md](transport/direct-ingress.md)), which replaced `direct-inbound`; then Inngest left the code, the rules and the docs. What it leaves set in the environment is handled as [Leftover settings](#leftover-settings-confirmed) says. |
 

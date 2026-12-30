@@ -206,6 +206,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
       ...(item.observationScopes !== undefined && {
         observation_scopes: item.observationScopes,
       }),
+      ...(item.timestamp !== undefined && { timestamp: item.timestamp.toISOString() }),
     }));
     await this.#retainSpan({ "memory.count": items.length }, () =>
       withRetry(() => this.#client.retainBatch(bankId, mapped, { async: true }), {
