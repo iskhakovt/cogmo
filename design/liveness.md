@@ -502,7 +502,7 @@ absent_over_time(cogmo_check_status{job="cogmo", check="crons:heartbeat", status
 
 `cogmo.owed_events.oldest_pending_age` gives the oldest pending owed event's age in seconds, 0 when none is pending, so a backend can alert on a relay that stopped without trusting cogmo's own evaluation.
 
-`cogmo.cron.last_tick` gives when a run of each cron last completed, or its Schedule's creation when that is later, in seconds since the epoch, with `component_id` as above; its unit `s` makes it `cogmo_cron_last_tick_seconds` after translation, so a backend can alert on `time() -` it without trusting cogmo's own evaluation.
+`[proposed]` `cogmo.cron.last_tick` would give when a run of each cron last completed, or its Schedule's creation when that is later, in seconds since the epoch, with `component_id` as above; its unit `s` would make it `cogmo_cron_last_tick_seconds` after translation, so a backend could alert on `time() -` it without trusting cogmo's own evaluation.
 
 **`/health`:** any prober that reads the public `status`, such as Gatus with `[BODY].status == pass`.
 
