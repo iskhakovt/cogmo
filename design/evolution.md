@@ -208,7 +208,7 @@ The Telegram command resolves the current conversation, calls `transport.evoluti
 
 - `"Nothing new since the Observer last ran."` — Observer returned `{status: "skipped", reason: "nothing_new"}`.
 - `"No active conversation."` — no session for the address.
-- `"Reflected. Rules: N new, R reinforced, P promoted[, T retired]. Memories: M extracted, D drained[, W withheld][, F deferred]."` — with ", N turn(s) held (…)" after "M extracted" when `skippedForUnseenRules` is set, the digest of the `ProcessedObserverResult`, with `/learned <id>`.
+- `"Reflected. Rules: N new, R reinforced, P promoted[, T retired]. Memories: M extracted, D drained[, W withheld][, F deferred]."` — with ", N turn(s) held (…)" after "M extracted" when `skippedForUnseenRules` is set, and a line with the turns left when a follow-up reads them, the digest of the `ProcessedObserverResult`, with `/learned <id>`.
 
 `triggerReflection` invokes `runObserver` directly (not through Temporal), calling each step once — single-user, immediate feedback wins over durability for an explicitly-user-initiated debug action. The autonomous idle path keeps the workflow (a lane per `conversationId`, a retry budget, a recorded history).
 
@@ -218,7 +218,7 @@ The Telegram command resolves the current conversation, calls `transport.evoluti
 
 ### Read surface (`/learned`)
 
-- `/learned` — last 10 events for the user, one line per event: its id, when, the rule changes (new, reinforced, promoted and retired), the memory writes, and the withheld and deferred rows when there are some. The detail view shows the turns held beside the memory counts and the deferred rows under the drain; it lists out-of-scope contradictions under `contradicted`, apart from the skipped reinforcements. The web cockpit's evolution table shows the same, retired as `✕N` and reset as `↺N` in its Rules ± column and the withheld and deferred rows beside the memory count.
+- `/learned` — last 10 events for the user, one line per event: its id, when, the rule changes (new, reinforced, promoted and retired), the memory writes, and the withheld and deferred rows when there are some. A follow-up fire is tagged `[follow-up]`, and a fire that left turns says how many and what reads them; the web table doesn't show either yet. The detail view shows the turns held beside the memory counts and the deferred rows under the drain; it lists out-of-scope contradictions under `contradicted`, apart from the skipped reinforcements. The web cockpit's evolution table shows the same, retired as `✕N` and reset as `↺N` in its Rules ± column and the withheld and deferred rows beside the memory count.
 - `/learned <id>` — full detail: trigger source, message count, corrections breakdown (extracted / reinforced / promoted / contradictions, and retired when non-zero), memory counts by network, pending rows drained and withheld, consolidation summary if it ran. No reasoning trace surfaced yet (the per-correction reasoning lives in the LLM response and isn't currently captured in `ExtractionResult` — surfacing it is a follow-up that requires extending the extractor's return shape).
 - Failed phases: a digest line ends `; failed: memories, drain`, and the detail view shows each failed phase as `failed after retries` in place of its fallback counts. The web cockpit's evolution table has an Outcome column (`ok`, `failed: …`, or a dash for rows from before outcomes were recorded) and the same per-phase marker in the detail drawer.
 
