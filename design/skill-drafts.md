@@ -1,8 +1,8 @@
-# Skill drafts: the first version `[confirmed]`
+# Skill drafts `[confirmed]`
 
 You ask for a skill in chat, approve what it may do, and later approve the result. In between Cogmo writes it with one coding task, whose own checks and fix passes do the correcting. When that isn't enough, the draft stops and asks.
 
-This is build step 1 of [skills.md → Skill lifecycle](skills.md#build-steps), and it is complete on its own: where it is smaller than that section, this page is what is built. The later steps add the verify stage, automatic rounds, reviewers and the rest, each as columns, enum values and transitions on the same row.
+This page is what is built. The verify stage, automatic rounds, reviewers, edits of a live skill and deadlines are not: [skills.md → Skill lifecycle](skills.md#build-steps) designs them, each as columns, enum values and transitions on the same row.
 
 ## What the user sees
 
@@ -205,7 +205,7 @@ loop:
 - **`registerDraft`** runs register on the task's `published_commit`, never a branch, with the approved manifest and the draft's id and `park_seq`. A deploy of a draft is filed `approve` whatever the classifier said, in the row and in its classifier log, with the reason `no_review_panel` if it isn't there. Register's transaction locks the draft's row under its guard first, so a draft abandoned meanwhile makes it write nothing, and it moves the draft once the deploy is filed. For credentials it is a draftless register, with its own `skill_register_sessions` row.
 - **One writer.** Any other register of a skill with an open draft is refused, `draft_open`.
 - Approve and deny find the draft that waits on a deploy by `state->>'deployId'`.
-- The approval card is the existing `post_skill_deploy_outcome` action, sent to the draft's chat alone. After a denial the card says that the draft kept its code. A card too long for its buttons names the CLI commands, a rule that comes with the substitution of bound secrets. The others are one new action, `post_skill_draft_card`.
+- The approval card is the existing `post_skill_deploy_outcome` action, sent to the draft's chat alone. After a denial the card says that the draft kept its code. A card too long to show whole has no buttons and names `cogmo skills approve` and `deny`. The others are one new action, `post_skill_draft_card`.
 
 ## Failure modes
 
@@ -261,15 +261,3 @@ skill_drafts (
 ```
 
 A draft's tasks are the `coding_tasks` rows with its id in `trigger_ref`, so there is no table of attempts until the verify stage has something to keep per attempt.
-
-## Build order
-
-Each pull request works and merges alone. Until the last, nothing can insert a draft. They build on private profiles, whose refusal the last one joins, and on the substitution of bound secrets, whose facts and long-card rule the cards use.
-
-| # | Contains | Migration |
-|-|-|-|
-| 1 `[confirmed]` | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
-| 2 `[confirmed]` | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
-| 3 `[confirmed]` | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
-| 4 `[confirmed]` | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
-| 5 `[confirmed]` | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |
