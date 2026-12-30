@@ -1,6 +1,6 @@
 /**
  * The watch over a long coding activity (design/coding-delegation.md →
- * Activities → Long activities heartbeat and watch the row): the task's
+ * Activities → Work in a container watches the row): the task's
  * status and claimant, read on entry and every `intervalMs`, abort the work's
  * signal once the run no longer owns the task. The work's signal also aborts
  * on Temporal's cancellation. After an abort the work's own outcome is
