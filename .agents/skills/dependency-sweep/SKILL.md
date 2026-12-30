@@ -77,10 +77,9 @@ an `overrides:` floor ratchets and a satisfied lockfile entry does not.
 
 ## Record/replay fixtures
 
-Four mocks share `RECORD=1` (llmock, fal, openai-voice, xAI) and each
-guards on its own upstream key, so only adapters with keys in `.env` re-record.
-Re-record when prompt structure, tool sets, models, or an SDK's wire format
-changed. Then **verify each cassette in replay mode**, the mode CI runs.
+How the mocks record and when to re-record:
+`.agents/rules/testing.md` → Record/replay mocks. After recording,
+**verify each cassette in replay mode**, the mode CI runs.
 
 `skill-authoring.integration.test.ts` replays only the model: the CLI repeats
 the recorded edits and the pre-submit judges them on the new tree. It needs a
@@ -90,27 +89,23 @@ the recording took a fix pass, on a toolchain change (uv, `TOOL_PINS` in
 alters the suite output the fix prompt quotes. Try the replay first. A record run calls
 Anthropic only (design/testing.md → Skill-Authoring Integration → Fixtures).
 
-Two traps:
-
-- `pnpm test:record -- <file>` silently ignores the file filter and re-records
-  the entire integration tier against every live upstream. Scope a recording
-  with `RECORD=1 pnpm exec vitest run --project integration <file>`.
-- Fixture matching is `(method, path)` FIFO. A random per-test UUID appearing in
-  a URL must be pinned to a fixed string, or replay will not match.
+`pnpm test:record -- <file>` silently ignores the file filter and re-records
+the entire integration tier against every live upstream. Scope a recording
+with `RECORD=1 pnpm exec vitest run --project integration <file>`.
 
 ## Gates: what each one actually covers
 
 | Command | Time | Covers |
 |-|-|-|
 | `pnpm lint` | ~2s | Biome across the workspace. Also enforced by Claude Code's Stop hook. |
-| `pnpm typecheck` | 30–37s | All three packages. Deliberately not in a hook — too slow per turn. |
+| `pnpm typecheck` | 30–37s | All four packages. Deliberately not in a hook — too slow per turn. |
 | `pnpm test` | ~140s | Unit tier only. |
 | `pnpm test:integration` | ~3min | Needs Docker. Run peers together, not one file alone. |
 
-**None of the above builds the Docker image or bundles the web SPA.** That gap
-has bitten: deleting a directory left a `COPY` in the root `Dockerfile`
-pointing at nothing, and only the label-gated e2e job builds the image. After
-any change to root files, `Dockerfile`, `.dockerignore`, or a workspace
+**None of the above builds the app image or bundles the web SPA.** CI bundles
+the SPA on every PR that changes code, but only the label-gated e2e job builds
+the root `Dockerfile`, so a `COPY` of a deleted directory passes every other
+job. After any change to root files, `Dockerfile`, `.dockerignore`, or a workspace
 manifest, either build the image locally or add the `e2e` label to the PR and
 watch the CI rerun it starts once the PR's run is green; a failed run gets no
 rerun. Don't merge before the rerun starts. The label stays until you remove

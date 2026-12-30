@@ -24,13 +24,19 @@ Owns the supervisor + runner for container-tier skills — see `design/skills.md
 - `src/cogmo_skills_runtime/__main__.py` — entry point. The TS worker
   spawns this via `python3 -I -u -m cogmo_skills_runtime`.
 - `src/cogmo_skills_runtime/abi.py` — the `py<major>.<minor>` tag that
-  names skill venvs. The supervisor calls it; the host's populate and
+  names skill venvs, with the machine appended off x86_64. The supervisor calls it; the host's populate and
   reap scripts run it with the runtime interpreter,
   `/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.abi`.
+- `src/cogmo_skills_runtime/{check,schema,skill_tests}.py` — what register
+  runs on a skill: its import, its input and output schemas, its tests.
 - `src/cogmo_ctx/` — the `ctx` a skill receives, with `CtxError`,
   `SkillError` and the `Bridge` protocol. Pure Python: the runner's relay
   pipe is its container-tier bridge, and Cogmo's wasm child embeds the
-  same file.
+  same files.
+- `toolchain/` — the project files and `CLAUDE.md` Cogmo commits to the skills
+  repo.
+- `contract/` — generated from the host's code: the worker protocol's JSON
+  Schemas and the runtime's package list.
 - `tests/` — pytest suite; `test_task_isolation.py` runs the supervisor
   as a subprocess and speaks the host protocol to it.
 
