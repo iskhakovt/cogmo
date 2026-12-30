@@ -24,11 +24,12 @@ single group:
      Dependabot watches: no PR doesn't mean no update.
    - Read the log of Dependabot's latest run per ecosystem for "already
      exists", and check each PR it names is open. A closed, unmerged one blocks
-     that version for good, and a tag such as `26-slim` is always the same
-     version:
+     that version until it is reopened, and a tag such as `26-slim` is always
+     the same version:
 
      ```sh
-     gh run list -w "Dependabot Updates" -L 100 --json databaseId,displayTitle \
+     gh run list -w "Dependabot Updates" -s completed -L 100 \
+       --json databaseId,displayTitle \
        -q 'map(select(.displayTitle | contains(" for ") | not))
            | unique_by(.displayTitle | split(" ")[0])[].databaseId' |
        xargs -I{} gh run view {} --log | grep "already exists"
