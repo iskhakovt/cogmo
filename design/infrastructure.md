@@ -210,7 +210,15 @@ How the codecs are patched and confined: [transport/attachments.md](transport/at
 
 A deployment runs one Docker image, `cogmo`: the Node.js process and the built web UI. Each release publishes it with the two images its sandbox starts, `cogmo-devbase` for coding tasks and `cogmo-skills` for container-tier skills, at the same version. Each is a manifest list for `linux/amd64` and `linux/arm64`, so an ARM host runs all three natively. How they are built, tested and tagged: [ci.md → Publishing](ci.md#publishing-confirmed). The deployment needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
 
-Going back past the [cutover](orchestration-temporal.md#cutover-proposed) to Temporal, or past migration `0122_drop_conversation_contradiction_marker`, takes a database restore. That covers every build too old for a later constraint, such as `0084_transcript_head_epoch_reason`'s NOT NULL, so no migration has a rollback procedure of its own.
+Going back past the [cutover](orchestration-temporal.md#cutover-proposed) to Temporal, or past migration `0122_drop_conversation_contradiction_marker`, takes a database restore. So does going back to 3.0.0 once `0130_coding_author_runs_code` has run: 3.0.0 starts, but can't add a coding repo ([deploy.md](../deploy.md#upgrading-from-300)). A restored database can still be newer than an older build expects, which the next two sections cover.
+
+### Rolling back the epoch reason
+
+Before starting a build older than migration `0084_transcript_head_epoch_reason` on a database that has it, run `ALTER TABLE system_prompt_snapshots ALTER COLUMN reason DROP NOT NULL;`: the older build opens epochs without a `reason`. Before upgrading again, fill the null reasons by the migration's own backfill and restore NOT NULL.
+
+### Rolling back the Observer's turn cursor
+
+Before starting a build older than migration `0081_turn_observations` on a database that has it, run `UPDATE steering_rules SET contradicted_in_turn_id = NULL;`. The older build graduates a rule without clearing that column, so a rule that still carries a turn marker would fail `chk_steering_rules_lifecycle`.
 
 ## Monitoring `[confirmed]`
 
