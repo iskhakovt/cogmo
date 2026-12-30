@@ -371,7 +371,7 @@ The unit is this process's view of Hindsight, held in memory: a restart checks a
 | State | Meaning | Probes | Auto-recall |
 |-|-|-|-|
 | `working` | The last evidence is a recall that worked | none | runs |
-| `checking` | A recall failed, or the process just started | on the next tick, at most one a minute | runs |
+| `checking` | A recall failed, or the process just started | on a tick, at most one a minute | runs |
 | `down` | Three probes in a row failed | one a minute | skipped |
 
 | From | To | By | Writes |
