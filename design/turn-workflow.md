@@ -65,7 +65,7 @@ Every table has `id` (UUIDv7) and `created_at`. The turn tables are in `agent/st
 
 `uq_turns_open` allows one `open` or `paused` turn per conversation. `execution_key` holds the workflow id. `created_at` is the claim's time and the pause clock's origin. `turns_settlement_owed_idx` serves the reconciler's scan.
 
-**Every exit settles the rows deferred to it.** Each terminal transition records the settlement wake when `deferred_ids` is not empty, whatever the kind; `abandoned` and `released` add the turn's own rows to its authority ([turn-batching.md → Admission](turn-batching.md#admission)). After an arming kind the wake meets the cooldown and is spent, and the rows wait for the lapse wake or the next arrival.
+**Every exit settles the rows deferred to it.** Each terminal transition records the settlement wake when `deferred_ids` is not empty, whatever the kind; `abandoned` and `released` add the turn's own rows to its authority ([turn-batching.md → Admission](turn-batching.md#admission)). After an arming kind the wake meets the cooldown and is spent, and the rows wait for the lapse wake or the next arrival. `chk_turns_settlement_wake` enforces this. Its `failure_kind` term sits under the `failed` guard, because the column is null elsewhere and a bare term would make the CHECK read NULL and pass.
 
 | Failure kind | Arms the cooldown | Own rows | Notice | Written by |
 |-|-|-|-|-|
@@ -176,16 +176,16 @@ stateDiagram-v2
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
-| — | `open` | `admitTurn` | [Admission](turn-batching.md#admission); a replay of a terminal key is `settled`, of a held one `admitted` | As Admit; `pauses = 0` |
+| — | `open` | `admitTurn` | [Admission](turn-batching.md#admission); a replay of a terminal key is `settled`, of a held one `admitted`, unless its rows were all deleted before its user row was written, which fails it `rows_deleted` | As Admit; `pauses = 0` |
 | — | `open` | `openStageTurn`, for a `pipeline` turn | [stage-workflow.md → States](stage-workflow.md#states) | Claims no inbound row and probes no cooldown |
 | held | same | Defer, by `routeWake` or `admitTurn` | Held | As Defer |
 | held | same | `requestInterrupt`, by `routeWake` under `interrupt` | Held, `batch_source = 'user'`, no request yet | `interrupt_wake_id`, beside the Defer |
 | `open` | `paused` | `pauseTurn(generation)` | `pauses = generation - 1` | `pause_reason`; `pauses = generation` |
 | `paused` | `open` | `resumeTurn(generation)` | `pauses = generation` and no request; with one it returns `interrupt_requested` | `pause_reason = NULL`; `resumed_at` |
-| `open` | `completed` | `persistTurn` | Complete | As Complete; the `reply_deliveries` rows; a `pipeline` turn's run `ended` or `failed`, its own row staying `exempt` |
+| `open` | `completed` | `persistTurn` | Complete | As Complete; the `reply_deliveries` rows; a `pipeline` turn's stage phase `ended` with the run still `running`, or the run `failed`, or neither when the run has moved on; the turn's own row stays `exempt` |
 | held | `interrupted` | `interruptTurn` | A request, and a user row | The kept transcript; `reply_message_id`; rows `answered`; iterations closed; the settlement wake |
 | held | `failed` (`released`) | `interruptTurn` | A request, and no user row | Rows `pending`; the settlement wake |
-| held | `failed` | `failTurn` (`agent/turn/fail-turn.ts`) | Held, by `execution_key` | `failure_kind`; a chat turn's rows `pending`; its unfinished iterations `failed` and `started` tool rows `settled` `unknown`; for an arming kind on a chat turn, the keyed cooldown write with the owed `conversation/cooldown/lapse-armed`; a `pipeline` turn's run `failed`; the settlement wake |
+| held | `failed` | `failTurn` (`agent/turn/fail-turn.ts`) | Held, by `execution_key` | `failure_kind`; a chat turn's rows `pending`; its unfinished iterations `failed` and `started` tool rows `settled` `unknown`; for an arming kind on a chat turn, the keyed cooldown write, and the owed `conversation/cooldown/lapse-armed` only when it opens a streak (`consecutiveFailures = 1`), so a failing conversation gets one automatic retry, not a loop; a `pipeline` turn's run `failed`, unless the run has moved on; the settlement wake |
 | held | `failed` (`rows_deleted`) | `failEmptiedTurn` (`agent/turn/admit-wake.ts`), from admission's replay and `prepareTurn` | No user row and no inbound row left | `failure_kind`; the settlement wake |
 | held | `failed` (`abandoned`) | `restartStage`, for a `pipeline` turn a handover finds held | The handover's row still `rearming`; its run in `turn` naming it | Fail's, but the run stays `running` and its stage goes back to `none` ([stage-workflow.md → States](stage-workflow.md#states)) |
 
@@ -209,7 +209,7 @@ stateDiagram-v2
   interrupted --> failed: the turn failed
 ```
 
-Every guard below, but `interruptTurn`'s and Fail's, also reads the turn `FOR SHARE` as `open` at the attempt's generation.
+Every guard below, but `interruptTurn`'s and Fail's, also reads the turn `FOR SHARE` as `open`, and refuses a lease from an older generation. `degradedReply`'s apology write carries no lease, so only the status guards it.
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
@@ -226,7 +226,7 @@ Every guard below, but `interruptTurn`'s and Fail's, also reads the turn `FOR SH
 
 `interruptTurn` leaves a `completed` or `degraded` last iteration as it is. A `failed` iteration on a held turn is a bug, and `interruptTurn` throws on it.
 
-**A paused turn is not runnable.** Every guard reads `paused` as it reads a terminal status and writes nothing. After a resume, a leased write whose generation (`⌊lease / 10⌋`) is below `turns.pauses` returns `turn_stale`, `llmIteration` returns `stale` before any provider call, and `prepareTurn` writes nothing once the turn's generation has moved.
+**A paused turn is not runnable.** Every guard reads `paused` as it reads a terminal status and writes nothing. After a resume, a leased write whose generation (`⌊lease / 10⌋`) is below `turns.pauses` returns `turn_stale`, which `llmIteration` returns as `turn_failed` before any provider call, and `prepareTurn` writes nothing once the turn's generation has moved.
 
 ### Tool call
 
@@ -272,7 +272,7 @@ After a continue-as-new the input also carries `{ turnId, generation, deadline, 
 - **Signal `turnInterrupt`** has no payload. It only wakes the run, and `loadTurnFlags` decides, so a stray or duplicate signal costs one read and cancels nothing. A watcher on a running `llmIteration` reads the flags at each new signal and cancels the step only when `interruptRequested`.
 - **Update `turnControl`**: `{ action: "resume_now"; generation }` or `{ action: "abandon" }`. History records an accepted update's request and id, so the validator first refuses anything but the exact shape and the two id forms cogmo's senders mint (a UUID, and `turn-resume-<turnId>-<generation>`), with a fixed failure type that echoes nothing.
 - **Rejections** carry a reason: `phase` when the run can't take the action where it is, `not_paused`, `stale_generation`, or `pending` while one of its kind is pending. An accepted request is answered by `decide`: `resumed`, `abandoned`, or `superseded { by: "deadline" | "interrupt" | "abandon" | "completed" | "failed" }`.
-- **Senders** (`cogmo turn resume|abandon`, `resumePausedTurn`) mint one update id per request, reused by every resend, and resend a `phase` rejection three times at 1 s. One deadline covers the request, 20 s in the activity and 60 s in the CLI, because an update otherwise waits for ever; an abandon during a model call waits for the step's cancellation. Past it, or on a server it can't reach, the request is `unreachable`: the activity's attempt fails retryable, and the CLI exits 1. An answer that arrives late is still taken.
+- **Senders** (`cogmo turn resume|abandon`, `resumePausedTurn`) mint one update id per request, reused by every resend, and resend a `phase` rejection three times at 1 s. One deadline covers the request, 20 s in the activity and 60 s in the CLI, because an update otherwise waits for ever; an abandon during a model call waits for the step's cancellation. Past it, or on a server it can't reach, the request is `unreachable`: the activity's attempt fails retryable, and the CLI exits 1. An answer that comes after the deadline won is dropped, so the turn may have taken a control its sender reports as `unreachable`.
 - **Before a continue-as-new and before the return**, the run answers every pending request, stops accepting controls, then awaits `allHandlersFinished`. An update accepted during that await would wait for a `decide` that never runs, so the validator rejects it with `phase`.
 - **Abandon cancels the current step.** `prepareTurn`, `toolCall`, `completeIteration` and `degradedReply` are cancelled with `TRY_CANCEL`, `llmIteration` with `WAIT_CANCELLATION_COMPLETED`. An attempt that doesn't watch its signal runs on, fenced by the turn's status. An abandon pending when the step ends fails the turn whatever the step returned. Admission, a pause's own activities, the exit's writes and `finishing` are not cancelled. Then Fail with `operator`.
 - **A native cancel** (cogmo issues none) answers pending requests `superseded { by: "failed" }`, then runs Fail with `cancelled`.
@@ -323,14 +323,14 @@ finishStream(complete) → resolveReplyTargets → persistTurn(targets, streamed
 → deliverToSession × owedDeliveryIds → announceReply → done (completed)
 ```
 
-- **`pausable`** wraps the two activities whose provider failures can pause the turn, `prepareTurn` and `llmIteration`. A failure out of attempts of a pausing kind (`auth`, `billing`, `provider_unavailable`, `timed_out`) [pauses](#pauses); any other kind runs [Fail](#failure-exit-and-cooldown-ordering). A failure out of attempts of any other activity is terminal: `timed_out` for a timeout, else `internal`.
-- **`turn_failed`**, from any activity, means another writer settled the turn: the run writes no exit and returns `superseded`.
+- **`pausable`** wraps the two activities whose provider failures can pause the turn, `prepareTurn` and `llmIteration`. A failure out of attempts of a pausing kind (`auth`, `billing`, `provider_unavailable`, `timed_out`) [pauses](#pauses); any other kind runs [Fail](#failure-exit-and-cooldown-ordering). A failure out of attempts of any other activity is terminal, `timed_out` for a timeout, else `internal`, with two exceptions: a `toolCall`'s, which `runCalls` leaves to `completeIteration`, and the interrupt watcher's `loadTurnFlags`, which is logged and read again at the next signal.
+- **`turn_failed`**, from any activity, means another writer settled the turn, or that a late attempt's generation has passed: the run writes no exit and returns `superseded`.
 - **`admitTurn`** runs non-cancellable, so a cancel during admission acts on the turn it admitted or none.
 - **`runCalls`** runs consecutive `parallelSafe` calls as one group, at most 50 at a time. A position whose activity runs out of attempts is left to `completeIteration`, which reads it from the rows.
 
 **Continue-as-new** happens at an iteration boundary or a resume, with no activity running and every control answered, when `continueAsNewSuggested` or `historyLength` passes 8,000; never while paused, and never before the run has made progress, which stops a continue-as-new loop. The workflow id survives it, and the lane sees one execution.
 
-**History bound.** An iteration of 64 calls costs at most about 290 events, so twenty cost about 5,800; 50 pauses add about 750. The call plan is under 1 KB.
+**History bound.** A call that isn't `parallelSafe` is a group of its own and costs about 7 events, so 64 of them cost about 450 and twenty such iterations about 9,000, which the continue-as-new above cuts. 50 pauses add about 750. A 64-call plan is a few KB.
 
 **No workflow timeout** ([Detecting workflow failures](https://docs.temporal.io/encyclopedia/detecting-workflow-failures)); the pause ceiling and activity timeouts bound the run.
 
@@ -351,7 +351,7 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 | `finishStream` | `{ sessions }`: per session, `textCovered` and the media it sent | 2 min | 3 | Read-and-close of the process's handles |
 | `resolveReplyTargets` | Session ids, parts and `batch` | **Local**, 5 s | 3 | Read |
 | `persistTurn` | `persisted { replyMessageId, owedDeliveryIds, stage }` \| `turn_failed` | 30 s | 5 | Complete's replay |
-| `deliverToSession`, `failDelivery` | `delivered` \| `skipped` / — | 2 min / 30 s | 5 | `WHERE status = 'owed'` |
+| `deliverToSession`, `failDelivery` | `delivered` \| `skipped { reason }` / `failed`; both `settled { status }` for a row already past `owed`, `gone` for a row deleted with its session | 2 min / 30 s | 5 | `WHERE status = 'owed'` |
 | `announceReply` | `announced` \| `unannounced` | 30 s | 5 | Event id `response-ready-<replyMessageId>` |
 | `loadTurnFlags` | `{ status, interruptRequested, generation }` | **Local**, 5 s | 3 | Read |
 | `pauseTurn` | `paused { generation }` \| `stale` | 30 s | 5 | Guarded transition |
@@ -375,10 +375,11 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 - **Every write is keyed or guarded.** The user row is set on `turns.user_message_id` in the transaction that inserts it, and its presence skips transcription and arrival. The summary, the epoch's snapshot, the turn context, rejection marks and `turn_inputs` are written under the conversation's lock, only while the turn is `open` at the attempt's generation and has no `turn_inputs`. A re-run finds what an earlier attempt stored.
 - **Every billed call is fenced:** the turn is read unsettled just before speech-to-text, a token count, recall and the summarization call. Two attempts already past the fence can both bill.
 - **An attempt that finds its turn settled** stops without logging a failure and returns what the rows hold, or builds again, at most three times (`settle-turn-inputs.ts`). After that it throws for a turn still unsettled.
-- **Failures.** Only a failed summarization call falls through to truncation. A summarization model with no usable route, or a voice batch with no speech-to-text configured, is `auth`. A `bad_request` on the turn's first count marks its attachments rejected.
+- **Failures.** Only a failed summarization call falls through to truncation. A summarization model with no usable route, or a voice batch with no speech-to-text configured, is `auth`. A 400 or 413 on the turn's first count marks its attachments rejected; any other `bad_request` doesn't.
 
-**`llmIteration(n, generation)`** makes no provider call for a terminal turn, for an iteration whose outcome is stored, or for a turn asked to stop. Otherwise it claims its lease, rebuilds the view under the pins and iterations `1..n-1`, replays the loop's control state from them (`replayLoopControl`, `agent/loop/control.ts`: repair budgets, Class D's counters, the streamed ledger, the head chain), checks the rebuilt prefix against the stored heads ([prompt-caching.md → Head check](prompt-caching.md#head-check-confirmed)), streams the request outside any transaction, stores the outcome under its lease and seals the iteration's stream.
+**`llmIteration(n, generation)`** makes no provider call for a terminal turn, for an iteration whose outcome is stored, or for a turn asked to stop. Otherwise it claims its lease, rebuilds the view under the pins and iterations `1..n-1`, replays the loop's control state from them (`replayLoopControl`, `agent/loop/control.ts`: repair budgets, Class D's counters, the streamed ledger, the head chain; it takes a gapless prefix of closed iterations with every result settled, a stuck-loop one only last, and throws on anything else), checks the rebuilt prefix against the stored heads ([prompt-caching.md → Head check](prompt-caching.md#head-check-confirmed)), streams the request outside any transaction, stores the outcome under its lease and seals the iteration's stream.
 
+- **A claim the request refused** reads the row again: an earlier attempt's outcome that committed before the request is returned as the verdict, with no provider call, so a final reply still completes. Else `interrupted`.
 - **The fence** reads, in its own transaction, the turn `open` and the row `open` under this lease, immediately before each request, its `stream_replay`, and each fallback candidate (`ChatOptions.beforeRequest`). Residual: an SDK's own retries of one candidate's request are not fenced.
 - **After a cancellation is seen** the attempt writes, pushes and seals nothing, with one exception: for a turn with an interrupt recorded it stores the fragment it streamed (`recordInterruptedFragment`), as it does when the request refuses its outcome write. `writeUnlessCancelled` checks the signal before and after each write, inside every execution of the transaction; a cancellation during the commit itself commits, and the retry returns the stored outcome.
 - **A 400 or 413 on the turn's first iteration** marks its attachments rejected, in the transaction that finds the row under this lease.
@@ -412,14 +413,14 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 
 - **The cooldown is armed before the lane releases**, since it all runs inside the job the lane holds.
 - **A turn clears only the cooldown it probed**: Complete clears `WHERE lastErroredAt = probed_cooldown_epoch`; a pause arms nothing.
-- **What a transition owes is recorded in its transaction** and drained by the relay or the reconciler: the lapse wake with an arming Fail, the settlement wake with every exit, the delivery rows with Complete.
+- **What a transition owes is recorded in its transaction** and drained by the relay or the reconciler: the lapse wake with the Fail that opens a cooldown streak, the settlement wake with every exit, the delivery rows with Complete.
 
 ## Streaming and delivery
 
 **Stream key and fence.** `RoutingContext.streamKey` is the turn's `execution_key`. An activity that pushes model text first calls `deliveryRouter.prepareIteration(ctx, { iteration, lease })` (`transport/fenced-streams.ts`).
 
 - A key's operations run one at a time, in arrival order.
-- Only an iteration's largest lease opens handles and pushes. A larger lease takes over only once its prepare has opened its handles, so a prepare that throws leaves the smaller one streaming. Every handle is then first sent a `retract` of what it took from the superseded leases.
+- Only an iteration's largest lease opens handles and pushes. A larger lease takes over only once its prepare has opened its handles, so a prepare that throws leaves the smaller one streaming. Every handle is then first sent a `retract` of what it took from the superseded leases; one that fails stays owed and is retried before the handle's next push for the iteration and at its seal, and nothing else is pushed until it lands.
 - `seal()`, after the outcome is stored, accepts nothing more for the iteration. The truncation notice, tool cards and the apology are **appends**, which carry no lease, so a retry may append them twice.
 - Each adapter call runs under `STREAM_CALL_DEADLINE_MS` (45 s: above Telegram's longest wait between two writes, below `completeIteration`'s 1 min). A handle whose call runs out is quarantined, and the key's queue moves on.
 - `closeStream` takes effect when called: queued pushes drop, every handle is ended once, and a later prepare returns `stream_closed`. A repeat close returns the first report. The router keeps the 256 most recently closed keys.
@@ -429,13 +430,13 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 
 1. **The handle showed the whole turn** (`isStreamCovered`): linked at iteration 1 to a handle of its own that replaced none, it took every push of each sealed iteration's sealing lease and every append, still shows some content and nothing of an unsealed iteration, was sent no take-back, and closed cleanly.
 2. **It showed what produced the reply:** the last iteration is sealed and shown for a final reply, plus the notice for a truncated one, or the apology append for a degraded one. Appends are counted, not named, so another append can stand in for a notice or apology that never reached an open key: that text is then lost to the session. Recording each append's kind would close it; not built.
-3. **The streamed ledger equals what the turn kept** (`streamShowsKept`), which fails after a `stream_replay` and for a degraded iteration that streamed output.
+3. **The streamed ledger equals what the turn kept** (`streamShowsKept`): the same text, and no tool call id shown more often than the kept messages hold it. A `stream_replay` or a degraded iteration fails it when it leaves output the turn didn't keep.
 
 **Final delivery.** `resolveReplyTargets` returns the turn's targets (its inbounds' sessions, [a moved chat's included](transport/sessions.md#replies-follow-a-move-confirmed), the receive-all overlay, broadcast for `scheduled` and `pipeline`) and their parts (`voice` where the voice mode asks and the adapter has `sendVoice`). `persistTurn` records a row per target and part, and `deliverToSession` sends each `owed` one: the text if it wasn't covered, the media the handle didn't send, or the synthesized voice. A part that would reach the chat empty settles `skipped` (`no_text`), or fails the attempt when every outstanding download failed.
 
 **Residuals**
 
-- **A repeated send is a duplicate.** No adapter takes an idempotency key, so a `deliverToSession` that sent and died sends again. A crash between storing the final iteration and sealing it, or any take-back, makes the session uncovered, and final delivery repeats the reply. A `voice` row's retry synthesizes, and bills, again.
+- **A repeated send is a duplicate**, except on Direct, whose feed is keyed on the reply's message id. No other adapter takes an idempotency key, so a `deliverToSession` that sent and died sends again. A crash between storing the final iteration and sealing it, or any take-back, makes the session uncovered, and final delivery repeats the reply. A `voice` row's retry synthesizes, and bills, again.
 - **A take-back reaches only what the adapter can edit.** Telegram can't take back text already sent as a finished chunk, or a photo or file a tool sent. It cuts from the end of the buffer by call id, so a provider that repeats an id across iterations makes it cut a kept iteration's text too; the web drops the tab's latest card with that id. Final delivery still sends the full reply below.
 - **In another process** a stale attempt's push stays as a stray message.
 - **An abandoned call** may still land after its handle is quarantined, so part of the reply can show above the final delivery.
@@ -447,7 +448,7 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 
 Every call is an activity, and `ToolSpec.retry` sets its attempts: `safe` where a second run returns or converges on the first's effect (a downstream key, an idempotent write, a read), `in_settle` where the handler's only effect is rows in cogmo's Postgres, `once` where neither holds.
 
-`toolCall` (`agent/handle-message/tool-call.ts`) inserts or claims its `started` row, settles the call `rejected` if the [turn's authority](agents.md#turn-authority-confirmed) refuses it, else builds the turn's `Service`, binds the live handler to the frozen table, runs it outside any transaction with `ToolCallContext { idempotencyKey, signal, turnId, attempt }`, and settles under its lease.
+`toolCall` (`agent/handle-message/tool-call.ts`) inserts or claims its `started` row, binds the live handler to the frozen table, builds the turn's `Service`, settles the call `rejected` if the [turn's authority](agents.md#turn-authority-confirmed) refuses it, else runs the handler outside any transaction with `ToolCallContext { idempotencyKey, signal, turnId, attempt }`, and settles under its lease.
 
 | Write or call | Guard or fence | What a stale or cancelled attempt can still do |
 |-|-|-|
@@ -456,7 +457,7 @@ Every call is an activity, and `ToolSpec.retry` sets its attempts: `safe` where 
 | The settle | Guarded: the turn `open`; the row `started` under this lease | Nothing. Residual: a cancellation during the commit commits |
 
 - **`in_settle`.** The call's `Service` holds the handler's writes, and the settle transaction writes them, for an `ok` outcome only. They commit with the settled result or not at all. A class is `in_settle` only if every `Service` method its handler calls can be scoped this way.
-- **Out of attempts** a position settles `unknown`. A late attempt's effect may land after that; its result does not.
+- **Out of attempts** a `started` position settles `unknown`, one with no row becomes `synthetic` `not_started`, and a settled one keeps its result. A late attempt's effect may land after that; its result does not.
 - **The idempotency key** is `<first inbound id>:i<n>:p<position>:<digest>` (`toolCallKey`, `agent/loop.ts`), so a turn re-admitting a failed turn's rows dedups a call that lands at the same coordinates with the same arguments ([turn-batching.md → Failure modes](turn-batching.md#failure-modes)).
 - **`signal`** aborts on an operator's abandon or a server timeout. An interrupt does not cancel a running call.
 
@@ -501,7 +502,7 @@ The request is `interrupt_wake_id`; the turn's status says what became of it. A 
 **The `interrupting` phase** runs `finishStream(stopped)`, then `interruptTurn`, non-cancellable and retried without limit. It rebuilds the view, reading no attachment (every ref renders as a placeholder, which changes no kept row's head), then in one transaction takes the conversation write and the turn `FOR UPDATE`, closes the iterations, inserts the kept messages and transitions the turn. A user row or `turn_inputs` that appeared since its first read returns it to the rebuild, at most three times.
 
 - **No user row:** Fail as `released`; the settlement wake admits the turn's own and deferred rows with the new message.
-- **User row:** `interrupted`, with the kept transcript: the completed iterations as `persistTurn` writes them, the closed ones, and the closing copy ("Stopped to read your new message."), a text block tagged `interrupt_notice`. The copy is the last block of a last assistant row, else a row of its own, since no adapter merges two consecutive assistant rows. A reply that committed before the request is kept; a `degraded` last iteration's output is not, and no apology is written. The row with the copy is the turn's `reply_message_id`, and the turn's rows are `answered`. The tag is not a prompt tag, so the web history and the Observer show it. The next turn's request is the stored transcript ([prompt-caching.md → Append-only Transcript](prompt-caching.md#append-only-transcript-confirmed)).
+- **User row:** `interrupted`, with the kept transcript: the completed iterations as `persistTurn` writes them, the closed ones, and the closing copy ("Stopped to read your new message."), a text block tagged `interrupt_notice`. The copy is the last block of a last assistant row, else a row of its own, since no adapter merges two consecutive assistant rows. A reply that committed before the request is kept; a `degraded` last iteration's output is not, and no apology is written. The row with the copy is the turn's `reply_message_id`, and the turn's rows are `answered`. The tag is not a prompt tag, so the web history and the Observer show it. The next turn's request is the stored transcript ([prompt-caching.md → Append-only Transcript](prompt-caching.md#append-only-transcript-confirmed)). A turn with no `turn_inputs` yet, stopped in `prepareTurn` after its user row, has no view to rebuild: its closing row takes the user row's profile and model, no request head and 0 output tokens.
 
 A stopped turn reads and writes no cooldown, and `released` owes no notice. The lane report can't write `released`, since `TURN_FAIL_KINDS` leaves it out. Residual: a turn interrupted at its first pause has already sent the pause notice.
 
@@ -558,7 +559,7 @@ The rest, by where they happen:
 |-|-|-|
 | `route-wake` terminated, or out of attempts | Nothing, or a request | [Stranded work](#stranded-work-and-the-reconciler); a recorded request is read at the turn's next safe point |
 | `routeWake` recorded a request, result lost; or retried after the turn exited | The request | The retry finds the wake on `uq_turns_interrupt_wake` first, so it never targets a newer turn |
-| `admitTurn` commits, result lost on the last attempt | Turn `open` | The lane report fails it |
+| `admitTurn` commits, result lost on the last attempt | Turn `open` | The workflow runs Fail by `execution_key` |
 | The workflow dies before admission | No turn | Notice; rows `pending` for the next arrival |
 | A duplicate `turn/wake` after retention | A terminal turn | Replay returns `settled` |
 | Two wakes at once | One turn | The second Defers, and the first turn's exit wakes its rows |
@@ -592,7 +593,7 @@ The rest, by where they happen:
 |-|-|-|
 | `loadTurnFlags`, `pauseTurn` or `resumeTurn` out of attempts at a pause (a Postgres outage) | `failed` (`internal` or `timed_out`), before the ceiling | Residual: the pause wait runs outside `pausable`, so an outage longer than their attempts fails the turn |
 | A `notifyPaused` attempt that sent and then died | `paused` | Residual: the notice goes twice |
-| The workflow terminated while paused | `paused`, its owner closed | The reconciler abandons it after 15 minutes |
+| The workflow terminated while paused | `paused`, its owner closed | The lane report fails it `terminated`, with a notice, its rows waiting for the next arrival. If the report never ran, the reconciler abandons it after 15 minutes, and its rows are admitted again |
 | The workflow fails while paused (a bug) | `paused` | The lane report's Fail takes `paused` |
 | A paused turn in a web tab | The tab's turn still running | Residual: no pause notice, since `notifyTurn` skips the web adapter |
 | A paused turn across a restart or deploy | `paused`, its timer on the server | `deadline` is carried; the resumed activity opens a new stream handle |
@@ -623,7 +624,7 @@ The rest, by where they happen:
 | The workflow fails before its Fail, or is terminated | Held turn | The lane report, or the reconciler |
 | A termination around the cancel exit's Fail or its notice | `failed` (`cancelled`) | Residual: no notice |
 | The workflow terminated after `persistTurn` | Deliveries `owed` | The reconciler, after 15 minutes |
-| `deliverToSession` sent, then died | `owed` | Residual: the session gets the reply twice |
+| `deliverToSession` sent, then died | `owed` | Residual: the session gets the reply twice, except on Direct |
 | A delivery out of attempts | `failed` (`out_of_attempts`) | The transcript holds the reply |
 | An `owed` delivery past retention, its owner closed or unknown | Row deleted | Residual: the reply is lost to that session; the transcript holds it |
 | A system move takes the chat elsewhere while its turn runs | Unchanged | Streams, deliveries and notices follow the chat ([sessions.md → Replies follow a move](transport/sessions.md#replies-follow-a-move-confirmed)) |
@@ -631,7 +632,7 @@ The rest, by where they happen:
 
 ## Operability
 
-**Every activity attempt logs one line when it starts and one when it ends**, for every activity the worker runs. The interceptor `logActivityAttempts` (`src/temporal/attempt-log.ts`) sits outside `scrubActivityFailures`, so the end line reads the scrubbed failure history records; the scrub interceptor's own `activity failed` line adds the error's class, codes and stack frames. Turn activities add their keys through `turnAttemptKeys` (`attempt-keys.ts`), since `src/temporal/` doesn't read domain arguments. Logging never changes how an attempt runs.
+**Every activity attempt logs one line when it starts and one when it ends**, for every activity the worker runs. The interceptor `logActivityAttempts` (`src/temporal/attempt-log.ts`) sits outside `scrubActivityFailures`, so the end line reads the scrubbed failure history records; the scrub interceptor's own `activity failed` line adds the error's class, codes and stack frames. Turn activities add their keys through `turnAttemptKeys` (`attempt-keys.ts`), since `src/temporal/` doesn't read domain arguments. Logging never changes how an attempt runs. An extractor is synchronous, total and doesn't mutate the arguments, which it gets uncopied. The interceptor takes only the keys in the table and checks each: a UUID for the two ids, a non-negative integer for the rest.
 
 | Field | Line | Value |
 |-|-|-|
