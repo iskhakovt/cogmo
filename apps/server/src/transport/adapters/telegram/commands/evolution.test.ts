@@ -223,6 +223,7 @@ describe("handleReflect", () => {
             deferredToFirstParty: 0,
             turnsLeft: 0,
             followUp: "none",
+            followUpSent: true,
           }),
         ),
       },
@@ -255,6 +256,7 @@ describe("handleReflect", () => {
             deferredToFirstParty: 0,
             turnsLeft: 0,
             followUp: "none",
+            followUpSent: true,
           }),
         ),
       },
@@ -281,6 +283,7 @@ describe("handleReflect", () => {
             deferredToFirstParty: 3,
             turnsLeft: 0,
             followUp: "none",
+            followUpSent: true,
           }),
         ),
       },
@@ -297,31 +300,42 @@ describe("handleReflect", () => {
     {
       turnsLeft: 7,
       followUp: "immediate",
+      followUpSent: true,
       line: "7 turn(s) left to read, continuing in the background.",
     },
     {
       turnsLeft: 7,
       followUp: "delayed",
+      followUpSent: true,
       line: "7 turn(s) left to read; the Observer tries again in half an hour.",
     },
     {
       turnsLeft: null,
       followUp: "delayed",
+      followUpSent: true,
       line: "Some turns left to read; the Observer tries again in half an hour.",
     },
     {
       turnsLeft: 7,
       followUp: "daily_budget",
+      followUpSent: true,
       line: "7 turn(s) left to read once the Observer's daily budget frees.",
     },
     {
       turnsLeft: 7,
       followUp: "chain_budget",
+      followUpSent: true,
       line: "7 turn(s) left to read when this conversation next goes idle.",
     },
+    {
+      turnsLeft: 7,
+      followUp: "immediate",
+      followUpSent: false,
+      line: "7 turn(s) left to read when this conversation next goes idle: the follow-up couldn't be started.",
+    },
   ] as const)(
-    "says $turnsLeft turns are left on $followUp",
-    async ({ turnsLeft, followUp, line }) => {
+    "says $turnsLeft turns are left on $followUp, sent: $followUpSent",
+    async ({ turnsLeft, followUp, followUpSent, line }) => {
       const transport = transportWith({
         evolution: {
           triggerReflection: vi.fn().mockResolvedValue(
@@ -336,6 +350,7 @@ describe("handleReflect", () => {
               deferredToFirstParty: 0,
               turnsLeft,
               followUp,
+              followUpSent,
             }),
           ),
         },
@@ -386,6 +401,7 @@ describe("handleReflect", () => {
             deferredToFirstParty: 0,
             turnsLeft: 0,
             followUp: "none",
+            followUpSent: true,
           }),
         ),
       },

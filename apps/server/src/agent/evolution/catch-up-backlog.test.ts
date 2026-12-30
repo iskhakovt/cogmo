@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fakeRunInTx, mockAgentStore } from "../../test/factories.js";
-import type { AgentStore } from "../store/index.js";
+import type { AgentStore, HeldExtractedTurn } from "../store/index.js";
 import { catchUpEvents, planCatchUp } from "./catch-up-backlog.js";
 import { OBSERVER_TURN_CALLS_PER_DAY } from "./observation/daily-budget.js";
 
@@ -68,6 +68,30 @@ describe("a conversation with only held turns", () => {
       .mockResolvedValue([{ rule: "Don't save my health.", profileId: null, fromUser: true }]);
 
     expect(await plan(HELD, {}, { ...restricted, getMemoryRules })).toEqual([]);
+  });
+
+  it("counts the stored extractions whose profile no rule holds", async () => {
+    const held = (id: string): HeldExtractedTurn => ({
+      id,
+      extraction: {
+        phase: "memories",
+        runId: "r",
+        profileId: "p",
+        profileClass: null,
+        seesUserRules: false,
+        items: [],
+        dropped: { noEvidence: 0 },
+      },
+    });
+    const listHeldExtractedTurns = vi.fn().mockResolvedValue([held("t1"), held("t2")]);
+
+    expect(
+      await plan(
+        [{ ...unread("a", 0), heldExtracted: 2 }],
+        {},
+        { ...restricted, listHeldExtractedTurns },
+      ),
+    ).toMatchObject([{ conversationId: "a", memories: 2 }]);
   });
 
   it("is listed once no rule does, since a fire would read them", async () => {

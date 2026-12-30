@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, notExists, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
@@ -32,6 +32,27 @@ const REANSWERED: { readonly [S in TurnBatchSourceValue]: boolean } = {
   pipeline: false,
 };
 const REANSWERED_SOURCES = turnBatchSource.enumValues.filter((source) => REANSWERED[source]);
+
+/**
+ * Whether a `messages` row is one of the turn its cursor names. A failed
+ * turn's user row isn't one of the turn that later answers its inbounds
+ * (design/turn-batching.md → What reads the turn), though it shares their
+ * cursor. A failed pipeline turn's is: a restarted stage's turns are one unit.
+ */
+export function belongsToTurn(tx: Transaction): SQL {
+  return notExists(
+    tx
+      .select({ id: turns.id })
+      .from(turns)
+      .where(
+        and(
+          eq(turns.userMessageId, messages.id),
+          eq(turns.status, "failed"),
+          inArray(turns.batchSource, REANSWERED_SOURCES),
+        ),
+      ),
+  );
+}
 
 /** An answered turn with no observation row for a phase yet. */
 export interface UndiscoveredTurn {
@@ -277,34 +298,14 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
     tx: Transaction,
     params: { conversationId: string; phase: ObservationPhaseValue },
   ): Promise<ReadonlyArray<OpenTurn>> {
-    // Each turn's oldest row: one per cursor, the lowest id first. A failed
-    // turn's user row is no row of the turn that later answers its inbounds
-    // (design/turn-batching.md → What reads the turn), though it shares their
-    // cursor, so it starts no turn. A failed pipeline turn's does: a restarted
-    // stage's turns are one unit.
+    // Each turn's oldest row: one per cursor, the lowest id first.
     const turnStarts = tx
       .selectDistinctOn([messages.lastInboundMessageId], {
         cursor: messages.lastInboundMessageId,
         firstMessageId: messages.id,
       })
       .from(messages)
-      .where(
-        and(
-          eq(messages.conversationId, params.conversationId),
-          notExists(
-            tx
-              .select({ id: turns.id })
-              .from(turns)
-              .where(
-                and(
-                  eq(turns.userMessageId, messages.id),
-                  eq(turns.status, "failed"),
-                  inArray(turns.batchSource, REANSWERED_SOURCES),
-                ),
-              ),
-          ),
-        ),
-      )
+      .where(and(eq(messages.conversationId, params.conversationId), belongsToTurn(tx)))
       .orderBy(messages.lastInboundMessageId, asc(messages.id))
       .as("turn_starts");
     const rows = await tx

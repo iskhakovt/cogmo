@@ -67,8 +67,15 @@ export async function handleLearned(
 }
 
 /** What `/reflect` left unread and what reads it, as a line of its own, or nothing. */
-function turnsLeftLine(turnsLeft: number | null, followUp: FollowUpKind): string {
+function turnsLeftLine(
+  turnsLeft: number | null,
+  followUp: FollowUpKind,
+  followUpSent: boolean,
+): string {
   const left = turnsLeft === null ? "Some turns" : `${turnsLeft} turn(s)`;
+  if (!followUpSent) {
+    return `${left} left to read when this conversation next goes idle: the follow-up couldn't be started.\n`;
+  }
   return match(followUp)
     .with("none", () => "")
     .with("immediate", () => `${left} left to read, continuing in the background.\n`)
@@ -132,6 +139,7 @@ export async function handleReflect(
         deferredToFirstParty,
         turnsLeft,
         followUp,
+        followUpSent,
         eventId,
       } = processed;
       const ruleSummary =
@@ -162,7 +170,7 @@ export async function handleReflect(
             (deferredToFirstParty > 0 ? `, ${deferredToFirstParty} deferred` : "");
       return ctx.reply(
         `Reflected. Rules: ${ruleSummary}. Memories: ${memorySummary}.\n` +
-          turnsLeftLine(turnsLeft, followUp) +
+          turnsLeftLine(turnsLeft, followUp, followUpSent) +
           `/learned ${eventId} for the full breakdown.`,
       );
     })

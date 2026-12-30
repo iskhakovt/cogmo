@@ -20,6 +20,7 @@ import {
   type SteeringRuleStatusValue,
   steeringRules,
   turnObservations,
+  turns,
   users,
 } from "./schema.js";
 import {
@@ -158,6 +159,26 @@ async function rendered(scope: { profileId: string; userId: string | null }) {
 }
 
 describe("getActiveRules", () => {
+  it("lists a live rule first among its equals once it is stated again", async () => {
+    const profileId = await seedProfile();
+    const older = await row({ rule: "older", source: "correction" });
+    await row({ rule: "newer", source: "correction" });
+    const before = await rendered({ profileId, userId: null });
+
+    await tx((trx) =>
+      store.upsertCorrection(trx, {
+        saidAt: new Date(Date.now() + 60_000),
+        rule: "older",
+        category: "style",
+        profileId: null,
+        existingRuleId: older,
+      }),
+    );
+
+    expect(before).toEqual(["newer", "older"]);
+    expect(await rendered({ profileId, userId: null })).toEqual(["older", "newer"]);
+  });
+
   it("renders the conversation user's instruction rules and no other user's", async () => {
     const profileId = await seedProfile();
     const userId = await seedUser();
@@ -1168,6 +1189,66 @@ describe("the Observer's rule reads", () => {
       // Two turns since the contradiction graduate it, the later one read first.
       expect((await reinforce(new Date(contradictedAt.getTime() + 2000))).kind).toBe("reinforced");
       expect((await reinforce(new Date(contradictedAt.getTime() + 1000))).kind).toBe("promoted");
+    });
+
+    it("is recorded when read after a later statement, against reinforcements older still", async () => {
+      const [monday, tuesday, wednesday] = [3, 2, 1].map(
+        (d) => new Date(Date.now() - d * 86_400_000),
+      );
+      const said = (saidAt: Date | undefined, existingRuleId?: string) =>
+        tx((trx) =>
+          store.upsertCorrection(trx, {
+            saidAt: expectDefined(saidAt, "day"),
+            rule: "Bullet points",
+            category: "style",
+            profileId: null,
+            ...(existingRuleId !== undefined && { existingRuleId }),
+          }),
+        );
+      const inserted = await said(wednesday);
+      const id = inserted.kind === "inserted" ? inserted.id : "";
+
+      expect(await contradict(id, await turn(undefined, tuesday), tuesday)).toBe("reset");
+      expect(await countOf(id)).toBe(1);
+      expect(await said(monday, id)).toEqual({ kind: "stale" });
+      expect(await stateOf(id)).toBe("learning");
+      expect((await said(new Date(), id)).kind).toBe("promoted");
+    });
+
+    it("dates the contradicting turn by its answered attempt, not a failed one", async () => {
+      const id = await row({ rule: "Learning", source: "correction", status: "learning" });
+      const [failedAt, between, answeredAt] = [1, 2, 3].map(
+        (m) => new Date(Date.now() + m * 60_000),
+      );
+      const contradicting = await turn(undefined, failedAt);
+      const [attempt] = await db.select().from(messages);
+      const { id: userMessageId, createdAt: _, ...copy } = expectDefined(attempt, "attempt");
+      await db.insert(turns).values({
+        executionKey: `turn-${randomUUID()}`,
+        conversationId: copy.conversationId,
+        status: "failed",
+        failureKind: "internal",
+        batchSource: "user",
+        inboundIds: [expectDefined(copy.lastInboundMessageId, "cursor")],
+        deferredIds: [],
+        settlementWake: "none",
+        probedCooldownEpoch: null,
+        userMessageId,
+        pauses: 0,
+      });
+      await db.insert(messages).values({ ...copy, createdAt: expectDefined(answeredAt, "retry") });
+      await contradict(id, contradicting, answeredAt);
+
+      const reinforced = await tx((trx) =>
+        store.upsertCorrection(trx, {
+          saidAt: expectDefined(between, "between"),
+          rule: "Learning",
+          category: "style",
+          profileId: null,
+          existingRuleId: id,
+        }),
+      );
+      expect(reinforced).toEqual({ kind: "stale" });
     });
 
     it("reports the same reset to a retry from the turn, writing nothing more", async () => {

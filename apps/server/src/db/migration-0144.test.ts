@@ -53,6 +53,22 @@ describe("migration 0144", { timeout: 30_000 }, () => {
         SELECT o.conversation_id, 'user', '"no"', p.id, 'm', o.turn_cursor, -1,
           '2026-01-15T00:00:00Z'
         FROM o, p
+      ),
+      failed_attempt AS (
+        INSERT INTO messages
+          (conversation_id, role, content, profile_id, model, last_inbound_message_id,
+           output_tokens, created_at)
+        SELECT o.conversation_id, 'user', '"no"', p.id, 'm', o.turn_cursor, -1,
+          '2026-01-10T00:00:00Z'
+        FROM o, p RETURNING id, conversation_id, last_inbound_message_id
+      ),
+      t AS (
+        INSERT INTO turns
+          (execution_key, conversation_id, status, failure_kind, batch_source, inbound_ids,
+           deferred_ids, settlement_wake, user_message_id, pauses)
+        SELECT 'k', conversation_id, 'failed', 'internal', 'user',
+          ARRAY[last_inbound_message_id], '{}', 'none', id, 0
+        FROM failed_attempt
       )
       INSERT INTO steering_rules
         (rule, category, status, source, priority, observation_count, created_at,

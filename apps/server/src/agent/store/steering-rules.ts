@@ -38,6 +38,7 @@ import {
   steeringRules,
   turnObservations,
 } from "./schema.js";
+import { belongsToTurn } from "./turn-observations.js";
 
 /**
  * The most live instruction rules a user holds, which keeps `# Rules` near 45
@@ -347,6 +348,7 @@ function contradictedBy(tx: Transaction, at: Date): SQL {
         and(
           eq(turnObservations.id, steeringRules.contradictedInTurnId),
           lte(messages.createdAt, at),
+          belongsToTurn(tx),
         ),
       ),
   );
@@ -448,10 +450,11 @@ export interface SteeringRuleStore {
    * Insert a new correction, learning (`inserted`), or reinforce an existing
    * rule (`reinforced`), which promotes a learning rule to live when its
    * observation count reaches 2 and clears its contradiction record
-   * (`promoted`); reinforcing a live rule only counts. `stale` when
+   * (`promoted`). Either way the rule counts as stated at `saidAt`, when the
+   * turn took place, unless it was stated later. `stale` when
    * `existingRuleId` names no live or learning rule (it was retired or merged
    * since the caller read it) or one contradicted by a turn later than
-   * `saidAt`, and nothing is written. `saidAt` is when the turn took place.
+   * `saidAt`, and nothing is written.
    */
   upsertCorrection(
     tx: Transaction,
@@ -473,8 +476,10 @@ export interface SteeringRuleStore {
    * that turn instead (`retired`). A contradiction from the recorded turn
    * writes nothing and reports what that turn did. Every other retirement
    * clears the record, so one against a rule that is live, retired otherwise
-   * or not learned writes nothing (`unchanged`), as does one whose turn, at
-   * `saidAt`, is older than what the rule rests on.
+   * or not learned writes nothing (`unchanged`). `saidAt` is when the turn took
+   * place. A first contradiction older than what the rule rests on is recorded
+   * without taking the count, so that reinforcements older still don't add to
+   * it; a second one older than that writes nothing.
    */
   contradictLearningRule(
     tx: Transaction,
@@ -697,11 +702,10 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       eq(steeringRules.id, params.id),
       eq(steeringRules.status, "learning"),
       inArray(steeringRules.source, LEARNED_RULE_SOURCES),
-      lte(steeringRules.statedAt, params.saidAt),
     );
     const marker = {
       contradictedInTurnId: params.turnObservationId,
-      statedAt: params.saidAt,
+      statedAt: restatedAt(params.saidAt),
     };
     const retired = await tx
       .update(steeringRules)
@@ -709,6 +713,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       .where(
         and(
           learning,
+          lte(steeringRules.statedAt, params.saidAt),
           isNotNull(steeringRules.contradictedInTurnId),
           ne(steeringRules.contradictedInTurnId, params.turnObservationId),
         ),
@@ -717,7 +722,11 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
     if (retired.length > 0) return "retired";
     const reset = await tx
       .update(steeringRules)
-      .set({ observationCount: 0, ...marker })
+      .set({
+        // A learning rule counts at most one observation, made at `stated_at`.
+        observationCount: sql`CASE WHEN ${lte(steeringRules.statedAt, params.saidAt)} THEN 0 ELSE ${steeringRules.observationCount} END`,
+        ...marker,
+      })
       .where(and(learning, isNull(steeringRules.contradictedInTurnId)))
       .returning({ id: steeringRules.id });
     if (reset.length > 0) return "reset";

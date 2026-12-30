@@ -29,7 +29,7 @@ describe("triggerReflection", () => {
       timezone: "Europe/London",
       publisher: mock<EventPublisher>(),
     });
-    expect(result).toEqual({ status: "skipped", reason: "conversation_not_found" });
+    expect(result).toMatchObject({ status: "skipped", reason: "conversation_not_found" });
     // No persistence on skipped fires — the table only records `processed`.
     expect(agentStore.recordEvolutionEvent).not.toHaveBeenCalled();
   });
@@ -72,6 +72,7 @@ describe("triggerReflection", () => {
       status: "processed",
       turns: { corrections: { remaining: 2 } },
       followUp: "immediate",
+      followUpSent: true,
     });
     expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -81,11 +82,15 @@ describe("triggerReflection", () => {
     );
   });
 
-  it("shows the user a follow-up that can't be sent", async () => {
+  it("returns the digest of a fire whose follow-up can't be sent, and says so", async () => {
     const publisher = mock<EventPublisher>();
     publisher.send.mockRejectedValue(new Error("temporal unreachable"));
 
-    await expect(reflectOnBacklog(publisher)).rejects.toThrow("temporal unreachable");
+    expect(await reflectOnBacklog(publisher)).toMatchObject({
+      status: "processed",
+      turns: { corrections: { remaining: 2 } },
+      followUpSent: false,
+    });
   });
 
   it("answers nothing_new, writing no row, when no turn is left to observe and nothing is staged", async () => {
@@ -136,7 +141,7 @@ describe("triggerReflection", () => {
       timezone: "Europe/London",
       publisher: mock<EventPublisher>(),
     });
-    expect(result).toEqual({ status: "skipped", reason: "nothing_new" });
+    expect(result).toMatchObject({ status: "skipped", reason: "nothing_new" });
     expect(agentStore.recordEvolutionEvent).not.toHaveBeenCalled();
     expect(provider.chat).not.toHaveBeenCalled();
   });

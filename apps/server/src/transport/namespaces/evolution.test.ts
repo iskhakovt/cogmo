@@ -141,6 +141,7 @@ describe("evolution namespace", () => {
       drained: {},
       turns: { corrections, memories },
       followUp: "delayed",
+      followUpSent: true,
     });
     const { evolution } = buildEvolutionTransport({
       identity: { userId: "user-1" },
@@ -164,6 +165,7 @@ describe("evolution namespace", () => {
         memories: { remaining: 6, modelCalls: 3 },
       },
       followUp: "immediate",
+      followUpSent: true,
     });
     const { evolution } = buildEvolutionTransport({
       identity: { userId: "user-1" },
@@ -184,6 +186,7 @@ describe("evolution namespace", () => {
       // The two phases read the same turns, so the larger count is the turns left.
       turnsLeft: 6,
       followUp: "immediate",
+      followUpSent: true,
     });
   });
 });

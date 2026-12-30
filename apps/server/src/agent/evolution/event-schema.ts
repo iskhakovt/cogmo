@@ -83,7 +83,7 @@ const DrainResultSchema = z.object({
 const TurnCountsSchema = z.object({
   /** Turns still to read when the fire ended; null when they couldn't be listed. */
   remaining: z.number().int().nonnegative().nullable(),
-  /** Turns whose extraction the fire called for: what the daily budget sums. */
+  /** Turns that may have cost the fire an extraction call: what the daily budget sums. */
   modelCalls: z.number().int().nonnegative(),
 });
 export type TurnCounts = z.infer<typeof TurnCountsSchema>;
@@ -94,7 +94,8 @@ export type FireTurns = z.infer<typeof FireTurnsSchema>;
 
 /**
  * The turns a fire left to read: each is read once per phase, so the phase
- * that is further behind. Null when either couldn't list them.
+ * that is further behind. A lower bound where the two are behind on different
+ * turns, as when only memories has a scheduled turn left. Null when either couldn't list them.
  */
 export function turnsLeft(turns: FireTurns): number | null {
   const { corrections, memories } = turns;

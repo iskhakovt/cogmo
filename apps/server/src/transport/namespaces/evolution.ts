@@ -48,6 +48,8 @@ export type TriggerReflectionOutcome =
       turnsLeft: number | null;
       /** What reads them next. */
       followUp: FollowUpKind;
+      /** False when that follow-up couldn't be sent, so nothing reads them until the next idle fire. */
+      followUpSent: boolean;
     };
 
 /**
@@ -139,6 +141,7 @@ export function createEvolution(
         deferredToFirstParty: result.drained.deferredToFirstParty,
         turnsLeft: turnsLeft(result.turns),
         followUp: result.followUp,
+        followUpSent: result.followUpSent,
       });
     },
   };

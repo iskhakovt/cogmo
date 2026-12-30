@@ -496,14 +496,14 @@ The apply transaction runs in this order:
 
 1. `UPDATE turn_observations SET status = 'applied' … WHERE id = $1 AND status = 'extracted' RETURNING extraction`. No row back writes nothing and returns `alreadyApplied`, or `stale` with the status another run moved it to.
 2. The stored items, collapsed to one action per target rule. A contradiction wins over a reinforcement of the same rule.
-3. The writes, through `SteeringRuleStore.upsertCorrection` and `contradictLearningRule` (`src/agent/store/steering-rules.ts`). `contradictLearningRule` takes `{ id, turnObservationId }` in place of the conversation id and still returns `"reset" | "retired" | "unchanged"`; `upsertCorrection` is unchanged.
+3. The writes, through `SteeringRuleStore.upsertCorrection` and `contradictLearningRule` (`src/agent/store/steering-rules.ts`). `contradictLearningRule` takes `{ id, turnObservationId, saidAt }` in place of the conversation id and still returns `"reset" | "retired" | "unchanged"`; `upsertCorrection` takes the turn's date as `saidAt` ([Read late](#follow-ups-confirmed)).
 
 Under REPEATABLE READ, a concurrent apply of the same row blocks on the row lock and then fails with `40001`. The transactor retries it against a snapshot where the row is `applied`, so it writes nothing. A reinforcement is applied exactly once per turn, because the rule writes and the transition commit together.
 
 **The contradiction marker** is `steering_rules.contradicted_in_turn_id UUID REFERENCES turn_observations(id) ON DELETE SET NULL`.
 
 - The first contradiction of a rule still learning resets the rule and records the corrections row of its turn.
-- A contradiction from any other turn, in this conversation or another, retires the rule.
+- A contradiction from any other turn, in this conversation or another, retires the rule, unless the rule was stated since.
 - A contradiction from the recorded turn changes nothing. That is a backstop, since a turn applies once.
 
 The same user words count in one turn: a superseded turn is skipped ([Late replies](#late-replies)). Residual: a pair of turns written before PR 0, where the late reply committed before the re-batching turn's row, falls outside the row-order fallback and counts twice. A rule contradicted in two turns of one chat retires. Any other retirement clears the marker, as today.
@@ -519,7 +519,7 @@ The same user words count in one turn: a superseded turn is skipped ([Late repli
 
 - **Inside the extract step, before any model call.** If one binds, the turn goes `pending → held`.
 - **At retain.** If a binding rule appeared after extraction, the retain step moves `extracted → held_extracted`, keeping the extraction. Held rows leave the plan, so they never fill the cap. The retain runs before the guarded `extracted → applied`, so a row another run moved to `failed` or `held_extracted` in between returns `stale` with its facts retained. Residual: it takes two runs on one turn at once (a `/reflect` beside a fire), within one retain's duration.
-- **On every fire.** `discover-turns` reads the memory rules once for the profiles of the held turns. It releases `held` to `pending` once nothing binds the turn (the rule is retired, or the p2 first-party-model mode lands), and `held_extracted` to `extracted` only once the rule binding the profile its extraction ran under is retired, since that extraction was prompted without it. A released turn is planned like any other. A release is progress, so it can start a follow-up chain.
+- **On every fire.** `discover-turns` reads the memory rules once for the profiles of the held turns. It releases `held` to `pending` once nothing binds the turn (the rule is retired, or the p2 first-party-model mode lands), and `held_extracted` to `extracted` only once the rule binding the profile its extraction ran under is retired, since that extraction was prompted without it. A released turn is planned like any other, and counts as progress once it is read.
 
 ## Follow-ups `[confirmed]`
 
@@ -539,7 +539,7 @@ A phase that moved no turn starts nothing by itself, since the next fire would p
 
 **Chain budget.** `conversation/idle`, `/reflect` and a catch-up start a chain at 0, and each follow-up carries `chain + 1` up to `MAX_FOLLOW_UP_CHAIN` (20), about 200 turns per phase. Delayed follow-ups count too, so an outage longer than about ten hours ends the chain. The turns left then wait for the next idle fire or a catch-up.
 
-**Daily budget.** Discovery sums the turn model calls in the audit rows of the user's fires of the last 24 hours (`listFireCalls`, `dailyBudget`), and at `OBSERVER_TURN_CALLS_PER_DAY` (400) plans nothing. A fire's `modelCalls` counts one per turn whose step went as far as the extraction call, including a turn held after it and one an earlier attempt had already finished. It may overcount a turn that failed before the call. A fire under the budget may pass it by its plan, at most 20 calls per fire in flight. Not counted: a fire that died before its audit row, and a step's own retries and repairs.
+**Daily budget.** Discovery sums the turn model calls in the audit rows of the user's fires of the last 24 hours (`listFireCalls`, `dailyBudget`), and at `OBSERVER_TURN_CALLS_PER_DAY` (400) plans nothing. A fire's `modelCalls` counts one per turn whose step went as far as the extraction call, including a turn held after it and one already finished, by a lost attempt or by a `/reflect` beside the fire. So it can overcount, as it does for a turn that failed before the call. A fire under the budget may pass it by its plan, at most 20 calls per fire in flight. Not counted: a fire that died before its audit row, and a step's own retries and repairs.
 
 **Visible.** The audit row records the turns left and the follow-up's kind, and `/learned` shows both. Either budget stopping a chain logs a warning with the turns left per phase.
 
@@ -550,7 +550,7 @@ A phase that moved no turn starts nothing by itself, since the next fire would p
 **Read late.** A follow-up or a catch-up can read a turn long after it took place, so each phase uses the turn's own date, its first message's `created_at`:
 
 - **Facts** go to Hindsight with it as their `timestamp`, and the extraction prompt gives it as the day to read "tomorrow" or "last week" against, in the user's time zone.
-- **Corrections** don't override what was said since. `steering_rules.stated_at` is when the statement a rule rests on was made. A contradiction older than it changes nothing. A reinforcement from before the turn that contradicted the rule is `stale`, whichever of the two is read first. A correction, new or reinforcing, whose rule was withdrawn after its turn is dropped. `# Rules` orders ties by it, so a rule learned late from an old turn doesn't lead a newer one.
+- **Corrections** don't override what was said since. `steering_rules.stated_at` is when the statement a rule rests on was made. A first contradiction older than it is recorded without resetting the count, and a second one changes nothing. A reinforcement from before the turn that contradicted the rule is `stale`. A correction, new or reinforcing, whose rule was withdrawn after its turn is dropped. `# Rules` orders ties by it, so a rule learned late from an old turn doesn't lead a newer one.
 
 Residuals:
 
@@ -786,7 +786,7 @@ A phase that stops as failed is named in `failedPhases`; the turns it applied ke
 
 Every write a turn's corrections make commits with its row's `pending → applied`, so a correction is reinforced once per turn that carries it, however many fires read the conversation. One extraction moves a rule once: a contradiction of a rule wins over a reinforcement of it, and repeats collapse. An item counts only when its `evidence` quotes the turn's user text (case, whitespace and quote marks folded; forwarded text left out), so a correction the model reads in the context turn is dropped, not counted again.
 
-`contradictLearningRule(tx, { id, turnObservationId })` keys the marker on the turn: the first contradiction of a rule still learning resets it and records the turn; one from any other turn, in this conversation or another, retires it; one from the recorded turn changes nothing. A rule contradicted in two turns of one long conversation so retires. The CHECK holds the marker to learning and retired rows.
+`contradictLearningRule(tx, { id, turnObservationId, saidAt })` keys the marker on the turn: the first contradiction of a rule still learning resets it and records the turn; one from any other turn, in this conversation or another, retires it, unless the rule was stated since; one from the recorded turn changes nothing. A rule contradicted in two turns of one long conversation so retires. The CHECK holds the marker to learning and retired rows.
 
 ### Backfill
 
@@ -1056,7 +1056,7 @@ One sequence runs a fire: `runObserver` (`src/agent/evolution/observer.ts`), pur
 |-|-|-|-|
 | a | A step commits, then its attempt fails before Temporal records the result | The committed state | The retry reads the rows and changes nothing twice: discovery upserts, a turn returns `done`, a drain re-classifies and re-retains under the row's id as document id, a delete deletes nothing |
 | b | `recordObserverEvent` commits, then its attempt fails | One audit row | The row is keyed on `evolution_events.run_id`, so the retry returns it. Residual: a call scheduled by a release without the key carries no run id, and its retry inserts a second row. |
-| b′ | The audit row commits, then the worker dies before the follow-up is sent | The row | The workflow resumes at `emit`, which is retried until Temporal takes it. Under `/reflect` the send fails for the user to see, and the turns wait for the next idle fire. |
+| b′ | The audit row commits, then the worker dies before the follow-up is sent | The row | The workflow resumes at `emit`, which is retried until Temporal takes it. Under `/reflect` a send that fails is logged and named in the reply, though the row still says `immediate`, and the turns wait for the next idle fire. |
 | c | A worker dies inside a model or Hindsight step | Unchanged | The missed heartbeat fails the attempt within a minute and the retry runs elsewhere |
 | c′ | A turn step runs past its start-to-close timeout on both attempts | `pending` or `extracted` with `attempts + 1` (`exhausted`), or `failed` at 3 | `timed_out` counts, so a turn that always runs too long is given up after `MAX_TURN_ATTEMPTS` fires rather than holding the walk |
 | c″ | A turn step's heartbeats stop on both attempts | The row as the last attempt left it, uncounted | `worker_lost` is not the turn's: the phase fails, and a later fire retries the turn. An `extracted` row is re-sent from its stored extraction. |

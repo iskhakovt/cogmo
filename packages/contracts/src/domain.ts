@@ -162,7 +162,7 @@ export interface EvolutionEventPayload {
   durationMs?: number | undefined;
   /** Phases that failed after their retries; absent on older rows, where it's unknown. */
   failedPhases?: ObserverPhase[] | undefined;
-  /** Per phase, the turns left to read (null: they couldn't be listed) and the extraction calls made. Absent on older rows. */
+  /** Per phase, the turns left to read (null: they couldn't be listed) and the turns that may have cost an extraction call. Absent on older rows. */
   turns?:
     | {
         corrections: { remaining: number | null; modelCalls: number };

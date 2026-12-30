@@ -245,6 +245,15 @@ describe("DrizzleTurnObservationStore", () => {
       ]);
     });
 
+    it("counts a turn held with its extraction apart", async () => {
+      const conv = await seedConversation(tx);
+      const { id } = await memoriesTurn(conv);
+      await storeExtraction(id, extraction(conv, "run-1"));
+      await moveExtracted(id, "held_extracted");
+
+      expect(await counts()).toMatchObject([{ memories: 0, held: 0, heldExtracted: 1 }]);
+    });
+
     it("counts a scheduled or pipeline turn for memories only", async () => {
       const conv = await seedConversation(tx);
       await seedTurn(conv, ["user", "assistant"], await inbound(conv, "scheduled"));
