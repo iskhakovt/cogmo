@@ -4,7 +4,7 @@ How cogmo generates images on behalf of the user — provider-agnostic from day 
 
 ## Problem
 
-The agent needs to generate images (illustrations, diagrams, creative visuals) when the user asks. The image generation landscape has no unified API standard (unlike text LLMs where OpenAI's chat completions became the de facto protocol). Every provider — fal.ai, Replicate, OpenAI, BFL, Stability AI — has a bespoke REST API with different request shapes, response formats, and async patterns. The system needs an abstraction that lets us swap providers without touching the tool or delivery layers.
+Image providers have no common API, as text LLMs have in OpenAI's chat completions: each has its own request shape, response format and async pattern. An abstraction lets the operator swap providers without touching the tool or delivery.
 
 ## Architecture
 
@@ -36,33 +36,17 @@ Three layers, each independent:
 
 ## Why the Vercel AI SDK `[confirmed]`
 
-The AI SDK's `generateImage()` is the industry standard TypeScript abstraction for image generation (12+ providers, single interface). We evaluated it for both image generation and text LLMs.
+The AI SDK's `generateImage()` is one TypeScript interface over 12+ image providers. We evaluated it for images and for text LLMs.
 
 ### Image generation: good fit
 
-Image generation is a simple request/response pattern — send prompt, get bytes back. No streaming, no tool calling, no token counting, no prompt caching. The provider differences are purely request/response shapes — exactly what an abstraction layer is for. The AI SDK eliminates adapter code we'd otherwise write and maintain per provider.
-
-```typescript
-import { generateImage } from "ai";
-import { fal } from "@ai-sdk/fal";
-
-const { image } = await generateImage({
-  model: fal.image("fal-ai/flux/dev"),
-  prompt: "A serene mountain landscape",
-  aspectRatio: "16:9",
-  seed: 42,
-  providerOptions: { fal: { numInferenceSteps: 40 } },
-});
-// image.base64, image.uint8Array, image.mediaType
-```
-
-Swap `fal.image(...)` for `openai.image("gpt-image-1")` — zero tool code changes.
+Image generation is one request and one response: no streaming, tool calling, token counting or prompt caching. Providers differ only in the shapes of the two, which is what the SDK's adapters cover.
 
 ### Text LLMs: not yet (two blockers)
 
-We evaluated the AI SDK for replacing our `LlmProvider` interface (`AnthropicProvider` + `OpenAICompatibleProvider`). It covers 8 of 10 requirements — prompt caching via `providerOptions`, extended thinking, streaming with tool accumulation, custom headers, programmatic provider construction. But two gaps block adoption:
+It covers most of what `LlmProvider` needs. Two gaps block it:
 
-**1. `countTokens` — missing.** The AI SDK has no `countTokens` function. PR [#12176](https://github.com/vercel/ai/pull/12176) has been open since January 2026, not merged. Our context management pipeline calls `countTokens` when a request nears a compaction trigger. Without it, we'd keep a parallel raw Anthropic SDK client just for token counting, defeating the abstraction benefit.
+**1. `countTokens` — missing.** The AI SDK has no `countTokens` function. PR [#12176](https://github.com/vercel/ai/pull/12176) proposes one. Our context management pipeline calls `countTokens` when a request nears a compaction trigger. Without it, a raw Anthropic SDK client would stay beside the abstraction just for counting.
 
 **2. Thinking block signatures — bug [#11602](https://github.com/vercel/ai/issues/11602).** During multi-step tool calls, `response.messages` can lose the `providerMetadata` containing Anthropic's cryptographic signatures for thinking blocks. Our agent loop preserves these signatures in conversation history for multi-turn thinking continuity. Partially fixed (PR #11688, #12433) but not fully resolved.
 
@@ -80,18 +64,11 @@ Three provider types. Two go through Vercel AI SDK adapters; one is hand-rolled.
 | `openai_compatible` | `@ai-sdk/openai-compatible` | OpenAI's `/images/generations`, custom inference servers, anything exposing an OpenAI-shaped images endpoint |
 | `venice` | hand-rolled (`src/llm/venice.ts`) | Venice.ai's native `/api/v1/image/generate` — supports `safe_mode`, `negative_prompt`, response-header content-policy signals |
 
-The `openai_compatible` adapter calls `provider.imageModel(modelString)` against `${baseURL}/images/generations`. Pin a version of `@ai-sdk/openai-compatible` that exposes `.imageModel()` — verify on upgrade. If a provider's API diverges from the OpenAI shape (bespoke async polling, non-standard size parameter), write a native adapter, as for Venice, instead of mangling it through openai-compatible. The adapter asks for `response_format: b64_json`, except from the `gpt-image-*` models, which always answer in base64 and refuse the field.
+The `openai_compatible` adapter calls `provider.imageModel(modelString)` against `${baseURL}/images/generations`. If a provider's API diverges from the OpenAI shape (bespoke async polling, non-standard size parameter), write a native adapter, as for Venice, instead of mangling it through openai-compatible. The adapter asks for `response_format: b64_json`, except from the `gpt-image-*` models, which always answer in base64 and refuse the field.
 
 ### fal.ai (seeded default)
 
 `@ai-sdk/fal`. fal.ai offers the broadest open-source model catalog (Flux, SDXL, Seedream, Ideogram, Qwen — 1000+ models total, with nine curated and seeded by default), reasonable pricing ($0.02–$0.04/image, no subscription), and a simple SDK. `ensureFalImageDefaults` (`src/setup/seed.ts`) seeds them at every `cogmo serve` boot when a `fal_api_key` secret exists. The operator's edits to a seeded row survive; a deleted default comes back at the next boot. An operator's model whose slug collides with a default's fails the boot until one is renamed.
-
-```typescript
-import { fal } from "@ai-sdk/fal";
-
-// Model construction — passed to generateImage()
-const model = fal.image("fal-ai/flux/dev");
-```
 
 **Auth:** API key stored in `secrets` table (encrypted), referenced by `image_providers.secret_id`. Passed at provider construction via `createFal({ apiKey })`. For dev, boot stores the `FAL_API_KEY` env var as the `fal_api_key` secret when there is none.
 
@@ -214,7 +191,7 @@ Both read the image from the `generate_image` tool result (`parseGeneratedImageP
 
 `extractGeneratedImages(messages)` (`src/agent/extract-images.ts`) is a pure function. It maps each `toolUseId` to its tool's name, then reads the results of `generate_image` calls through `parseGeneratedImagePayload`, so another tool that returns `{path, mediaType}` JSON is not mistaken for an image. Error results and malformed payloads are skipped.
 
-**Why convention-based extraction over a side-channel:** Alternatives considered — extending `Service` with an output accumulator, extending `ToolHandler` return type to `{ text, images? }`, adding a new `StreamEvent`. All require interface changes across multiple layers. This is a pure function that reads existing data. Scoped to `generate_image` tool specifically (via the toolUseId→name map) — forward-compatible when other tools produce JSON output.
+**Why read the tool result rather than a side channel** (an output accumulator on `Service`, a richer `ToolHandler` return, a new `StreamEvent`): each of those changes an interface across layers, and this is a pure function over data that already exists.
 
 ### Streaming delivery (Telegram — primary path)
 
@@ -226,24 +203,9 @@ The set survives a retried activity in the same process, not a restart. **Residu
 
 ### Batch delivery (non-streaming channels)
 
-The batch contract is `Adapter.deliver(platformAddress, content, context)` (`src/transport/types.ts`), whose `RenderedMessage` carries the images:
+The batch contract is `Adapter.deliver(platformAddress, content, context)` (`src/transport/types.ts`), whose `RenderedMessage` carries the images.
 
-```typescript
-interface OutboundImage {
-  data: Buffer;
-  mediaType: string;
-  path: string;
-}
-
-interface RenderedMessage {
-  text: string;
-  parseMode?: "HTML" | "MarkdownV2";
-  images?: readonly OutboundImage[];
-  documents?: readonly OutboundDocument[];
-}
-```
-
-After the reply persists, each session the stream didn't cover, or whose adapter has a batch `deliver` and whose stream handle didn't report every generated medium sent, has an `owed` `text` row in `reply_deliveries`, and `deliverToSession` (`src/agent/handle-message/deliver-to-session.ts`) downloads the turn's generated images and documents and sends them with the reply through the session's batch `deliver` ([turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery)). Downloads go through `Promise.allSettled`, so one slow or failed S3 download is logged and skipped and the rest are sent. A session's stream sends its media mid-stream, so each session is sent only the media its stream handle doesn't report sent, and a session the stream covered is sent those without the text. The bytes flow through the activity in memory; it returns only its outcome. See [turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery) → Residuals.
+After the reply persists, each session the stream didn't cover, or whose adapter has a batch `deliver` and whose stream handle didn't report every generated medium sent, has an `owed` `text` row in `reply_deliveries`, and `deliverToSession` (`src/agent/handle-message/deliver-to-session.ts`) downloads the turn's generated images and documents and sends them with the reply through the session's batch `deliver` ([turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery)). Downloads go through `Promise.allSettled`, so one slow or failed S3 download is logged and skipped and the rest are sent. A session's stream sends its media mid-stream, so each session is sent only the media its stream handle doesn't report sent, and a session the stream covered is sent those without the text. The bytes flow through the activity in memory; it returns only its outcome. Residuals are in the same section.
 
 **Direct adapter** writes the reply to its client's feed, naming each image by its `generated/` key; a poll inlines the bytes as base64 `images: { data, mediaType }[]` ([transport/direct-ingress.md → Replies](transport/direct-ingress.md#replies)). Console clients opt into rendering.
 
@@ -295,31 +257,17 @@ Anything with an OpenAI-shaped `/images/generations` endpoint (OpenAI dall-e, cu
 
 ## Testing `[confirmed]`
 
-Three tiers, same pattern as the rest of the codebase.
-
-| Tier | What | Mock strategy |
-|-|-|-|
-| **Unit** | `image-tools.ts`, `extract-images.ts`, Telegram stream handle image path | `vi.mock('ai')` returning a fixed fake `{ image: { uint8Array, mediaType } }`. Mock `AttachmentStore`. |
-| **Integration** | `handle-message` with a `generate_image` tool_use fixture — orchestrator extracts, downloads, delivers | llmock fixture triggers the tool call; fal HTTP calls intercepted via **fal-mock** (see below) |
-| **E2E** | Deferred — integration covers the full pipeline; e2e would duplicate without adding signal | — |
+The unit tier mocks the `ai` package and `AttachmentStore`. The integration tier runs a whole turn: llmock replays the tool call, and fal's HTTP calls go through **fal-mock**. There is no e2e test, since it would add no signal.
 
 ### fal-mock — scoped `fetch` interceptor for fal.ai
 
-llmock (`@copilotkit/aimock`) is LLM-API-specific (Anthropic Messages, OpenAI chat/embeddings) — it doesn't support fal.ai's endpoints or CDN downloads. We add a mock that intercepts fal HTTP traffic specifically, **without patching global `fetch`**.
+llmock covers LLM APIs only, not fal.ai's endpoints or CDN downloads.
 
 **Design:** `createFalFetch({ mode, fixturePath })` returns a function with fetch signature. Pass it to `createFal({ fetch })` via `BootstrapOptions.falFetchOverride` in tests. The wrapper handles fal endpoints; everything else delegates to `globalThis.fetch`, so the Anthropic SDK (through llmock), Hindsight and RustFS — all untouched.
 
-**Why not MSW:** MSW patches `globalThis.fetch` process-wide. When we tried it, `onUnhandledRequest: "bypass"` was not transparent for the Anthropic SDK's streaming requests going through llmock — auth headers came back mangled even with a valid key. A library-scoped `fetch` option eliminates this class of interaction. Prefer per-library fetch injection over global patching when the library supports it; MSW is the fallback when it doesn't.
+**Why not MSW:** it patches `globalThis.fetch` for the whole process, and its passthrough mangled the auth headers of the Anthropic SDK's streaming requests to llmock. Prefer a library's own `fetch` option; MSW is the fallback when it has none.
 
-**Layout:**
-```
-src/test/fal-mock.ts                     # createFalFetch() — record/replay
-test/fixtures/fal/
-  fal-ai-flux-dev-{hash}.json            # captured fal response (URL rewritten to mock CDN)
-  fal-ai-flux-dev-{hash}.jpg             # captured image bytes
-test/fixtures/recorded/suites/pipeline/
-  anthropic-*.json                       # llmock cassette: the image turn's tool call and reply
-```
+Fixtures live in `test/fixtures/fal/`: the response, with its URL rewritten to a mock CDN, and the image bytes.
 
 **Fixture key:** `{model-slug}-{sha256(model:prompt:image_size:seed):12}`. Stable across runs for same input, collision-safe across different inputs. `image_size` is fal's native request field (string preset like `"landscape_16_9"` or `{width, height}` object); we normalize to a stable string before hashing.
 
@@ -327,28 +275,11 @@ test/fixtures/recorded/suites/pipeline/
 - **Replay (default, CI):** handler loads `{key}.json` from disk, returns it (with pre-rewritten mock CDN URL `https://fal.media-mock.test/{key}.{ext}`). The SDK then fetches that URL, which routes back to the same handler and returns `{key}.{ext}` bytes. Unmatched fal URLs return 503 (strict).
 - **Record (local, `RECORD=1 FAL_API_KEY=...`):** handler passes through to real fal, captures response, downloads CDN image bytes, writes both fixtures with URL rewritten, returns rewritten response to the SDK. Replay-ready immediately.
 
-### Record workflow
-
-```
-# First time / after prompt changes (credentials live in .env):
-pnpm test:record
-
-# Subsequent (CI, normal dev):
-pnpm test:integration
-```
-
-Commit `test/fixtures/fal/*` and `test/fixtures/recorded/*`. Hindsight's embedding calls (auto-recall) record into `test/fixtures/recorded/hindsight/`.
+To record, see [.agents/rules/testing.md](../.agents/rules/testing.md) → Record/replay mocks.
 
 ## Dependencies
 
-| Package | Purpose | Size | Status |
-|-|-|-|-|
-| `ai` | Vercel AI SDK core (`generateImage`) | ~200KB | Required (runtime dep) |
-| `@ai-sdk/fal` | fal.ai provider adapter | ~few KB | Required (runtime dep) |
-| `@ai-sdk/openai-compatible` | OpenAI-shaped images endpoint adapter (OpenAI, custom inference servers) | ~few KB | Required (runtime dep). Pin a version that exposes `.imageModel()` — verify on upgrade. |
-| (none — hand-rolled) | Venice.ai native adapter | — | Lives at `src/llm/venice.ts`. No external SDK because Venice's native shape (response-header content-policy signals, base64 inline images) doesn't fit a generic adapter. |
-
-The `ai` package also exports `generateText`/`streamText` which we don't use for text LLMs (see rationale above). Tree-shaking eliminates unused code paths at build time.
+`ai`, `@ai-sdk/fal` and `@ai-sdk/openai-compatible` are runtime dependencies. Pin a version of the last that exposes `.imageModel()`, and verify on upgrade. Venice has no SDK package: its native shape (content-policy signals in response headers, base64 images inline) doesn't fit a generic adapter.
 
 ## Decisions
 

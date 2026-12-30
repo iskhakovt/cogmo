@@ -4,7 +4,7 @@ How cogmo routes LLM calls to different providers and manages their credentials.
 
 ## Problem
 
-A user may want to call Claude via Anthropic directly, via OpenRouter (cheaper, different rate limits), or use OpenAI/xAI/DeepSeek entirely. The provider choice, credentials, and endpoint differ — but the agent loop, prompt assembly, and tool system are provider-agnostic. The system needs a config layer that maps "profile wants model X" → "call provider Y with credentials Z."
+The same model may be served by Anthropic directly or by OpenRouter, and others by OpenAI, xAI or DeepSeek. Provider, credentials and endpoint differ, while the agent loop, prompt assembly and tools are provider-agnostic. This layer maps "the profile wants model X" to "call provider Y with credentials Z".
 
 ## Architecture
 
@@ -31,7 +31,7 @@ interface LlmProvider {
 
 `chatStream` yields content frames (`text_delta`, `thinking_delta`, and `tool_start` with complete parsed input), then one `done` frame carrying `{ stopReason, model, usage }`, and `inputTransformations` when the provider reported any. A failure throws from the iterator. A consumer that stops early, by `break` or a throw in its loop body, returns the iterator: the adapter's generator leaves the SDK stream's loop, which aborts the request, and ends the span.
 
-The metadata rides in the stream because the agent loop, the only consumer, drains every frame anyway: one iterable settles on every path by construction, and the fallback wrapper passes it through with `for await`. It is the provider-level shape of the Vercel AI SDK (`doStream`, whose last part is `finish`) and of OpenAI's final usage chunk. The loop fails an iteration whose stream ends without `done` or sends anything after it.
+The metadata rides in the stream because the agent loop, the only consumer, drains every frame anyway: one iterable settles on every path by construction, and the fallback wrapper passes it through with `for await`. The loop fails an iteration whose stream ends without `done` or sends anything after it.
 
 **A reply the provider didn't finish is a failure.** `[confirmed]` An adapter yields `done` only once the provider has marked the reply complete; otherwise it throws `UnfinishedReplyError`, which has no HTTP status and so is retried as the dropped connection it stands for (Class A in [agent-resilience.md](agent-resilience.md)). A retry takes back what the failed attempt streamed. The usage the provider reported is recorded all the same.
 
@@ -153,8 +153,6 @@ profiles (
 
 Profiles declare **what model** they want, not **which provider** serves it. Named columns for well-known roles (default, summarization, extraction). Adding a role = adding a nullable column. If roles proliferate beyond 3-4, promote to a `profile_models` join table.
 
-`summarization_model` replaces the `SUMMARIZATION_MODEL` env var — it's a per-profile concern, not a system-wide one.
-
 **Editing `profiles.model`:** the wizard seeds initial values, but profiles are also editable at runtime via `Transport.profiles.update` (e.g., Telegram `/model <model>`). Updates validate that the chosen model exists in `model_providers` AND has `user_selectable = true` — anything else returns `model_unavailable`. Each `messages` row records the model that produced it (`messages.model`), so changing `profiles.model` doesn't lose history. See [transport/adapters.md](transport/adapters.md) → Profile admin and [transport/overview.md](transport/overview.md) → Profile and Model Stamping.
 
 ## Model policy
@@ -176,7 +174,7 @@ Setup and `cogmo model add` create every row selectable; only SQL turns `user_se
 
 ## Provider dispatch
 
-Dispatch is **per turn**, not per bootstrap. Bootstrap builds a resolver — a function `(model: string) => Promise<ResolvedLlm>`, the adapter and the primary row's limits — and hands it to everything that calls a model: the turn, the Observer, compaction, sub-agents and pipelines. Each turn reads the snapshot's model and calls the resolver, so a profile that targets `claude-sonnet-4-6` lands on `AnthropicProvider` while a sibling profile that targets `x-ai/grok-4` on the same conversation table lands on `OpenAICompatibleProvider` — both running in the same process. This is what makes per-profile cross-provider configuration actually work; bootstrap-only resolution silently mis-routes the moment `/model` switches to a model the bootstrap provider can't serve.
+Dispatch is **per turn**, not per bootstrap. Bootstrap builds a resolver — a function `(model: string) => Promise<ResolvedLlm>`, the adapter and the primary row's limits — and hands it to everything that calls a model: the turn, the Observer, compaction, sub-agents and pipelines. Each turn reads the snapshot's model and calls the resolver, so a profile that targets `claude-sonnet-4-6` lands on `AnthropicProvider` while a sibling profile that targets `x-ai/grok-4` on the same conversation table lands on `OpenAICompatibleProvider` — both running in the same process. Resolving once at boot would misroute as soon as `/model` picked a model that provider can't serve.
 
 The resolver memoizes by model. The first time a model is seen the resolver reads `model_providers`, decrypts each row's secret, and constructs the adapter chain; every subsequent turn for the same model is a `Map` lookup. Adapter instances and decrypted secrets are immutable for a given row, and the single-user deployment never has competing writers, so cache invalidation is unnecessary — DB changes to `model_providers` / `llm_providers` / `secrets` take effect on next process restart. Hot-reload is deferred until there's a workflow that demands it.
 
@@ -217,7 +215,7 @@ This rule avoids two failure modes: yielding duplicated content (the agent sees 
 
 ### Observability
 
-- `logger.warn` per fallback transition — fields: `op`, `fromProvider`, `toProvider`, `err` (the error's class, HTTP status, network code and stack frames, as `loggableError` reads them) and `providerCode` (the provider's own error code or type, when it is a documented one). One line per hop, easy to grep.
+- `logger.warn` per fallback transition, with `op`, `fromProvider`, `toProvider`, `err` (the error's class, HTTP status, network code and stack frames, as `loggableError` reads them) and `providerCode` (the provider's own error code or type, when it is a documented one). One line per hop, easy to grep.
 - `logger.error` when the chain exhausts — fields: `op`, ordered `attempts` list with each provider's name, `err` and `providerCode`.
 - A provider's message can quote the prompt, so neither line records it. `AllProvidersFailedError.attempts` carries the errors themselves for programmatic inspection.
 
@@ -262,4 +260,4 @@ Model limits (context window + max output tokens) come from a three-layer resolv
 
 ## Ecosystem context
 
-The routing table pattern follows **LiteLLM** (`model_list` with provider-prefixed model strings and priority), **OpenRouter** (request-time `provider.order` for the same model across upstream providers), and **Dify** (separate `provider_models` table per tenant). Cogmo's schema is the minimal single-user variant — one `model_providers` table with position-based ordering replaces LiteLLM's YAML config and Dify's 7-table schema.
+The routing table follows LiteLLM's `model_list`, OpenRouter's `provider.order` and Dify's `provider_models`, reduced to one table with an order for a single user.
