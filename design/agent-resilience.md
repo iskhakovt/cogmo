@@ -1,491 +1,278 @@
 # Agent Resilience `[confirmed]`
 
-How the agent loop handles **LLM provider misbehavior** — empty assistant turns, malformed tool arguments, truncated structured output, refusals where a tool call was required.
-
-Distinct from [turn-workflow.md](turn-workflow.md), which covers the turn's durability (process death, retried activities, exactly-once side effects). That doc answers *we lost the worker*; this one answers *the model returned something we can't use*.
+What the agent does when a **provider misbehaves**: the failure classes, the cooldown after a failed turn, repairs inside the loop, the degraded reply, and stuck loops. [turn-workflow.md](turn-workflow.md) answers *we lost the worker*; this doc answers *the model returned something we can't use*. Paths are relative to `apps/server/src/`.
 
 ## Failure taxonomy `[confirmed]`
 
-Every provider failure falls into one of four classes. The class determines the response.
-
 | Class | Examples | Response |
 |-|-|-|
-| **A. Transport / infra** | DNS/TLS timeout, 408, 425, 429, any 5xx, mid-stream socket reset, a stream that ends before the provider marks the reply complete | Provider chain (`FallbackLlmProvider`) tries the next candidate. The activity's attempts retry it if the chain exhausts; out of attempts, the turn pauses and retries ([turn-workflow.md → Pauses](turn-workflow.md#pauses)). It fails `provider_unavailable` or `timed_out`, arming the cooldown, only at the pause ceiling or `MAX_PAUSES`. |
-| **B. Provider-permanent** | 4xx auth/quota, model deprecated, malformed tool schema (ours), `ProviderConfigError` | A non-retryable activity failure. `auth` (401, 403, `ProviderConfigError`) and `billing` (402) pause the turn at once; `bad_request` fails it at once. The turn's Fail writes a `cooldown_state` blob on the conversation (see [Auto-repair](#auto-repair-confirmed)). New inbounds get an in-cooldown reply until the cooldown elapses or a clear-trigger command (`/repair`, `/model`, `/profile`) runs. |
-| **C. Model misbehavior, recoverable** | Empty `content` + `end_turn`, truncated tool-arg JSON, schema-invalid `chatTyped` output, model refusal (`stop_reason: "refusal"` / `finish_reason: "content_filter"` / a filled `refusal` field / 400 with content-policy class), reply cut off at the output cap (`stop_reason: "max_tokens"`) | **In-loop per-subtype repair budgets** (most subtypes: 1; refusal and context overflow: 0, immediate degrade). On exhaustion: degraded reply, conversation stays `active`. A text reply cut off at `max_tokens` is the exception: it is kept and marked, and the turn ends on the normal off-ramp (see [Truncated reply](#truncated-reply-confirmed)). |
-| **D. Loop pathology** | N consecutive iterations producing the same tool calls with no successful side effect; iteration cap hit | Progress fingerprint trips → degraded reply, conversation stays `active`. |
+| **A. Transport / infra** | DNS or TLS timeout, 408, 425, 429, any 5xx, a mid-stream socket reset, a stream that ends before the provider marks the reply complete | `FallbackLlmProvider` tries the next candidate, then the activity's attempts retry. Out of attempts, the turn pauses and tries again later ([turn-workflow.md → Pauses](turn-workflow.md#pauses)). It fails `provider_unavailable` or `timed_out` only at the pause ceiling or `MAX_PAUSES` |
+| **B. Provider-permanent** | 401, 403, `ProviderConfigError` (`auth`); 402 (`billing`); any other 4xx, such as a removed model or a malformed tool schema of ours (`bad_request`) | `auth` and `billing` pause the turn at once; `bad_request` fails it at once |
+| **C. Model misbehavior** | An empty reply, tool arguments that don't parse, output that doesn't fit its schema, a refusal, a reply cut off at the output cap | [In-loop repair](#in-loop-repair) with a budget per subtype, then a [degraded reply](#degraded-reply). A text reply cut off at the cap is [kept and marked](#truncated-reply-confirmed) |
+| **D. Loop pathology** | Iterations that repeat the same tool calls with no effect; the iteration cap | A [degraded reply](#degraded-reply) |
 
-Class A and B are provider-layer concerns and live in `FallbackLlmProvider` + `resolveOrFail`. This doc covers C and D.
+A and B belong to the provider layer ([providers.md](providers.md)) and the turn's pauses. C and D belong to the loop.
 
 ## Off-ramps `[confirmed]`
 
-A turn ends in one of three states below, or `interrupted` ([turn-workflow.md → Busy policy and interrupt](turn-workflow.md#busy-policy-and-interrupt)); while it is `paused` it hasn't ended. The kinds `abandoned`, `cancelled`, `terminated`, `operator`, `rows_deleted` and `released` fail a turn and arm nothing, and a pipeline stage's turn never arms the cooldown. Degraded and Errored are recorded on the turn's rows, where a downstream reader (the proposed evolution failure-reflector) can find them.
-
-| Off-ramp | Signal | Trigger |
+| Off-ramp | Recorded in | When |
 |-|-|-|
-| Normal | `response/ready` | Turn produced a usable assistant reply — including one cut off at the output cap, which is kept and marked (see [Truncated reply](#truncated-reply-confirmed)) |
-| Degraded | `turn_iterations.degrade_reason` | Class C repair budget exhausted, or Class D fingerprint tripped. User sees a system-generated apology; can retry. |
-| Errored | `turns.failure_kind`, a kind that arms the cooldown | A `bad_request`, a pause that reached its ceiling, history-invariant violation, programmer-bug exception. Enters auto-repair cooldown — see [Auto-repair](#auto-repair-confirmed). |
+| Normal | `turns.status` `completed` | A usable reply, one cut off at the output cap included |
+| Degraded | `turn_iterations.degrade_reason`; the turn is `completed` | A Class C budget is spent, or Class D trips. The user gets an apology and can retry |
+| Errored | `turns.failure_kind` | A failed turn. An arming kind starts the [cooldown](#auto-repair-confirmed) |
 
-The Errored off-ramp is the conversation-level circuit breaker: it sets an exponentially-backing-off cooldown that holds off new turns until either the cooldown elapses or an explicit clear-trigger command runs. `degraded` is a soft recovery for "the model wouldn't cooperate" — conversation continues. Class C never escalates to Errored — repeated Class C exhaustion on the same conversation produces repeated degraded turns, each with its reason on its iteration row.
+A turn can also end `interrupted` ([turn-workflow.md → Busy policy and interrupt](turn-workflow.md#busy-policy-and-interrupt)); a paused turn hasn't ended.
 
-**Both Degraded and Errored are a turn's, not the conversation's.** The conversation row carries no failure-state enum. "The last turn was degraded" is read from that turn's iterations; "this conversation is currently cooling down after an error" is a derived predicate on a JSONB `cooldown_state` column (see [Auto-repair](#auto-repair-confirmed)). No major agent framework introduces failure-state enum values on the conversation (OpenAI Threads keep thread-level state binary with run-level status enums; Letta tracks per-step `stop_reason`; CrewAI / AutoGen rely on event signals only). A status enum value wouldn't intrinsically gate anything an event-driven predicate doesn't — it would be net new complexity with two sources of truth to keep in sync.
+- **Degraded and errored belong to the turn, not the conversation.** The conversation has no failure status: "cooling down" is a predicate on `cooldown_state`. An enum beside it would be a second source of truth that gates nothing more.
+- **Class C and D never arm the cooldown.** Repeated degrades give repeated degraded turns. A degraded reply is something the user can act on; the cooldown is for a turn that produced nothing.
+- **A pipeline stage's turn** arms no cooldown. A degraded one fails its run `turn_degraded`, a truncated one `turn_truncated`.
 
 ## Auto-repair `[confirmed]`
 
-Inbounds to a conversation that just took the Errored off-ramp wait through an exponentially-backing-off cooldown before the next turn fires, rather than blocking until a human resets the row. Maps to the canonical circuit breaker pattern (`CLOSED` / `OPEN` / `HALF-OPEN`) at the conversation level, collapsed to two persistent states because there's no concurrent traffic to gate.
+After a turn fails with an arming kind, new inbounds wait out a cooldown that doubles with each consecutive failure, rather than block until a person resets the conversation. It is a circuit breaker per conversation. The kinds that arm it are in [turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds).
 
-### State machine `[confirmed]`
-
-| State | Predicate | Behavior |
+| State | Predicate | Behaviour |
 |-|-|-|
-| **Closed** | `cooldown_state IS NULL` | Normal operation. Every wake admits a turn. |
-| **Open** | `cooldown_state IS NOT NULL AND now() < lastErroredAt + cooldownSeconds` | Inbound emits a terse reply with a retry-time estimate. Admission returns `cooldown` and the turn ends `skipped` without invoking the LLM. |
-| (Half-open) | `cooldown_state IS NOT NULL AND now() >= lastErroredAt + cooldownSeconds` | Implicit — the next inbound IS the probe. Admission does **not** skip; the turn runs as normal. Success clears `cooldown_state` to `NULL`; failure runs Fail, which doubles `cooldownSeconds` (capped at 3600s) and resets `lastErroredAt`. |
-
-Standard three-state circuit breakers reserve `HALF-OPEN` to gate concurrent probes ("send one request, see if it works, before opening the floodgates"). At single-user scale there's no concurrent traffic to gate — the next inbound IS the probe. Collapsing to two persistent states is a deliberate simplification, not an oversight.
+| **Closed** | `cooldown_state IS NULL` | Every wake admits a turn |
+| **Open** | `now() < lastErroredAt + cooldownSeconds` | Admission returns `cooldown`: no model call, the rows stay `pending`, and the user gets a [terse reply](#in-cooldown-reply-confirmed) |
+| Half-open | The cooldown has elapsed | Not stored: the next wake's turn is the probe. If it completes, the cooldown clears; if it fails, `cooldownSeconds` doubles. With one user there is no concurrent traffic to hold back |
 
 ### Cooldown curve `[confirmed]`
 
-- **Base:** 60 seconds. Sub-minute backoffs belong inside the activities' retry budget, not the conversation layer.
-- **Multiplier:** 2× per consecutive failure.
-- **Cap:** 3600 seconds (1 hour). Past an hour the user has either fixed something themselves or moved on; longer cooldowns don't buy more recovery.
-- **Reset:** A turn that completes, degraded included, clears the cooldown it probed. The next failure starts the curve over at 60s, not where it left off.
-- **No jitter.** Industry guidance adds jitter to anti-correlate retries across a fleet; at single-user scale there's no fleet.
-
-Sequence: `60s → 120s → 240s → 480s → 960s → 1920s → 3600s` (capped). The seventh consecutive failure sets the cap, after about an hour of accumulated waits.
-
-Defaults align with LiteLLM Router's `cooldown_time: 60` and AWS Bedrock retry guidance ("max backoff cap: 10-60s for user-facing operations, longer for background"). Conversation-level cooldown sits between these — LLM responses are user-facing, but the user's tolerance for "I had an error, give me a minute" is measured in minutes, not seconds.
+- **Curve:** 60 s, doubling per consecutive failure, capped at 3600 s. The seventh failure sets the cap, after about an hour of accumulated waits. Shorter backoffs belong to the activities' retries; past an hour the user has fixed something or moved on.
+- **Reset:** a turn that completes, degraded included, clears the cooldown it probed, and the next failure starts at 60 s.
+- **No jitter:** one user, no herd to spread.
 
 ### Storage `[confirmed]`
 
-One JSONB column on `conversations`:
+`conversations.cooldown_state`, a nullable `jsonbZod` column (`CooldownStateSchema`):
 
-```typescript
-const CooldownStateSchema = z.object({
-  lastErroredAt: z.string().datetime(),
-  cooldownSeconds: z.number().int().positive(),
-  consecutiveFailures: z.number().int().positive(),
-  writeKey: z.string().optional(), // the arming write's key: its Fail's write key
-  priorWriteKeys: z.array(z.string()).optional(), // keys of the writes absorbed since the last clear, newest first, at most 3
-});
+| Field | |
+|-|-|
+| `lastErroredAt` | The database's `now()` in the arming transaction, the clock admission and the lapse wake read it against |
+| `cooldownSeconds` | |
+| `consecutiveFailures` | Stored, since the seconds stop telling it apart at the cap, where a chronic failure matters most |
+| `writeKey` | Optional. The arming write's key, which makes the write idempotent |
+| `priorWriteKeys` | Optional. The newest three keys absorbed since the last clear, so a late attempt of an earlier write changes nothing |
 
-// In conversations schema:
-cooldown_state: jsonbZod("cooldown_state", CooldownStateSchema), // nullable
-```
-
-Validated at the store boundary via `jsonbZod(name, CooldownStateSchema)` (see `src/db/helpers.ts`). The Zod schema enforces the all-or-none invariant — the three required fields are set together or the column is `NULL`. Same shape as `coding_tasks.worktree_assignment` (the canonical atomic-JSONB precedent called out in [`.agents/rules/architecture-rules.md`](../.agents/rules/architecture-rules.md) → "Group atomic multi-field state in a JSONB blob").
-
-`lastErroredAt` is the database's `now()` in the arming transaction, the clock admission and the lapse wake read it against ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). `writeKey` makes the write idempotent: a write whose key the blob holds advances nothing. It is optional, so a blob written without one parses, and such a blob matches no key. A write under a new key moves the current `writeKey` onto `priorWriteKeys`; a write whose key is listed there is a late attempt of a write already applied, and writes nothing. A clear drops both with the blob.
-
-`consecutiveFailures` is stored explicitly rather than derived from `cooldownSeconds`. The naive inverse (`log2(cooldownSeconds / 60) + 1`) collapses to a constant once `cooldownSeconds` hits the 3600s cap — at the 8th, 9th, 10th consecutive failure the formula still says 7. The row is where a reader finds the consecutive-failure count (chronic-failure conversations are the most important signal); accuracy past the cap matters precisely when it's most needed. Cost is ~4 bytes per row.
-
-The existing `conversations.status` enum and column are dropped. `'errored'` was the only value other than `'active'`; once auto-repair lands, no code branches on the enum — "in cooldown" is a derived predicate on `cooldown_state`. A single-value enum is pure noise. Future lifecycle states (`'archived'`, `'paused'`) would add a fresh column with a new enum at that time — not by carrying a vestigial one forward today.
+What the keyed write does with each key, and the wake at the cooldown's lapse, are in [turn-batching.md → After a failure](turn-batching.md#after-a-failure). The error's text stays in the logs: neither the blob nor Temporal holds any.
 
 ### Triggers `[confirmed]`
 
-Fail writes `cooldown_state` for an arming failure kind ([turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds)). Two paths run it:
-
-1. **The turn's exit** — a failure out of an activity's attempts (Class A persistence, Class B, history-invariant violation, programmer-bug exception), under the write key `turn-failed:<execution_key>` ([turn-workflow.md → Failure exit and cooldown ordering](turn-workflow.md#failure-exit-and-cooldown-ordering)). A provider's 400 or 413 to the turn's first count or iteration marks the turn's attachments rejected first ([transport/attachments.md](transport/attachments.md#rejected-attachments-confirmed)).
-2. **The lane report** — `report-turn-failure`, for a turn workflow that failed before reaching its Fail or was terminated, under `failed:<jobId>` ([turn-workflow.md → The lane report](turn-workflow.md#the-lane-report)).
-
-Fail runs in one transaction behind the conversation write ([turn-batching.md → States](turn-batching.md#states)). The cooldown write is keyed: a blob that holds the key stays as recorded; otherwise it reads the prior blob (if any), increments `consecutiveFailures`, doubles `cooldownSeconds` (or starts at 60s) capped at 3600s, and writes the new blob with the key. A Fail whose turn already settled writes nothing. Two writes at once conflict on the conversation row, and the later retries through the transactor on the earlier's commit. At `consecutiveFailures` 1 the same transaction records the lapse wake's trigger ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). The error's message stays in the logs: Temporal's history holds no conversation content.
-
-**Half-open failure** — the first wake past the cooldown threshold runs a turn; if it fails again, Fail reads the prior `cooldownSeconds` and doubles it (not starting fresh at 60s).
-
-**Degraded does NOT trigger cooldown.** A degraded reply means the loop produced *something* the user can act on; conversation flow continues. Repeated degrades on the same conversation surface in the logs but don't escalate. (Telemetry-driven escalation — "5 degrades in 10 min → cooldown" — is a deferred follow-up.)
+Fail writes the cooldown, in its own transaction, from two paths: the turn's exit and `report-turn-failure`, the lane's report of a workflow that ended before its Fail ([turn-workflow.md → Failure exit and cooldown ordering](turn-workflow.md#failure-exit-and-cooldown-ordering)).
 
 ### In-cooldown reply `[confirmed]`
 
-Inbound arriving in the Open state gets a terse system-generated reply rather than a stalled response. Shape:
-
 > I hit an error on the last message and I'm waiting before trying again. Try again in 3 minutes.
 
-Rules:
-
-- **Delivered to the conversation's sessions** by the turn's `notifyInCooldown` activity (`notifyConversation`), built from the cooldown as it stands when it runs, not by invoking the LLM.
-- **Ephemeral — not persisted to `messages`.** The cooldown reply exists only on the outbound transport; no `assistant` row is written. Persisting it would leave an assistant row with no corresponding user row (inbounds stay `pending` — see below), producing a transcript hole that future-turn retrieval and the failure-reflector would have to special-case. It pairs with the `[Previous conversation summary]` turn, which the loader renders from the stored summary and never writes as a row. The next successful turn's transcript covers the user's cooldown-era messages with a real LLM-generated response; the canned cooldown text only ever existed in the user's inbox.
-- **Retry-time estimate** is the remaining cooldown rounded to a coarse unit (seconds under a minute, minutes under an hour). Stale by the time the user reads it — acceptable: they get an order-of-magnitude, not a stopwatch.
-- **One reply per debounce window.** A burst of user messages during cooldown coalesces through the debouncer into one `inbound/ready` and gets one in-cooldown reply. The notice goes only to a window wake whose trigger is a `user` row; a settlement wake or a scheduled fire in cooldown claims nothing and sends nothing. Subsequent activity (after the debounce idle window) triggers another `inbound/ready` and another reply if still in cooldown — N user-active windows → N replies, not a tight loop.
-- **Inbounds are NOT consumed.** Admission (`admitTurn`, `src/agent/turn/admit-wake.ts`) reads the cooldown against the database's `now()` inside its transaction, and a wake that finds it open returns `cooldown`, claims nothing and writes no user message; the turn ends `skipped`. The rows stay `pending`. When cooldown elapses, the next wake admits the backlog — one source class per batch, the oldest pending row's class first, the other class deferred to the next turn — and the user's cooldown-era messages get a real response as part of the next successful turn. Pile-up semantic, not consume-and-acknowledge ([turn-batching.md](turn-batching.md#admission)). The first failure of a streak arms one wake at the cooldown's lapse, which retries every pending row, the failed ones included, so failed messages do not wait for the user ([After a failure](turn-batching.md#after-a-failure)).
-- **Model is NOT invoked.** The in-cooldown reply is a hand-built text response; no tokens spent. Cooldown's whole point is to stop burning tokens on something that just failed.
+- **Sent by `notifyInCooldown`** to the conversation's sessions, built by hand from the cooldown as it stands, with no model call. The remaining time is rounded up to seconds, minutes or hours.
+- **Not persisted.** It would leave an assistant row with no user row, since the inbounds stay `pending`. The next successful turn answers them.
+- **One per window wake whose trigger, the newest inbound, is the user's.** A settlement wake, a lapse wake or a wake triggered by a scheduled fire sends none.
+- **The inbounds aren't consumed.** They pile up, and the next turn after the lapse answers them together ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)).
 
 ### Clear triggers `[confirmed]`
 
-`cooldown_state` clears (becomes `NULL`) on any of:
-
-- **First successful turn past the cooldown threshold.** Half-open success — the implicit probe path. Cleared in the same transaction that writes the assistant reply.
-- **`/model` command.** User switched models — the previous model may have been the failure cause, and the new one gets a clean slate.
-- **`/profile` command.** Profile switch is a context change; the new profile has its own provider/tools and may not exhibit the failure.
-- **`/repair` command.** Explicit user-initiated clear. Unique among the clear triggers in supporting non-current conversations: `/repair <alias|uuid>` targets a named conversation, `/repair` (no args) targets the current session. The other clear triggers are scoped to the current session.
-- **Future `/secrets rotate` command** (when shipped). Provider credentials refreshed — the most likely cause of Class B auth failures.
-
-`/repair` means "this conversation is stuck — let it try again". It clears the cooldown, and asks a paused turn to resume at once. It is idempotent: a conversation with neither gets a reply that there is nothing to repair.
-
-**`/model` and `/profile` clear `cooldown_state` as a side effect of the switch**, on the rationale that the user has signaled "external state changed, try again with this new context." The `clearCooldown` call runs in the switch's transaction so a partial commit can't leave the conversation in a "switched profile but still cooling down" state.
-
-### Cooldown telemetry `[confirmed]`
-
-A cooldown emits no telemetry event. `conversations.cooldown_state` holds the open epoch and its consecutive-failure count, and the failed turn's `failure_kind` holds the cause ([turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds)).
-
-### Where this composes `[confirmed]`
-
-| Layer | Responsibility |
+| Trigger | Why |
 |-|-|
-| **Activity retries** | Each activity's attempts ([turn-workflow.md → Activities](turn-workflow.md#activities)). Catch Class A transients. Don't touch cooldown. |
-| **Fail** | The turn's exit and the lane report: the keyed cooldown write, at a streak's first failure the owed `conversation/cooldown/lapse-armed`. |
-| **Admission** | Reads `cooldown_state`. In Open state, returns `cooldown`; `notifyInCooldown` sends the in-cooldown reply; doesn't invoke the LLM. |
-| **Command handlers (`/model`, `/profile`, `/repair`)** | After the state change, call `clearCooldown(conversationId)`. `/repair`'s implementation switches from a `status` enum flip to the `clearCooldown` call; the user-facing command shape (current vs. named target, idempotent on already-clear) is preserved. |
+| A turn that completes past the threshold | The probe succeeded. Cleared in the transaction that writes the reply |
+| `/model`, `/profile` | The user changed what may have failed. Cleared in the switch's transaction |
+| `/repair`, with an alias or id for another conversation | "This conversation is stuck, let it try again." It also asks a paused turn to resume at once, and says so when there is nothing to repair |
 
-### Non-goals `[confirmed]`
+A `/secrets rotate` command, if one is built, should clear it too: a stale credential is the likeliest cause of an `auth` failure.
 
-| Idea | Why excluded |
+### Not done `[confirmed]`
+
+| Idea | Why not |
 |-|-|
-| Jitter on cooldown | Anti-thundering-herd measure. Single user, no herd to anti-correlate. |
-| Explicit half-open probe state in storage | The next inbound IS the probe at single-user scale; persisting an explicit state adds writes for nothing. |
-| Degraded → cooldown escalation | Degraded means the loop produced something usable. Cooldown is for "couldn't produce anything." Escalating one to the other conflates two distinct off-ramps. |
-| Per-error-class thresholds (LiteLLM-style `AuthenticationErrorAllowedFails: 1`) | Conversation-level cooldown has a single trigger, a Fail of an arming kind. Per-class thresholds live one layer down in the provider resolver — orthogonal concern. |
+| Degraded turns arming the cooldown | They conflate "answered badly" with "couldn't answer" |
+| Thresholds per error class | One conversation has one trigger. Per-class handling lives in the provider layer |
 
 ## Class C: model misbehavior `[confirmed]`
 
-Class C has two handling surfaces. Most callsites are inside the agent loop, where a per-turn repair budget and a degraded-reply off-ramp apply. A few callsites — typed structured-output calls in background jobs, summarization — live outside the loop and use single-call retry-with-feedback instead, with no shared budget. The repair *semantics* (feedback-injection, JSON repair, continuation prompts) are the same; the *budgeting* and *off-ramp* differ. The Pydantic AI split between `tool_retries` (inside the agent loop) and `output_retries` (per-call validation) is the closest external precedent — Instructor's per-call `max_retries` covers the non-loop pattern.
-
 ### In-loop repair
 
-#### Classifier
+The loop classifies each iteration at three points (`agent/repair.ts`):
 
-The loop classifies each iteration at three points. A **stream error** (`classifyStreamError`) covers tool arguments that don't parse, arguments cut off at the cap and a refusal the adapter throws. The other two:
+1. **A stream error** (`classifyStreamError`): tool arguments that don't parse, arguments cut off at the cap, a refusal the adapter throws.
+2. **Post-stream** (`classifyPostStream`), before any tool runs: a refusal, context overflow, the output cap, empty content.
+3. **Post-tools**, in `completeIteration`: Class D.
 
-1. **Post-stream**, in `llmIteration` (`decideIteration`), after content blocks are reconstructed and before any tool runs. Detects: empty content, explicit refusal signal from the SDK adapter (see model-refusal subtype below), context overflow, and a reply stopped at the output cap (`max_tokens`).
-2. **Post-tools**, in `completeIteration` (`closeIteration`), over the iteration's results. Detects: the Class D trips. Tool args that fail schema validation (Zod failed after `tool-input-coercion` and `jsonrepair`) need no classifier: the tool's handler rejects them inside `toolCall`, and the model reads the `is_error` result.
+**Budgets are per subtype**, since a continuation prompt and a stream replay repair different things. They are counted over the turn from its stored iterations (`replayLoopControl`), so a retried activity doesn't refill a spent one.
 
-Classifier returns a discriminated union:
-
-```typescript
-type TurnOutcome =
-  | { kind: "ok" }
-  | { kind: "repair"; subtype: BudgetedSubtype; instructions: RepairInstructions }
-  | { kind: "degrade"; reason: string; subtype: DegradeSubtype }
-  | { kind: "truncated" };   // text reply cut off at max_tokens — kept, marked
-```
-
-#### Repair budgets
-
-**Per-subtype**, not shared. Each subtype that warrants a retry attempt carries its own counter. The counter is on the turn boundary: replayed from the turn's stored iterations by `replayLoopControl`. Per-subtype rather than shared because the subtypes have genuinely different failure dynamics — a continuation prompt for empty `end_turn` is a different repair against a different model state than a non-streaming replay for stream truncation; there's no cost reason to make exhausting one shut the other out. This matches Pydantic AI's split between `tool_retries` (per tool) and `output_retries` (per output path); Instructor's single shared `max_retries` is the outlier.
-
-| Subtype | Budget | Notes |
-|-|-|-|
-| Empty `content` + `end_turn` | 1 | Anthropic's documented recovery is a continuation nudge; succeeds on first try when it works. |
-| Stream truncated mid-`tool_use` | 1 | One non-streaming replay attempt. |
-| Model refusal | 0 | Refusal is policy, not a transient mistake. Re-prompting the same model is unlikely to change the outcome — go straight to degrade with a refusal-specific message. |
-| Output cap (`max_tokens`) | 1 | One cut-off tool call answered with an `is_error` tool_result, so the model can retry it smaller inside the same turn. A second cut-off call in the turn degrades: the model didn't take the hint, and each attempt re-bills the whole input. Nothing here re-requests a capped *text* reply — it is kept and marked instead. See [Truncated reply](#truncated-reply-confirmed). |
-| Truncated / invalid JSON in tool-arg stream | — | `jsonrepair` is a deterministic transform, not a retry. Runs unconditionally before the parse-failure classification fires; doesn't consume a budget entry. |
-
-The repair runs inside `llmIteration`, and its verdict is stored with the iteration's outcome. Budget state is recomputed from the turn's stored iterations by each activity that replays the loop — a Class A retry that succeeds does NOT reset Class C budgets; a spent budget stays spent for the rest of the turn.
-
-**Tool-arg validation feedback is NOT in the Class C budget.** When Zod validation fails, `defineTool` rejects the call, and the loop answers it with an `is_error: true` `tool_result` — the same channel every tool rejection uses. This is **unbounded per turn**, capped only by `DEFAULT_MAX_ITERATIONS = 20`. Today a turn can self-correct three sequential Zod failures and finish on the fourth iteration; that behavior is preserved. The Class C budget covers only the subtypes that don't have an existing in-loop self-correction channel.
+**Arguments that fail validation spend no budget.** The tool's handler rejects them, and the model reads the `is_error` result and corrects itself, as often as `DEFAULT_MAX_ITERATIONS` (20) allows. Class D stops a model that repeats the same bad arguments.
 
 #### Per-subtype repair
 
-| Subtype | Repair |
-|-|-|
-| Empty `content` + `end_turn` | Append a user turn with a continuation nudge ("Please complete your response."). Per Anthropic's [stop-reason guidance](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons), naive same-prompt retry does not help — the continuation prompt is the documented recovery. `[confirmed]` The prompt is persisted with the turn, tagged harness-authored (see [Degraded reply](#degraded-reply) → Persistence boundary). |
-| Truncated / invalid JSON in tool-arg stream | Run `jsonrepair` on the buffered chunks before declaring failure. If repair produces valid JSON, validate against Zod and proceed. If repair fails, the adapter throws `ProviderProtocolError`, the stream-truncation case below. |
-| Tool arguments that don't parse even after `jsonrepair` and weren't cut off by the cap, or a NUL in a tool's id or name or in a thinking block | Replay non-streaming with the same params. Single-shot token budget often completes where the chunked stream did not. If the replay itself hits a Class A failure, normal Class A handling applies (provider chain → the error escapes `llmIteration` and the activity's retry policy takes over); if the replay raises another Class C signal (`ProviderProtocolError` or `RefusalError`), the loop maps it to a `degrade` with the matching subtype rather than letting it surface as `errored` — the documented recovery was attempted and didn't work. A replay that parses but stops at `max_tokens` again reaches the post-stream classifier like any drained iteration, so its trailing call is answered rather than run. When the adapter can tell the arguments were cut off by the cap rather than malformed — the failed call is the response's last block and it stopped at `max_tokens` (`ToolArgsCutOffError`) — there is no replay at all: it would send the same request into the same cap. That path degrades with subtype `max_tokens` rather than answering the call, because a stream that threw has no reconstructed `tool_use` block to answer. The Anthropic adapter holds a parse failure until the next event to learn this; the OpenAI-compatible adapter parses after `finish_reason` arrives. The budget decrement is outcome-driven: the loop decrements when the stored iteration outcome says a replay was consumed (`repaired`), so a retried activity reads the same count. One consequence: if the failed iteration's *activity* is retried (Class A during the replay) and the retry's fresh stream succeeds cleanly, no budget was consumed — the iteration never needed the repair. |
-| Output cap (`max_tokens`) ending in a `tool_use` | Answer that one call with a synthetic `is_error` tool_result — *"The arguments for `T` were cut off at the model's output limit, so the call was not run … split the work into smaller calls"* — and carry on with the iteration. Blocks are generated in order, so the trailing call is the only one that can be incomplete; `jsonrepair` closes its arguments into an object that still validates, and running it would act on truncated input. Earlier calls in the iteration are whole and run normally. The synthetic result rides the volume-cluster interception channel, so the tool_use/tool_result pairing holds. On budget exhaustion: degrade, subtype `max_tokens`. |
-| Output cap (`max_tokens`) ending in text or reasoning, with earlier `tool_use` blocks | `ok` — those calls completed before the cap; they run, and their results give the model the room to finish what it was saying. |
-| Third response of one turn to stop at the output cap (`MAX_OUTPUT_CAPPED_ITERATIONS`), with `tool_use` blocks | Degrade, subtype `max_tokens`, running none of its calls. Each capped response bills a full cap of output on top of the grown input, and Class D doesn't trip on responses that differ. The count is over the whole turn, from the stored stop reasons, and includes a response whose cut-off call was answered. |
-| Output cap (`max_tokens`) with visible text and no tool calls | Not a degrade — the turn ends with the partial reply kept and marked. See [Truncated reply](#truncated-reply-confirmed). |
-| Output cap (`max_tokens`) with no visible text | Immediate degrade, subtype `max_tokens`. The allowance went on reasoning, or on nothing at all; there is no partial answer to keep. |
-| Model refusal | Immediate degrade — no repair attempt. Degraded-reply text is refusal-specific: *"The model declined that request. Try rephrasing, or switch model with `/model`."* Provider-fallback on refusal is **not** the default per Anthropic's documented guidance — policies are deliberately different across models, and silent re-routing on safety refusal is the wrong shape. If a per-profile fallback chain is configured (future work in [providers.md](providers.md)) it could opt into refusal-triggered fallback before degrade; not in the baseline. |
+| What happened | Budget | Response |
+|-|-|-|
+| Tool arguments with invalid JSON | — | `jsonrepair` runs first, always. If the result parses, validation decides. If not, the next row |
+| Arguments that still don't parse and weren't cut off by the cap, or a NUL in a tool's id or name or in a thinking block (`ProviderProtocolError`) | 1 | One non-streaming replay of the same request, which often completes where the stream didn't. A replay that raises a Class C signal degrades (`stream_truncation`, `refusal` or `max_tokens`); a Class A failure is handled as any. The budget is spent only when the stored outcome says a replay was used |
+| Empty content with `end_turn` | 1 | A continuation prompt ("Please complete your response."), which Anthropic [documents](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons) as the recovery; the same request again doesn't help |
+| `max_tokens`, ending in a tool call | 1 | That call is answered with an `is_error` result saying its arguments were cut off and to split the work; the calls before it run. `jsonrepair` can close cut-off arguments into an object that validates, so running it would act on truncated input. A second one in the turn degrades |
+| `max_tokens` cutting arguments that then don't parse (`ToolArgsCutOffError`) | 0 | Degrades. A replay would hit the same cap, and a stream that threw has no `tool_use` block to answer |
+| `max_tokens` after complete tool calls, ending in text or reasoning | — | The calls run, and their results give the model room to finish |
+| The third capped response of a turn that has tool calls (`MAX_OUTPUT_CAPPED_ITERATIONS`) | — | Degrades, running none of its calls. Each bills a full cap of output, and Class D doesn't trip on responses that differ |
+| `max_tokens` with text and no tool call | — | [Kept and marked](#truncated-reply-confirmed) |
+| `max_tokens` with no visible text | 0 | Degrades: the allowance went on reasoning |
+| Context overflow | 0 | Degrades, even with partial text, which would otherwise persist as a finished answer. Compaction runs only before the loop, and every in-loop repair makes the request longer. The next turn compacts. Compact-and-retry is in `todo.md` |
+| Refusal | 0 | Degrades. It is policy, not a slip, and re-routing a safety refusal to another model silently is the wrong shape. A profile's fallback chain could opt in later ([providers.md](providers.md)) |
 
-**The ordering premise is adapter-dependent.** `anthropic.ts` reconstructs blocks in stream order, so the trailing block really is the one the cap interrupted. `openai-compat.ts` buffers tool calls and appends them after the text, and the Chat Completions format carries no ordering between `content` and `tool_calls` in the first place — so there a capped turn ending in prose after complete calls reads as ending in a cut-off call: that call is refused rather than run, costing an iteration, and the `ok` row above is unreachable whenever the turn carries tool calls. It is the safe direction — the alternative runs a call whose arguments may be truncated — but it is a guess, not a fact, on that path. A trailing Anthropic block the adapter doesn't model (`redacted_thinking`, `server_tool_use`, dropped by `fromAnthropicBlock`) has the same effect for the same reason.
+**Refusals are detected only from an explicit signal:** `stop_reason: "refusal"` on Anthropic; `finish_reason: "content_filter"`, a filled `refusal` field or a 400 with a content-policy code on OpenAI-compatible routes.
 
-**Scope of the refusal subtype (v1):** detection requires an explicit signal: `stop_reason: "refusal"` (Anthropic), or `finish_reason: "content_filter"`, a filled `refusal` field or a 400 with a content-policy code (OpenAI). `openai-compat.ts` serves OpenAI and the compatible providers alike (OpenRouter, Venice, xAI, generic shims), so a compatible provider's refusal is detected when it takes one of the OpenAI shapes. Many don't: a provider-specific 400 body, an `error.code` inside a 200, empty `choices`, refusal text in a normal `end_turn` reply. LiteLLM matches strings in error messages and notes that its heuristic is Azure-shaped, which is brittle. An undetected refusal with empty content degrades through the empty-content path instead: one continuation-prompt budget entry wasted, then degrade. Acceptable cost for v1. Follow-up: a per-adapter `decodeRefusal(response): boolean` hook with a permissive regex default for `openai-compat.ts`, wired when telemetry shows the wasted-budget cost matters.
+- A compatible provider that signals one another way (its own 400 body, an error inside a 200, empty `choices`) isn't detected. With empty content it wastes the continuation budget, then degrades.
+- Refusal-shaped text in a normal reply isn't detected on purpose. Mistaking a legitimate reply ("I disagree with that approach because…") for a refusal costs more than letting a refusal through as text.
 
-**Refusal-as-normal-text is not detected.** Older / non-current Anthropic model versions surface refusals as `stop_reason: "end_turn"` with refusal-shaped text. Without a model-side signal, "refusal-shaped text" is heuristic on the content itself — and the false-positive cost (mis-labeling a legitimate text-only reply like "I disagree with that approach because…" as refusal and showing the refusal-degrade message) is worse than the false-negative cost (a refusal slips through as a normal text turn that the user can read and respond to). The post-stream classifier deliberately does NOT detect refusal from text content. Recall on the refusal subtype is best-effort, gated on explicit `stop_reason: "refusal"`, `finish_reason: "content_filter"` or the `refusal` field.
+**The block order is a guess on OpenAI-compatible routes.** `anthropic.ts` keeps stream order, so the last block is the one the cap cut. `openai-compat.ts` appends buffered tool calls after the text, since the format carries no order between them, so a capped turn that ended in prose reads as ending in a cut-off call. That call is refused, not run: an iteration wasted in the safe direction. A trailing Anthropic block the adapter doesn't model (`redacted_thinking`, `server_tool_use`) has the same effect.
 
-The adapters decode the signals: `anthropic.ts` maps `stop_reason: "refusal"`, and `openai-compat.ts` maps `finish_reason: "content_filter"` and a filled `refusal` field, and turns a 400 with a content-policy code into a `RefusalError`.
+### Degraded reply
 
-#### Degraded reply
-
-When a subtype's budget exhausts or the classifier returns `degrade` (refusal goes here immediately; Class D fingerprint trips also land here), the orchestrator posts a single user-visible assistant message:
-
-> I had trouble generating a clean response — the model returned an output I couldn't process. Could you rephrase or try again?
-
-The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. The turn's `turn_iterations.degrade_reason` records why.
+The turn ends with one assistant message, written by [tools-free synthesis](#tools-free-synthesis-on-degrade-confirmed) or, when that fails, a fixed text: one each for refusal, context overflow and `max_tokens`, which leave the user different next moves, and one for the rest (`degradedReplyText`).
 
 **Persistence boundary on a degraded turn:**
 
-- Successful intermediate iterations (tool_use + tool_result pairs whose handlers ran to completion, including their side effects) **are** persisted. Their tool calls already affected the world — file writes, memory retains, image generations — and the conversation transcript must reflect that.
-- The single iteration whose response triggered the degrade — empty content, malformed JSON, schema-invalid output — is **not** persisted. That assistant message would be useless in history and risks feeding the model its own broken output on the next turn.
-- **The continuation prompt is persisted** `[confirmed]`, as a user message whose text block carries a structural harness tag. The reply's thinking is bound to it, so dropping it is a history edit: a 400 on the next turn where preserved thinking is enforced (measured, [prompt-caching.md](prompt-caching.md#validation-confirmed) → Validation). It persists only with a kept reply after it: a degrade that drops that reply, or an iteration cap reached before any request carried the prompt, drops the prompt too, since nothing kept is bound to it and the turn would otherwise end on it. The tag keeps the message out of the web history, the Observer's extraction, the failure-reflector and the turn-row lookup. The same tag marks the volume-cluster nudge and the truncation notice; which consumers drop which tag is in [prompt-caching.md](prompt-caching.md#stored-shapes-confirmed) → Stored shapes. Two synthetic turns stay unpersisted because every turn derives them the same way: the tool_results `validateHistory` synthesizes from the rows (`history-invariants.ts`), and the `[Previous conversation summary]` turn, rendered from the stored summary.
-- The degraded reply is persisted as the final assistant message of the turn.
+| | Persisted |
+|-|-|
+| Earlier iterations, with their tool calls and results | Yes: their effects happened |
+| The iteration that triggered the degrade | No: it would feed the model its own broken output. At the iteration cap there is none to drop. A Class D trip drops the iteration that tripped, results included; none of its calls had an effect |
+| The continuation prompt | Yes, tagged as harness-authored, but only with a kept reply after it. The reply's thinking is bound to it, so dropping it is a history edit, refused where preserved thinking is enforced ([prompt-caching.md → Validation](prompt-caching.md#validation-confirmed)). The tag keeps it out of the web history, the Observer and the turn-row lookup ([Stored shapes](prompt-caching.md#stored-shapes-confirmed)) |
+| The degraded reply | Yes, as the turn's last assistant message |
 
-**The user-visible turn matches the persisted one.** A degrade can fire after the model already streamed output — `context_overflow`, `max_tokens` and the Class D trips all can — and streaming adapters have shown it by then (Telegram edits the live message every ~500ms; the web adapter forwards every delta as an SSE frame). The iteration that triggered the degrade is not persisted, so `degradedReply`, a chat turn's or a stage's, compares what the turn streamed with what it keeps (`streamShowsKept`), both rebuilt from the stored iterations. When the stream shows only what the turn keeps, it streams the apology. Otherwise it takes the degraded iteration back, once per handle, and final delivery sends the reply ([turn-workflow.md → Activities](turn-workflow.md#activities)). The take-back is a `retract` stream event naming what that handle showed of the iteration: `text` is the streamed text, `toolUseIds` its tool calls (which under `context_overflow` / `refusal` / `max_tokens` never executed at all); adapters apply the named removal rather than guessing how much of the turn to drop. What follows from that:
+**The screen matches the transcript.** A degrade can follow output the user has already seen. `degradedReply` compares what streamed with what the turn keeps, and takes back only the dropped iteration's text and tool cards ([turn-workflow.md → Activities](turn-workflow.md#activities)):
 
-- Output from **earlier iterations of the same turn is not named and stays on screen**, because those messages are persisted. A turn that streamed "Let me check the weather", ran the tool, then overflowed keeps that prose and its tool card and lands the apology under them — which is exactly what the transcript holds.
-- The dropped iteration is always the last one, so the retracted text is always a **tail** of what streamed. Adapters cut it off the still-editable surface, along with anything appended after it (Telegram's tool / status banners for that same iteration).
-- An **iteration-cap** degrade persists every iteration, so nothing is retracted and the stream takes the apology. Same for a degrade that streamed nothing.
-- The **non-streaming replay** (stream-truncation repair) persists content whose deltas it deliberately never re-emitted, so the streamed text is not a prefix of the persisted text. There is no honest text retraction in that case: the streamed text stays, the session doesn't count as covered, and final delivery sends the whole reply ([turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery)).
-- Attachments already sent mid-stream (`sendPhoto`, `sendDocument`) cannot be taken back and are never named.
-- A turn **failed while its run lived**, stopped before an iteration because its `turns` row is `failed`, persists nothing and retracts nothing. Its earlier iterations' tool calls and their side effects ran, so what they showed stays on screen, though no transcript row records it and the next turn's model doesn't see it ([turn-workflow.md → Failure modes](turn-workflow.md#failure-modes)).
-- It is best-effort where the surface is immutable: a Telegram chunk that already overflowed into its own message cannot be edited back, so a retraction reaching into a sent chunk clears the editable remainder and leaves that chunk visible.
-
-The forensic record of *what the model produced before degrading* lives in the `agent.repair` / `agent.degrade` structured logs (see Telemetry below), not in `messages`. The `messages` table is the conversation transcript; structured logs are the failure audit.
-
-#### Truncated reply `[confirmed]`
-
-A text reply that stops at `max_tokens` wears the shape of a finished one. It is not a degrade — the text is the model's answer, and it has been on the user's screen since it streamed, so dropping it and posting an apology would take back the useful part of the turn. The loop keeps it and makes the cut visible everywhere the reply is read:
-
-- **The notice.** The loop appends a trailing text block to the final assistant message — `[Reply cut off: it reached the model's output limit.]` after a blank line — and streams the same text right after the partial. When the cut lands inside a fenced code block, the notice closes the fence first — at the opener's indent, since a block inside a list item would otherwise be closed by a fence that opens a new one — so it reads as a notice and not as more code. Newlines the reply already ends with count toward the blank line before the notice. The notice is persisted, which keeps the transcript matching what the user saw, and tells the model on the next turn that its previous reply stops short.
-- **At most once on the stream.** `llmIteration` commits the iteration's outcome, then pushes the notice and logs `agent.truncated`. A retry reads the outcome back and does neither. A crash between the commit and the push loses the notice from the stream and the log line; the iteration is then unsealed, so final delivery sends the reply with its notice.
-- **Scope.** This is the no-tool-calls case. A capped turn that ends in a tool call is a repair (above), and one whose calls are all complete just runs them — neither is marked, because the turn continues.
-- **The verdict.** `llmIteration` returns `truncated`. A chat turn persists and delivers the reply like any other. A pipeline stage's run fails with `turn_truncated` after the reply is persisted, instead of extracting an artifact from it: an artifact built from half a document looks finished to the stage after it.
-
-**Why not continue automatically.** Current Claude models reject an assistant prefill with a 400, so an in-loop "continue" repair would need a synthetic user turn, persisted with the harness tag like the empty-`end_turn` repair's. A continuation resumes with a fresh output budget and reads its input from cache, so tokens aren't the trade: it costs a synthetic user turn in the transcript and a continue loop with nothing to bound it, against a one-word follow-up from the user on the next turn. The notice appended to the partial reply leaves the replayed turn valid (measured, [prompt-caching.md](prompt-caching.md#validation-confirmed) → Validation).
-
-#### Accepted corner cases `[confirmed]`
-
-Decided against covering, with the reason and the cheap fix if one ever bites:
-
-- **The notice travels wherever the reply text goes.** Voice delivery speaks the reply's text, but only under the per-channel cap (700 chars by default) that a cut-off reply all but always exceeds — and on the rare short one, hearing that the answer stops short is the point. The Observer's extraction transcript and durable `conversation_summaries` carry it unfiltered, which is accurate: that reply *was* cut off. Filtering by string match is the thing to avoid. `[confirmed]` The harness tag that marks the continuation prompt also marks the notice, so a consumer that has to drop it can do so structurally.
-- **It is the first marker inside an `assistant` message.** `[Previous conversation summary]`, the clearing placeholder (the OpenAI-compatible adapter's `[Cleared — call tool again if needed]`, or Anthropic's own) and `[Earlier conversation history was truncated]` all sit in `user` or `tool_result` content, so the model has not read one as its own words before. No system-prompt sentence is spent naming it as system-inserted; that is the mitigation if a model starts imitating the marker in replies that weren't cut off.
-- **A complete call can be refused at the boundary.** If the cap lands exactly at the end of a `tool_use` block, that call is whole but indistinguishable from a cut-off one, so it is answered rather than run. Costs an iteration; the alternative is running calls whose arguments may be truncated.
-- **Block order is a guess on `openai-compat`** — see the note under [Per-subtype repair](#per-subtype-repair) above.
-- **OpenAI-compatible providers conflate the two limits.** A context-window overrun arrives as `finish_reason: "length"`, the same value as an output-cap stop, so an overrun there is handled as a cut-off reply and the advice points at length rather than at `/new`. Distinguishing them needs a signal the wire format doesn't carry: `completion_tokens` against the requested cap misfires on providers that silently clamp it, and the resolved context window isn't reliable for self-hosted servers.
-
+- Earlier iterations stay on screen, since they are persisted. The apology lands under them.
+- At the iteration cap everything persists, so nothing is taken back.
+- After a non-streaming replay the streamed text isn't a prefix of what is kept, so it stays and final delivery sends the whole reply.
+- A file or photo already sent, and text in a Telegram message already finished, can't be taken back.
+- A turn that **failed** persists nothing and takes nothing back: what it showed stays on screen, though no transcript row records it.
 
 #### Tools-free synthesis on degrade `[confirmed]`
 
-The fixed text above is the conservative baseline — no LLM call, deterministic, no failure modes. But it tells the user nothing about *what* the model was trying to do or *why* it stopped. A user who asked for an image and got "I had trouble generating a clean response" can't tell whether to rephrase, switch model, give up, or wait.
+A fixed apology can't tell the user what the model was doing or why it stopped, so every degrade makes **one** last call that asks for one to three sentences: what was attempted, what went wrong, one next step.
 
-When a degrade fires (Class C exhaustion, Class D fingerprint, volume cluster, iteration cap), the turn makes **one** final LLM call with **tools disabled** (`tool_choice: none`) before posting the degraded reply. The model has the full failure history in context; the call asks it to summarize in user-facing terms what happened and what to try next. The result becomes the degraded reply text, persisted as the final assistant message of the turn.
+- **Same `system` and `tools` as the turn, with `tool_choice: none`.** The replayed thinking blocks are bound to them ([prompt-caching.md → Sources and fixes](prompt-caching.md#sources-and-fixes)). It carries the turn's clearing intent too. The OpenAI-compatible adapter, whose routes replay no reasoning, omits both tool fields.
+- **One attempt, 5 s, no repair.** A failure, a timeout, a refusal or empty text falls back to the fixed text. A provider that doesn't resolve is not such a failure: it fails the activity's attempt.
+- **`temperature: 0`** where the adapter can send it ([providers.md](providers.md)).
+- **The same provider as the turn.** So an outage there also fails the synthesis: a spike of `ok: false` beside provider errors is the outage's symptom.
+- **It re-sends the whole history.** `context_overflow` therefore falls back more often. If `tokensIn` on iteration-cap degrades turns out large, compact first rather than skip the call.
 
-Synthesis call shape:
+### Truncated reply `[confirmed]`
 
-- **Tools disabled at the API level**, not via prompt — belt-and-braces against a model that "helpfully" tries to call a tool from a stale system instruction. `[confirmed]` The call keeps the `system` and `tools` the turn sends, which the replayed thinking blocks are bound to, and sets `tool_choice: none` ([prompt-caching.md](prompt-caching.md#sources-and-fixes) → source (h)); it reads only the tools and system cache entries. The OpenAI-compatible adapter, whose routes replay no reasoning, omits `tools` and `tool_choice` instead ([Adapter mapping](prompt-caching.md#adapter-mapping-confirmed)). It carries the turn's Strategy 1 edit intent, so its history is cleared as the loop's requests were. A `context_overflow` degrade keeps its tool definitions too, so its synthesis falls back to the fixed text more often.
-- **Single attempt, no Class C repair on this call.** If it fails for any reason, fall back to the fixed string above and emit `agent.degrade.synthesis` with `ok: false`. Don't degrade-the-degrade — the user has waited long enough.
-- **Wall-clock cap of 5s** — tighter than the normal request budget. The user is already waiting on a failed turn. The cap is the call's abort signal, so the request stops when it fires.
-- **`temperature: 0`** — predictability matters more than variety on a failure reply. Best-effort: the Anthropic adapter drops it (the Messages API rejects sampling parameters on current models), as the OpenAI-compatible adapter does for OpenAI's reasoning models without a `none` effort, each with a once-per-model warning. Those with one run at `none` to keep it, which also keeps the reply inside the 5s cap (see [providers.md](providers.md) → Architecture); other OpenAI-compatible models honour it. The reply is 1–3 sentences either way.
-- **An appended user message names the stop reason and asks for 1–3 sentences** covering: what was attempted, what went wrong, one concrete next step (rephrase, switch model, try later, etc.). No verbose apology.
+A text reply that stops at `max_tokens` looks like a finished one. It is the model's answer and is already on the screen, so the loop keeps it and marks the cut:
 
-Provider for the synthesis call is the same one the failing turn was using — the conversation is already paying for that model's quirks; switching providers on the apology message is a non-sequitur. (A future "this provider is misbehaving" circuit breaker could change this; out of scope here.)
+- **The notice**, `[Reply cut off: it reached the model's output limit.]`, is appended as a text block and streamed. When the cut lands inside a code fence, the notice closes the fence first, at the opener's indent. It is persisted, tagged as harness-authored, so the transcript matches the screen and the next turn's model knows its reply stops short.
+- **Streamed at most once.** `llmIteration` commits the outcome, then pushes the notice and logs `agent.truncated`. A crash in between loses both from the stream; the iteration is then unsealed, so final delivery sends the reply with its notice.
+- **A chat turn** persists and delivers it like any reply. **A pipeline stage** persists it and fails its run `turn_truncated`: an artifact built from half a document looks finished to the next stage.
+- **No automatic continuation.** Current Claude models refuse an assistant prefill, so it would take a synthetic user turn and a loop with nothing to bound it, against a one-word follow-up from the user.
 
-Telemetry:
+**Accepted corner cases:**
 
-```typescript
-{ event: "agent.degrade.synthesis", reason, subtype?, tokensIn?, tokensOut?, durationMs, ok: boolean, fallback? }
-```
-
-Single event name, `ok: boolean` for outcome — no separate `synthesis_failed` event. Downstream queries count failures as `event == "agent.degrade.synthesis" AND ok == false`. The underlying `agent.degrade` log fires regardless of synthesis outcome, except at the iteration cap, which logs only the synthesis event.
-
-**Provider-outage falls through cleanly.** When the synthesis call hits a Class A failure on a dead provider, it returns `ok: false` and the fixed string is posted. A spike in `synthesis ok: false` correlated with provider-outage telemetry is *not* a synthesis-logic bug — the synthesis path inherits the failing turn's provider, so any upstream unavailability propagates here. Investigate the upstream symptom in that case, not the synthesis code.
-
-**Cost amplification on long contexts.** The synthesis call re-sends the full conversation history to produce a 1–3 sentence reply. For iteration-cap degrades — where the turn ran long *because the context grew* — that's a non-trivial re-send. The `tokensIn` field on `agent.degrade.synthesis` quantifies it per call; if a future telemetry pass shows a fat tail (large `tokensIn` correlated with `subtype: null` / `reason: "iteration_cap"`), the response is to compact before synthesis, not to skip it — the user is still owed an explanation. Skipping synthesis on long contexts trades a known cost for an unknown UX regression.
+- The notice goes wherever the text goes: voice speaks it, summaries and the Observer read it. That is accurate. A consumer that must drop it uses the tag, not a string match.
+- It is the first marker inside an `assistant` message, and no prompt text says it is ours. If a model starts imitating it, that sentence is the fix.
+- A call that ends exactly at the cap is complete but can't be told from a cut-off one, so it is refused.
+- OpenAI-compatible providers report a context overrun and an output-cap stop alike, as `finish_reason: "length"`, so an overrun there reads as a cut-off reply. `completion_tokens` misfires on providers that clamp the cap silently, and the window isn't reliable on self-hosted servers.
 
 ### Outside the agent loop
 
-`chatTyped` callsites in evolution background jobs — `drain-pending-memories.ts` (`classifyOne`), `extract-corrections.ts` (`extractTurnCorrections`), `extract-memories.ts` (`extractTurnMemories`), `consolidate-rules.ts` — and in `pipeline/compile.ts`, with `pipeline/extract-artifact.ts`'s own one-retry loop, are still Class C surfaces, but they're not inside the agent loop and have no user to degrade to. They use **single-call retry-with-feedback** semantics. The summarization call (`handle-message/compact-turn.ts`) is one call with no retry.
+Structured calls outside the loop have no user to degrade to. `chatTyped` (`llm/typed.ts`) gives them one retry of their own: on a `ZodError` it asks again with the validation message appended.
 
-| Aspect | In-loop | Outside the loop |
+| | In the loop | Outside |
 |-|-|-|
-| Budget | Per-turn, per-subtype (continuation: 1, stream-replay: 1, refusal: 0); tool-arg feedback unbounded via the existing `is_error: true` channel | Per-call, per-callsite (default 1; tunable) |
-| Repair channel | Append continuation / feedback turn to next iteration; replay non-streaming for stream truncation | Wrap the call in a single retry: parse → on `ZodError`, re-request with validation message appended as a user turn |
-| Exhaustion | Degraded reply to user | Throw to the caller, which decides: summarization falls through to truncation, a failure that is the observed turn's own counts an attempt on its row, and anything else fails the activity, which uses its own retries. No degraded reply — there's no user-facing conversation in the failure path. |
-| Persistence | Continuation prompt persisted with the harness tag (above) | Fully ephemeral — the entire call lives inside one activity, no `messages` rows involved |
+| Budget | Per turn and subtype | Per call, default 1 |
+| Exhaustion | A degraded reply | A throw to the caller, which decides |
+| Persistence | The continuation prompt is stored, tagged | None |
 
-A reply cut off at the output cap is re-requested once at a higher cap; one cut off again or at the context window, or a refusal, throws before the parse and spends no retry. A tool-path reply that makes no tool call spends the feedback retry on a re-ask, and one the provider ends with `schema_enforcement_failed` spends it on the same request again. A schema past Anthropic's grammar compile limits is re-sent once on the tool path inside the adapter, spending no retry. See [providers.md](providers.md) → Structured output.
-
-`chatTyped` (`src/llm/typed.ts`) takes a `repair` option. The loop never calls it; the two share only the JSON pre-pass (`parseProviderJson`).
+Callers: the Observer's extractions, its consolidation and drain, the pipeline compiler; `agent/pipeline/extract-artifact.ts` has a one-retry loop of its own. A summarization is one call with no retry, and its failure falls through to truncation ([context-management.md](context-management.md#strategy-2-summarize-trigger-80)). The loop never calls `chatTyped`; the two share only the JSON pre-pass (`parseProviderJson`). What `chatTyped` does with a cut-off reply, a missing tool call or a schema the provider can't enforce is in [providers.md](providers.md) → Structured output.
 
 ## Class D: loop pathology `[confirmed]`
 
-Each loop iteration produces a fingerprint over **tool calls only**:
+### Fingerprint trigger
+
+Each iteration's fingerprint covers its **tool calls only**:
 
 ```
 hash(sorted [(tool_use.name, sha256(canonical-json(tool_use.input)))])
 ```
 
-Arguments must be in the hash, not just names: three `read_file` calls against `a.txt`, `b.txt`, `c.txt` is legitimate exploration of read-only state, not a stuck loop. Name-only hashing would false-positive on that sequence.
+- **With arguments:** three `read_file` calls on three paths is exploration, not a loop.
+- **Sorted:** parallel calls in another order are the same work.
+- **Without the assistant's text:** a new opener on the same calls would hide the repetition.
 
-The inner list is **sorted** so a model that varies the emission order of parallel-safe tool calls between iterations — `[search, fetch]` then `[fetch, search]` with otherwise-identical args — still produces the same fingerprint. The fingerprint asks "did this iteration do the same work as the previous one?" — emission order isn't part of the work, so it shouldn't be part of the hash.
+It trips on **three consecutive** iterations with one fingerprint, or **five in all** in the turn (`stuck_loop`, `stuck_loop_cumulative`), when none of them had a side effect. The second catches alternation (`A, B, A, B, A`). The turn then degrades. It also bounds a model that repeats the same invalid arguments, since a rejected call has no effect.
 
-The fingerprint deliberately **excludes assistant text**. Text prefixes are brittle: timestamps in the reply, hedging preambles ("Let me think…"), emoji-noise — two iterations doing identical redundant tool work but emitted with different openers would not match. The side-effect gate below already protects against killing useful pure-text replies, so the text component would only add false negatives.
+**`DEFAULT_MAX_ITERATIONS` (20) is the backstop**, degrading with `iteration_cap`. Every degraded turn has a reason on its row; none is silent.
 
-The trip uses **two** conditions, layered:
-
-1. **Consecutive trigger:** three consecutive iterations produce the same fingerprint AND none of those iterations' tool calls produced an observable side effect.
-2. **Cumulative trigger:** the same fingerprint appears five times total across the run (regardless of consecutiveness) AND none of those occurrences produced a side effect.
-
-The cumulative trigger catches alternating patterns (`A, B, A, B, A` — three `A`s in five iterations, never three in a row) that escape the consecutive rule. AgentPatterns' `LoopGuard` uses a similar shape (per-signature global occurrence count + consecutive counter + flat-step counter); K-of-N is not a canonical industry primitive, but the layered consecutive+cumulative shape is.
-
-**Free upside: bounds runaway tool-arg validation feedback.** Tool-arg validation feedback is unbounded by design ([above](#repair-budgets) — the `is_error: true` channel lets the model self-correct multiple sequential Zod failures). If a model retries identical malformed args across iterations, the fingerprint matches (same `(name, args-hash)` tuple), the side-effect gate doesn't fire (validation rejected before the handler), and Class D catches it earlier than the `DEFAULT_MAX_ITERATIONS = 20` backstop — with proper subtype telemetry instead of a silent iteration-cap trip.
-
-When either trigger fires:
-
-- `completeIteration` returns `{ kind: "degrade", reason }`
-- Orchestrator posts the degraded reply
-- `turn_iterations.degrade_reason` is `stuck_loop` (consecutive) or `stuck_loop_cumulative` (cumulative)
-
-The hard cap `DEFAULT_MAX_ITERATIONS = 20` remains as the backstop. Hitting it also trips a degrade with `reason: "iteration_cap"`. **Invariant:** every degraded turn has either a classifier outcome or a backstop trigger (`iteration_cap`). Degrade never fires silently.
-
-### Prerequisite: tool side-effect classification
-
-The side-effect gate reads `ToolSpec.sideEffectful`, an optional boolean (`src/agent/tools.ts`).
-
-**Default:** `true` (fail-safe). A read-only tool is the surprising case, not the default; a missing flag should never cause Class D to wrongly trip on a tool that genuinely makes progress. Tools opt in to `sideEffectful: false`:
-
-- File reads: `read_file`, `list_files`
-- Web reads: `web_search`, `web_answer`, `fetch_url`
-- Memory reads: `memory_recall`, `memory_reflect`, `core_memory_read`
-- Scheduling and pipeline reads: `list_tasks`, `list_pipelines`
-- Sub-agent tools: text in, text out
-- Clock: `get_current_time`
-
-`memory_reflect` is read-only despite being billable — its synthesis writes nothing, and a stuck loop calling it with identical args is exactly what Class D should catch. `core_memory_read` reads agent-owned state (blocks the agent itself writes via `core_memory_update`); identical repeat calls also make no progress and should trip the gate.
-
-**Field shape.** `sideEffectful?: boolean` on `ToolSpec`, with consumers reading `spec.sideEffectful ?? true`. Optional-plus-consumer-default matches the existing `parallelSafe?` convention on the same interface and keeps the migration trivial — third-party / plugin tools added later inherit the fail-safe default without touching their spec.
-
-Adding the field is a one-shot migration: extend `ToolSpec` in `src/agent/tools.ts`, default to `true` at the consumer level, mark the read-only set above as `false`. Without this migration, the side-effect gate defaults to "always trip" and Class D never fires — so the migration is a precondition for shipping Class D detection, not an optional follow-up.
+**Side effects.** The gate reads `ToolSpec.sideEffectful`, where unset means true, so a forgotten flag can't make Class D stop a tool that makes progress. Tools that declare false: `read_file`, `list_files`, `web_search`, `web_answer`, `fetch_url`, `memory_recall`, `memory_reflect` (billed, but it writes nothing), `core_memory_read`, `list_tasks`, `list_pipelines`, `get_current_time` and the sub-agent tools.
 
 ### Volume cluster trigger `[confirmed]`
 
-The fingerprint above catches the loop doing the *same work* repeatedly — `(name, args)` matches twice. It does not catch the loop doing *similar work at high volume* — six `generate_image` calls with different prompts, eight `web_search`es with varying queries. Each call is unique by fingerprint, so the existing trigger ignores it. The LLM's softmax attention budget does not make the same distinction: every additional same-tool result block dilutes attention on the original user intent, and the lost-in-the-middle effect compounds as same-tool results stack. Class D today catches the *repetition* corner case of loop pathology; the volume-cluster trigger closes the *accumulation* case.
+The fingerprint misses similar work in volume: six `generate_image` calls with six prompts. Every further result from one tool dilutes the model's attention on the request, whether it succeeded or failed, so this trigger counts volume and not failures.
 
-The mechanism is intentionally outcome-agnostic. A failure-only counter under-fires: ten successful `web_search`es returning slightly different but redundant results dilute attention as much as ten failures, and the existing class-C/D plumbing already handles the all-failure case via fingerprint-on-identical-retry. The gap is "the loop made progress per-call but not per-turn" — a signal only volume captures.
+**Mechanism.** Per tool and turn, it counts the *iterations* that called the tool. Once that reaches `ToolSpec.invocationBudget`, the next iteration's calls to it are intercepted as a whole: none runs, and each gets a synthetic `is_error` result under its own id, tagged `harness: "volume_nudge"` so later counts skip it.
 
-#### Mechanism
+- **Iterations, not calls.** Ten parallel images is one decision by the model, and may be what the user asked for. It isn't a cost control: one admitted batch can hold up to 64 calls.
+- **Implementation note: derive, don't store.** The count is recomputed from the turn's messages. Each iteration is its own activity and may run in another process, where a counter in memory would restart at zero.
+- **The nudge** says how many times the tool was called and how many calls succeeded or failed, with the failures' first lines, and ends: "Do NOT call `T` again this turn. Either reply to the user with what you have, ask a clarifying question, or use a different tool."
 
-A per-tool **batch** counter increments once per *iteration* that emits any `tool_use` block targeting tool `T`, scoped to one turn. When the prior-batch count for `T` reaches `T.invocationBudget`, the next iteration's same-tool batch is intercepted **as a whole**: every `tool_use` block targeting `T` in that iteration is replaced with an `is_error: true` `tool_result` (paired by id), the handlers never run, and the loop synthesizes one telemetry emission for the batch.
-
-**Per-iteration, not per-block.** The cluster trigger targets the model's *decision pattern* across iterations, not the parallelism within one decision. An iteration emitting 10 parallel `tool_use` blocks for `T` is one batch — the model made a single decision to call `T` with 10 arguments. A user requesting "generate 10 images" usually produces either one iteration with 10 parallel blocks (one batch, admitted) or ten sequential iterations (ten batches, intercepted starting at the budget). The failure mode the trigger catches — "model didn't see this result and decide it was enough, then decided to call again anyway" — is per-iteration behavior. Counting per-block would conflate that failure with legitimate user-explicit batches and parallel-safe tool fan-out, producing false positives like "I can only generate 2 of your 10 requested images."
-
-A by-product: an admitted batch can contain up to 64 parallel calls, past which a call is answered `call_cap`. The trigger isn't a cost control; per-call cost ceilings belong to per-tool rate limits / cost caps elsewhere. The trigger's job is loop-pathology detection.
-
-**Implementation note: derive, don't store.** The batch counter must be recomputed by scanning the iteration's accumulated message array on each check, not maintained as a closure variable. Each iteration is an activity of its own, and may run in another process — a counter held in memory would reset to zero, silently letting the budget reset mid-turn. Deriving from the message array reflects the actual current state, and the scan is O(N) over a single-turn message array (cheap at the iteration count cap).
-
-Nudge text branches on outcome mix in the existing history:
-
-- **All failures:** "You have called `T` N times this turn and every attempt failed. Reasons: …"
-- **Mixed:** "You have called `T` N times this turn — K succeeded, M failed. Reasons: …"
-- **All success:** "You have called `T` N times this turn — K succeeded."
-
-Each ends: "Do NOT call `T` again this turn. Either reply to the user with what you have, ask a clarifying question, or use a different tool."
-
-The batch counter persists across the whole turn regardless of per-call outcome. Volume is the signal: successful same-tool results dilute attention the same as failed ones (the softmax weight on the original user intent shrinks either way), so the budget is a volume cap, not a failure cap. A model that wants more bandwidth for one tool than its budget allows should ask the user or switch tools — that's the redirect the nudge text enforces. The reset happens at the turn boundary, not within a turn.
-
-#### Per-tool budgets on `ToolSpec`
-
-`ToolSpec` grows an optional `invocationBudget?: number`. Consumers read `spec.invocationBudget ?? DEFAULT_INVOCATION_BUDGET` (default `5`), matching the existing optional-plus-consumer-default convention for `parallelSafe?`, `sideEffectful?`.
-
-Budgets cap **iterations**, not individual calls. A budget of `B` admits the first `B` iterations in which the model emits any tool_use for `T`; the `(B+1)`th iteration's whole same-tool batch intercepts.
-
-| Tool class | Budget | Why |
+| Tool | Budget (iterations) | Why |
 |-|-|-|
-| Image generation | 2 | 2 iterations of image-gen attempts before the trigger fires. Each iteration can be one call or a parallel batch — the across-iteration count is what catches the retry-loop failure mode. |
-| `web_search`, `fetch_url` | 5 | 5 iterations — genuine multi-source research distributed across iterations is normal up to ~5. |
-| `read_file`, `list_files` | 10 | 10 iterations. Codebase exploration usually batches multiple reads per iteration, so this is a generous across-iteration cap. |
-| `memory_recall`, sub-agent tools | 3 | Repeated recall iterations on one turn usually means the model isn't finding what it wants — nudge to switch tactics earlier. |
-| Default | 5 | Conservative fail-safe; tune from telemetry. |
+| `generate_image` | 2 | Repeated attempts are the failure this catches |
+| `memory_recall`, sub-agent tools | 3 | Repeated recalls mean the model isn't finding it; repeated delegation runs away |
+| `read_file`, `list_files` | 10 | Exploration |
+| Everything else | 5 | `DEFAULT_INVOCATION_BUDGET` |
 
-The field is keyed on `tool` not on `(tool, args)` — ten `read_file` iterations against ten different paths is normal exploration (10 batches against budget 10), but ten different prompts to `generate_image` across ten iterations is the failure mode this catches. Distinguishing by args at the budget layer would re-create the fingerprint's blind spot.
-
-#### Composition with the fingerprint trigger
-
-Both triggers run concurrently. They catch disjoint patterns:
-
-- **Fingerprint** trips on `(name, args)` repetition: same tool, same args, 3 consecutive or 5 cumulative iterations.
-- **Volume cluster** trips on across-iteration `name` repetition regardless of args: same tool emitted in `> budget` distinct iterations.
-
-A loop that varies args to evade the fingerprint hits the volume trigger. A loop that doesn't vary hits the fingerprint first. Neither fires when the model uses different tools (legitimate multi-step work) or the same read-only tool across many iterations within budget (legitimate exploration). A single iteration with many parallel same-tool blocks is one batch — neither trigger interprets it as a stuck signal.
-
-#### Trip semantics — redirect, not terminate
-
-The cluster trigger is a **repair**, not a degrade. When it fires:
-
-- The intercepted `tool_use` is **not** executed. No handler runs, no side effect, no provider cost.
-- The synthetic `tool_result` is appended to the iteration's results, **carrying the intercepted `tool_use`'s `id`** to satisfy Anthropic's tool_use ↔ tool_result pairing requirement. It is tagged `harness: "volume_nudge"` ([prompt-caching.md](prompt-caching.md#stored-shapes-confirmed) → Stored shapes), so the outcome counts behind the next nudge skip it rather than reading it as a failure of `T`. The `tool_use` block exists in the assistant message regardless of handler execution; a matching `tool_result` must exist on the next user message or the API rejects the conversation. Intercept happens *after* the block lands in the assistant message and *before* the handler runs.
-- The loop continues — the model receives the nudge and emits its next response.
-
-If the model ignores the nudge and emits another `tool_use` for `T`, the args are likely identical to a prior call (the model has no new information). The existing fingerprint catches that as the consecutive trigger and degrades on `stuck_loop`. Volume cluster → fingerprint → degrade is the staircase; the volume trigger redirects, the fingerprint terminates.
-
-#### Telemetry
-
-```typescript
-{ event: "agent.repair", subtype: "volume_cluster", batchCount, callCount, blocksInBatch, budget, outcomeMix }
-```
-
-`batchCount` is the across-iteration counter the budget compared against; `callCount` is the total `tool_use` block count this turn (what the nudge text shows the model); `blocksInBatch` distinguishes a one-block iteration that intercepts (`blocksInBatch: 1`) from a parallel batch that intercepts as a unit (`blocksInBatch: N`). One emission per intercepted batch — not per blocked block.
-
-No separate degrade event — the cluster trigger is a repair. The follow-on degrade (if the model ignores the nudge) is the existing `stuck_loop` event.
-
-#### Prerequisite
-
-`ToolSpec.invocationBudget?` ships before the trigger code does, same way `sideEffectful` had to ship before the side-effect gate. Default-at-consumer (`?? DEFAULT_INVOCATION_BUDGET`) keeps the migration to a single PR — no per-tool retrofitting required for the trigger to light up; tool-specific overrides land incrementally as telemetry justifies them.
+**It redirects; the fingerprint terminates.** After a nudge the loop goes on. A model that ignores it tends to repeat a call it already made, and the fingerprint then degrades the turn. The two catch different things: the same call again, and one tool again whatever its arguments.
 
 ## Telemetry `[confirmed]`
 
-Every repair attempt, and every degrade decision but the iteration cap's, emits a structured log line (Pino `logger.warn`, **not** a published event, so it needs no `id`):
+Structured log lines at warn, with the turn's ids bound to the activity's logger:
 
 ```typescript
 { event: "agent.repair", subtype, instructions: { kind: "continuation_prompt" | "stream_replay" | "tool_args_cut_off" } }
-{ event: "agent.repair", subtype: "volume_cluster", batchCount, callCount, blocksInBatch, budget, outcomeMix }  // Class D, no instructions
-{ event: "agent.degrade", reason, subtype?, consecutiveCount?, cumulativeCount? }  // the counts for Class D
-{ event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
+{ event: "agent.repair", subtype: "volume_cluster", batchCount, callCount, blocksInBatch, budget, outcomeMix }  // one per intercepted batch
+{ event: "agent.degrade", reason, subtype?, consecutiveCount?, cumulativeCount? }   // the counts for Class D
+{ event: "agent.degrade.synthesis", reason, subtype?, tokensIn?, tokensOut?, durationMs, ok, fallback? }
+{ event: "agent.truncated", maxTokens }
 ```
 
-The durable record is `turn_iterations.degrade_reason`, kept until the turn's child rows are swept ([turn-workflow.md → Retention](turn-workflow.md#retention)). The structured logs are the per-attempt forensic record. The proposed evolution failure-reflector would read the rows and join the logs by `turnId`.
-
-**Baseline: child logger threaded through the loop.** Each turn activity creates `turnLogger = logger.child({ turnId, conversationId, … })` and passes it to the loop's functions. The classifier emits through `turnLogger.warn(...)`; subtype/instructions fields are added per-emission, and the turn's ids are inherited from the child's bound context. Future telemetry calls inside the loop get the run context for free without per-call ceremony.
-
-The per-emission alternative — `logger.warn({ turnId, conversationId, ... }, "...")` at every callsite — would thread the ids through the loop's params to the classifier anyway. The child logger costs one extra field, and every future emission inherits the context.
+- `batchCount` is what the budget was compared with, `callCount` what the nudge shows.
+- **An iteration-cap degrade logs only the synthesis event**, not `agent.degrade`; its row still says `iteration_cap`.
+- **A cooldown logs no event of its own:** its cause is `turns.failure_kind`, its streak `cooldown_state`.
+- **The durable record is the rows:** `turn_iterations.degrade_reason` and the outcome, which says when a replay was used, until the [retention](turn-workflow.md#retention) sweep; `turns.failure_kind` for an errored turn. The proposed failure-reflector ([evolution.md](evolution.md)) would read them and join the logs by `turnId`.
 
 ## Where the layers compose `[confirmed]`
 
 ```
-turn workflow's activities                   (Class A: each activity's attempts)
-  └── the loop's functions                    (Class C per-subtype budgets, Class D fingerprint)
+turn workflow's activities                   (Class A: each activity's attempts, then a pause)
+  └── the loop's functions                    (Class C budgets, Class D)
         └── FallbackLlmProvider               (Class A provider chain)
               └── Anthropic / OpenAI adapter  (SDK-level HTTP retries)
 ```
 
-Each layer handles one class. None of them double-handles another layer's class:
+Each layer handles one class:
 
-- SDK adapters retry on HTTP-level transient codes only. **Class C parse failures (malformed JSON in the streamed `input_json_delta` accumulator) are wrapped at the throw site as `ProviderProtocolError`** before propagating. The wrap is essential — without it, the bare `SyntaxError` has no `status` field and `FallbackLlmProvider` would treat it as a transient network failure.
-- `FallbackLlmProvider` tries next provider on Class A; propagates everything else. Its `isRetriableProviderError` predicate stays binary (`true` = try next, `false` = propagate); the trick is an `instanceof ProviderProtocolError` guard placed before the `status == null → true` rule, so Class C escapes the chain without changing the predicate's two-way shape. This is the **only** Class C interaction with the provider layer — once propagated, the in-loop classifier owns the rest.
-- The in-loop classifier owns all Class C/D handling for callsites inside the agent loop.
-- Non-loop Class C callsites (evolution drains, summarization — see "Outside the agent loop" above) use single-call retry inside `chatTyped` / wrapper; they never reach the classifier.
-- Class A failures that escape the provider chain (a mid-stream socket reset or an unfinished stream after the first event) fail the `llmIteration` attempt; its retry re-runs just that iteration, rebuilding the earlier ones from their stored rows. Out of attempts, the turn pauses ([turn-workflow.md → Pauses](turn-workflow.md#pauses)).
+- **Adapters** retry transient HTTP codes only. They wrap a parse failure as `ProviderProtocolError` where it is thrown: a bare `SyntaxError` has no `status`, so the chain would take it for a network failure.
+- **`FallbackLlmProvider`** tries the next provider on Class A and propagates everything else. `isRetriableProviderError` checks for `ProviderProtocolError` and `RefusalError` before its rule that an error with no status is retriable: neither carries one, and a refusal must not be re-routed.
+- **A Class A failure that escapes the chain**, such as a socket reset after the first event, fails the `llmIteration` attempt. Its retry runs that iteration again over the stored earlier ones.
 
-## Out of scope / explicit non-goals `[confirmed]`
+## Out of scope `[confirmed]`
 
-| Idea | Why excluded |
+| Idea | Why not |
 |-|-|
-| Temperature bumping on retry | Folk wisdom — no framework codifies it. Anthropic explicitly recommends against naive same-prompt retry for empty `end_turn`. Sampling tweaks can be added if real telemetry shows they help; not part of the baseline design. |
-| Schema simplification on retry (flatten nested objects, drop optional fields) | `tool-input-coercion.ts` handles stringified objects; `jsonrepair` handles malformed JSON. Schema rewriting on retry adds a moving target without closing a class these two don't already cover. |
-| Constrained decoding (OpenAI strict mode, OpenRouter structured outputs, grammar-constrained sampling) | Eliminates the parse-failure class at the source. Lives in [providers.md](providers.md) and the `LlmProvider` interface, not here — orthogonal to the repair pathway. Where constrained decoding is in effect, the in-loop classifier still runs but has nothing to repair. |
-| Per-tool fallback model chains (`models: [primary, fallback]` at the tool spec) | Per-profile fallback belongs in the provider resolver, not at tool granularity. Tracked in [providers.md](providers.md). |
-| Failure-rate circuit breaker per conversation ("this model is bad here, suggest `/model`") | Could surface as a steering rule from telemetry; doesn't belong in the loop. |
-| Activity-based tool timeouts | Stuck *tools* — covered separately in [agents.md](agents.md) → Activity-Based Timeouts. This doc covers broken *responses*. |
+| A higher temperature on retry | No evidence it helps, and Anthropic advises against retrying an empty turn with the same prompt |
+| Simplifying the schema on retry | `tool-input-coercion.ts` handles stringified objects and `jsonrepair` malformed JSON; rewriting schemas closes nothing they leave |
+| Constrained decoding | It removes the parse failure at the source, and belongs to [providers.md](providers.md) |
+| Stuck tools | [agents.md → Activity-Based Timeouts](agents.md) |
+| Fallback models per tool | Fallback is per profile, in the provider resolver |
 
-## Deferred follow-ups `[proposed]`
+## Follow-ups `[proposed]`
 
-Decisions taken with their follow-up trigger. Not blockers — listed so the rationale is durable and reviewers don't relitigate.
+None is built. Each waits for a sign that it is needed.
 
-1. **Per-conversation repair budget.** Current design budgets per-turn. Per-conversation would catch "this conversation keeps repairing" without an extra signal but risks one bad model burning budget across many turns. Wire if telemetry shows the same conversation repairing on most turns.
-2. **`repair_attempts` column on `messages`.** `turn_iterations.outcome` records a consumed replay and the post-stream verdict until the retention sweep. A JSONB column would keep that for good, for the failure-reflector to query by SQL. In the interim the `agent.repair` / `agent.degrade` structured logs (see [Telemetry](#telemetry-confirmed)) carry the same forensic data — the reflector joins logs to turns by `turnId` without an extra column. Wire when SQL access becomes necessary.
-3. **Per-provider Class C rate counter with paging threshold.** A per-provider counter (`agent.classC.rate{provider}`) with a threshold ("rate > 10% over 1h → page") would surface a degraded provider before the bill. Wire when there's a metrics sink to attach to.
-4. **Per-adapter `decodeRefusal` hook for OpenAI-compat.** OpenAI-compat refusals that don't take an OpenAI shape are not detected in v1, and an empty one degrades through the empty-content path (see [Class C](#class-c-model-misbehavior-confirmed)). Wire a permissive regex-default hook when telemetry shows the wasted continuation-prompt budget is a real cost driver.
-5. **Telemetry-driven degraded → cooldown escalation.** Today repeated degrades on the same conversation surface in the logs but never escalate. A threshold ("5 degrades within 10 minutes → enter cooldown") would treat chronic in-loop failure as equivalent to a Class B failure for circuit-breaker purposes. Wire when telemetry shows real conversations stuck in repeat-degrade loops.
-6. **An `invariant` failure kind.** A history-invariant violation fails as `internal`, like any other bug. Wire a kind for it when the failure-reflector wants it separated.
-
-The failure-reflector's downstream consumption — proposing steering rules from repair-subtype telemetry — lives in [evolution.md](evolution.md), not here.
-
-## Related docs `[confirmed]`
-
-- [turn-workflow.md](turn-workflow.md) — the turn's durability; the repair budgets are replayed from its stored iterations.
-- [agents.md](agents.md) → Tool Architecture — the `is_error: true` `tool_result` channel used here for schema-validation feedback.
-- [providers.md](providers.md) — `FallbackLlmProvider` and Class A handling.
-- [transport/streaming.md](transport/streaming.md) — degraded replies use the same delivery path as normal replies.
-- [evolution.md](evolution.md) → failure-reflector — the proposed reader of failed and degraded turns, from their rows.
+| Follow-up | When |
+|-|-|
+| A repair budget per conversation | One conversation repairs on most turns |
+| Repair attempts kept past the retention sweep, for SQL | The failure-reflector needs history |
+| A rate of Class C failures per provider, with an alert | There is a metrics sink |
+| A `decodeRefusal` hook per OpenAI-compatible provider | The wasted continuation prompts cost something |
+| Repeated degrades arming the cooldown (say 5 in 10 minutes) | Conversations loop on degraded replies |
+| An `invariant` failure kind, apart from `internal` | The failure-reflector wants it |
