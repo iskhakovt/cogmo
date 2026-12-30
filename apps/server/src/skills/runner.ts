@@ -144,7 +144,7 @@ export interface SkillRunner {
     signal?: AbortSignal;
   }): Promise<RegisterResult>;
   /**
-   * Register's checks on `sha`, without its deploy (design/skills.md → Dry
+   * Register's checks on `sha`, without its deploy (design/skills-deploy.md → Dry
    * run). An abort of `signal` throws its reason, as `register`'s does.
    */
   checkRegister(opts: {
@@ -230,7 +230,7 @@ export interface SkillRunner {
      *   - cron-fire: `skill-cron:${skillId}:${scheduledFor}`
      *   - agent-loop tool call: `skill-tool:${ToolCallContext.idempotencyKey}`
      *
-     * See design/skills.md → At-most-once invocation.
+     * See design/skills-runs.md → At-most-once invocation.
      */
     idempotencyKey?: string;
     /** Who the run acts for: `ctx.user()`, and the services `ctx.memory` / `ctx.files` reach. */
@@ -265,7 +265,7 @@ export interface SkillRunnerOptions {
   pyodidePackageCacheDir: string;
   /**
    * The wasm tier's other host-side directories: the published wheel directories and
-   * the children's process-group records (design/skills.md → Wasm-tier boundary).
+   * the children's process-group records (design/skills-runtime.md → Wasm-tier boundary).
    */
   wasm: {
     wheelsRoot: string;
@@ -310,7 +310,7 @@ export interface SkillRunnerOptions {
    * passes its `sandbox`; `cogmo skills` passes its own client and no
    * `sandbox`, so a container-tier run stays off it. Undefined when no
    * backend is configured: register then skips the compile and the checks
-   * (design/skills.md → Register-time CPython checks → The CLI's sandbox).
+   * (design/skills-deploy.md → Register-time CPython checks → The CLI's sandbox).
    */
   registerSandbox?: SessionSandbox;
   /**

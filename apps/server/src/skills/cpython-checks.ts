@@ -16,7 +16,7 @@ export interface CpythonCheckOutcome {
   testRunner: boolean;
 }
 
-/** Why register's CPython checks gave no outcome (design/skills.md → Register-time CPython checks). */
+/** Why register's CPython checks gave no outcome (design/skills-deploy.md → Register-time CPython checks). */
 export type CpythonCheckError =
   /** uv refused the lockfile's own content: a verdict on the lockfile, terminal for the tip. */
   | { kind: "lockfile_invalid"; detail: string }

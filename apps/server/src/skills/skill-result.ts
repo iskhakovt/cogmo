@@ -1,5 +1,5 @@
 /**
- * What a skill returned, as a message to its user (design/skills.md →
+ * What a skill returned, as a message to its user (design/skills-runs.md →
  * Scheduled results): whether there is anything to send, and its text.
  */
 

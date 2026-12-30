@@ -51,7 +51,7 @@ export const REGISTER_PAUSES = [
 export type RegisterPause = (typeof REGISTER_PAUSES)[number];
 
 /**
- * Register's checks on a sha, judged without its deploy (design/skills.md →
+ * Register's checks on a sha, judged without its deploy (design/skills-deploy.md →
  * Dry run). `refused` carries register's terminal rejections as
  * `RegisterResult.errors` words them, bounded; `stale_base` a sha `main` is
  * not an ancestor of; `unavailable` the check that could not run.
@@ -62,7 +62,7 @@ export type RegisterDryRun =
   | { kind: "stale_base"; sha: string; mainSha: string }
   | { kind: "unavailable"; sha: string; cause: RegisterPause; detail: string };
 
-/** The CPython runner's cut of one finding (design/skills.md → Register-time CPython checks). */
+/** The CPython runner's cut of one finding (design/skills-deploy.md → Register-time CPython checks). */
 const DRY_RUN_TEXT_CODE_POINTS = 400;
 
 /** The mark a cut leaves, here and in the skills image's cut of its checks' messages. */

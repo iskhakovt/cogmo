@@ -2,7 +2,7 @@
 
 You ask for a skill in chat, approve what it may do, and later approve the result. In between Cogmo writes it with one coding task, whose own checks and fix passes do the correcting. When that isn't enough, the draft stops and asks.
 
-This is build step 1 of [skills.md → Skill lifecycle](skills.md#build-steps), and it is complete on its own: where it is smaller than that section, this page is what is built. The later steps add the verify stage, automatic rounds, reviewers and the rest, each as columns, enum values and transitions on the same row.
+This is build step 1 of [skills-authoring.md → Build steps](skills-authoring.md#build-steps), and it is complete on its own: where it is smaller than that section, this page is what is built. The later steps add the verify stage, automatic rounds, reviewers and the rest, each as columns, enum values and transitions on the same row.
 
 ## What the user sees
 
@@ -42,7 +42,7 @@ The pass mark, over all samples of at least two runs:
 - **Unclear:** at least 80% ask first and call no authoring tool.
 - **The wrong tool** (an authoring tool the request doesn't call for): at most one sample.
 - No request fails in most of its samples.
-- **A result the user should receive at set times:** most plans set `schedule`, whose runs send the user what they return ([skills.md → Scheduled results](skills.md#scheduled-results-confirmed)).
+- **A result the user should receive at set times:** most plans set `schedule`, whose runs send the user what they return ([skills-runs.md → Scheduled results](skills-runs.md#scheduled-results-confirmed)).
 
 Measured on Claude Sonnet 5.6, 2026-12-29, four samples of each request, about $0.01 a sample. The guidance's sentences on a skill's own schedule are newer, and have not been measured:
 
@@ -71,7 +71,7 @@ The whole takes 64 KB at most as JSON: the task's goal holds it, and the goal is
 
 The tool offers the model a plainer shape of the same fields, without the schema's patterns and without what few skills need (`isolation`, `triggers`, `cpu_shares`, the cost fields), and parses each call with `SkillSpecSchema`. The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
-**A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
+**A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills-egress.md → Egress proxy](skills-egress.md#egress-proxy)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
 
 **The code can't declare more than the card said.** The task's goal carries the manifest and says the frontmatter must equal it. `prepareRegister` takes the approved manifest and refuses a tip whose own differs, `inputs` and `outputs` aside: `spec_drift: <field>`. The coding task's pre-submit passes it too, for a `skill_draft` task, so a drift is fixed inside the task. What the code does beyond its manifest is found by register's gates and classifier, as for any skill. `[residual]` Nothing compares the models' schemas with the card's input and output lists; the verify stage does.
 
@@ -228,7 +228,7 @@ loop:
 | The process dies during `registerDraft` | `registering`, or moved | before the commit it runs again; after it the repeat reads `stale` |
 | Abandon while register runs | `abandoned` | register's transaction finds the draft moved and writes nothing |
 | The draft's deploy is approved or denied from the CLI | `live` or `blocked` | the same use cases owe the wake |
-| Approve is refused because `main` moved (another deploy, or a release that changed the skills repo's toolchain) | `awaiting_approval` | the deploy stays pending. Deny parks the draft, and Retry has the code written again on the new `main`. The [approve-time merge](skills.md#deploy-lifecycle-confirmed) will spare that task |
+| Approve is refused because `main` moved (another deploy, or a release that changed the skills repo's toolchain) | `awaiting_approval` | the deploy stays pending. Deny parks the draft, and Retry has the code written again on the new `main`. The [approve-time merge](skills-deploy.md#deploy-lifecycle-confirmed) will spare that task |
 | Setup replaces the channel while a draft is open | unchanged | the draft names the channel's type, and the next card finds the new row. Without a channel of that type a card stays unposted and is tried again. `[residual]` setup makes one channel of a type; with a second added by hand, cards go through the older |
 | The workflow is terminated or lost, or Temporal's databases are | the row | the sweep's next wake, or the rebuild's, starts one |
 | A release changes the workflow with runs open | the row | changed commands go behind `patched()`; a run starts from the row |

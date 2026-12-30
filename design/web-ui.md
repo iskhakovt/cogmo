@@ -34,7 +34,7 @@ Reuses the agent loop verbatim: the turn reaches the Web UI only through the `De
   | `ready` | `{ conversationId }` | first on each stream | reads history |
   | `turn-start` | the turn's stream key | before the first event of a turn on a stream | shows the events after it as that turn's reply |
   | `turn-end`, `turn-abort` | `{}`, `{ message }` | the turn's stream ended | clears the running indicator |
-  | `history-changed` | the conversation id | a turn's exit committed (`persistTurn`, `failTurnAndArm`, `interruptTurn`), to every tab on the conversation (`DeliveryRouter.historyChanged`); or a scheduled skill's result was placed ([skills.md → Scheduled results](skills.md#scheduled-results-confirmed)) | reads history |
+  | `history-changed` | the conversation id | a turn's exit committed (`persistTurn`, `failTurnAndArm`, `interruptTurn`), to every tab on the conversation (`DeliveryRouter.historyChanged`); or a scheduled skill's result was placed ([skills-runs.md → Scheduled results](skills-runs.md#scheduled-results-confirmed)) | reads history |
   | `moved` | the conversation id | something is written for the conversation a system move took the tab's session to, while its stream is on another ([sessions.md → Web UI Sessions](transport/sessions.md#web-ui-sessions)) | opens that conversation |
 
   `turn-start` and the last two carry a bare id, which isn't JSON: a client that doesn't know the name skips the frame.

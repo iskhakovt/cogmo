@@ -30,7 +30,7 @@ export function describeSecret({ name, boundTo }: SecretFact): string {
 
 /**
  * What a deploy outcome tells the user about the version it concerns
- * (design/skills.md → Notifications and undo): what the manifest declares,
+ * (design/skills-deploy.md → Notifications and undo): what the manifest declares,
  * what the classifier detected, and why it got its tier.
  */
 export interface DeployFacts {

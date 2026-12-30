@@ -5,7 +5,7 @@ its dependencies. Writes the files to a fresh temporary directory, runs the tool
 there as a child in its own process group, killed at the suite's cap, and writes one `skill_tests_reply` line to
 stdout: `test_findings`, a finding per failed or errored test, or one for a run that ended otherwise, with the count
 of tests pytest's JUnit report holds; or `fatal` when the suite could not run. The host runs it in a session with no
-network interface (design/skills.md → Register-time tests).
+network interface (design/skills-deploy.md → Register-time tests).
 """
 
 import ast

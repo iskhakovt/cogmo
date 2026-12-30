@@ -505,7 +505,7 @@ export function buildCodingTaskFailureNoticeEvent(data: CodingTaskFailureNoticeD
 
 /**
  * A register's deploy, `live` or `pending_approval`, to post in the
- * conversation that asked for it (design/skills.md → Notifications and undo).
+ * conversation that asked for it (design/skills-deploy.md → Notifications and undo).
  * `skill-deploy-outcome` reads what the message shows from the deploy's row
  * and its version's manifest, so the event carries ids alone. A rejection has
  * no deploy and no event.
@@ -609,7 +609,7 @@ export function buildSkillCronFireEvent(data: SkillCronFireData) {
 
 /**
  * A scheduled skill run returned something to tell its user, owed by the
- * transaction that finishes the run (design/skills.md → Scheduled results).
+ * transaction that finishes the run (design/skills-runs.md → Scheduled results).
  * `skill-run-returned` reads the result from the run's row, so the event
  * carries ids alone.
  */

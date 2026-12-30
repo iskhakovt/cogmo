@@ -207,7 +207,7 @@ export interface EnsureSkillsCodingRepoArgs {
  *   - `unchanged` — row present, its `remote_url` in sync.
  *
  * The verify settings are {@link SKILLS_VERIFY_SETTINGS}, which run the
- * toolchain's `.cogmo/prepare` and `.cogmo/verify` (design/skills.md → The
+ * toolchain's `.cogmo/prepare` and `.cogmo/verify` (design/skills-deploy.md → The
  * skills repo toolchain): inserted with the row, and written over any other
  * values whenever a row exists, `origin` or not.
  *

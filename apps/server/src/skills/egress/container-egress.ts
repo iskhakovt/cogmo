@@ -29,7 +29,7 @@ export interface EgressGrant {
   mask: EgressMask;
 }
 
-/** The container tier's side of the egress proxy (design/skills.md → Egress proxy → One path). */
+/** The container tier's side of the egress proxy (design/skills-egress.md → Egress proxy → One path). */
 export interface ContainerEgress {
   /** For one session about to be created; an error means it has no way out. */
   session(): Promise<Result<ContainerEgressSession, CaBundleError>>;

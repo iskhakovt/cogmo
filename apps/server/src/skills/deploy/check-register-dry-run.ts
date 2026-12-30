@@ -5,12 +5,12 @@ import { type DeployDeps, requireRepo } from "./deploy-deps.js";
 import { prepareRegister } from "./register.js";
 import { cutDryRunText, type RegisterDryRun } from "./register-result.js";
 
-/** The CPython runner's bound on what it reports (design/skills.md → Register-time CPython checks). */
+/** The CPython runner's bound on what it reports (design/skills-deploy.md → Register-time CPython checks). */
 const MAX_FINDINGS = 100;
 
 /**
  * Register's steps 3 to 5 on `sha`, `prepareRegister`, without its deploy
- * (design/skills.md → Dry run): it writes nothing the deploy transaction or
+ * (design/skills-deploy.md → Dry run): it writes nothing the deploy transaction or
  * its post-commit steps write, only what the checks' sessions and caches
  * write. `signal` is checked at the start and once the checks return, as
  * register checks it, so an abort throws its reason rather than reading as a

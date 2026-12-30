@@ -33,7 +33,7 @@ export type RollbackDeployError =
  * button names it: restore the version it replaced through the forward
  * rollback, refused once the deploy is no longer the skill's live version —
  * read here for a precise answer, and checked again by the rollback, inside
- * its transaction (design/skills.md → Notifications and undo).
+ * its transaction (design/skills-deploy.md → Notifications and undo).
  */
 export async function rollbackDeploy(
   deps: DeployDeps,

@@ -32,7 +32,7 @@ import {
 } from "./reasons.js";
 
 /**
- * The door in front of mockttp (design/skills.md → Egress proxy → The gate).
+ * The door in front of mockttp (design/skills-egress.md → Egress proxy → The gate).
  * mockttp binds every interface, answers a `CONNECT` and mints a leaf before
  * any rule runs, and has no connection cap, so Cogmo owns the listening socket
  * and lets a connection through only with an admitted credential.

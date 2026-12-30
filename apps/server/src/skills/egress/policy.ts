@@ -22,7 +22,7 @@ import {
 
 /**
  * What the egress proxy does with one request: a pure function of the request
- * and its credential's admission (design/skills.md → Egress proxy → Per
+ * and its credential's admission (design/skills-egress.md → Egress proxy → Per
  * request). The proxy resolves nothing before it answers `forward`.
  */
 

@@ -262,7 +262,7 @@ A server whose config sets the `Mcp-Session-Id` header, which would put every co
 
 **It relies on protocol sessions** (`Mcp-Session-Id`), which the 2026-07-28 spec removes and the SDK in use still has. Under a client without them, a separate HTTP connection isolates nothing by itself: moving to that revision needs another way to tell a server which conversation is calling.
 
-One entry per server, driven by a pure `transition(entry, event)` in `pool-state.ts` that returns the next entry and its effects as data; `McpConnectionPool` feeds it, supplying the `AbortController` a connect runs under, and carries them out. Same shape as the skills worker machine ([skills.md](../skills.md) → Host-side worker lifecycle). An entry holds the server's health, its sessions, and the connections of ended sessions that calls still hold; a healthy server with nothing open has none.
+One entry per server, driven by a pure `transition(entry, event)` in `pool-state.ts` that returns the next entry and its effects as data; `McpConnectionPool` feeds it, supplying the `AbortController` a connect runs under, and carries them out. Same shape as the skills worker machine ([skills-runtime.md](../skills-runtime.md) → Host-side worker lifecycle). An entry holds the server's health, its sessions, and the connections of ended sessions that calls still hold; a healthy server with nothing open has none.
 
 | Session | Meaning |
 |-|-|
