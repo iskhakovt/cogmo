@@ -341,8 +341,6 @@ The guard sees Cogmo's canonical request; only the server checks what the provid
 - **`drop_block` as the setting to run with.** It waits for a period in which the counters show no unexplained mismatch outside `site: "stage"`.
 - **Strict mode,** after [One Prefix per Conversation](#one-prefix-per-conversation-proposed): `throw` in the integration tier, `assertEpochOpening` and `assertThinkingNeverReturns` in the [harness](#harness-confirmed), and live scenario B with an image turn and a summarization fork.
 
-
-
 ## Cache Intent `[confirmed]`
 
 `ChatParams` has an optional field, set only by callers whose transcript will be sent again:

@@ -18,7 +18,7 @@
  *   set -a; . ./.env; set +a; LIVE=1 pnpm test:live
  *
  * `LIVE_MODELS` (comma-separated) runs the scenario on other models than
- * Sonnet 5, the seeded default chat model.
+ * the seeded default.
  */
 
 import { randomUUID } from "node:crypto";
