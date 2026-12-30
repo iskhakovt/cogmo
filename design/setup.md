@@ -25,7 +25,7 @@ cogmo gen-key                 # print a fresh master key to stdout
 
 ### Interactive flow
 
-The wizard is a linear sequence of steps. Each names what is configured and offers to keep, add or replace it, and an optional one can be skipped. A credential with a live check is checked first. A Telegram, Tavily or GitHub one that fails is not stored, and the wizard moves on. The LLM provider, Claude Code token and voice steps can save one that failed (the provider is stored before the check's result is shown, `todo.md`). fal.ai and image-provider keys get no live check.
+The wizard is a linear sequence of steps. Most name what is configured and offer to keep, add or replace it (the Tavily and fal.ai prompts don't say whether a key is stored), and an optional one can be skipped. A credential with a live check is checked first. A Telegram, Tavily or GitHub one that fails is not stored, and the wizard moves on. The LLM provider, Claude Code token and voice steps can save one that failed (the provider is stored before the check's result is shown, `todo.md`). fal.ai and image-provider keys get no live check.
 
 Before the first step, the wizard needs the master key and the environment `cogmo serve` needs, migrates the database and seeds the default user, profile and channels.
 
@@ -98,7 +98,7 @@ Every secret-bearing input supports the `_FILE` convention (Docker-style — poi
 
 The LLM key, Telegram token, Tavily key and GitHub PAT are checked as in the wizard, *before* anything touches the database: a failure aborts the run before it migrates, resets or stores anything, and lists the inputs that failed. fal.ai's key and the Claude Code token get no live check, and an error shows on first use.
 
-Re-running replaces what it sets, and loses what hangs on it (`todo.md`): the provider of the same name loses every model route but the one set here, the Telegram channel loses its sessions, and the GitHub identity gets a new SSH signing key to install.
+Re-running replaces what it sets, and loses what hangs on it (`todo.md`): the provider of the same name loses every model route but the one set here, the Telegram channel loses its sessions, and the GitHub identity gets a new SSH signing key to install. Replacing Telegram fails once one of its identities has approved a skill, and what the run stored before that stays.
 
 Exits 0 on success, non-zero on missing required env vars or validation failures. No prompts.
 
@@ -120,7 +120,7 @@ Provider and model management after first-run lives in dedicated subcommands so 
 | `cogmo model set <id> --provider <name> <change>` | Change one setting of a routing row, keeping the row: `--extra-body '<json>'` or `--clear-extra-body` on an OpenAI-compatible provider, `--effort LEVEL` or `--clear-effort` on an Anthropic one. Takes effect on restart. |
 | `cogmo model list [--model <id>] [--provider <name>]` | Show routing rows with effective limits and source (`db`/`litellm`/`default`). |
 | `cogmo model remove <id> [--provider <name>]` | Remove one row or every row for the model. |
-| `cogmo model refresh` | Ask `serve` to fetch the model catalog now; refused while `MODEL_CATALOG_URL` is `off`. `cogmo model list` shows the result ([providers.md](providers.md#limits-resolution)). |
+| `cogmo model refresh` | Ask `serve` to fetch the model catalog now; refused while `MODEL_CATALOG_URL` is `off`. `cogmo model list` shows when it was fetched, once a route exists ([providers.md](providers.md#limits-resolution)). |
 | `cogmo image-provider`, `cogmo image-model` | Add, list and remove image providers and models ([image-generation.md](image-generation.md)). |
 | `cogmo subagent` | Add, list and remove sub-agents ([agents.md](agents.md)). |
 
@@ -147,8 +147,8 @@ The `provider` and `model` CLIs share their domain functions with the wizard (`s
 | `channels`, `user_identities` ([transport/overview.md](transport/overview.md)), `steering_rules` | The Telegram channel with its allowlist and its channel rules |
 | `coding_repos` | The skills repo's row |
 
-The wizard starts no adapters: it persists config, and `cogmo serve` reads it at its next start. Voice and image settings are read live.
+The wizard starts no adapters: it persists config, and `cogmo serve` reads it at its next start. Voice settings and the image catalog are read live; a replaced image provider key takes a restart.
 
 ## Concurrent runs
 
-Migrating and seeding are idempotent and run every time, so nothing detects a fresh install. `cogmo seed` and `cogmo setup` migrate and seed the default user, profile and channels; `cogmo serve` migrates, seeds only the fal catalog and the web channel, and refuses to start without a default user and profile; `pnpm db:migrate` migrates. All of them run under one session-level advisory lock (`bootstrapLock`, `src/db/bootstrap-lock.ts`), taken on a reserved connection before any transaction opens, so concurrent runs migrate one at a time and each sees what the previous holder seeded. The lock needs a pool of at least two connections, and refuses a smaller `max` before taking it. A `max` from the URL or `PGMAX` counts as its number, rounded up; one that isn't a number opens no connection, so the lock refuses it too. `cogmo setup` holds it across migrate, `--reset` and the default seed, and again around the wizard's skills-repo init, not across the interactive prompts. The default profile's insert is also keyed on `uq_profiles_user_name`, and the direct and web channels' on `uq_channels_fixed_type`.
+Migrating and seeding are idempotent and run every time (in non-interactive mode, once the input has been validated), so nothing detects a fresh install. `cogmo seed` and `cogmo setup` migrate and seed the default user, profile and channels; `cogmo serve` migrates, seeds only the fal catalog and the web channel, and refuses to start without a default user and profile; `pnpm db:migrate` migrates. All of them run under one session-level advisory lock (`bootstrapLock`, `src/db/bootstrap-lock.ts`), taken on a reserved connection before any transaction opens, so concurrent runs migrate one at a time and each sees what the previous holder seeded. The lock needs a pool of at least two connections, and refuses a smaller `max` before taking it. A `max` from the URL or `PGMAX` counts as its number, rounded up; one that isn't a number opens no connection, so the lock refuses it too. `cogmo setup` holds it across migrate, `--reset` and the default seed, and again around the wizard's skills-repo init, not across the interactive prompts. The default profile's insert is also keyed on `uq_profiles_user_name`, and the direct and web channels' on `uq_channels_fixed_type`.

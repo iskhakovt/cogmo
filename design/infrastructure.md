@@ -13,7 +13,7 @@
 
 ## Local Development `[confirmed]`
 
-Testcontainers via `apps/server/scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), RustFS, Temporal and Hindsight as reusable containers, applies migrations, seeds and runs the non-interactive setup, then spawns the backend and the web UI's dev server with injected env vars. It needs `ANTHROPIC_API_KEY` in `.env`, and keeps a generated master key in `.dev/master-key`. No Docker Compose files needed. Temporal is the CLI's dev server with the `cogmo` namespace; it keeps its state in memory, so restarting its container drops every workflow, and the script then runs `cogmo temporal rebuild` ([temporal-rebuild.md](temporal-rebuild.md)).
+Testcontainers via `apps/server/scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), RustFS, Temporal and Hindsight as reusable containers, applies migrations, seeds and runs the non-interactive setup, then spawns the backend and the web UI's dev server with injected env vars. It needs `ANTHROPIC_API_KEY`, from the environment or `.env`, and keeps a generated master key in `.dev/master-key`. No Docker Compose files needed. Temporal is the CLI's dev server with the `cogmo` namespace; it keeps its state in memory, so restarting its container drops every workflow, and the script then runs `cogmo temporal rebuild` ([temporal-rebuild.md](temporal-rebuild.md)).
 
 ```bash
 pnpm dev         # start infra, the backend and the web UI
@@ -210,11 +210,11 @@ How the codecs are patched and confined: [transport/attachments.md](transport/at
 
 A deployment runs one Docker image, `cogmo`: the Node.js process and the built web UI. Each release publishes it with the two images its sandbox starts, `cogmo-devbase` for coding tasks and `cogmo-skills` for container-tier skills, at the same version. Each is a manifest list for `linux/amd64` and `linux/arm64`, so an ARM host runs all three natively. How they are built, tested and tagged: [ci.md → Publishing](ci.md#publishing-confirmed). The deployment needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
 
-Going back past the [cutover](orchestration-temporal.md#cutover-proposed) to Temporal, or past migration `0122_drop_conversation_contradiction_marker`, takes a database restore: the older build writes a column that is gone.
+Going back past the [cutover](orchestration-temporal.md#cutover-proposed) to Temporal, or past migration `0122_drop_conversation_contradiction_marker`, takes a database restore. That covers every build too old for a later constraint, such as `0084_transcript_head_epoch_reason`'s NOT NULL, so no migration has a rollback procedure of its own.
 
 ## Monitoring `[confirmed]`
 
-Cogmo exports OpenTelemetry metrics and traces over OTLP, and logs if asked, when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and nothing otherwise. [deploy.md](../deploy.md) lists what it exports, and [liveness.md](liveness.md) what to alert on. Temporal's own metrics cover task-queue backlog and workflow latency. LLM call counts, latency and errors, the count and latency of `retain`, `recall` and `reflect`, and messages per conversation have no metric (`todo.md`).
+Cogmo exports OpenTelemetry metrics and traces over OTLP, and logs if asked, when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and nothing otherwise. [deploy.md](../deploy.md) lists what it exports, and [liveness.md](liveness.md) what to alert on. Temporal's own metrics cover task-queue backlog and workflow latency. LLM call counts, latency and errors, the count and latency of `retain`, `recall` and `reflect`, the number of conversations and messages per conversation have no metric (`todo.md`).
 
 ## Temporal's UI (optional)
 
