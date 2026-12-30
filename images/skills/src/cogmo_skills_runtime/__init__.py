@@ -11,7 +11,7 @@ Three modules carry the runtime, and `abi` names the skill venvs:
   one is mounted.
 
 The TS host (`src/skills/worker-container/worker.ts`) spawns this package
-via `python3 -I -u -m cogmo_skills_runtime`. See `design/skills.md` ->
+via `python3 -I -u -m cogmo_skills_runtime`. See `design/skills-runtime.md` ->
 "Warm pool" for the protocol contract.
 
 Importing the package imports none of its modules. The host's populate

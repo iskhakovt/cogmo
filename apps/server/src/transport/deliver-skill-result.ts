@@ -1,5 +1,5 @@
 /**
- * Send a scheduled run's result to its user (design/skills.md → Scheduled
+ * Send a scheduled run's result to its user (design/skills-runs.md → Scheduled
  * results). The message's row is committed as `sending` before the send, and
  * only the attempt that inserted it sends, so a run has one send at most.
  */

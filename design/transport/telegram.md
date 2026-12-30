@@ -1,67 +1,68 @@
-# Telegram Adapter `[proposed]`
+# Telegram Adapter `[confirmed]`
 
-Telegram is the primary interactive channel. Personal DM with the bot — single user, long polling, text-first.
+Telegram is the primary interactive channel. Personal DM with the bot — single user, long polling.
 
 ## Decisions
 
 | Decision | Value | Why |
 |-|-|-|
-| Library | grammY (v1.41+) | TypeScript-first, 1.7M weekly downloads, active maintenance |
-| Transport | Long polling for v0 | No SSL/webhook setup needed |
-| Scope | DMs only — ignore group chats for now | Personal assistant, no group semantics needed yet |
+| Library | grammY | TypeScript-first, actively maintained |
+| Transport | Long polling | No SSL/webhook setup needed |
+| Scope | DMs only; a group's updates are dropped | A personal assistant, and a reply can carry the user's memory |
 
 ## Adapter Behavior
 
-Implements `AdapterModule` contract (`channelType` + `setup()`). Token extracted from `channel.credentials`. See [adapters.md](adapters.md) for the `Adapter` / `Transport` interfaces.
+**Private-chat gate:** the first middleware after the update-id tracker drops any update from outside a private chat (messages, edits and taps alike, and an update with no chat), since a reply would carry the user's memory to every member. It sends nothing and logs one line with the chat's id and type.
 
-**Private-chat gate:** `[confirmed]` the first middleware after the update-id tracker drops any update whose `chat.type` is not `private` — group, supergroup and channel messages, edits and callback taps alike, and an update with no chat — with no reply and one info log line naming the chat's id and type, since a reply carries the user's personal memory to every member of the chat. Dispatch opens a conversation with `isPrivate` from the chat's type.
-
-**Sender gate:** the middleware after the private-chat gate asks `transport.senders.admits(String(ctx.from.id))` and drops an update the channel doesn't admit ([identity.md](identity.md) → Allowlist enforcement). An update with no `from` stops there too: it has no sender to admit, and no handler takes one. A dropped update counts as handled, so `stop()` confirms it and a restart doesn't redeliver it.
+**Sender gate:** the middleware after the private-chat gate asks `transport.senders.admits(String(ctx.from.id))` and drops an update the channel doesn't admit ([identity.md](identity.md) → Allowlist enforcement). An update with no `from` stops there too: it has no sender to admit, and no handler takes one. A check that throws drops it as well. A dropped update counts as handled, so `stop()` confirms it and a restart doesn't redeliver it.
 
 **Inbound:**
-1. `bot.on("message:text")` — resolve/create session via `transport.resolveSession()` / `transport.createConversation()`
-2. Send `sendChatAction("typing")` immediately
-3. Call `transport.emit(session.id, content)`
+1. An open `/profile` or `/repo` dialog takes the text first.
+2. `sendChatAction("typing")` goes out. It lasts 5 s; an append-only stream repeats it every 3.5 s, one that edits messages doesn't.
+3. Dispatch appends to an open boundary hold. Otherwise it resolves the session, checks for a [resume prompt](sessions.md#boundary-hold-resume--start-fresh-prompt-confirmed), creates a conversation if there is none, and emits, resolving once more on `session_closed`.
 
-Photos, documents and voice notes upload their original bytes through `transport.uploadAttachment` and emit a block carrying the path; `writeTurnUserRow` normalizes the images and checks the documents ([attachments.md](attachments.md)). `[confirmed]` A document's media type is Telegram's `mime_type` unless that is missing or `application/octet-stream`, the type a client sends for a file it doesn't recognise. Then the content decides between text and binary, and the `file_name` extension (`mime-types`) names the type within each. Text is valid UTF-8 with none of the WHATWG MIME Sniffing Standard's binary data bytes in its first 8,000 bytes (git's window); it keeps a `text/*` type, or `application/pdf` for an all-ASCII PDF, and is otherwise `text/plain`, since mime-db maps some source files to binary types (`.ts` to `video/mp2t`). Binary takes the extension's type, or stays `application/octet-stream`. A JPEG, PNG, GIF or WebP document routes to an image block; any other image format stays a document, since no vision route reads it. No route serves the stored original back over HTTP, so an inferred `text/html` reaches only the model. `[confirmed]` A document's block, an `image/*` one included, carries its `file_name` as `name`. A document whose `file_size` exceeds the Bot API's 20 MB download limit, which `getFile` refuses, is emitted as a size-only block (`bytes`, no path) naming the file, without a download, so the user gets the too-large placeholder rather than silence. Any other file over the limit, by its declared size or by `getFile`'s refusal, is not emitted; the bot replies that the file is too large and names the limit.
+**Files.** Photos, documents and voice notes are stored as sent through `transport.uploadAttachment`, and the message carries their path. The turn normalizes them ([attachments.md](attachments.md)).
 
-**Platform address:** `String(ctx.chat.id)` — delivery target for `sendMessage`. The private-chat gate admits only DMs, so it equals the user's Telegram ID.
+| A document | Becomes |
+|-|-|
+| With Telegram's `mime_type` | That type |
+| With none, or `application/octet-stream`, which a client sends for a file it doesn't know | Text or binary by its content, then the `file_name` extension names the type within each |
+| … whose content is text: valid UTF-8 with no binary byte in its first 8,000 | A `text/*` type, `application/pdf` for an all-ASCII PDF, or else `text/plain`, since mime-db maps some source files to binary types (`.ts` to `video/mp2t`) |
+| … whose content is binary | The extension's type, or `application/octet-stream` |
+| JPEG, PNG, GIF or WebP | An image block. Other image formats stay documents, since no vision route reads them |
+| Declared over 20 MB, the Bot API's download limit | A block with its name and size only, so the user gets the too-large placeholder |
 
-**Platform user handle:** `String(ctx.from.id)` — the user's Telegram ID, passed to transport for identity resolution.
+Any other file over the limit, or one `getFile` refuses as too big, isn't emitted; the bot replies that it is too large. A document's block carries its `file_name`. No route serves the stored original over HTTP, so an inferred `text/html` reaches only the model.
 
-**Session lifecycle:** One long-lived session per DM. Created on first message, never expires. `/new` and `/resume` close and recreate.
+**Ids.** The platform address is `ctx.chat.id`, and the user handle `ctx.from.id`. In a DM they are the same.
 
-**Control commands:** intercepted by the adapter, never reach the agent. Each maps to a `Transport` method (see [adapters.md](adapters.md)).
+**Session lifecycle:** One active session per DM. One quiet past the idle window is closed at the next lookup; `/new` supersedes it and `/resume` swaps it, each in one transaction.
+
+**Control commands** never reach the agent. Each calls a `Transport` method:
 
 | Command | Transport call | Purpose |
 |-|-|-|
 | `/start` | — | Welcome message (Telegram convention). |
-| `/new [profile]` | `closeSession` + `createConversation` | Close current, start fresh. Optional profile name. |
-| `/sessions` | `conversations.list` | Show user's conversations (see UX below). |
-| `/resume <alias>` | `closeSession` + `resumeConversation({ alias })` | Switch the DM to an existing conversation by alias. |
+| `/new [profile]` | `createConversation({ supersede: true })`; during a boundary hold, `boundary.resolve` | Close current, start fresh. Optional profile name. |
+| `/sessions` | `conversations.list` | Show user's conversations (below). |
+| `/resume <alias or id>` | `resumeConversation`; during a boundary hold, `boundary.resolve` | Switch the DM to an existing conversation. |
 | `/name <alias>` | `conversations.setAlias` | Set/clear an alias on the current conversation. |
-| `/end` | `closeSession` | Close current session without opening a new one. Next message creates a new conversation. |
+| `/end` | `closeActiveSession` | Close current session without opening a new one. Next message creates a new conversation, or raises the resume prompt. |
 | `/profile` | `profiles.list` | Show current profile + list available. |
 | `/profile switch <name>` | `conversations.setProfile` | Change the active profile of the current conversation. Effective next turn. |
-| `/profile new <name>` | `profiles.create` | Interactive flow to collect prompt/model/tools, then create. |
+| `/profile new <name>` | `profiles.create` | Interactive flow: prompt, model, confirm. Tools get a default. |
 | `/profile edit <name>` | `profiles.update` | Interactive flow to change fields. |
 | `/profile delete <name>` | `profiles.delete` | Errors while conversations, message history, schedules that run as it, or steering rules scoped to it reference it; the reply names what to clear. |
 | `/model [<model>]` | `models.list`, `profiles.update({ model })` | Without arg: show current + list. With arg: change the active profile's model. |
 
+The rest are listed in `command-routes.ts` (`/profile`'s other subcommands in `commands/profile.ts`) and described in the docs that own them: `/compact`, `/classes`, `/compartments`, `/repo`, `/mcp`, `/repair`, `/voice`, `/status`, `/skills`, `/disable`, `/enable`, `/schedules`, `/learned`, `/reflect`, `/cancel`.
+
 Errors from Transport (`profile_not_found`, `model_unavailable`, `alias_taken`, etc.) are mapped to user-friendly Telegram replies.
 
-### Session list UX
-
-`/sessions` adapts to size:
-
-- **≤10 conversations** — render an inline keyboard, one button per conversation labeled `<alias or preview>` (most-recent-first). Tap routes to `/resume <alias>` (or by ID if no alias).
-- **>10 conversations** — render a numbered text list with `/resume <alias>` shown as the action. Avoids Telegram's inline-keyboard density limits and keeps the surface text-only above the threshold.
-
-The threshold is a constant in the adapter (start with `10`, tune by feel).
+**`/sessions`** shows up to 10 conversations as buttons, most recent first. Past 10 it is a numbered list with `/resume <alias>`, since a long keyboard is unusable.
 
 **Outbound:**
-- `deliver()` calls `bot.api.sendMessage(platformAddress, content)`
-- Markdown rendering: Telegram MarkdownV2 with escape function. For v0, plain text (LLM output contains unescaped `_*[]` that breaks Telegram's parser).
+- `deliver()` renders the reply to Telegram HTML (`render.ts`), splits it at the message cap, and falls back to plain text when Telegram can't parse it. Streaming is in [streaming.md](streaming.md#telegram-stream-handle-confirmed).
 
 ## Forwarded Messages
 
@@ -73,7 +74,7 @@ Forwarded text is someone else's words, never the user's: not their statements, 
 | `from` | The sender's name, the hidden user's name, or the chat or channel title, followed by ` (signature)` when the post carries an author signature |
 | `sentAt` | When the original was sent, ISO 8601 |
 
-| Forwarded | Marked |
+| Forwarded | What is marked |
 |-|-|
 | Text, or a caption on a photo, document or voice note | The text block |
 | A photo or document with no caption | An empty text block ahead of the attachment, so the model knows who sent it |
@@ -163,48 +164,8 @@ A run's exit moves the state only while the state is still that run. Once `stop(
 | Unknown rejection | `failed` | A 4xx from setup (a 404 from a wrong `apiRoot`) or a bug, logged at error with the error; a restart would repeat it |
 | Process exit or crash | — | The next process starts at `idle`, and Telegram keeps the offset. Residual: Telegram redelivers every update not yet confirmed, handled ones included |
 
-## Module Layout
-
-`src/transport/adapters/telegram/`. `index.ts`'s `setup()` builds the bot and wires the pieces below in order.
-
-| Module | Holds |
-|-|-|
-| `adapter.ts` | `TelegramAdapter`: delivery, stream handles, voice, polling supervision and its `liveness()`, and a `stop()` that confirms handled updates |
-| `polling-state.ts` | The supervisor's states, how a run's exit reads, the 409 backoff, and the liveness projection |
-| `receive-outcome.ts` | Each `getUpdates` outcome as a receive sub-state change, and a Bot API error as a `ChannelError` |
-| `private-chat-gate.ts` | The first middleware, which drops an update from outside a private chat |
-| `sender-gate.ts` | The middleware ahead of every handler that drops an update the channel doesn't admit |
-| `command-routes.ts` | Command registration on the forward-dropping composer, `/start`, `/cancel`, the command menu |
-| `callback-routes.ts` | Inline-keyboard taps: boundary prompt, `/sessions`, plan, pipeline gate, skills approval |
-| `message-handlers.ts` | Text, photo, document and voice inbound, packed as `InboundContent` |
-| `inbound-dispatch.ts` | Per-chat serialized dispatch through the boundary-hold gate |
-| `commands/` | One module per command family; `reply.ts` holds the handler context and `TransportError` text, `lookup.ts` resolves typed ids and profile names |
-
-## Typing Indicator
-
-Send `sendChatAction("typing")` once when a message arrives, before emitting the inbound event. The indicator expires after 5s — good enough for v0. Consider looping the indicator during agent processing later.
-
 ## Configuration
 
-The adapter starts if a Telegram channel row exists in the DB. `channels.credentials` carries the bot token and an optional `apiRoot`, validated at setup.
+The adapter starts if a Telegram channel row exists in the DB. `channels.credentials` carries `tokenSecretName`, the bot token's name in the secrets store, and an optional `apiRoot`, validated at setup.
 
 `apiRoot` points the bot at a self-hosted Bot API server; absent or empty, it is Telegram's own (`https://api.telegram.org`). API calls and inbound file downloads (`<apiRoot>/file/bot<token>/<file_path>`) both go there. A server run with `--local` is not supported for inbound files: its `getFile` returns an absolute path on the server's disk, which this process can't read, so the message is skipped and logged with the `local_path` download error. `--local` is also the only mode that lifts the 20 MB download limit, so the limit holds for every server the adapter downloads from.
-
-## Testing
-
-Unit tests use grammY transformers to capture outgoing API calls — no network, no bot token needed. Test:
-- Answers a text message, `/start`, `/new`, a photo, voice note or document, and a callback tap from a sender the channel doesn't admit with nothing: no reply, typing indicator, download, upload or dispatch
-- Drops a group, supergroup or channel update, an edit or a tap in one, and an update with no chat, ahead of the sender gate, and counts it as handled
-- Drops an update with no sender without asking the transport, and counts a dropped update as handled
-- Calls `transport.emit()` with correct `InboundContent` for resolved users
-- Marks forwarded text, captions, captionless media and voice notes with `forwarded`, and leaves self-forwards unmarked
-- Routes a forwarded `/cmd` past the command handlers (real grammY `Composer`), and registers every command on the forward-dropping composer
-- Handles `/start` (sends welcome, no emit)
-- Handles `/new` (calls `transport.closeSession()` + `transport.createConversation()`, no emit)
-- Sends typing indicator before emit
-- Restarts polling after a 409, waiting 2.5–5 s first and doubling to a 2.5–5 min cap, and starts the streak over after a 10-minute run
-- Stays down after a 401, an unknown rejection, or a loop that ends without `stop()`
-- Starts nothing after a `stop()` during a backoff or a restart's setup, and logs a warning for a 409 that settles after `stop()`
-- Settles a second `stop()` with the first one's drain
-- Waits at most 1.5 s for the confirmation
-- On grammY's own `Bot` over a fake Bot API: resumes past the handled update after a 409, calls nothing but the offset confirmation after a `stop()` during the backoff, and ends silently on a `stop()` during a restart's `deleteWebhook`, whether its retry succeeds, fails or never settles; on a `stop()` during a 429's wait or a handler past the stop bound, settles at the bound, sends no acknowledgement past the updates handled by then, runs no further handler, and polls no more

@@ -33,7 +33,7 @@ export interface EgressAdmissionDeps {
 /**
  * Where a verified credential's subject stands, read from its run or its
  * register's session on each request, so one that ends is refused from its next
- * one, whichever process ended it (design/skills.md → Egress proxy → Per-run
+ * one, whichever process ended it (design/skills-egress.md → Egress proxy → Per-run
  * identity).
  */
 export function admitEgress(

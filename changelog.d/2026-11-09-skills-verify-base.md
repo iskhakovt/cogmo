@@ -1,4 +1,4 @@
-Coding tasks on the skills repo run the toolchain's checks (design/skills.md → Verify stage → The skills repo toolchain).
+Coding tasks on the skills repo run the toolchain's checks (design/skills-deploy.md → The skills repo toolchain).
 
 - allocate-worktree records the commit a task's branch is cut from as `worktree_assignment.baseSha`, then cuts the branch at that sha, so a retry cuts again at the same commit. On a git-remote tree, a retry whose saved base is on neither the mirror nor the remote ends the task `push_failed`.
   - The base is the local repo's `HEAD` for a host-path tree, or the remote's freshly fetched default branch for a git-remote one.

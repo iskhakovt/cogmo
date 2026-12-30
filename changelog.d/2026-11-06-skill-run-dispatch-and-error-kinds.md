@@ -1,4 +1,4 @@
-Skill runs gain a `dispatched` recovery point, a failure kind and an audit trail (design/skills.md → Run failures, At-most-once invocation).
+Skill runs gain a `dispatched` recovery point, a failure kind and an audit trail (design/skills-runs.md → Run failures, At-most-once invocation).
 
 - Every runtime moves its run `started → dispatched` by conditional UPDATE immediately before it sends `task_invoke`, writing `deadline_at` (the wall clock plus 60 s). A task the pool, the worker or the populate stopped before that is recorded `started → executed` as a pausing error that says no skill code ran.
 - `skill-runs-sweeper`, every 5 minutes, finishes a run left at `started` for 15 minutes as `host_lost` and one `dispatched` past its deadline as `result_lost`, and re-fires nothing. A task the sweeper beat is not sent, a late `transitionToExecuted` returns `swept` and logs the output it discards, and a keyed retry replays the sweeper's error instead of refusing the run as in flight forever.

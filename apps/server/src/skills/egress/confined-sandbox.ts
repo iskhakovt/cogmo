@@ -2,7 +2,7 @@ import type { SessionSandbox } from "../../sandbox/index.js";
 
 /**
  * `sandbox`, refusing a skills session with any way out but its egress socket
- * (design/skills.md → Egress proxy → One path). A session of another kind,
+ * (design/skills-egress.md → Egress proxy → One path). A session of another kind,
  * such as the venv reaper's, is created on the sandbox itself.
  */
 export function confinedSandbox(sandbox: SessionSandbox): SessionSandbox {

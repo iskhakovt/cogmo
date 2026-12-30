@@ -25,7 +25,7 @@ import type { EgressAdmission } from "./policy.js";
 import type { EgressCa, EgressProxy, EgressProxyEnd, EgressProxyOptions } from "./proxy.js";
 
 /**
- * The egress proxy's process as `cogmo serve` runs it (design/skills.md →
+ * The egress proxy's process as `cogmo serve` runs it (design/skills-egress.md →
  * Egress proxy → The process): forked under the permission model with an
  * environment of its own, sent what it works with over IPC, answered its
  * admission and audit calls, and known to be gone before anything follows it.

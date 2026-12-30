@@ -4,7 +4,7 @@ import type { LockfileSnapshot } from "./deps.js";
 import type { EgressGrant } from "./egress/container-egress.js";
 import type { SkillTestsRequest, TestFinding } from "./protocol.js";
 
-/** Why a skill's tests gave no pass (design/skills.md → Register-time tests → Outcomes). */
+/** Why a skill's tests gave no pass (design/skills-deploy.md → Register-time tests → Outcomes). */
 export type SkillTestsError =
   /** The suite's findings, terminal for the tip: its code runs inside pytest. */
   | { kind: "failed"; findings: readonly TestFinding[] }

@@ -239,7 +239,7 @@ class WebUiAdapter implements StreamingAdapter {
   /**
    * A scheduled skill's result is posted whether or not a tab is connected:
    * the conversation's history lists it, and the frame only tells the tab to
-   * read it there (design/skills.md → Scheduled results).
+   * read it there (design/skills-runs.md → Scheduled results).
    */
   async act(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>> {
     if (action.kind !== "post_skill_result") return { kind: "unsupported" };

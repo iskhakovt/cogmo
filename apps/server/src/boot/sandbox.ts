@@ -316,7 +316,7 @@ export interface CliSandboxOptions {
   signals: CliExitSignals;
 }
 
-/** The sandbox `cogmo skills` builds (design/skills.md → Register-time CPython checks → The CLI's sandbox). */
+/** The sandbox `cogmo skills` builds (design/skills-deploy.md → Register-time CPython checks → The CLI's sandbox). */
 export interface CliSandbox {
   /**
    * Where register's and approve's sessions run, built when the first of

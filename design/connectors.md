@@ -1,10 +1,12 @@
-# Connectors `[proposed]`
+# Connectors
+
+The contract, the server, the job hub and `cogmo connector` are built. No cogmo work runs on a connector yet: that is slice 2 (*Slices*).
 
 A connector is a process outside cogmo that runs part of cogmo's work somewhere cogmo does not: a Paseo host, a remote machine, another agent runtime. It dials in to cogmo over gRPC, takes jobs, and reports their events and outcomes. cogmo keeps every state machine and every gate; a connector holds only the jobs it runs and the workspaces they use. Where a connector runs, how it is isolated and which credentials it holds are its operator's concern.
 
 | Kind | Contract | Status |
 |-|-|-|
-| `coding` | the coding jobs below | this doc |
+| `coding` | the coding jobs below | contract and server built; no coding stage uses them |
 | `channel` | the per-channel `Transport` that [operator-facade.md](operator-facade.md) splits out | after that split; see *Channel connectors* |
 
 ## Decisions `[confirmed]`
@@ -15,16 +17,15 @@ A connector is a process outside cogmo that runs part of cogmo's work somewhere 
 | Node library | `@connectrpc/connect-node` + `@bufbuild/protobuf`, speaking gRPC. ESM output, plain generated types, and an in-memory transport (`createRouterTransport`) for tests. | `@grpc/grpc-js`: `@grpc/proto-loader`'s generated types need hand edits, and `ts-proto` brings `long.js`. Connectors see only the `.proto`, so swapping the library touches none of them. |
 | Direction | Connectors dial in. One listening port, one auth model, connectors behind NAT work, and channel connectors share the session. | cogmo dialling each connector: a URL per connector, and no path to one cogmo cannot reach. |
 | Contract home | `packages/connector-proto/`: `session.proto` and `coding.proto` under `proto/`, `buf.yaml`, `buf.gen.yaml`, and the generated TypeScript under `src/gen/`, committed. Ships in cogmo's release. Package `cogmo.connector.v1`; a breaking change is a `v2` package. | A separate repo with its own versioning, until a connector outside this repo needs it. |
-| Contract CI | The `Connector contract` job: `buf lint`, `buf breaking` against `main`, and a check that `buf generate` leaves the tree clean. The generated code is excluded from Biome. | — |
-| Credentials | cogmo sends no secret to a connector. A connector pushes with its own git credentials; cogmo opens the PR with the repo's GitHub identity. `PrepareSpec.remote_url` is the repo's remote with any password removed, and with the whole userinfo removed from an http(s) remote, where a token can sit in either position. An SSH login name such as `git@` stays. | A PAT in a job: the identity would leave cogmo's custody for a process cogmo does not run. |
+| Contract CI | The `Connector contract` job: `buf lint`, `buf breaking` against the PR's base branch, and a check that `buf generate` leaves the tree clean. The generated code is excluded from Biome. | — |
+| Credentials | cogmo sends no secret to a connector. A connector pushes with its own git credentials; cogmo opens the PR with the repo's GitHub identity. `PrepareSpec.remote_url` is the repo's remote with any password removed, and with the whole userinfo removed from an http(s) remote, where a token can sit in either position. An SSH login name such as `git@` stays. The stripping comes with slice 2, which builds the first `PrepareSpec`. | A PAT in a job: the identity would leave cogmo's custody for a process cogmo does not run. |
 | Process model | One cogmo process serves connectors. The hub is process memory: a second process, such as a rolling deploy's overlap, holds no session or job of the first. | — |
-| Runtime dependencies | `@connectrpc/connect` and `@connectrpc/connect-node` 2.3, `@bufbuild/protobuf` 2.16; dev: `@bufbuild/buf` 1.75, `@bufbuild/protoc-gen-es` 2.16. | — |
 | Syntax | proto3, with `optional` for presence ([protobuf.md](../.agents/rules/protobuf.md)). It compiles in every connector language's library. | Editions: explicit presence by default, but prost, the main Rust library, does not support them. Converting to Edition 2023 keeps the wire format, so the choice is revisited once prost or a successor supports Editions. |
 | Field validation | protovalidate annotations in the `.proto` files, enforced with `@bufbuild/protovalidate`, from slice 3 with the contract suite. Until then the hub's checks cover what reaches it. | Hand-written checks only: each connector language would repeat them. |
 
 ## Wire contract `[confirmed]`
 
-One server-streaming call carries cogmo's messages to the connector; unary calls carry the connector's side back. Each unary call is acknowledged on its own and is idempotent, so a dropped stream loses nothing the connector already sent, and an error belongs to one call. The server speaks only the gRPC protocol; a Connect or gRPC-Web request gets HTTP 415. It reads messages up to 4 MiB, gRPC's default; a larger one fails `RESOURCE_EXHAUSTED`.
+One server-streaming call carries cogmo's messages to the connector; unary calls carry the connector's side back. Each unary call is acknowledged on its own and is idempotent, so a dropped stream loses nothing the connector already sent, and an error belongs to one call. The server speaks only the gRPC protocol; a Connect or gRPC-Web request gets HTTP 415. It reads messages up to 4 MiB, gRPC's default; a larger one fails `RESOURCE_EXHAUSTED`. A connector may have the same limit, and `coding.proto` promises that cogmo keeps a `Job` under it, which the hub doesn't check yet (`todo.md`, slice 2).
 
 The contract is two files in package `cogmo.connector.v1`, under [`packages/connector-proto/proto/cogmo/connector/v1/`](../packages/connector-proto/proto/cogmo/connector/v1/), which are its source of truth:
 
@@ -78,7 +79,7 @@ message FinishJobRequest {
 
 A verify that runs and fails is a `completed` verdict, not a `failed` job.
 
-**The job id is the idempotency key.** cogmo computes `<spec digest>` as the SHA-256 of the spec's proto3 JSON (protobuf-es `toJson`, default options) in RFC 8785 canonical form: `sha256(canonicalJson(…))` from `src/util/canonical-json.ts`. Only cogmo computes it, and connectors treat the id as opaque, so the digest must only stay the same across cogmo's builds: the proto3 JSON mapping is specified, and no library promises that for the binary encoding. A re-sent job therefore keeps its key, and a different spec for the same task and phase gets a new one ([store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts) → key the request, not the slot).
+**The job id is the idempotency key `[proposed]`.** Nothing computes it until slice 2. cogmo computes `<spec digest>` as the SHA-256 of the spec's proto3 JSON (protobuf-es `toJson`, default options) in RFC 8785 canonical form: `sha256(canonicalJson(…))` from `src/util/canonical-json.ts`. Only cogmo computes it, and connectors treat the id as opaque, so the digest must only stay the same across cogmo's builds: the proto3 JSON mapping is specified, and no library promises that for the binary encoding. A re-sent job therefore keeps its key, and a different spec for the same task and phase gets a new one ([store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts) → key the request, not the slot).
 
 **Connector rules**, which the contract suite (*Testing*) checks:
 
@@ -94,15 +95,17 @@ A verify that runs and fails is a `completed` verdict, not a `failed` job.
 10. **Unknown values.** It ignores a `ConnectResponse` case it does not know. A `Job` whose spec case or `agent` it does not support is accepted, then finished `failed` with `UNSUPPORTED`.
 
 **Auth.** Each call carries `authorization: Bearer <token>`.
-- `cogmo connector add <name> --kind coding` mints a 32-byte token, prints it once and stores its SHA-256, as `web_sessions` does. `rotate` replaces the token. `revoke` moves the connector to `revoked`, and refuses while a repo points at it; tasks running on it lose their jobs. `list` shows the connectors.
-- Each call checks its token against the hub's cache of active connectors. A 30 s hub timer refreshes the cache from the table, as does a token the cache does not recognise (at most once every 5 s), so a new token works within seconds. A revoke or rotate ends the old token's session within 30 s while the table can be read. A call that needs a refresh joins the one in flight, waiting at most until 5 s after it started, and an unknown token gets `UNAVAILABLE` while the last refresh failed. The hub runs at most one timer refresh at a time. Once three refreshes in a row have failed or stalled (90 s since the last good load started), the cache fails closed: every call gets `UNAVAILABLE`, and within 5 s every session ends. A revoked token's session therefore never outlives the revoke by more than 95 s. Its stream closes when the session ends, or 2 s later, reset, if its peer has stopped reading.
-- Jobs are keyed on (connector, `job_id`). A call naming another connector's job fails with `PERMISSION_DENIED`, and one naming a job this process does not know fails with `NOT_FOUND`.
+- `cogmo connector add <name> --kind coding` mints a 32-byte token, prints it once and stores its SHA-256, as `web_sessions` does. `rotate` replaces the token. `revoke` moves the connector to `revoked`, and tasks running on it lose their jobs; slice 2 makes it refuse while a repo points at the connector. `list` shows the connectors.
+- Each call checks its token against the hub's cache of active connectors. A 30 s hub timer refreshes the cache from the table, as does a token the cache does not recognise (at most once every 5 s), so a new token works within seconds. The timer also ends each session whose token is no longer active, so a revoke or rotate normally ends it within 30 s. A call that needs a refresh joins the one in flight, waiting at most until 5 s after it started, and an unknown token gets `UNAVAILABLE` while the last refresh failed. The hub runs at most one timer refresh at a time. Once three refreshes in a row have failed or stalled (90 s since the last good load started), the cache fails closed: every call gets `UNAVAILABLE`, and within 5 s every session ends. So a revoked token's session normally ends within 95 s even when the table can't be read. `[residual]` That is no hard limit: a refresh a call asked for renews the cache without checking open sessions, so if the timer's own refreshes then stall, the 90 s count from that load. The stream closes when the session ends, or 2 s later, reset, if its peer has stopped reading.
+- A job belongs to the connector it was dispatched to. A call naming another connector's job fails with `PERMISSION_DENIED`, and one naming a job this process does not know fails with `NOT_FOUND`.
 
-**Serving.** cogmo serves plaintext HTTP/2 (h2c) on `CONNECTOR_HOST`:`CONNECTOR_PORT`. When `CONNECTOR_PORT` is unset, no server starts, and boot warns if a repo points at a connector. `CONNECTOR_HOST` defaults to `0.0.0.0`, the container convention `WEB_HOST` follows ([web-ui.md](web-ui.md) → Auth and bind). As there, the boundary is the publish layer: the token crosses h2c in cleartext, so the port is published on host loopback, or reached through a tailnet or a TLS proxy. A bare-metal run with no such layer sets `CONNECTOR_HOST=127.0.0.1`. cogmo sends a `Heartbeat` down the stream every 30 s, which proves the stream alive end to end, since a proxy answers HTTP/2 pings for its own hop. Both sides also send HTTP/2 keepalive pings; cogmo pings every 30 s and closes a connection that has not answered within 20 s. On shutdown the connector server closes after the Temporal worker stops, so an activity that finishes inside the worker's grace still receives its `FinishJob`.
+**Serving.** cogmo serves plaintext HTTP/2 (h2c) on `CONNECTOR_HOST`:`CONNECTOR_PORT`. When `CONNECTOR_PORT` is unset, no server starts; slice 2 adds a boot warning when a repo points at a connector. `CONNECTOR_HOST` defaults to `0.0.0.0`, the container convention `WEB_HOST` follows ([web-ui.md](web-ui.md) → Auth and bind). As there, the boundary is the publish layer: the token crosses h2c in cleartext, so the port is published on host loopback, or reached through a tailnet or a TLS proxy. A bare-metal run with no such layer sets `CONNECTOR_HOST=127.0.0.1`. cogmo sends a `Heartbeat` down the stream every 30 s, which proves the stream alive end to end, since a proxy answers HTTP/2 pings for its own hop. Both sides also send HTTP/2 keepalive pings; cogmo pings every 30 s and closes a connection that has not answered within 20 s. On shutdown the connector server closes after the Temporal worker stops, so an activity that finishes inside the worker's grace still receives its `FinishJob`.
 
 When cogmo ends a session, nothing more is sent on it, and the stream closes with a status that says why: `ABORTED` when a newer session for the connector replaced it, `UNAUTHENTICATED` when its token was rotated or revoked, and `UNAVAILABLE` on shutdown or a stale cache. A stream that has not closed 2 s after its session ended, because its peer stopped reading, is reset. Closing the server destroys any connection whose streams are still open after 2 s. A heartbeat is skipped while other messages wait to be sent, so a stream its peer has stopped reading queues nothing more than its jobs.
 
 ## Data model `[proposed]`
+
+The `connectors` table is built. The other rows are slice 2.
 
 | Table / column | Shape | Why |
 |-|-|-|
@@ -114,7 +117,7 @@ When cogmo ends a session, nothing more is sent on it, and the stream closes wit
 | `chk_coding_tasks_connector_no_container` | `connector_id IS NULL OR container_id IS NULL` | A connector task has no cogmo container. |
 | `chk_coding_tasks_connector_assignment` | `worktree_assignment IS NULL OR ((connector_id IS NOT NULL) = (worktree_assignment->>'type' = 'connector'))` | The variant follows where the task runs. |
 
-The module is `src/connector/`: the gRPC server, auth, the session hub, and the `connectors` store. It is a transport edge in the AGENTS.md sense. The coding stages depend on a port in `src/agent/coding/connector-jobs.ts`, which boot wires to the hub. The port takes the `Job` a stage builds, whose spec the job id digests, and returns plain, readonly, frozen values, which the hub translates from the wire messages (`src/connector/translate.ts`). They can hold text (a plan, an output tail, an error message), so an activity writes that to the task row and returns ids and verdicts only ([temporal.md](../.agents/rules/temporal.md) → Activities):
+The module is `src/connector/`: the gRPC server, auth, the session hub, and the `connectors` store. It is a transport edge in the AGENTS.md sense. The coding stages will depend on a port in `src/agent/coding/connector-jobs.ts`. The hub implements it, and boot wires the two together in slice 2. The port takes the `Job` a stage builds, whose spec the job id digests, and returns plain, readonly, frozen values, which the hub translates from the wire messages (`src/connector/translate.ts`). They can hold text (a plan, an output tail, an error message), so an activity writes that to the task row and returns ids and verdicts only ([temporal.md](../.agents/rules/temporal.md) → Activities):
 
 ```ts
 interface ConnectorJobs {
@@ -137,7 +140,9 @@ type JobRunError =
 
 ## Jobs `[proposed]`
 
-The unit is the job, keyed on (connector, `job_id`). The connector owns the job's durable state (rule 4). cogmo's view of the job lives in process memory. It sits inside one activity's execution, which has one attempt, so a process that loses a job also loses the activity, and the run records `run_terminated` and takes its exit. No row would outlive the activity that reads it. The durable outcome is the `coding_tasks` row.
+The state machine, the caps, the lease and the token budget are built (`src/connector/hub.ts`, `caps.ts`). The held tasks and the release sweep are slice 2: the server ignores `held_task_ids` until then.
+
+The unit is the job, keyed on `job_id`, which carries the task's id and so is unique across connectors. The hub records the connector's id with it and refuses another's. The connector owns the job's durable state (rule 4). cogmo's view of the job lives in process memory. It sits inside one activity's execution, which has one attempt, so a process that loses a job also loses the activity, and the run records `run_terminated` and takes its exit. No row would outlive the activity that reads it. The durable outcome is the `coding_tasks` row.
 
 ```text
 dispatched ──► accepted ──► completed | failed | cancelled | invalid_result
@@ -161,21 +166,23 @@ dispatched ──► accepted ──► completed | failed | cancelled | invalid
 | unchanged | `FinishJob` with no outcome | the call gets `INVALID_ARGUMENT` |
 | `dispatched → unavailable` | no session accepts it within `CONNECTOR_LEASE_SECONDS` (default 120) of its dispatch | a reconnect does not restart the lease |
 | `accepted → lost` | no session holding the job opened within the lease of its session closing, or of an acceptance (`AcceptJob`, or the `ReportEvents` that implies it) that arrived with none open; or a new session's `held_job_ids` omitted it | — |
-| `dispatched / accepted → timed_out` | the job kind's total or idle cap, or a report whose usage passes the turn's `token_budget` | `CancelJob` sent; on the budget, the job ends before the report's handlers run, and the report is still delivered to them |
-| any terminal state | a late `FinishJob` or `ReportEvents` | acknowledged and dropped; the hub keeps the id until a `release` of the task ends `completed` or `failed`, and keeps that release's id, so a retried `FinishJob` or `run` on it gets its outcome |
+| `dispatched / accepted → timed_out` | the job kind's total or idle cap, or a report whose usage passes the turn's `token_budget` | `CancelJob` sent when a session is open; on the budget, the job ends before the report's handlers run, and the report is still delivered to them |
+| any terminal state | a late `FinishJob` or `ReportEvents` | acknowledged and dropped; the hub keeps the id until a `release` of the task ends `completed` or `failed`, and keeps that release's id, so a retried `FinishJob` is acknowledged and a repeated `run` returns the outcome. That last entry is kept for the life of the process, one per task (`todo.md`, slice 2) |
 | any terminal state | a late `AcceptJob` | refused with `NOT_FOUND`; the connector drops the job unstarted (rule 1) |
 
 | Job | Total cap | Idle cap |
 |-|-|-|
 | `prepare` | 10 min | — |
 | `plan`, `execute` | 30 min, the CLI session's cap | 5 min without a report |
-| `verify` | the repo's `verify_timeout_seconds` + 60 s | — |
+| `verify` | the repo's `verify_timeout_seconds` + 60 s, at most a Node timer's maximum (about 24.8 days) | — |
 | `publish` | 5 min | — |
 | `release` | 10 min | — |
 
+A job run again after `timed_out` keeps its `job_id`, so a connector that still holds it goes on reporting if it never got the cancel, or re-sends its recorded outcome (rule 2), usually `cancelled`, and that sticks. One run again after `invalid_result` gets the same bad result back, so the release sweep could loop on it. Slice 2 settles this first (`todo.md`).
+
 The connector enforces `token_budget` inside the turn. The hub also cancels a turn whose reported input and output tokens together pass it, which resolves `timed_out` with `cap: "token_budget"`. `Usage.input_tokens` counts input not read from or written to the prompt cache, as the Claude CLI's `result.usage.input_tokens` does, so both paths store the same figures. An absent budget is none, and an absent count adds nothing.
 
-**Session.** A session is one open `Connect` stream. When it closes, its accepted jobs wait out the lease for a new session. A new `Connect` under the same name replaces the old session and closes its stream; its `held_job_ids` decide which jobs carry over.
+**Session.** A session is one open `Connect` stream. When it closes, its accepted jobs wait out the lease for a new session. A new `Connect` by the same connector (its row's id, so not one re-added under a revoked name) replaces the old session and closes its stream; its `held_job_ids` decide which jobs carry over.
 
 **Release converges.** A workspace is freed by the first of these:
 - the stage that ends the task dispatches `release`;
@@ -188,6 +195,8 @@ A release's result is logged, like the sandbox path's teardown result, and never
 
 ## Coding on a connector `[proposed]`
 
+Nothing in this section is built.
+
 The `coding_tasks` state machine and its claims are unchanged, along with the plan gate, the progress stream, `openPullRequest`, the failure channel and `reconcileCodingRun` ([coding-delegation.md](coding-delegation.md)). When `connector_id` is set, the activities that touch the execution environment change. The workspace lives on the connector from `prepare` to `release`, so plan, execute and verify share it.
 
 | Sandbox activities | On a connector |
@@ -198,10 +207,13 @@ The `coding_tasks` state machine and its claims are unchanged, along with the pl
 | `runExecuteSession` | dispatches `execute` with `session_id` as its `agent_session_id`; text deltas and tool calls go to the progress stream; the activity writes the result's usage |
 | `handOffToVerify` | the transition and the owed `coding/task/cli-done`, with no containers to remove |
 | `runVerify` | dispatches `verify` |
-| `commitAndPush` | dispatches `publish` to `cogmo/<taskId>`; `branchSha` comes from the result |
+| `publishTree` | dispatches `publish` to `cogmo/<taskId>`; `branchSha` comes from the result |
+| `stageTree` | open; see below |
 | `releaseVerifySandbox` | none |
-| `openPullRequest`, `recordPrOpened`, the other transitions and owed events | unchanged; verify resolves the GitHub identity for `openPullRequest` only |
+| `openPullRequest`, `recordPrOpened`, the other transitions and owed events | unchanged; verify resolves the GitHub identity for `openPullRequest`, and for the skills repo's `runPresubmit`, which stays between the push and the PR and fetches the branch itself |
 | the exit's `releaseTaskSandbox` and `teardownTaskWorktree` | one activity dispatches `release` |
+
+**Open: the install step and fix passes.** On the sandbox path verify is three container sessions: `stageTree` runs the repo's `verify_install_command`, if it has one, and commits the tree; the suite runs without credentials, and without a network when there was an install command; `publishTree` pushes. An install that exits 75 is repeated after waits of 2 minutes to 2 hours. After the last wait it fails `install_unavailable`, and one that exits 78 fails `install_failed` at once. Any other failed install, a failed suite or a refused pre-submit goes back to the author for a fix pass while one is left, which is a fresh agent session; the same tip refused again under the same release fails at once ([coding-delegation.md](coding-delegation.md)). `VerifySpec` carries one command and a timeout, so the contract has no place for the install command, for its retries, for fix passes, or for the promise that the suite sees no credentials, and `ExecuteSpec` can only resume the plan's session. Settle that before slice 2.
 
 Each dispatch is an activity of its own, since workflow code does no I/O. Before the exit, a dispatch heartbeats, watches the task row and has one attempt, as the session activities do. A job does not survive a cogmo restart: the next process has no record of it, so a second attempt would find the job stopped (rule 5), or run it twice on a connector that has forgotten it (rule 2).
 
@@ -217,7 +229,7 @@ Each dispatch is an activity of its own, since workflow code does no I/O. Before
 | `BRANCH_CONFLICT`, `PUSH_AUTH_FAILED`, `PUSH_FAILED` | `branch_conflict`, `auth_failed`, `push_failed` | the connector's message |
 | `SESSION_LOST`, `WORKSPACE_FAILED`, `JOB_CONFLICT`, `UNSUPPORTED`, `UNSPECIFIED`, and `unknown` | `connector_job_failed` | code and message |
 | `cancelled` that the hub did not request | `connector_job_failed` | "cancelled by the connector" |
-| verify verdict | `verify_failed` / `verify_timed_out` | exit code and output tail (at most 8 KiB) |
+| verify verdict, with no fix pass left | `verify_failed` / `verify_timed_out` | the exit code or the timeout, and the output tail (at most 8 KiB) |
 | `invalid_result` | `connector_job_failed` | the hub's message |
 
 **Failure modes.**
@@ -239,7 +251,7 @@ Each dispatch is an activity of its own, since workflow code does no I/O. Before
 | Cancel during a job | task `cancelled` | the dispatching activity's watch of the row sees it within 10 s and ends the run's wait, and the exit's `release` stops the job (rule 8). If no run is there to see it, the sweep releases the workspace within 10 minutes. **Residual:** `ConnectorJobs.run` takes no signal, so the hub's own wait can't be aborted (`todo.md`: `CancelJob` on Cancel) |
 | Cancel during `publish` | task `cancelled` | **Residual:** `cogmo/<taskId>` may already be on the remote, as on the sandbox path |
 | Cancel at `awaiting_approval` or `pending_verify` | task `cancelled` | the sweep releases the workspace within 10 minutes |
-| The connector is revoked mid-job | task `failed`, `connector_job_lost` | the session ends within 30 s (95 s while the table can't be read) and the token is refused, so the lease runs out |
+| The connector is revoked mid-job | task `failed`, `connector_job_lost` | the session normally ends within 30 s (*Wire contract → Auth*) and the token is refused, so the lease runs out |
 | The token is rotated mid-job | job `accepted`, if the connector reconnects with the new token within the lease | otherwise as revoked |
 | Two connector processes under one name | the newer session | each `Connect` replaces the other's session, and jobs missing from the newer `held_job_ids` are lost. **Residual:** two live processes flap until one stops |
 | A call names another connector's job | unchanged | `PERMISSION_DENIED` |
@@ -268,6 +280,8 @@ A channel connector exposes the per-channel `Transport` from [operator-facade.md
 
 ## Testing `[proposed]`
 
+The unit tier is built, apart from the mapping onto `TaskFailure`s. The rest comes with its slice.
+
 - **Unit:** the hub and server over `createRouterTransport` with a fake connector. Cover a matrix of the ten rules, the transition table, the caps, lease expiry, a session replaced under one name, revoke and rotate, and the mapping onto `TaskFailure`s.
 - **Contract suite:** a TypeScript kit that drives any connector over gRPC through the ten rules. The Paseo connector runs it in CI.
 - **Integration:** one coding task end to end against the fake connector, over a real h2c socket bound to port 0.
@@ -275,7 +289,7 @@ A channel connector exposes the per-channel `Transport` from [operator-facade.md
 
 ## Slices `[proposed]`
 
-1. `packages/connector-proto` and its CI checks, with the generated code excluded from Biome. `src/connector/`: the server, auth, hub, store and migration, plus its place in the shutdown order. `cogmo connector add | rotate | revoke | list`, and the unit tier. Docs: the AGENTS.md module table, `store-pattern.md`, and `infrastructure.md` → Shutdown.
+1. **Built:** the contract and its CI checks, `src/connector/`, `cogmo connector add | rotate | revoke | list`, and the unit tier.
 2. Coding on a connector: the columns, the CHECKs and the assignment variant; `revoke` refusing while a repo points at the connector; the dispatching activities; the four reasons; the session's held tasks and the release sweep; the integration test. Docs: `coding-delegation.md`'s schema block, activity table and failure-reason table.
 3. The Paseo spike, then `connectors/paseo`, the contract suite, and the protovalidate annotations.
 4. Channel connectors, after operator-facade slice 3.

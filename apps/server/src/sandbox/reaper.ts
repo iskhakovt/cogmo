@@ -75,7 +75,7 @@ type ListedContainer = Pick<Docker.ContainerInfo, "Id" | "Labels" | "Created">;
  * name's lock, tried for 5 seconds; a busy name waits for the next tick.
  *
  * The orphan pass ends by removing each closed instance's directory of
- * egress sockets (design/skills.md → Egress proxy → Session socket).
+ * egress sockets (design/skills-egress.md → Egress proxy → Session socket).
  *
  * Every status write is a conditional transition from the status the
  * pass read (design/sandbox.md → Container state machine), so a row a

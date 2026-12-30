@@ -1,5 +1,5 @@
 /**
- * The Local-Docker backend's per-session egress sockets (design/skills.md →
+ * The Local-Docker backend's per-session egress sockets (design/skills-egress.md →
  * Egress proxy → Session socket): one Unix socket per task,
  * `<socketDir>/egress/<instance>/<task>`, whose acceptor pipes each
  * connection, unparsed, to the Unix socket the session's spec names. Both ids

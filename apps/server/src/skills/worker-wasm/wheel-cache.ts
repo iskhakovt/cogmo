@@ -79,7 +79,7 @@ export interface EnsureWasmPackagesArgs {
 }
 
 /**
- * Provide what a wasm child installs for `lockfile` (design/skills.md →
+ * Provide what a wasm child installs for `lockfile` (design/skills-runtime.md →
  * Wasm-tier boundary, layer 4). A package Pyodide bundles at the locked version
  * is a builtin, loaded from `packageCacheDir`; every other package is a
  * pure-Python wheel from PyPI, checked against the lockfile's sha256 and
@@ -568,7 +568,7 @@ export async function sweepWasmWheelTmpDirs(
 
 /**
  * Remove published wheel directories no skill reaches under the installed
- * Pyodide release, once their mtime is older than the grace (design/skills.md
+ * Pyodide release, once their mtime is older than the grace (design/skills-runtime.md
  * → Cache reachability), and `tmp` directories of publishes that died. Only
  * `<sha256 hex>-pyodide<release>/` directories are candidates, and only
  * `<reachable hash>-pyodide<installed release>/` ones are kept; a missing

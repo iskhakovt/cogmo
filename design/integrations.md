@@ -9,11 +9,11 @@ Each adapter implements the `AdapterModule` contract (`channelType` + `setup()`)
 - [web-ui.md](web-ui.md) — Web UI: single-user browser cockpit (chat channel + admin surface over `Transport`)
 - Discord, Slack — future
 
-## MCP Integrations `[proposed]`
+## MCP Integrations `[confirmed]`
 
-See [integrations/mcp.md](integrations/mcp.md) for the full client design (server config, lifecycle, sandboxing, secrets, schema pinning, profile filtering, phasing).
+The client is built for stdio and Streamable HTTP servers. See [integrations/mcp.md](integrations/mcp.md) for its design and the phases still open.
 
-Target third-party servers (priority order):
+Target third-party servers, in priority order. Cogmo ships and preconfigures none of them; an operator adds a server with `/mcp add`:
 
 | Integration | MCP Server | Priority |
 |-|-|-|
@@ -27,44 +27,12 @@ Target third-party servers (priority order):
 
 Hindsight stays on the native HTTP client (`MemoryProvider`) — see [integrations/mcp.md → Hindsight](integrations/mcp.md#hindsight-native-client-not-mcp).
 
-### Dynamic Tool Registration (MCP Spec) `[research]`
+## Skill Library
 
-MCP supports runtime tool creation — the agent can extend its own capabilities:
+Built as Python, one directory per skill: [skills.md](skills.md). For loading a skill in tiers, see Stage 2 of [evolution.md](evolution.md). Two ideas from the research are still open:
 
-1. Server declares `"listChanged": true` in capabilities
-2. Agent writes function -> registers with MCP server
-3. Server emits `notifications/tools/list_changed`
-4. Agent discovers own new tool on next `tools/list` call
-
-This enables the Skill Library (evolution stage 2) — agent writes a skill, registers it as an MCP tool, immediately available.
-
-## Skill Library `[research]`
-
-From Voyager. The library cogmo has is Python, one directory per skill ([skills.md](skills.md)); the layout below is the research it started from.
-
-```
-skills/
-  code/
-    summarize-email.ts
-    check-spending.ts
-  description/
-    summarize-email.txt    # retrieval key (embedded)
-    check-spending.txt
-```
-
-Code and descriptions are separated. Description embedding is the retrieval key; code is the value. Skills are compositional — new skills build on existing ones.
-
-### SKILL.md Standard (Anthropic, Dec 2025) `[research]`
-
-Progressive disclosure for managing skill count:
-
-| Tier | Content | Size | When loaded |
-|-|-|-|-|
-| 1 | Name + description | ~50 tokens | Always (in tool list) |
-| 2 | Full instructions | ~500 tokens | On trigger (tool selected) |
-| 3 | Scripts/assets | Variable | On demand |
-
-Phase transition at ~50-100 skills: selection accuracy degrades, need hierarchical organization (skill categories, multi-level retrieval).
+- `[research]` **Many skills.** A model picks skills less well past about 50–100. Then the list needs a hierarchy: categories, or retrieval by an embedding of each description, as Voyager does.
+- `[research]` **Runtime tool registration over MCP** (`notifications/tools/list_changed`): a server announces a new tool and the agent finds it on its next `tools/list`. Cogmo's skills reach the agent without it.
 
 ## Permission Tiers `[proposed]`
 
@@ -73,6 +41,8 @@ Phase transition at ~50-100 skills: selection accuracy degrades, need hierarchic
 | Read-only | Query, search, summarize | Email search, calendar view, spending report |
 | Read-write (auto) | Create, modify low-risk items | Create calendar event, draft email (not send) |
 | Read-write (approval) | Destructive or irreversible | Send email, transfer money, delete data |
+
+Not built. A tool's only per-tool authority today is `requires` (`any_turn` or `user_turn`, `src/agent/tools.ts`).
 
 Approval tier parks a row, with a workflow that waits out its deadline and Telegram callback buttons that resolve it, as pipeline gates do ([pipelines.md](pipelines.md)).
 
@@ -91,7 +61,7 @@ Goal: open-source ecosystem where people publish and install plugins (tools, int
 
 ### Leading candidate: WASM + capability bus
 
-WASM plugins can't exec, can't access the network, can't touch the filesystem — unless the host explicitly grants it. This is a feature, not a bug. The host exposes capabilities through an event bus:
+A WASM plugin can't exec, reach the network or touch the filesystem unless the host grants it. The host exposes capabilities as requests it can check:
 
 ```
 WASM plugin → request: exec("git", args) → Host ACL check → subprocess → result
@@ -99,13 +69,7 @@ WASM plugin → request: http(url)         → Host ACL check → fetch → resu
 WASM plugin → request: db.query(sql)     → Host ACL check → query → result
 ```
 
-Benefits:
-- **ACL** — host decides what each plugin is allowed to do
-- **Audit** — every capability request is logged, traceable to the plugin
-- **Rate limiting** — host controls concurrency per plugin
-- **True sandboxing** — plugin literally cannot escape WASM, all capabilities are granted
-
-This is capability-based security (same model as Deno permissions, Android app permissions, WASM design philosophy).
+The host decides what each plugin may do, logs every request against the plugin, and limits its rate. WASM itself can't spawn a subprocess, which is what the bus is for. Extism is the runtime to evaluate first (Helm 4 uses it). A plugin compiled from TypeScript is about 12 MB, against about 100 KB from Rust.
 
 ### Plugin trust tiers `[proposed]`
 
@@ -118,31 +82,23 @@ Plugins (and profiles that use them) operate at different trust levels. The trus
 | **Third-party sandboxed** | Untrusted/new plugins | No memory access | Minimal capabilities (e.g., no network, no filesystem) |
 
 Trust tier is enforced at two layers:
-1. **Memory:** tag-based filtering via `trust:*` tags in Hindsight (see `memory.md` → Memory Access Control)
-2. **Capabilities:** the WASM bridge exposes different `Service` based on trust tier — a sandboxed plugin simply doesn't have memory or network capabilities available
-
-### WASM maturity (as of 2026)
-
-- WASI Preview 2 stable — HTTP, filesystem, env vars all standardized
-- Extism production-ready — used by Helm 4 for plugin sandboxing
-- TypeScript-to-WASM works (AssemblyScript, ComponentizeJS) but plugins are ~12MB vs ~100KB for Rust
-- **Limitation:** no subprocess spawning from within WASM — this is exactly why the capability bus pattern works
+1. **Memory (partly built):** a profile's `memory_scope` can limit recall to `trust:any` memories, by tag in Hindsight (see `memory.md` → Memory Access Control). A null scope adds no such limit, no setting denies memory altogether, and nothing derives a scope from a plugin's tier
+2. **Capabilities (not built):** the WASM bridge exposes different `Service` based on trust tier — a sandboxed plugin simply doesn't have memory or network capabilities available
 
 ### Plugin tool validation
 
-Plugin tools (WASM, MCP, future execution models) provide JSON Schema for input validation. In-process TypeScript tools use Zod (converted to JSON Schema via `z.toJSONSchema()`). No dynamic JSON Schema → Zod conversion — each environment uses its native validator:
+Plugin tools (WASM, MCP, future execution models) describe their input in JSON Schema. In-process TypeScript tools use Zod (converted to JSON Schema via `z.toJSONSchema()`). No dynamic JSON Schema → Zod conversion — each environment uses its native validator:
 
 | Environment | Schema source | Validator | Typed handler |
 |-|-|-|-|
 | In-process (TypeScript) | Zod → JSON Schema | Zod `.parse()` | Yes (`input: T`) |
+| MCP server | JSON Schema from its tool pin | The server's own, if it has one: Cogmo sends the model's input unchecked | No |
 | Plugin (WASM, future) | JSON Schema directly | ajv or alternative (decide at implementation time) | No (`input: Record<string, unknown>`) |
 
 JSON Schema is the universal contract format. Zod is a convenience, not a requirement. See `agents.md` → Tool Architecture for the full design.
 
-### Phased approach (not a final decision)
+### Order
 
-1. **Now:** In-process `ToolSpec` with `Service` interface, Zod input validation, direct function calls. Capability interface from day 1 — same contract that WASM plugins will use later.
-2. **Phase 2:** MCP client for third-party tools (subprocess isolation, proven pattern, growing ecosystem)
-3. **Phase 3+:** Evaluate WASM + capability bus for open-source plugin ecosystem. MCP and WASM can coexist — MCP for power-user integrations that need full OS access, WASM for sandboxed community plugins. `Service` becomes host-imported WASM functions.
+In-process tools (`ToolSpec` over `Service`) and the MCP client are built. WASM with a capability bus is to be evaluated for an open plugin ecosystem, beside MCP: MCP for integrations that need full OS access, WASM for sandboxed community plugins. `Service` would become the functions a WASM plugin imports from the host, the contract in-process tools are written against. The web, image and sub-agent tools don't fit it yet: they reach external systems directly or through injected dependencies.
 
-These cover tools a model calls. Work that cogmo's own state machines drive — a coding task's execution, later a channel — goes to out-of-process connectors over gRPC: [connectors.md](connectors.md) `[proposed]`.
+These cover tools a model calls. Work that cogmo's own state machines drive — a coding task's execution, later a channel — is to go to out-of-process connectors over gRPC: [connectors.md](connectors.md), whose contract and server are built.

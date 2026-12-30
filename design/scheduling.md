@@ -188,7 +188,7 @@ Residuals: with no reachable channel the message is skipped like any fire, and o
 
 1. Lock the task row `FOR UPDATE`, the transaction's first statement, and read the fire. No task or no fire: `not_found`, nothing written (the task was removed, or the fire pruned). The inbound's idempotency key is the fire's own, `${taskId}:${scheduled_for}` from its row, however the event spelled the slot.
 2. The fire is not `owed`: return its committed verdict.
-3. Resolve the destination ([Synthetic conversation turn](#synthetic-conversation-turn)): the conversation of the chat active last, when that chat is not idle; otherwise every reachable channel, rotated onto a fresh conversation. A scheduled skill's result goes where this rule says, by the same code (`destination.ts`, [skills.md → Scheduled results](skills.md#scheduled-results-confirmed)).
+3. Resolve the destination ([Synthetic conversation turn](#synthetic-conversation-turn)): the conversation of the chat active last, when that chat is not idle; otherwise every reachable channel, rotated onto a fresh conversation. A scheduled skill's result goes where this rule says, by the same code (`destination.ts`, [skills-runs.md → Scheduled results](skills-runs.md#scheduled-results-confirmed)).
 4. Sample `now` from the injected clock, after the lock wait and the reads and again on a `40001` retry, and decide; the first match wins: expired; `last_dispatched_for >= scheduled_for`, `superseded`, under every lateness; no destination, `no_reachable_channel`; otherwise `dispatched`. The rows a dispatch was decided on are then held until it commits: for a conversation the fire keeps, that row and its chat's session or, with every tab closed, the user's row (`lockNewestConversation`), all `FOR SHARE`; for a rotation, the user's row, by a no-op write (`claimNewestConversation`), before it moves any session. If a tab the decision counted has closed by then, the transaction ends with nothing written but that no-op, and the admission starts again.
 5. Write: for `dispatched`, the task's `last_dispatched_for` (the fire's slot, above every one dispatched before it), the fire's claim (`WHERE status = 'owed'`), the rotation, the inbound, and the `inbound/arrived` owed event (`inbound-arrived-<inboundId>`), in that order; for a skip, the fire alone.
 
@@ -272,7 +272,7 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 2. **Defaults:** a recurring task's cutoff is the next occurrence with a five-minute floor. A one-off has none unless its creator sets `grace`.
 3. **`no_reachable_channel` is terminal**, even if a destination returns. A queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
 4. **Recovery of a fire nothing claims is manual**; revisit with a durable failure signal if such fires recur.
-5. **Skills take the lateness rule only** `[proposed]` ([skills.md → Cron fires](skills.md#cron-fires-proposed)); their fire's recovery is S12's.
+5. **Skills take the lateness rule only** `[proposed]` ([skills-runs.md → Fires as rows](skills-runs.md#fires-as-rows-proposed)); their fire's recovery is S12's.
 
 Quartz, Airflow and APScheduler coalesce missed runs by default; Kubernetes, APScheduler and Temporal take a configurable deadline. A cutoff at the next occurrence is cogmo's own default.
 

@@ -12,7 +12,7 @@ import { type SkillsSessionHost, withOneShotSession } from "./one-shot-session.j
 /**
  * Populate `lockfile`'s venv in a session of its own, which runs the populate
  * script and no skill code, and is the one skills session that writes the venv
- * volume (design/skills.md → Populate → Populate session). It is deleted
+ * volume (design/skills-runtime.md → Populate → Populate session). It is deleted
  * before this returns.
  */
 export function populateInOwnSession(

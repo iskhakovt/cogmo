@@ -6,7 +6,7 @@ import type { Node } from "web-tree-sitter";
  * Readers of tree-sitter Python nodes that the register-time gates
  * (`skill-gates.ts`) and the classifier (`ast-classifier.ts`) share, so both
  * read a `ctx` call, an argument and a literal the same way
- * (design/skills.md → Register-time gates → Terms).
+ * (design/skills-deploy.md → Register-time gates → Terms).
  */
 
 /** A 1-based line, and a 1-based column in UTF-16 code units, as web-tree-sitter counts them. */
