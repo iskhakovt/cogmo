@@ -63,7 +63,11 @@ export async function degradedReply(
 ): Promise<void> {
   const ending = await loadEndingTurn(deps, args.turnId);
   if (!isOpen(ending.turn)) return;
-  const turnLogger = logger.child({ turnId: args.turnId, reason: args.reason });
+  const turnLogger = logger.child({
+    turnId: args.turnId,
+    conversationId: ending.turn.conversationId,
+    reason: args.reason,
+  });
 
   const rows = await degradedRows(deps, args, turnLogger);
   if (rows === null) return;
@@ -89,8 +93,8 @@ export async function degradedReply(
 
 /**
  * The turn's iterations ending on its degraded one: at the cap, with the
- * cap's row inserted, and its degrade logged by the attempt that inserted it.
- * Null when the turn left `open` meanwhile.
+ * cap's row inserted and its degrade logged, once for each attempt that finds
+ * no row: two that overlap both log it. Null when the turn left `open` meanwhile.
  */
 async function degradedRows(
   deps: DegradedReplyDeps,
@@ -124,7 +128,12 @@ async function degradedRows(
           .returnType<ReadonlyArray<TurnIterationWithResults> | null>()
           .with({ kind: "transitioned" }, ({ iteration }) => {
             turnLogger.warn(
-              { event: "agent.degrade", reason: "iteration_cap", subtype: null },
+              {
+                event: "agent.degrade",
+                iteration: iteration.iteration,
+                reason: "iteration_cap",
+                subtype: null,
+              },
               "agent loop degraded (iteration cap)",
             );
             return [...rows, { iteration, toolResults: [] }];

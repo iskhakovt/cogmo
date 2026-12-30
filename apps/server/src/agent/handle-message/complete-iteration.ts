@@ -1,7 +1,8 @@
 import type { Logger } from "pino";
+import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { StreamEvent, ToolResultBlock } from "../../llm/types.js";
+import type { StreamEvent } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
 import {
@@ -241,40 +242,40 @@ function callsOf(row: TurnIterationWithResults) {
 }
 
 /** Each position's result as the close leaves it: `started` as `unknown`, no row as `not_started`. */
-function closingResults(row: TurnIterationWithResults): ToolResultBlock[] {
+function closingResults(row: TurnIterationWithResults): ReplayedToolResult[] {
   const byPosition = new Map(row.toolResults.map((result) => [result.position, result]));
-  return callsOf(row).map((block, position) => {
+  return callsOf(row).map((_, position) => {
     const found = byPosition.get(position);
-    const closing: ReplayedToolResult =
-      found === undefined
-        ? {
+    return found === undefined
+      ? {
+          position,
+          status: "synthetic",
+          outcome: { kind: "synthetic", content: NOT_STARTED_TOOL_RESULT },
+          syntheticReason: "not_started",
+        }
+      : match(found)
+          .returnType<ReplayedToolResult>()
+          .with({ status: "started" }, () => ({
             position,
-            status: "synthetic",
-            outcome: { kind: "synthetic", content: NOT_STARTED_TOOL_RESULT },
-            syntheticReason: "not_started",
-          }
-        : match(found)
-            .returnType<ReplayedToolResult>()
-            .with({ status: "started" }, () => ({
-              position,
-              status: "settled",
-              outcome: { kind: "unknown" },
-            }))
-            .with({ status: P.union("settled", "synthetic") }, (closedRow) => closedRow)
-            .exhaustive();
-    return toolResultBlock(block.id, closing);
+            status: "settled",
+            outcome: { kind: "unknown" },
+          }))
+          .with({ status: P.union("settled", "synthetic") }, (closedRow) => closedRow)
+          .exhaustive();
   });
 }
 
 /** The iteration's `tool_result` cards, as the loop pushes them. */
 function resultCards(row: TurnIterationWithResults): StreamEvent[] {
-  const calls = callsOf(row);
-  return closingResults(row).map((result, position) => ({
-    type: "tool_result",
-    name: calls[position]?.name ?? "unknown",
-    output: result.content,
-    ...(result.isError === true && { isError: true }),
-  }));
+  return R.zip(callsOf(row), closingResults(row)).map(([call, closing]) => {
+    const result = toolResultBlock(call.id, closing);
+    return {
+      type: "tool_result",
+      name: call.name,
+      output: result.content,
+      ...(result.isError === true && { isError: true }),
+    };
+  });
 }
 
 /** Class D over iteration `n`'s results, from the control state of iterations `1..n-1`. */

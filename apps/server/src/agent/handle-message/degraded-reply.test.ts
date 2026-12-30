@@ -419,7 +419,7 @@ describe("degradedReply", () => {
     ]);
   });
 
-  it("logs the cap's degrade once, from the attempt that inserts the row", async () => {
+  it("logs the cap's degrade from the attempt that inserts the row, not from a later one", async () => {
     const script = Array.from({ length: DEFAULT_MAX_ITERATIONS }, (_, i) => capRound(i + 1));
     const { deps, turnId } = await setup(script, { tools: capTools() });
     const args = { turnId, reason: "iteration_cap" as const, lease: 12 };
@@ -429,10 +429,18 @@ describe("degradedReply", () => {
     const second = captureTurnLog();
     await degradedReply(deps, { ...args, lease: 13 });
 
-    const degrades = [...first, ...second]
-      .map((line): unknown => JSON.parse(line))
-      .filter((line) => isMatching({ event: "agent.degrade" }, line));
-    expect(degrades).toEqual([expect.objectContaining({ reason: "iteration_cap", subtype: null })]);
+    const degrades = (lines: string[]) =>
+      lines
+        .map((line): unknown => JSON.parse(line))
+        .filter((line) => isMatching({ event: "agent.degrade" }, line));
+    expect(degrades(first)).toEqual([
+      expect.objectContaining({
+        reason: "iteration_cap",
+        subtype: null,
+        iteration: DEFAULT_MAX_ITERATIONS + 1,
+      }),
+    ]);
+    expect(degrades(second)).toEqual([]);
   });
 
   it("does nothing for a turn no longer open", async () => {
