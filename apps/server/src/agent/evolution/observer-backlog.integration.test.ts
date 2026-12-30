@@ -25,7 +25,6 @@ import {
   recordHistory,
   startFlowHarness,
   until,
-  wait,
 } from "../../temporal/test/harness.js";
 import { expectOk } from "../../test/assertions.js";
 import { mockProvider, mockTransportStore } from "../../test/factories.js";
@@ -219,19 +218,12 @@ async function fires(conversationId: string) {
   );
 }
 
-/** Wait until no further fire has recorded itself for two seconds. */
+/** Wait until the conversation's newest fire asks for no other. */
 async function settled(conversationId: string): Promise<void> {
-  let seen = -1;
-  let since = Date.now();
-  await until(async () => {
-    const now = (await fires(conversationId)).length;
-    if (now !== seen) {
-      seen = now;
-      since = Date.now();
-    }
-    await wait(200);
-    return seen > 0 && Date.now() - since > 2000;
-  }, 60_000);
+  await until(
+    async () => (await fires(conversationId)).at(-1)?.payload.followUp === "none",
+    60_000,
+  );
 }
 
 /** The boxes whose codes were retained, in order, for turns of this test. */
