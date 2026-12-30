@@ -55,6 +55,36 @@ describe("discoverModels — OpenRouter shape", () => {
   });
 });
 
+describe("discoverModels — OpenRouter's serving endpoint", () => {
+  it.each([
+    ["the endpoint's window when it is smaller", 32_768, 32_768],
+    ["the model's window when it is smaller", 400_000, 200_000],
+    ["the model's window when the endpoint lists none", null, 200_000],
+  ])("reports %s", async (_, served, contextWindow) => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        data: [
+          {
+            id: "vendor/model",
+            context_length: 200_000,
+            top_provider: { context_length: served, max_completion_tokens: 8_000 },
+          },
+        ],
+      }),
+    );
+
+    const result = await discoverModels({
+      type: "openai_compatible",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-test",
+    });
+
+    expect(result._unsafeUnwrap()).toEqual([
+      { id: "vendor/model", contextWindow, maxOutputTokens: 8_000 },
+    ]);
+  });
+});
+
 describe("discoverModels — OpenAI / generic shape", () => {
   it("returns just ids when the response has no inline limits", async () => {
     fetchMock.mockResolvedValueOnce(

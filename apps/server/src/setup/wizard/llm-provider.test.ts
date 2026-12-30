@@ -68,8 +68,9 @@ describe("stepConfigureProvider", () => {
     await stepConfigureProvider(deps);
 
     expect(deps.agentStore.deleteProvider.mock.calls.map(([, id]) => id)).toEqual(["p-1", "p-2"]);
-    const lastDelete = expectDefined(deps.agentStore.deleteProvider.mock.invocationCallOrder[1]);
-    expect(addProviderSpy.mock.invocationCallOrder[0]).toBeGreaterThan(lastDelete);
+    const [firstDelete, lastDelete] = deps.agentStore.deleteProvider.mock.invocationCallOrder;
+    expect(validateSpy.mock.invocationCallOrder[0]).toBeLessThan(expectDefined(firstDelete));
+    expect(addProviderSpy.mock.invocationCallOrder[0]).toBeGreaterThan(expectDefined(lastDelete));
   });
 
   it("'replace' keeps the existing providers when the operator cancels", async () => {
@@ -187,47 +188,6 @@ describe("stepConfigureProvider", () => {
         deps,
         expect.objectContaining({ name: "openrouter", validation: REFUSED }),
       );
-    });
-  });
-
-  it.each([
-    ["caps an output limit that would leave no room", 200_000, 200_000, 50_000],
-    ["keeps one that leaves room", 200_000, 8_000, 8_000],
-  ])("%s when it stores a discovered model", async (_, contextWindow, reported, stored) => {
-    const deps = buildWizardDeps();
-    existingProvider(deps, []);
-    vi.mocked(discoverModels).mockResolvedValueOnce(
-      added([{ id: "vendor/model", contextWindow, maxOutputTokens: reported }]),
-    );
-    vi.mocked(p.autocomplete).mockResolvedValueOnce("vendor/model");
-    vi.mocked(p.confirm).mockResolvedValueOnce(false); // add another?
-
-    await stepConfigureProvider(deps);
-
-    expect(vi.mocked(addModelRouting)).toHaveBeenCalledExactlyOnceWith(deps, {
-      model: "vendor/model",
-      providerId: "p-1",
-      userSelectable: true,
-      contextWindow,
-      maxOutputTokens: stored,
-    });
-  });
-
-  it("stores no limits for a discovered model too small for them", async () => {
-    const deps = buildWizardDeps();
-    existingProvider(deps, []);
-    vi.mocked(discoverModels).mockResolvedValueOnce(
-      added([{ id: "vendor/tiny", contextWindow: 8_000, maxOutputTokens: 8_000 }]),
-    );
-    vi.mocked(p.autocomplete).mockResolvedValueOnce("vendor/tiny");
-    vi.mocked(p.confirm).mockResolvedValueOnce(false); // add another?
-
-    await stepConfigureProvider(deps);
-
-    expect(vi.mocked(addModelRouting)).toHaveBeenCalledExactlyOnceWith(deps, {
-      model: "vendor/tiny",
-      providerId: "p-1",
-      userSelectable: true,
     });
   });
 

@@ -185,22 +185,18 @@ async function pickModelInteractive(
 }
 
 /**
- * The limits to store for a discovered model. An output limit is capped as the
- * catalog caps it, since the chat budget is the window less the output limit
- * and an endpoint may report one as large as the window; a model too small to
- * leave a budget gets no limits.
+ * The limits to store for a discovered model, as the catalog would store them:
+ * the chat budget is the window less the output limit, so the output limit is
+ * capped, and a model that lists none counts as one that may fill its window.
+ * A model with no listed window, or one too small to leave a budget, gets no
+ * limits.
  */
 function limitsOf(
   picked: DiscoveredModel,
 ): Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens"> {
   const { contextWindow, maxOutputTokens } = picked;
-  if (contextWindow === undefined || maxOutputTokens === undefined) {
-    return {
-      ...(contextWindow !== undefined && { contextWindow }),
-      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-    };
-  }
-  return match(budgetEntry(contextWindow, maxOutputTokens))
+  if (contextWindow === undefined) return {};
+  return match(budgetEntry(contextWindow, maxOutputTokens ?? contextWindow))
     .returnType<Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens">>()
     .with({ kind: "kept" }, ({ entry }) => ({
       contextWindow: entry.contextWindow,
@@ -211,16 +207,16 @@ function limitsOf(
 }
 
 /**
- * Insert the routing row for a picked model, with whatever limits discovery
- * reported. False when the row was refused.
+ * Insert the routing row for a picked model, with the limits discovery
+ * reported (`limitsOf`). False when the row was refused.
  */
 async function registerModelForProvider(
   deps: WizardDeps,
   ctx: ProviderRegistrationContext,
   picked: DiscoveredModel,
 ): Promise<boolean> {
-  // Inline OpenRouter-style limits go into the row override. For everything
-  // else we leave both columns null so the resolver falls through to LiteLLM →
+  // Inline OpenRouter-style limits go into the row override, capped. For
+  // everything else we leave both columns null so the resolver falls through to LiteLLM →
   // conservative default. Operators who want to pin can do so via `cogmo model
   // add --context N --max-output N`.
   const added = await addModelRouting(deps, {
