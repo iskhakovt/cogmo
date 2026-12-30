@@ -15,10 +15,12 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { DrizzleProfileStore } from "./profiles.js";
 import {
+  messages,
   type SteeringRuleSourceValue,
   type SteeringRuleStatusValue,
   steeringRules,
   turnObservations,
+  turns,
   users,
 } from "./schema.js";
 import {
@@ -157,6 +159,26 @@ async function rendered(scope: { profileId: string; userId: string | null }) {
 }
 
 describe("getActiveRules", () => {
+  it("lists a live rule first among its equals once it is stated again", async () => {
+    const profileId = await seedProfile();
+    const older = await row({ rule: "older", source: "correction" });
+    await row({ rule: "newer", source: "correction" });
+    const before = await rendered({ profileId, userId: null });
+
+    await tx((trx) =>
+      store.upsertCorrection(trx, {
+        saidAt: new Date(Date.now() + 60_000),
+        rule: "older",
+        category: "style",
+        profileId: null,
+        existingRuleId: older,
+      }),
+    );
+
+    expect(before).toEqual(["newer", "older"]);
+    expect(await rendered({ profileId, userId: null })).toEqual(["older", "newer"]);
+  });
+
   it("renders the conversation user's instruction rules and no other user's", async () => {
     const profileId = await seedProfile();
     const userId = await seedUser();
@@ -747,6 +769,7 @@ describe("learned rules skip a retired row", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        saidAt: new Date(),
         rule: "Retired",
         category: "style",
         profileId: null,
@@ -856,6 +879,80 @@ describe("the Observer's rule reads", () => {
     expect(await has("Learned")).toBe(false);
   });
 
+  describe("wasRuleRetiredSince", () => {
+    const BEFORE = new Date("2026-05-01T10:00:00Z");
+
+    async function retiredSince(params: {
+      userId: string;
+      profileId: string;
+      text?: string;
+      channelType?: string | null;
+      since?: Date;
+    }) {
+      return tx((trx) =>
+        store.wasRuleRetiredSince(trx, {
+          text: "Use  EMOJI",
+          channelType: null,
+          since: BEFORE,
+          ...params,
+        }),
+      );
+    }
+
+    it("finds a rule the user withdrew after the turn, on normalized text", async () => {
+      const [userId, profileId] = [await seedUser(), await seedProfile()];
+      await set({ rule: "Use emoji", userId });
+      expect(await retiredSince({ userId, profileId })).toBe(false);
+
+      await tx((trx) =>
+        store.retireRulesByText(trx, { text: "Use emoji", userId, profileId, restricted: false }),
+      );
+
+      expect(await retiredSince({ userId, profileId })).toBe(true);
+      expect(await retiredSince({ userId, profileId, since: new Date() })).toBe(false);
+      expect(await retiredSince({ userId, profileId, text: "Use tables" })).toBe(false);
+      expect(await retiredSince({ userId, profileId, channelType: "telegram" })).toBe(false);
+      expect(await retiredSince({ userId: await seedUser(), profileId })).toBe(false);
+    });
+  });
+
+  it("replaceRules dates the merged rule by the part stated last", async () => {
+    const profileId = await seedProfile();
+    const insert = async (rule: string, saidOn: string) =>
+      applied(
+        await tx((trx) =>
+          store.upsertCorrection(trx, {
+            rule,
+            category: "style",
+            profileId: null,
+            saidAt: new Date(saidOn),
+          }),
+        ),
+      ).id;
+    const oldIds = [
+      await insert("Be brief", "2026-05-03"),
+      await insert("Keep it short", "2026-05-01"),
+    ];
+
+    const merged = await tx((trx) =>
+      store.replaceRules(trx, {
+        oldIds,
+        newRule: {
+          rule: "Keep replies short",
+          category: "style",
+          priority: 100,
+          observationCount: 2,
+          profileId,
+          channelType: null,
+        },
+      }),
+    );
+
+    expect(merged.isOk()).toBe(true);
+    const rows = await db.select({ statedAt: steeringRules.statedAt }).from(steeringRules);
+    expect(rows).toEqual([{ statedAt: new Date("2026-05-03") }]);
+  });
+
   describe("hasInstructionRule covers a correction's scope", () => {
     async function setup() {
       const userId = await seedUser();
@@ -900,6 +997,7 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        saidAt: new Date(),
         rule: "Mine",
         category: "style",
         profileId: null,
@@ -926,6 +1024,7 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        saidAt: new Date(),
         rule: "Off",
         category: "style",
         profileId: null,
@@ -948,6 +1047,7 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        saidAt: new Date(),
         rule: "Merged",
         category: "style",
         profileId: null,
@@ -969,6 +1069,7 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        saidAt: new Date(),
         rule: "Learning",
         category: "style",
         profileId: null,
@@ -1000,12 +1101,26 @@ describe("the Observer's rule reads", () => {
     }
 
     /** A turn's `corrections` observation row, in `conversationId` or a conversation of its own. */
-    async function turn(conversationId?: string): Promise<string> {
+    async function turn(inConversation?: string, saidAt = new Date()): Promise<string> {
+      const conversationId = inConversation ?? (await conversation());
+      const turnCursor = randomUUID();
+      const conv = await tx((trx) => conversationStore.getConversation(trx, conversationId));
+      await db.insert(messages).values({
+        conversationId,
+        role: "user",
+        content: "said",
+        profileId: expectDefined(conv, "conversation").profileId,
+        model: "m",
+        lastInboundMessageId: turnCursor,
+        firstInboundMessageId: null,
+        outputTokens: -1,
+        createdAt: saidAt,
+      });
       const [observation] = await db
         .insert(turnObservations)
         .values({
-          conversationId: conversationId ?? (await conversation()),
-          turnCursor: randomUUID(),
+          conversationId,
+          turnCursor,
           turnKind: "chat",
           phase: "corrections",
           status: "applied",
@@ -1016,8 +1131,8 @@ describe("the Observer's rule reads", () => {
       return expectDefined(observation, "turn observation").id;
     }
 
-    const contradict = (id: string, turnObservationId: string) =>
-      tx((trx) => store.contradictLearningRule(trx, { id, turnObservationId }));
+    const contradict = (id: string, turnObservationId: string, saidAt = new Date()) =>
+      tx((trx) => store.contradictLearningRule(trx, { id, turnObservationId, saidAt }));
 
     it("retires it on a contradiction from another turn of the same conversation", async () => {
       const conv = await conversation();
@@ -1038,12 +1153,11 @@ describe("the Observer's rule reads", () => {
       expect(await stateOf(id)).toBe("learning");
     });
 
-    it("reports the same reset to a retry from the turn, writing nothing more", async () => {
-      const turnA = await turn();
+    it("leaves a rule reinforced since the turn alone, whatever order the turns are read in", async () => {
       const id = await row({ rule: "Learning", source: "correction", status: "learning" });
-      await contradict(id, turnA);
       await tx((trx) =>
         store.upsertCorrection(trx, {
+          saidAt: new Date(Date.now() + 60_000),
           rule: "Learning",
           category: "style",
           profileId: null,
@@ -1051,7 +1165,132 @@ describe("the Observer's rule reads", () => {
         }),
       );
 
-      expect(await contradict(id, turnA)).toBe("reset");
+      expect(await contradict(id, await turn(), new Date())).toBe("unchanged");
+      expect((await reasonOf(id)).contradictedIn).toBeNull();
+    });
+
+    it("isn't undone by an older turn's reinforcement read after it", async () => {
+      const id = await row({ rule: "Learning", source: "correction", status: "learning" });
+      const contradictedAt = new Date(Date.now() + 60_000);
+      await contradict(id, await turn(undefined, contradictedAt), contradictedAt);
+      const reinforce = (saidAt: Date) =>
+        tx((trx) =>
+          store.upsertCorrection(trx, {
+            saidAt,
+            rule: "Learning",
+            category: "style",
+            profileId: null,
+            existingRuleId: id,
+          }),
+        );
+
+      expect(await reinforce(new Date())).toEqual({ kind: "stale" });
+      expect(await countOf(id)).toBe(0);
+      // Two turns since the contradiction graduate it, the later one read first.
+      expect((await reinforce(new Date(contradictedAt.getTime() + 2000))).kind).toBe("reinforced");
+      expect((await reinforce(new Date(contradictedAt.getTime() + 1000))).kind).toBe("promoted");
+    });
+
+    it("is recorded when read after a later statement, against reinforcements older still", async () => {
+      const [monday, tuesday, wednesday] = [3, 2, 1].map(
+        (d) => new Date(Date.now() - d * 86_400_000),
+      );
+      const said = (saidAt: Date | undefined, existingRuleId?: string) =>
+        tx((trx) =>
+          store.upsertCorrection(trx, {
+            saidAt: expectDefined(saidAt, "day"),
+            rule: "Bullet points",
+            category: "style",
+            profileId: null,
+            ...(existingRuleId !== undefined && { existingRuleId }),
+          }),
+        );
+      const inserted = await said(wednesday);
+      const id = inserted.kind === "inserted" ? inserted.id : "";
+
+      expect(await contradict(id, await turn(undefined, tuesday), tuesday)).toBe("recorded");
+      expect(await countOf(id)).toBe(1);
+      expect(await said(monday, id)).toEqual({ kind: "stale" });
+      expect(await stateOf(id)).toBe("learning");
+      expect((await said(new Date(), id)).kind).toBe("promoted");
+    });
+
+    it("dates the contradicting turn by its answered attempt, not a failed one", async () => {
+      const id = await row({ rule: "Learning", source: "correction", status: "learning" });
+      const [failedAt, between, answeredAt] = [1, 2, 3].map(
+        (m) => new Date(Date.now() + m * 60_000),
+      );
+      const contradicting = await turn(undefined, failedAt);
+      const [attempt] = await db.select().from(messages);
+      const { id: userMessageId, createdAt: _, ...copy } = expectDefined(attempt, "attempt");
+      await db.insert(turns).values({
+        executionKey: `turn-${randomUUID()}`,
+        conversationId: copy.conversationId,
+        status: "failed",
+        failureKind: "internal",
+        batchSource: "user",
+        inboundIds: [expectDefined(copy.lastInboundMessageId, "cursor")],
+        deferredIds: [],
+        settlementWake: "none",
+        probedCooldownEpoch: null,
+        userMessageId,
+        pauses: 0,
+      });
+      await db.insert(messages).values({ ...copy, createdAt: expectDefined(answeredAt, "retry") });
+      await contradict(id, contradicting, answeredAt);
+
+      const reinforced = await tx((trx) =>
+        store.upsertCorrection(trx, {
+          saidAt: expectDefined(between, "between"),
+          rule: "Learning",
+          category: "style",
+          profileId: null,
+          existingRuleId: id,
+        }),
+      );
+      expect(reinforced).toEqual({ kind: "stale" });
+    });
+
+    it("doesn't outdate a reinforcement later in the same millisecond", async () => {
+      const id = await row({ rule: "Learning", source: "correction", status: "learning" });
+      const contradicting = await turn();
+      await db.execute(sql`UPDATE ${messages} SET created_at = now() + interval '1 minute'`);
+      await db.execute(
+        sql`UPDATE ${messages} SET created_at = date_trunc('milliseconds', created_at) + interval '123 microseconds'`,
+      );
+      const [message] = await db.select({ createdAt: messages.createdAt }).from(messages);
+      const saidAt = expectDefined(message, "message").createdAt;
+      await contradict(id, contradicting, saidAt);
+
+      const reinforced = await tx((trx) =>
+        store.upsertCorrection(trx, {
+          saidAt,
+          rule: "Learning",
+          category: "style",
+          profileId: null,
+          existingRuleId: id,
+        }),
+      );
+      expect(reinforced.kind).toBe("reinforced");
+    });
+
+    it("reports a retry from the recorded turn by what the row shows, writing nothing more", async () => {
+      const turnA = await turn();
+      const saidAt = new Date();
+      const id = await row({ rule: "Learning", source: "correction", status: "learning" });
+      await contradict(id, turnA, new Date(saidAt.getTime() + 1000));
+      expect(await contradict(id, turnA, new Date(saidAt.getTime() + 1000))).toBe("reset");
+      await tx((trx) =>
+        store.upsertCorrection(trx, {
+          saidAt: new Date(saidAt.getTime() + 2000),
+          rule: "Learning",
+          category: "style",
+          profileId: null,
+          existingRuleId: id,
+        }),
+      );
+
+      expect(await contradict(id, turnA, new Date(saidAt.getTime() + 1000))).toBe("recorded");
       expect(await countOf(id)).toBe(1);
       expect(await stateOf(id)).toBe("learning");
     });
@@ -1084,6 +1323,7 @@ describe("the Observer's rule reads", () => {
       for (let i = 0; i < 2; i++) {
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            saidAt: new Date(),
             rule: "Short replies",
             category: "style",
             profileId: null,
@@ -1112,6 +1352,7 @@ describe("the Observer's rule reads", () => {
       await contradict(id, turnA);
       await tx((trx) =>
         store.upsertCorrection(trx, {
+          saidAt: new Date(),
           rule: "Learning",
           category: "style",
           profileId: null,
@@ -1132,6 +1373,7 @@ describe("the Observer's rule reads", () => {
       const reinforce = () =>
         tx((trx) =>
           store.upsertCorrection(trx, {
+            saidAt: new Date(),
             rule: "Learning",
             category: "style",
             profileId: null,
@@ -1464,16 +1706,16 @@ describe("DrizzleSteeringRuleStore", () => {
       expect(await has()).toBe(true);
     });
 
-    it("keeps tied priorities newest first after both corrections are promoted", async () => {
+    it("lists tied priorities the last stated first, in whatever order their turns were read", async () => {
       const profileId = await seedProfile();
       // Created and graduated the way the Observer does it: each correction is
       // inserted at the same priority, then promoted by an in-place update that
-      // moves its row in the heap. Graduating the first last leaves the rows in
-      // id order on disk, the reverse of the rendered order.
-      const observe = async (rule: string, existingRuleId?: string) =>
+      // moves its row in the heap. The first graduates last, from an older turn.
+      const observe = async (rule: string, saidOn: string, existingRuleId?: string) =>
         applied(
           await tx((trx) =>
             store.upsertCorrection(trx, {
+              saidAt: new Date(saidOn),
               rule,
               category: "style",
               profileId: null,
@@ -1481,10 +1723,10 @@ describe("DrizzleSteeringRuleStore", () => {
             }),
           ),
         );
-      const first = await observe("First rule");
-      const second = await observe("Second rule");
-      await observe("Second rule", second.id);
-      await observe("First rule", first.id);
+      const first = await observe("First rule", "2026-05-01");
+      const second = await observe("Second rule", "2026-05-02");
+      await observe("Second rule", "2026-05-04", second.id);
+      await observe("First rule", "2026-05-03", first.id);
 
       expect(await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }))).toEqual([
         { rule: "Second rule", section: "learned", channelType: null },
@@ -1599,6 +1841,7 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            saidAt: new Date(),
             rule: "Prefer bullet points",
             category: "style",
             profileId: null,
@@ -1635,6 +1878,7 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            saidAt: new Date(),
             rule: "Skip markdown headings here",
             category: "style",
             profileId: null,
@@ -1672,6 +1916,7 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            saidAt: new Date(),
             rule: "Test rule",
             category: "style",
             profileId: null,
@@ -1711,6 +1956,7 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            saidAt: new Date(),
             rule: "Be concise",
             category: "style",
             profileId: null,
@@ -1732,7 +1978,8 @@ describe("DrizzleSteeringRuleStore", () => {
       expect(rows[0]).toEqual({ observationCount: 2, status: "live" });
     });
 
-    it("upsertCorrection does not re-promote an already live rule", async () => {
+    it("upsertCorrection does not re-promote an already live rule, and dates it by the turn", async () => {
+      const saidAt = new Date(Date.now() + 60_000);
       const { steeringRules } = await import("./schema.js");
       const [inserted] = await db
         .insert(steeringRules)
@@ -1749,6 +1996,7 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            saidAt,
             rule: "Already active",
             category: "domain",
             profileId: null,
@@ -1760,11 +2008,14 @@ describe("DrizzleSteeringRuleStore", () => {
       expect(result.kind).toBe("reinforced");
 
       const rows = await db
-        .select({ observationCount: steeringRules.observationCount })
+        .select({
+          observationCount: steeringRules.observationCount,
+          statedAt: steeringRules.statedAt,
+        })
         .from(steeringRules)
         .where(eq(steeringRules.id, inserted!.id));
 
-      expect(rows[0]!.observationCount).toBe(6);
+      expect(rows).toEqual([{ observationCount: 6, statedAt: saidAt }]);
     });
 
     it("countLiveLearnedRules counts global + profile-specific", async () => {

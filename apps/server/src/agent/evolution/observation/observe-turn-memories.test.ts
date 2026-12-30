@@ -165,6 +165,7 @@ function setup(opts: {
     runInTx: fakeRunInTx,
     store,
     memory,
+    timezone: "Europe/London",
   };
   /** The outcome, or the failure that isn't the turn's. */
   const run = async () =>

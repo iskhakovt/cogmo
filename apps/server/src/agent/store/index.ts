@@ -224,6 +224,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly insertOrRecoverSystemPromptSnapshot =
     this.#transcript.insertOrRecoverSystemPromptSnapshot.bind(this.#transcript);
   readonly insertOrRecoverSummary = this.#transcript.insertOrRecoverSummary.bind(this.#transcript);
+  readonly getMessageCreatedAt = this.#transcript.getMessageCreatedAt.bind(this.#transcript);
   readonly listTurnMessages = this.#transcript.listTurnMessages.bind(this.#transcript);
   readonly listUserRowsAfter = this.#transcript.listUserRowsAfter.bind(this.#transcript);
   readonly findAnsweredCursorBefore = this.#transcript.findAnsweredCursorBefore.bind(
@@ -245,6 +246,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getCorrections = this.#steeringRules.getCorrections.bind(this.#steeringRules);
   readonly getInstructionRules = this.#steeringRules.getInstructionRules.bind(this.#steeringRules);
   readonly hasInstructionRule = this.#steeringRules.hasInstructionRule.bind(this.#steeringRules);
+  readonly wasRuleRetiredSince = this.#steeringRules.wasRuleRetiredSince.bind(this.#steeringRules);
   readonly upsertCorrection = this.#steeringRules.upsertCorrection.bind(this.#steeringRules);
   readonly contradictLearningRule = this.#steeringRules.contradictLearningRule.bind(
     this.#steeringRules,
@@ -328,6 +330,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly recordEvolutionEvent = this.#evolutionEvents.recordEvolutionEvent.bind(
     this.#evolutionEvents,
   );
+  readonly listFireCalls = this.#evolutionEvents.listFireCalls.bind(this.#evolutionEvents);
   readonly listEvolutionEvents = this.#evolutionEvents.listEvolutionEvents.bind(
     this.#evolutionEvents,
   );
@@ -340,6 +343,9 @@ export class DrizzleAgentStore implements AgentStore {
     this.#turnObservations,
   );
   readonly listOpenTurns = this.#turnObservations.listOpenTurns.bind(this.#turnObservations);
+  readonly listUnreadTurnCounts = this.#turnObservations.listUnreadTurnCounts.bind(
+    this.#turnObservations,
+  );
   readonly getTurnObservation = this.#turnObservations.getTurnObservation.bind(
     this.#turnObservations,
   );

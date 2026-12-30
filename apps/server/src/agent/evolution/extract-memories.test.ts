@@ -37,10 +37,12 @@ function deps(
     provider: mockProvider({ chat: vi.fn().mockResolvedValue(reply(JSON.stringify(answer))) }),
     model: "test-model",
     customCompartments: [],
+    timezone: "Europe/London",
     ...overrides,
   };
 }
 
+const SAID_AT = new Date("2026-05-05T23:30:00Z");
 const TURN = { turn: "User: My homelab IP is 10.0.10.10", context: null };
 
 function sent(d: MemoryExtractionDeps): ChatParams {
@@ -51,7 +53,7 @@ describe("extractTurnMemories", () => {
   it("returns the model's facts with their evidence", async () => {
     const d = deps({ memories: [{ ...HOMELAB, context: "while setting up DNS" }] });
 
-    expect(await extractTurnMemories(TURN, [], d)).toEqual([
+    expect(await extractTurnMemories(TURN, SAID_AT, [], d)).toEqual([
       { ...HOMELAB, context: "while setting up DNS" },
     ]);
   });
@@ -59,7 +61,7 @@ describe("extractTurnMemories", () => {
   it("sends the turn, after the exchange before it as context", async () => {
     const d = deps({ memories: [] });
 
-    await extractTurnMemories({ turn: "User: and the NAS?", context: "User: hi" }, [], d);
+    await extractTurnMemories({ turn: "User: and the NAS?", context: "User: hi" }, SAID_AT, [], d);
 
     const { messages } = sent(d);
     expect(messages).toEqual([
@@ -71,13 +73,21 @@ describe("extractTurnMemories", () => {
     ]);
   });
 
+  it("gives the turn's day in the user's time zone", async () => {
+    const d = deps({ memories: [] }, { timezone: "Asia/Tokyo" });
+
+    await extractTurnMemories(TURN, new Date("2026-02-03T20:00:00Z"), [], d);
+
+    expect(sent(d).system).toContain("The turn took place on Wednesday, February 4, 2026");
+  });
+
   it("lists the memory rules it is given, and the user's compartments, in the system prompt", async () => {
     const d = deps(
       { memories: [] },
       { customCompartments: [{ name: "dnd", description: "tabletop campaign facts" }] },
     );
 
-    await extractTurnMemories(TURN, [HEALTH_RULE], d);
+    await extractTurnMemories(TURN, SAID_AT, [HEALTH_RULE], d);
 
     const { system } = sent(d);
     expect(system).toContain("## Memory Rules");
@@ -90,18 +100,20 @@ describe("extractTurnMemories", () => {
       { memories: [{ ...HOMELAB, compartment: "dnd" }] },
       { customCompartments: [{ name: "dnd", description: "campaign" }] },
     );
-    expect(await extractTurnMemories(TURN, [], custom)).toEqual([
+    expect(await extractTurnMemories(TURN, SAID_AT, [], custom)).toEqual([
       { ...HOMELAB, compartment: "dnd" },
     ]);
 
     const unknown = deps({ memories: [{ ...HOMELAB, compartment: "dnd" }] });
-    await expect(extractTurnMemories(TURN, [], unknown)).rejects.toThrow();
+    await expect(extractTurnMemories(TURN, SAID_AT, [], unknown)).rejects.toThrow();
   });
 
   it("refuses a fact without evidence", async () => {
     const { evidence: _, ...unquoted } = HOMELAB;
 
-    await expect(extractTurnMemories(TURN, [], deps({ memories: [unquoted] }))).rejects.toThrow();
+    await expect(
+      extractTurnMemories(TURN, SAID_AT, [], deps({ memories: [unquoted] })),
+    ).rejects.toThrow();
   });
 
   it("throws a provider failure for the caller to classify", async () => {
@@ -114,7 +126,9 @@ describe("extractTurnMemories", () => {
       },
     );
 
-    await expect(extractTurnMemories(TURN, [], d)).rejects.toBeInstanceOf(ProviderProtocolError);
+    await expect(extractTurnMemories(TURN, SAID_AT, [], d)).rejects.toBeInstanceOf(
+      ProviderProtocolError,
+    );
   });
 
   it("recovers a trailing-comma response through chatTyped's repair", async () => {
@@ -124,6 +138,6 @@ describe("extractTurnMemories", () => {
       .mockResolvedValueOnce(reply(JSON.stringify({ memories: [HOMELAB] })));
     const d = deps({ memories: [] }, { provider: mockProvider({ chat }) });
 
-    expect(await extractTurnMemories(TURN, [], d)).toEqual([HOMELAB]);
+    expect(await extractTurnMemories(TURN, SAID_AT, [], d)).toEqual([HOMELAB]);
   });
 });

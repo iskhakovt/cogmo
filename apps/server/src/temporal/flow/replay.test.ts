@@ -62,7 +62,13 @@ const EXPECTED = [
   "lane-failures",
   "model-catalog-refresh",
   "observer",
+  "observer-backlog",
+  "observer-backlog-delay",
   "observer-consolidation",
+  "observer-failed",
+  // By a release without follow-ups, on fires that ask for one: `patched` in the workflow.
+  "observer-failed-without-follow-up",
+  "observer-without-follow-up",
   "pipeline-gate-prompt",
   "pipeline-gate-resolver",
   "pipeline-gate-resolver-failed",

@@ -1,7 +1,7 @@
 /**
- * The Observer's Temporal function and its steps (design/observation.md →
- * Steps). `observerWorkflow` runs a fire on `conversation/idle`, one at a time
- * per conversation; `/reflect` runs the same fire over `createObserverCalls`
+ * The Observer's Temporal functions and its steps (design/observation.md →
+ * Steps). `observerWorkflow` runs a fire on `conversation/idle` and each
+ * follow-up on `observer/backlog`; `/reflect` runs the same fire over `createObserverCalls`
  * in-process. Each call loads what it needs by id, so no message text,
  * profile class, custom compartment name or description, or memory content passes through workflow history.
  */
@@ -38,13 +38,32 @@ import type { ObserverLog } from "./observation/settled.js";
 import { OBSERVER_STEP_DISPOSITIONS, type ObserverStepError } from "./observation/step-error.js";
 import type { LoadedFire, ObserverCalls } from "./observer.js";
 
-export function observerFunction(): RegisteredFunction {
-  return defineFunction({
-    id: "observer",
-    trigger: "conversation/idle",
-    workflowType: "observerWorkflow",
-    concurrency: { key: (data) => data.conversationId, limit: 1 },
-  });
+/**
+ * The Observer's functions. `observer` and `observer-backlog` run the same
+ * workflow, one fire at a time per conversation on the lane they share;
+ * `observer-backlog-delay` holds a delayed follow-up, on no lane, so a sleeping
+ * one keeps no other fire waiting (design/observation.md → Follow-ups).
+ */
+export function observerFunctions(): ReadonlyArray<RegisteredFunction> {
+  return [
+    defineFunction({
+      id: "observer",
+      trigger: "conversation/idle",
+      workflowType: "observerWorkflow",
+      concurrency: { scope: "observer", key: (data) => data.conversationId, limit: 1 },
+    }),
+    defineFunction({
+      id: "observer-backlog",
+      trigger: "observer/backlog",
+      workflowType: "observerWorkflow",
+      concurrency: { scope: "observer", key: (data) => data.conversationId, limit: 1 },
+    }),
+    defineFunction({
+      id: "observer-backlog-delay",
+      trigger: "observer/backlog-delayed",
+      workflowType: "observerBacklogDelayWorkflow",
+    }),
+  ];
 }
 
 export interface ObserverDeps {
@@ -57,6 +76,8 @@ export interface ObserverDeps {
   // TODO: Route through Service.memory once retainBatch is on the Service interface (ACL boundary).
   // Currently called directly on the provider — safe because the Observer is a trusted internal consumer.
   memory: Pick<MemoryProvider, "retainBatch">;
+  /** The user's IANA time zone, for the date a turn's facts are read against. */
+  timezone: string;
 }
 
 /** The process logger as a fire's sequencing logs. */
@@ -209,7 +230,14 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
         if (inputs.isErr()) return err(inputs.error);
         const { profileClass, ...loaded } = inputs.value;
         return observeTurnMemories(
-          { ...loaded, model, runInTx, store, memory: deps.memory },
+          {
+            ...loaded,
+            model,
+            runInTx,
+            store,
+            memory: deps.memory,
+            timezone: deps.timezone,
+          },
           { ...args, profileClass },
         );
       },
@@ -243,6 +271,7 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
       retainClassifiedPending({ runInTx, store, memory: deps.memory }, args),
     deletePendingMemoryBatch: ({ ids }) => runInTx((tx) => store.deletePendingMemories(tx, ids)),
     recordObserverEvent: ({
+      runId,
       conversationId,
       userId,
       profileId,
@@ -255,6 +284,7 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
         // Loaded by this fire's first step, and no code deletes conversations.
         if (stats === undefined) throw new Error(`conversation ${conversationId} is missing`);
         return store.recordEvolutionEvent(tx, {
+          runId: runId ?? null,
           conversationId,
           userId,
           triggeredBy,
