@@ -17,6 +17,12 @@ import type {
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
+import {
+  CLI_SESSION_TIMEOUT_MS,
+  PUBLISH_TREE_TIMEOUT_MS,
+  STAGE_TREE_TIMEOUT_MS,
+  suiteTimeoutMs,
+} from "./session-budgets.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
 import type { WorktreeAssignment } from "./types.js";
 import type { VerifyScratch } from "./verify-scratch.js";
@@ -77,6 +83,15 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
 }
 
 /**
+ * When the reaper may remove a session's container: the idle TTL past the
+ * longest its work may take, so a run is never cut short and a container
+ * nothing released still goes.
+ */
+function expiryAfter(workMs: number, taskTtlMs: number): Date {
+  return new Date(Date.now() + workMs + taskTtlMs);
+}
+
+/**
  * The `sandbox.create` spec for a task container. Call it inside the
  * activity that creates the container: `expiresAt` is stamped from the clock,
  * and the Claude token in `env` must never reach an activity's result. Its env
@@ -98,7 +113,7 @@ export function taskSessionSpec(args: {
     homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
     image: args.image,
     resourceLimits: args.resourceLimits,
-    expiresAt: new Date(Date.now() + args.taskTtlMs),
+    expiresAt: expiryAfter(CLI_SESSION_TIMEOUT_MS, args.taskTtlMs),
     env: {
       ...args.env,
       ...(args.assignment.baseSha !== undefined && {
@@ -129,7 +144,7 @@ export type VerifySession =
  */
 export function verifySessionSpec(args: {
   task: Pick<CodingTaskRow, "id">;
-  repo: Pick<CodingRepoRow, "verifyInstallCommand">;
+  repo: Pick<CodingRepoRow, "verifyInstallCommand" | "verifyTimeoutSeconds">;
   assignment: WorktreeAssignment;
   session: VerifySession;
   image: string;
@@ -138,11 +153,16 @@ export function verifySessionSpec(args: {
 }): SessionSpec {
   const { assignment, session } = args;
   const worktree = buildWorktreeSpec(assignment);
+  const workMs = match(session)
+    .with({ phase: "stage" }, () => STAGE_TREE_TIMEOUT_MS)
+    .with({ phase: "suite" }, () => suiteTimeoutMs(args.repo.verifyTimeoutSeconds))
+    .with({ phase: "publish" }, () => PUBLISH_TREE_TIMEOUT_MS)
+    .exhaustive();
   const base = {
     taskId: args.task.id,
     image: args.image,
     resourceLimits: args.resourceLimits,
-    expiresAt: new Date(Date.now() + args.taskTtlMs),
+    expiresAt: expiryAfter(workMs, args.taskTtlMs),
     // The install, a suite's own downloads and the push reach out.
     network: "bridge",
   } as const;
@@ -181,14 +201,17 @@ export function verifySessionSpec(args: {
 
 /**
  * The `tryResumeTaskSandbox` activity: the task's live root container, if
- * this process started it. Another instance's is never attached to; the
- * create path removes it.
+ * this process started it and it outlives a CLI session. Another instance's is
+ * never attached to; the create path removes either.
  */
 export async function tryResumeTaskSandbox(
   deps: { sandbox: Pick<SandboxClient, "tryResumeByTaskId"> },
   args: { taskId: string },
 ): Promise<SandboxSessionState | null> {
-  return (await deps.sandbox.tryResumeByTaskId(args.taskId))?.state ?? null;
+  const live = await deps.sandbox.tryResumeByTaskId(args.taskId, {
+    minLifeMs: CLI_SESSION_TIMEOUT_MS,
+  });
+  return live?.state ?? null;
 }
 
 /**

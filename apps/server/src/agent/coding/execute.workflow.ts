@@ -39,6 +39,7 @@ import {
   settleWorktree,
   type WorktreeFate,
 } from "./run-workflow.js";
+import { CLI_SESSION_TIMEOUT_MS } from "./session-budgets.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 
 type ExecutePhase = (typeof EXECUTE_PHASES)[number];
@@ -76,7 +77,7 @@ const { createTaskSandbox } = proxyActivities<CodingTaskActivities>({
 
 const { runExecuteSession } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
-  startToCloseTimeout: "35m",
+  startToCloseTimeout: CLI_SESSION_TIMEOUT_MS,
   heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
 });
