@@ -2,4 +2,4 @@
 
 Plumbing is Daytona-only: `resourcesFromLimits` in the Daytona client maps `disk_bytes` → `disk` GiB (rounded up, floored at 1) when set, leaving the field unset otherwise. Local-Docker silently ignores `disk_bytes` because runc HostConfig has no native disk quota.
 
-Documented the trade-off in `design/sandbox.md` → Daytona Backend → Out of scope.
+Documented the trade-off in `design/sandbox.md`.
