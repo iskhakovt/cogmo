@@ -8,7 +8,7 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 |-|-|-|
 | PostgreSQL | **18** | One instance shared by Cogmo and Hindsight; Temporal's databases can sit on it too. CI tests against PG 18 (`pgvector/pgvector:pg18`). 15 to 17 work for experiments only, once you run [`init-db.sql`](apps/server/scripts/init-db.sql) from the repo on Cogmo's database: it adds a stand-in for PG 18's `uuidv7()` whose ids aren't in order. |
 | pgvector | latest | Postgres extension for vector storage. The `pgvector/pgvector:pg18` image bundles it. |
-| Temporal | Server 1.33.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
+| Temporal | Server 1.33.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). |
 | [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
 | Docker | latest | For pulling and running the image. |
@@ -19,9 +19,8 @@ Cogmo stores its application state in your Postgres; Hindsight stores its vector
 
 Hindsight publishes two image families: **slim** (`:<version>-slim`, ~0.5 GB to pull, no local ML) and **full** (`:<version>`, ~2 GB to pull, bundles PyTorch + embedding/reranker models). Pin a release inside `cogmo.hindsightCompat`, not a floating `latest`, which moves past the range on Hindsight's next minor and stops Cogmo booting. Hindsight migrates its database when it starts, and a migration can change data, so back the database up before moving to a new version. Cogmo recommends **slim** for most deployments:
 
-- You already configured an LLM provider for Cogmo's main loop. Reusing that same OpenAI-/OpenRouter-/Cohere-compatible key for Hindsight's embeddings and reranker costs a few cents per month at personal scale.
-- The image is ~4× smaller, cold-start is seconds instead of a minute, and idle RAM stays under 500 MB.
-- Configure embeddings + reranker provider URLs/keys via Hindsight's own env vars — see [Hindsight's installation docs](https://hindsight.vectorize.io/developer/installation), and [Hindsight reranker](#hindsight-reranker) for the settings Cogmo needs.
+- Embeddings and reranking through a hosted provider, with a key you already have for Cogmo's own LLM calls, cost a few cents a month at personal scale. [Hindsight's installation docs](https://hindsight.vectorize.io/developer/installation) list the settings, and [Hindsight reranker](#hindsight-reranker) the ones Cogmo needs.
+- It starts in seconds instead of a minute, and idles under 500 MB of RAM.
 
 Pick **full** only if you need fully offline operation (air-gapped deploy, no external API calls for memory) and can spare ~4 GB of always-on RAM.
 
@@ -35,7 +34,7 @@ A probe from the host or a sidecar can `curl` the published port's `/health` as 
 
 ### Hindsight reranker
 
-Set the reranker explicitly and end its failover chain with `rrf`. Hindsight defaults to the `local` reranker, which the slim image does not ship, and a reranker that fails takes the whole recall down with it unless the chain ends in `rrf`. Cogmo recalls memory ahead of a turn's first model call, and carries on without it when recall fails, so a broken reranker raises no error. The agent just stops remembering things. `/health` warns within a few minutes ([Memory checks](#memory-checks)), and `cogmo.memory.recall.failures` counts the turns affected (see [Observability](#observability)).
+Set the reranker explicitly and end its failover chain with `rrf`. Hindsight defaults to the `local` reranker, which the slim image does not ship, and a reranker that fails takes the whole recall down with it unless the chain ends in `rrf`. A turn whose recall fails goes on without memories, so a broken reranker raises no error: the agent just stops remembering things. `/health` warns within a few minutes ([Memory checks](#memory-checks)), and `cogmo.memory.recall.failures` counts the turns affected ([Observability](#observability)).
 
 ```bash
 # Primary: a hosted cross-encoder. Set its key explicitly — it otherwise falls back
@@ -114,26 +113,19 @@ sudo install -d -o "$(id -u)" -g "$(id -g)" /var/lib/cogmo
 docker run --rm -v /var/lib/cogmo:/d busybox chown 1000:1000 /d
 ```
 
-Then start Cogmo:
+To run under another UID and GID, put them in place of `1000` in your setup above and pass `--user <uid>:<gid>` to `docker run`. A coding task works in clones the app creates, so its image's user must match the app's: `cogmo-devbase` runs as UID 1000, and a repo's devcontainer image may differ (`todo.md` tracks the in-container git ownership guard). The Docker socket Cogmo mounts in a coding task needs the same match: on a rootless daemon a task whose uid is the app's can connect to it, and any other gets `EACCES`.
 
-```bash
-docker run -d \
-  --stop-timeout 60 \
-  -v /var/lib/cogmo:/var/lib/cogmo \
-  ghcr.io/iskhakovt/cogmo:<version>
-```
+Elsewhere:
 
-To run under another UID and GID, put them in place of `1000` in your setup above and pass `--user <uid>:<gid>` to `docker run`. A coding task works in clones the app creates, so its image's user must match the app's: `cogmo-devbase` runs as UID 1000, and a repo's devcontainer image may differ (`todo.md` tracks the in-container git ownership guard). The Docker socket Cogmo mounts in a coding task needs the same match: on a rootless daemon (tested on Docker 29.10.1) a task whose uid is the app's can connect to it, and any other gets `EACCES`.
-
-**Podman convenience.** Podman supports a `:U` mount flag that recursively chowns the bind-mount source to the container UID on each start (`-v /var/lib/cogmo:/var/lib/cogmo:U`). Avoids the pre-chown step at the cost of a recursive `chown` every time the container starts; pick whichever you prefer.
-
-**Kubernetes hostPath.** `securityContext.fsGroup` does not apply to hostPath volumes — the kubelet doesn't take ownership of arbitrary host directories (it works for many other volume types, including most CSI-backed PVs and `emptyDir`). Either pre-chown the host path, or run an `initContainer` with `runAsUser: 0` and `CAP_CHOWN` to fix permissions before the main container starts.
-
-**NixOS.** Use a `systemd.tmpfiles.rules` entry like `"d /var/lib/cogmo 0750 1000 1000 -"` so the directory exists with the right owner before the unit starts.
+- **Podman:** the `:U` mount flag (`-v /var/lib/cogmo:/var/lib/cogmo:U`) chowns the directory at every start, in place of the setup above.
+- **Kubernetes hostPath:** `securityContext.fsGroup` does not apply to it. Chown the host path first, or in an `initContainer` with `runAsUser: 0` and `CAP_CHOWN`.
+- **NixOS:** a `systemd.tmpfiles.rules` entry such as `"d /var/lib/cogmo 0750 1000 1000 -"`.
 
 ## Configuration
 
 All configuration is via environment variables. The schema is in [`apps/server/src/env.ts`](apps/server/src/env.ts).
+
+LLM provider keys, Telegram bot tokens and similar credentials are **not** env vars: `cogmo setup` stores them encrypted in the DB. `TAVILY_API_KEY`, `OPENROUTER_API_KEY` and `FAL_API_KEY` are read as fallbacks when the DB has no key (`FAL_API_KEY` is copied into the DB at boot); prefer `cogmo setup`. Don't put secrets in env files. Keep `COGMO_MASTER_KEY`, `DATABASE_URL` and `HINDSIGHT_API_KEY` in host secret management ([sops-nix](https://github.com/Mic92/sops-nix), [Vault](https://www.vaultproject.io/), systemd `LoadCredential`, Docker secrets); each accepts a `_FILE` variant.
 
 ### Required
 
@@ -147,7 +139,7 @@ All configuration is via environment variables. The schema is in [`apps/server/s
 
 ### Optional
 
-Defaults below match the in-image expectations: every host-state path sits under `/var/lib/cogmo/`, which the shipping image pre-creates and chowns to the runtime user. `/run/<app>/` would be FHS-canonical on a bare-metal systemd host but requires a `RuntimeDirectory=` equivalent that OCI runtimes do not provide — non-root containers cannot create subdirs under the root-owned `/run` tmpfs without it. Override these only when bind-mounts or runtime configuration demand it. With `SANDBOX_RUNTIME` set, boot names whichever of `SANDBOX_PROXY_SOCKET_DIR` and `SANDBOX_ASKPASS_DIR` it can't write to. The repos and worktrees directories aren't checked: a wrong owner there shows at the first `/repo add` or coding task.
+The defaults suit the image: every host-state path sits under `/var/lib/cogmo/`, which it creates with the right owner. Override a path only when your mounts demand it. With `SANDBOX_RUNTIME` set, boot names whichever of `SANDBOX_PROXY_SOCKET_DIR` and `SANDBOX_ASKPASS_DIR` it can't write to. The repos and worktrees directories aren't checked: a wrong owner there shows at the first `/repo add` or coding task.
 
 #### Temporal connection
 
@@ -178,7 +170,7 @@ Defaults below match the in-image expectations: every host-state path sits under
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `HINDSIGHT_RECALL_MAX_QUERY_TOKENS` | `500` | Truncation budget for recall queries, in `o200k_base` tokens. Must match Hindsight's `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS`, and Hindsight's `HINDSIGHT_API_TOKENIZER_ENCODING` must stay at its `o200k_base` default: the server cuts an over-cap query itself and logs a warning. Bump on both sides if long multi-turn context needs to flow into the recall query — but past ~1500 tokens semantic-search quality degrades regardless of the cap. |
+| `HINDSIGHT_RECALL_MAX_QUERY_TOKENS` | `500` | Truncation budget for recall queries, in `o200k_base` tokens. Must match Hindsight's `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS`, and Hindsight's `HINDSIGHT_API_TOKENIZER_ENCODING` must stay at its `o200k_base` default: the server cuts an over-cap query itself and logs a warning. Raise both for longer context in the recall query; past about 1500 tokens the search itself gets worse. |
 
 #### Object storage
 
@@ -187,7 +179,7 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | Variable | Default | Purpose |
 |-|-|-|
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | — / `cogmo-files` / — / — / `us-east-1` | Object storage for the file tools and image attachments. Any S3-compatible store works; dev and tests run RustFS. |
-| `S3_CLIENT_ENCRYPT` | — | `true` / `1` enables client-side AES-256-GCM for **both** attachments and workspace files. Bucket sees only opaque ciphertext bodies (attachments uploaded as `.bin` with `Content-Type: application/octet-stream`; workspace files written with `Content-Type: application/octet-stream`). Reads transparently fall back to plaintext when the magic prefix is absent, so the flag is safe to flip on a populated bucket. **Object keys remain plaintext** — matches the AWS S3 Encryption Client convention; if file names need to stay secret, choose non-revealing names. **Caveats**: rotating `COGMO_MASTER_KEY` requires re-encrypting every existing object; bucket loses direct-browser-serve; flipping the flag *off* with encrypted blobs in the bucket leaves them unreadable. Off by default. |
+| `S3_CLIENT_ENCRYPT` | — | `true` / `1` enables client-side AES-256-GCM for **both** attachments and workspace files. The bucket sees only ciphertext bodies, stored as `application/octet-stream`. An object written before is still read as plaintext, so the flag is safe to turn on for a populated bucket; turned *off* again, it leaves the encrypted objects unreadable. **Object keys stay plaintext**, file names included. Rotating `COGMO_MASTER_KEY` requires re-encrypting every object. Off by default. |
 
 #### Session & debounce
 
@@ -257,8 +249,19 @@ See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + container) ex
 | `COGMO_SKILLS_IMAGE` | `ghcr.io/iskhakovt/cogmo-skills:<VERSION>` | Base image for container-tier skill workers. Same matched-version semantics as `COGMO_DEVBASE_IMAGE`. Don't pin it below the cogmo release: the host runs modules from the image's `cogmo_skills_runtime`. Container-tier worker creation refuses an image speaking an older supervisor protocol, and the deps reaper fails against one without `cogmo_skills_runtime.abi`. A custom image needs `setpriv` (util-linux) and the user `cogmo` as uid 1000. |
 | `COGMO_SKILLS_POOL_MIN` | `0` | Always-warm container-tier worker count. With the default `0` the pool is lazy-constructed on first container-tier invocation and drops back to zero idle workers after `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS`. First invoke per idle period pays a cold start (~1-2 s). Set `1` for steady-state ~300 ms interactive latency at the cost of one always-running worker. |
 | `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS` | `1800000` (30 min) | Idle threshold before warm container-tier workers above `COGMO_SKILLS_POOL_MIN` are torn down. Sweep cadence is fixed at 60 s. |
-| `COGMO_SKILLS_EGRESS_DIR` | — | Directory of the skills egress proxy's Unix socket, such as `/var/lib/cogmo/egress`; `cogmo serve` runs the proxy when it is set, in a child process of its own that takes about 140 MB at rest, and more with each response in flight: about 310 MB with 16 large ones at a time and 460 MB with 48. An absolute path of at most 83 bytes, to a directory of this deployment's own, under a parent no other user can write. Cogmo creates it with mode `0700`; one that exists must be owned by Cogmo's user with that mode and not be a link, or the boot fails. A skill's `ctx.http` requests then go only through it: it reaches ports 80 and 443 of an allowed host unless the skill's `network.allow` entry names another (`host:port`), connects to the address it checked, admits a run only while the run is in flight, and records every request in `skill_egress`. While it is down, those requests fail. Set the same value for any `cogmo skills` command run beside `serve`, as the same user; one in another container needs the directory mounted. Container-tier skills get no network of their own either: their HTTP clients reach the same allowed hosts through the proxy, at up to 64 MiB a response, by the proxy and certificate variables in their environment; a client that reads neither, a host the skill doesn't declare and any protocol but HTTP fail. Their dependencies install through it from PyPI. While it is down, a container-tier skill with a `network:` block or dependencies to install doesn't start, and its run ends as `egress_unavailable`. Registering a skill, a coding task's check of one and approving one resolve and install dependencies through it too, in sessions with no network of their own; the skill's import and tests get a recorded placeholder answer from the hosts it declares and nothing from any other. While the proxy is down, or before its first start has made its certificate, they refuse with `registrar_unavailable: index`, and a retry proceeds. They need this release's skills image: an older one's sessions fail the same way each time. A secret that a skill's manifest binds to a place in a request (`secrets[].binding`, a `substitute: "header:…"` one included) reaches the skill as a placeholder, and the proxy writes the value in at the bound destination alone; one the skill uses in any other way stops working until its binding says so or is removed. Unset, `ctx.http` sends its requests itself and container-tier skills, and the sessions that install their dependencies, have the container's network. |
+| `COGMO_SKILLS_EGRESS_DIR` | — | Directory of the skills egress proxy's Unix socket, such as `/var/lib/cogmo/egress`; `cogmo serve` runs the proxy when it is set, in a child process of its own that takes about 140 MB at rest, and more with each response in flight: about 310 MB with 16 large ones at a time and 460 MB with 48. An absolute path of at most 83 bytes, to a directory of this deployment's own, under a parent no other user can write. Cogmo creates it with mode `0700`; one that exists must be owned by Cogmo's user with that mode and not be a link, or the boot fails. Set the same value for any `cogmo skills` command run beside `serve`, as the same user; one in another container needs the directory mounted. What it changes is [below](#skills-egress-proxy). |
 | `COGMO_SKILLS_DEPS_VOLUME` | `cogmo-skills-venvs` | Named Docker volume holding container-tier skills' dependency environments, one per lockfile. Cogmo creates it, with a label saying every session that runs skill code mounts it read-only; only the short sessions that install dependencies, and the daily cleanup, write it. An environment serves one Python version and one architecture: after a move between amd64 and arm64, each skill installs again at its first run, from the same lockfile. Naming a volume that already exists without that label works, with a warning at boot, since what is on it may have been written by a skill. The default suits one Cogmo per Docker host. **Several on one host must override it** (`...-staging` / `...-prod`): sharing one, each removes environments only the other uses. See `design/skills.md` → Populate. |
+
+##### Skills egress proxy
+
+With `COGMO_SKILLS_EGRESS_DIR` set, a skill reaches only the hosts its manifest declares, through the proxy ([`design/skills.md` → Egress proxy](design/skills.md#egress-proxy-proposed)):
+
+| | Proxy on | Proxy down | `COGMO_SKILLS_EGRESS_DIR` unset |
+|-|-|-|-|
+| `ctx.http` | Ports 80 and 443 of an allowed host, unless the `network.allow` entry names another (`host:port`). The proxy connects to the address it checked, serves a run only while it is in flight, and records every request. | Requests fail. | Sent by Cogmo itself. |
+| Container-tier skills | No network of their own. Their HTTP clients reach the same hosts, at up to 64 MiB a response, through the proxy and certificate variables in their environment. A client that reads neither, a host the skill doesn't declare and any protocol but HTTP fail. Dependencies install from PyPI through it. | One with a `network:` block or dependencies to install doesn't start; its run ends `egress_unavailable`. | The container's network. |
+| Registering, approving and checking a skill | Dependencies resolve and install through it. The skill's import and tests get a recorded placeholder answer from the hosts it declares and nothing from any other. Needs this release's skills image: an older one's sessions fail each time. | Refused with `registrar_unavailable: index`, as before the first start has made the certificate; a retry proceeds. | The container's network. |
+| A secret bound to a place in a request (`secrets[].binding`, `substitute: "header:…"` included) | Reaches the skill as a placeholder; the proxy writes the value in at the bound destination alone. One the skill uses in any other way stops working until its binding says so or is removed. | | The skill holds the value. |
 
 `cogmo skills egress-check` lists what in the enabled container-tier skills would not work with the egress proxy as their only way out: no `network:` block, hosts it does not list, private addresses, and clients that cannot use the proxy. Setting `COGMO_SKILLS_EGRESS_DIR` puts that restriction in force; without it, container-tier skills reach the network directly. So run the command before you set it, and fix what it lists. It reads the deployed code without running it and changes nothing, so it misses hosts built at run time and what a dependency does. It takes the same environment as `serve` but connects only to the database, which must already be on this release's schema, and reads the repo at `COGMO_SKILLS_PATH`.
 
@@ -283,8 +286,6 @@ Two reasons to lower `MCP_MAX_SESSIONS_PER_SERVER`, which applies to every serve
 
 - **A stdio server that can run only once**, because it takes a fixed port or a lock at launch, fails to start for a second conversation. Two failed connects in a row mark it unhealthy, and then no conversation can open a session with it until `/mcp approve`. A limit of `1` avoids most of that by making conversations take turns: a call from another conversation closes the open session, state included, and fails if that session is in use or still connecting. A session closed for being idle, or by `/mcp approve` finishing, can still overlap the next one for a moment.
 - **A heavy stdio server** keeps a process for each conversation until its session has gone unused for `MCP_IDLE_EVICTION_MS` or the limit closes it to make room.
-
-LLM provider keys, Telegram bot tokens and similar credentials are **not** env vars — they live encrypted in the DB after `cogmo setup`. `TAVILY_API_KEY`, `OPENROUTER_API_KEY` and `FAL_API_KEY` are read as fallbacks when the DB has no key (`FAL_API_KEY` is copied into the DB at boot); prefer `cogmo setup`. Putting secrets in env files is explicitly discouraged; use host secret management ([sops-nix](https://github.com/Mic92/sops-nix), [Vault](https://www.vaultproject.io/), systemd `LoadCredential`, Docker secrets via `_FILE`, etc.) for `COGMO_MASTER_KEY`, `DATABASE_URL` and `HINDSIGHT_API_KEY` — each accepts a `_FILE` variant.
 
 ## Securing internal services
 
@@ -480,7 +481,7 @@ The image entrypoint dispatches based on the first arg:
 | `turn wake <conversation-id>` | Record a wake for a conversation whose pending messages nothing answers; the running `serve` publishes it. With no pending message it records nothing and says so; an unknown conversation exits 1. |
 | `turn resume\|abandon <conversation-id>` | `resume` retries the conversation's paused turn now. `abandon` fails its held turn, paused or running, and asks no confirmation. Both reach the turn through Temporal. |
 | `pipeline resume <run-id>` | Restart the stage a pipeline run stopped at, or the timeout and reminders of the checkpoint it waits at. |
-| `schedules fires list\|retry\|discard` | `list` shows the scheduled-task fires nothing claimed, and those skipped in the last 24 hours. `retry <fire-id>` starts one again; `discard <fire-id>` skips it unrun. |
+| `schedules fires list\|retry\|discard` | `list` shows the scheduled-task fires nothing claimed, and those skipped in the last 24 hours. `retry <fire-id>` admits an owed fire now; `discard <fire-id>` skips it unrun. |
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `temporal rebuild` | Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work. See [Losing Temporal's databases](#losing-temporals-databases). |
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
@@ -656,24 +657,43 @@ A step that fails is logged and the rest still run. When a container teardown do
 
 ## Observability
 
-Cogmo emits OpenTelemetry traces, metrics, and trace-correlated logs when an OTLP endpoint is configured. Telemetry is opt-in: with `OTEL_EXPORTER_OTLP_ENDPOINT` unset the SDK isn't loaded at all, so the default process stays lean.
-
-The image entrypoint always launches with `node --import ./dist/otel.js`, which is a no-op until the env var is set. Once set, the SDK exports OTLP over HTTP/protobuf — supported by every common backend without a separate Collector.
+Cogmo emits OpenTelemetry traces, metrics, and trace-correlated logs when an OTLP endpoint is configured. With `OTEL_EXPORTER_OTLP_ENDPOINT` unset the SDK isn't loaded at all; set, it exports OTLP over HTTP/protobuf, which every common backend takes without a separate Collector.
 
 ### What you get
 
-| Signal | Where |
-|-|-|
-| Traces | A function, the chat turn and the pipeline stage among them, has one trace per activity attempt, under a `RunActivity:<activity>` span that ends when the activity returns or throws and holds the workflow, run and activity ids and, for an attempt whose activity threw, its scrubbed failure ([Correlating a run's activities](#correlating-a-runs-activities)). Children: `chat` spans tagged with `gen_ai.*` semantic conventions (`provider.name`, `request.model`, `usage.input_tokens`/`output_tokens`/`cache_*`, `response.finish_reasons`; `usage.input_tokens` is the whole prompt, with the `cache_*` counts as subsets of it); `memory.recall`/`memory.retain` spans (`memory.hit`, `memory.count`; a batch retain carries the count it sent). A failed `chat` or `memory.recall` span records the error's class, HTTP status, known code and stack frames (`error.type`, `cogmo.error.*`, an `exception` event with no message; `cogmo.llm.error_code` on `chat`), and a failed retain only its `error.type`: an error's message can quote a prompt, a provider's reply or the content Hindsight rejected. Auto-instrumented HTTP and undici give you outbound calls (Anthropic, OpenAI, Hindsight, fal.ai, Tavily, Telegram), and HTTP the requests cogmo serves; the span of `DELETE /api/direct/sessions/{address}` carries that route as its `url.path`, since the path names the client's address. |
-| Metrics | `cogmo.llm.tokens` counter (labels `type`/`model`/`provider`, where `type` ∈ `input`/`output`/`cache_read`/`cache_create`, and the four are disjoint: `input` is the uncached remainder, so the prompt's size is `input + cache_read + cache_create`. For OpenAI-compatible providers that leaves out the cached share their `prompt_tokens` includes, so a dashboard charting `input` from before cache accounting sees their series drop); `cogmo.agent.iterations` histogram (per turn, labeled by model); `cogmo.debounce.wait_ms` histogram; `cogmo.prompt.server_mismatches` counter (labels `type`, `reason`, `site`) — each thinking block the provider reported dropping or letting through on a failed binding check ([design/prompt-caching.md → Head check](design/prompt-caching.md#head-check-confirmed)); a `prefix_binding_mismatch` means a request edited history its thinking was bound to; `cogmo.prompt.prefix_violations` counter (label `site` ∈ `turn`/`iteration`/`stage`) — unexplained changes the transcript head check found: a turn's history no longer matching a stored head (`turn`, which opens an epoch), or a turn's request that differs from the one its iterations stored or doesn't extend the one before it (`iteration`, `stage`, whose heads are stored `diverged`, or `compacted` when the turn's history was also rewritten); a warning names the first diverging assistant row or iteration ([design/prompt-caching.md → Head check](design/prompt-caching.md#head-check-confirmed)). A sustained non-zero rate means requests are rebuilt differently from how they were sent; `cogmo.memory.recall.failures` counter (label `bank_id`) — turns that went on without recalled memories (once per preparation attempt) because auto-recall failed, or was skipped while the [`memory:recall`](#memory-checks) check has it down. Alert on a sustained non-zero rate: a memory outage otherwise looks like an agent that has forgotten things. A reranker failover is not counted — see [Hindsight reranker](#hindsight-reranker). `cogmo.core_memory.edits` counter (labels `key` ∈ `identity`/`user_profile`/`active_projects`/`preferences`/`other`; `target` ∈ `shared`/`unclassed`/`class`/`override`, the scope the write targets — see [design/memory.md → Core Memory Scope by Profile Class](design/memory.md#core-memory-scope-by-profile-class-confirmed); `change` ∈ `created`/`updated`/`deleted`) — `core_memory_update` writes that changed a block, counted after the write commits, at most once. Operator deletes (`/classes unrestrict`, deleting a class) aren't counted. Which edits the next turn announces, and which open an epoch instead, is in [design/prompt-caching.md → System Prompt Snapshot](design/prompt-caching.md#system-prompt-snapshot-confirmed) → An epoch opens. `cogmo.check.status` gauge (attributes `check`, `component_id`, `status` ∈ `pass`/`warn`) — each [health check](#health-check) entry as a state set, 1 for its current status and 0 for the other. Alert when a `warn` series is 1 for 5 minutes. A collector between cogmo and the backend needs a metrics pipeline on its OTLP receiver, or it refuses every cogmo metric ([design/liveness.md → Alerting](design/liveness.md#alerting-proposed)). |
-| Logs | Pino lines logged inside a span gain `trace_id` / `span_id` / `trace_flags` via `instrumentation-pino`, so journald correlation works without code changes. The app imports pino as ESM, which only an ESM loader hook lets the instrumentation patch: `otel.js` registers import-in-the-middle's in-thread hook (`module.registerHooks()`) for pino alone. Exporting the lines over OTLP as well is opt-in (`OTEL_LOGS_EXPORTER=otlp`): a failed LLM request is logged with its whole payload, URL and headers, of which only known credential headers are redacted. A database error under `err` is written as its class and stack frames, with its SQLSTATE or network code and constraint when it is in the chain of causes: its text quotes the statement's parameters and the row. |
+**Traces.** A function, the chat turn and the pipeline stage among them, has one trace per activity attempt, under a `RunActivity:<activity>` span that ends when the activity returns or throws and holds the workflow, run and activity ids and, for an attempt whose activity threw, its scrubbed failure ([Correlating a run's activities](#correlating-a-runs-activities)). Its children:
+
+- `chat` spans with the `gen_ai.*` semantic conventions (`provider.name`, `request.model`, `usage.input_tokens`/`output_tokens`/`cache_*`, `response.finish_reasons`). `usage.input_tokens` is the whole prompt, with the `cache_*` counts as subsets of it.
+- `memory.recall` and `memory.retain` spans (`memory.hit`, `memory.count`; a batch retain carries the count it sent).
+- Auto-instrumented HTTP and undici: outbound calls (Anthropic, OpenAI, Hindsight, fal.ai, Tavily, Telegram), and the requests cogmo serves. The span of `DELETE /api/direct/sessions/{address}` carries that route as its `url.path`, since the path names the client's address.
+
+A failed `chat` or `memory.recall` span records the error's class, HTTP status, known code and stack frames (`error.type`, `cogmo.error.*`, an `exception` event with no message; `cogmo.llm.error_code` on `chat`), and a failed retain only its `error.type`: an error's message can quote a prompt, a provider's reply or the content Hindsight rejected.
+
+**Metrics.** A collector between cogmo and the backend needs a metrics pipeline on its OTLP receiver, or it refuses every one ([design/liveness.md → Alerting](design/liveness.md#alerting-proposed)).
+
+| Metric | Labels | What it says |
+|-|-|-|
+| `cogmo.check.status` gauge | `check`, `component_id`, `status` ∈ `pass`/`warn` | Each [health check](#health-check) entry as a state set: 1 for its current status, 0 for the other. **Alert when a `warn` series is 1 for 5 minutes.** |
+| `cogmo.memory.recall.failures` counter | `bank_id` | Turns that went on without memories, once per preparation attempt: auto-recall failed, or was skipped while [`memory:recall`](#memory-checks) has it down. **Alert on a sustained non-zero rate.** A reranker failover isn't counted ([Hindsight reranker](#hindsight-reranker)). |
+| `cogmo.prompt.prefix_violations` counter | `site` ∈ `turn`/`iteration`/`stage` | Requests or histories that changed with no known cause ([design/prompt-caching.md → Head check](design/prompt-caching.md#head-check-confirmed)). A sustained rate means requests are rebuilt differently from how they were sent; a warning names the first row or iteration that differs. |
+| `cogmo.prompt.server_mismatches` counter | `type`, `reason`, `site` | Thinking blocks the provider reported dropping, or letting through on a failed binding check. `prefix_binding_mismatch` means a request edited history its thinking was bound to. |
+| `cogmo.owed_events.oldest_pending_age` gauge | | Age in seconds of the oldest event not yet published, 0 when none waits. |
+| `cogmo.flow.lane_alarms` counter | `kind` | Temporal lanes past their backlog threshold, or unable to continue as new. |
+| `cogmo.llm.tokens` counter | `type` ∈ `input`/`output`/`cache_read`/`cache_create`, `model`, `provider` | The four types are disjoint: the prompt's size is `input + cache_read + cache_create`, for OpenAI-compatible providers too. |
+| `cogmo.agent.iterations` histogram | `model` | Model calls per turn. |
+| `cogmo.debounce.wait_ms` histogram | `kind` | Time messages waited for the burst to end. |
+| `cogmo.agent.reply_announce_failures` counter | `reason` ∈ `refused`/`unreachable` | Delivered replies whose `response/ready` couldn't be published. |
+| `cogmo.attachments.placeholders` counter | `reason` | Attachments sent to the model as a placeholder instead of their content. |
+| `cogmo.core_memory.edits` counter | `key` ∈ `identity`/`user_profile`/`active_projects`/`preferences`/`other`; `target` ∈ `shared`/`unclassed`/`class`/`override` ([scopes](design/memory.md#core-memory-scope-by-profile-class-confirmed)); `change` ∈ `created`/`updated`/`deleted` | `core_memory_update` writes that changed a block, counted after the commit, at most once. Operator deletes (`/classes unrestrict`, deleting a class) aren't counted. |
+
+**Logs.** Lines logged inside a span carry `trace_id`, `span_id` and `trace_flags`, so they correlate from the log stream alone. Exporting them over OTLP as well is opt-in (`OTEL_LOGS_EXPORTER=otlp`): a failed LLM request is logged with its whole payload, URL and headers, of which only known credential headers are redacted. A database error under `err` is written as its class and stack frames, with its SQLSTATE or network code and constraint when it is in the chain of causes: its text quotes the statement's parameters and the row.
 
 ### Secrets in URLs
 
 Telegram's Bot API authenticates by URL path (`/bot<id>:<secret>/<method>`, and `/file/bot<id>:<secret>/…` for downloads), so the bot token is part of every Telegram request URL. Cogmo redacts it before anything leaves the process, so a backend that takes OTLP directly needs no scrubbing of its own:
 
-- **Spans.** The trace exporter is wrapped (`apps/server/src/otel-redaction.ts`), whichever instrumentation produced the span. URL attributes (`url.full`, `url.original`, `http.url`, `http.target`) are exported without their query or fragment, and `url.query` and `url.fragment` are dropped, so a query-string credential never reaches a URL attribute, whatever its parameter is called. In every string — names, status messages, attributes, `exception.message` and `exception.stacktrace` — `bot<id>:<secret>` path segments, after a `/` or a percent-encoded `%2F`, become `bot<redacted>`.
-- **Logs.** Every serialized pino line goes through the same token redaction before it's written (`apps/server/src/logger.ts`), so the log stream and the OTLP log export carry the same redacted line. A grammY network failure is where this matters: its `HttpError` keeps node-fetch's error, whose message names the full request URL. A Telegram channel's setup also registers its bot token, which every line then masks by value, raw or percent-encoded, even with no `/bot` around it.
+- **Spans.** The trace exporter is wrapped (`apps/server/src/otel-redaction.ts`). URL attributes (`url.full`, `url.original`, `http.url`, `http.target`) are exported without their query or fragment, and `url.query` and `url.fragment` are dropped, so a query-string credential never reaches a URL attribute, whatever its parameter is called. In every string — names, status messages, attributes, `exception.message` and `exception.stacktrace` — `bot<id>:<secret>` path segments, after a `/` or a percent-encoded `%2F`, become `bot<redacted>`.
+- **Logs.** Every serialized pino line goes through the same token redaction before it's written (`apps/server/src/logger.ts`), so the log stream and the OTLP log export carry the same redacted line. A Telegram channel's setup also registers its bot token, which every line then masks by value, raw or percent-encoded, even with no `/bot` around it.
 
 Free text isn't cut at queries: a URL with a query-string credential inside an error message is exported as written, and so is a credential in another URL's path, such as an MCP server URL with a token in it.
 
@@ -697,7 +717,7 @@ Standard OTel env vars apply — Cogmo doesn't wrap them.
 
 ### Local: Grafana LGTM all-in-one
 
-The simplest self-hosted setup. One container exposes Tempo (traces), Mimir/Prometheus (metrics), Loki (logs), and Grafana UI on port 3000. No Collector required.
+The simplest self-hosted setup: Tempo, Mimir/Prometheus, Loki and Grafana in one container.
 
 ```bash
 docker run -d --name lgtm --network cogmo \
@@ -712,7 +732,7 @@ Add these to `serve`'s `docker run` ([Bootstrap sequence](#bootstrap-sequence), 
   -e OTEL_SERVICE_NAME=cogmo \
 ```
 
-Open `http://localhost:3000` and add Tempo / Prometheus / Loki as data sources (preconfigured in `grafana/otel-lgtm`).
+Open `http://localhost:3000`; the data sources are preconfigured.
 
 ### Local: SigNoz
 
@@ -731,7 +751,7 @@ Add these to `serve`'s `docker run`, as above:
   -e OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod \
 ```
 
-The credentials live in env vars here for brevity — in production put them in your secret manager and inject via `--env-file` or systemd `LoadCredential`, the same as `COGMO_MASTER_KEY`.
+In production, inject the credentials from your secret manager, as for `COGMO_MASTER_KEY`.
 
 ### Sampling
 
@@ -764,7 +784,7 @@ Cogmo accepts Hindsight 1.3 and 1.4 from 3.0.0 on. 2.20 to 2.23 accept only 1.3,
 4. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)). It runs five migrations, all first shipped in 1.3.3. They add tables and columns and change none that hold memories.
 5. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
 
-**Going back to 1.3.** Start the 1.3 image on the same database. 1.3.1 logs that the database is at a newer revision, skips its migrations and starts. This was tested on a small throwaway database, 1.3.1 → 1.4.1 → 1.3.1: retain and recall worked at each step, and the older server's start changed no memory row. The test ran without an LLM, so it did not cover consolidation. Cogmo itself stays on 3.x: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
+**Going back to 1.3.** Start the 1.3 image on the same database. 1.3.1 logs that the database is at a newer revision, skips its migrations and starts. Retain and recall were tested across 1.3.1 → 1.4.1 → 1.3.1; consolidation was not. Cogmo itself stays on 3.x: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
 
 ### Upgrading to the Temporal major
 
