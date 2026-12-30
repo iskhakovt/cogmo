@@ -16,7 +16,7 @@ Two decisions await the owner's confirmation: cron heartbeats store nothing in P
 | Temporal workflows | Yes: the server retries a failing workflow task indefinitely, and every job behind the workflow waits | `workflows:stalled`, one entry ([Stalled workflows](#stalled-workflows-confirmed)) |
 | Skills egress proxy | Yes: a proxy that is down fails every skill's requests, and its listener retries by itself | `skills:egress`, one entry where the proxy is on ([Skills egress listener](#skills-egress-listener-confirmed)) |
 | Hindsight | Yes: a turn goes on without memories when recall fails, and a consolidation stuck in `processing` stops its bank's later ones | `memory:recall` and `memory:operations`, one entry each ([Memory](#memory-confirmed)) |
-| Skill drafts `[proposed]` | Yes: a draft whose workflow keeps ending is restarted by the hourly sweep, so nothing else shows it | `drafts:restarting`: warns while an open draft has four or more starts ([skills.md → The wake](skills.md#the-wake)) |
+| Skill drafts `[proposed]` | Yes: a draft whose workflow keeps ending is restarted by the hourly sweep, so nothing else shows it | `drafts:restarting`: warns while an open draft has four or more starts ([skills-authoring.md → The wake and the workflow](skills-authoring.md#the-wake-and-the-workflow)) |
 | Direct and web adapters | No loop: both are routes on the server that answers `/health`; direct writes its replies to a feed, web to the SSE registry | none |
 | Connector server | No: an inbound gRPC server; a job no connector accepts ends `unavailable` when its lease runs out | none |
 | MCP pool, skills warm pool | Fail per call; the skills pool's spawn failures are a `todo.md` entry | none |
@@ -345,7 +345,7 @@ There is no further grace: five failures in a row are the server's threshold, an
 
 ## Skills egress listener `[confirmed]`
 
-One entry, `skills:egress` / `egress-listener`, registered only where `COGMO_SKILLS_EGRESS_DIR` turns the proxy on ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)). It reads the listener's state in this process's memory. The first matching row decides:
+One entry, `skills:egress` / `egress-listener`, registered only where `COGMO_SKILLS_EGRESS_DIR` turns the proxy on ([skills-egress.md → Egress proxy](skills-egress.md#egress-proxy)). It reads the listener's state in this process's memory. The first matching row decides:
 
 | Condition | Status | `reason` | `output` |
 |-|-|-|-|

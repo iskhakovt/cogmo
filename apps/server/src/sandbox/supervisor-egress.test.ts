@@ -17,7 +17,7 @@ import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
 /**
  * A session's egress socket over its container's lifecycle, one test per
- * transition and failure of design/skills.md → Egress proxy → Session socket.
+ * transition and failure of design/skills-egress.md → Egress proxy → Session socket.
  * `egress-sockets.test.ts` covers the acceptor itself.
  */
 

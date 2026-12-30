@@ -46,12 +46,12 @@ export interface DeployDeps {
   readCapabilities(): Promise<SkillsCapabilities>;
   /**
    * The egress proxy the deploys' sessions go through, or undefined where the
-   * deployment has none or no sandbox (design/skills.md → Egress proxy).
+   * deployment has none or no sandbox (design/skills-egress.md → Egress proxy).
    */
   egress: RegisterEgressDeps | undefined;
   /**
    * Register's CPython checks, or undefined when no sandbox backend is
-   * configured: register then skips them (design/skills.md → Register-time
+   * configured: register then skips them (design/skills-deploy.md → Register-time
    * CPython checks).
    */
   cpythonChecks: CpythonChecks | undefined;
@@ -63,7 +63,7 @@ export interface DeployDeps {
   /**
    * Register's run of a skill's tests, or undefined when no sandbox backend
    * is configured: register then records `not_run: no_sandbox`
-   * (design/skills.md → Register-time tests).
+   * (design/skills-deploy.md → Register-time tests).
    */
   skillTests: SkillTests | undefined;
   /**

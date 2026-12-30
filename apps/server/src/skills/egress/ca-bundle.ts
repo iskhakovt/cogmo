@@ -29,7 +29,7 @@ export interface CaBundleDeps {
 
 /**
  * The bundle a session created now mounts: the public roots and the
- * certificate of every generation not `retired` (design/skills.md → Egress
+ * certificate of every generation not `retired` (design/skills-egress.md → Egress
  * proxy → CA rotation). Named for its content, so a rotation writes another
  * file and a session that mounted this one keeps it. No key is in it.
  */

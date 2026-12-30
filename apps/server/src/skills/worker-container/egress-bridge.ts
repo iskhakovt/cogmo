@@ -8,7 +8,7 @@ import { RUNTIME_PYTHON } from "../protocol.js";
 
 /**
  * The network of a session with no supervisor (register's), and the egress
- * bridge it runs in one's place (design/skills.md → Egress proxy → Session
+ * bridge it runs in one's place (design/skills-egress.md → Egress proxy → Session
  * socket).
  */
 

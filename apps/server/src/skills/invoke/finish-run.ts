@@ -23,7 +23,7 @@ import { finishedVerdictOf, reconstructFinishedResult, type SkillRunResult } fro
  * result is returned.
  *
  * A scheduled run that returned something owes its user a message
- * (design/skills.md → Scheduled results), recorded with the finish. The runner
+ * (design/skills-runs.md → Scheduled results), recorded with the finish. The runner
  * is built before the relay, so one of its passes, every 30 s, sends the event.
  */
 export async function finishRun(

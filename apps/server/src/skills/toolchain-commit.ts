@@ -41,7 +41,7 @@ interface RootEntry {
 
 /**
  * Set the skills repo's toolchain entries on `main` to `release`'s
- * (design/skills.md → Verify stage → The skills repo toolchain). Each entry
+ * (design/skills-deploy.md → The skills repo toolchain). Each entry
  * on `main` is compared with the release's by mode and object id, `.cogmo/`
  * as one tree; when any differs, Cogmo commits on top of `main` a tree with
  * each entry set to the release's and each entry `main`'s `.cogmo/paths`

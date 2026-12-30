@@ -77,7 +77,7 @@ type LiveRegisterPhase = Exclude<SkillRegisterPhase, "done">;
 
 /**
  * How long a phase admits its credential when nothing ends it, past what its
- * sessions may take (design/skills.md → Egress proxy → Draftless register
+ * sessions may take (design/skills-egress.md → Egress proxy → Register
  * phases).
  */
 const REGISTER_PHASE_BOUND_MINUTES: Readonly<Record<LiveRegisterPhase, number>> = {

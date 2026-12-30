@@ -119,7 +119,7 @@ function finishedOutcome(run: SkillRunRow): SkillCronFireResult {
 }
 
 /**
- * Write the fire's skip tombstone under its key (design/skills.md → Stuck
+ * Write the fire's skip tombstone under its key (design/skills-runs.md → Stuck
  * runs). Its `error` is the detail, or the reason when there is none.
  */
 function writeTombstone(
@@ -386,7 +386,7 @@ export async function dispatchSkillCronFire(
  * while it waits out a run in flight; the wait aborts on the activity's
  * cancellation, and the invocation checks it before it writes its run row.
  * An attempt started meanwhile, after a lost heartbeat, waits for that
- * invocation's run, or fences the key when it skips (design/skills.md →
+ * invocation's run, or fences the key when it skips (design/skills-runs.md →
  * Stuck runs). The fence is the workflow's closing write.
  */
 export function createSkillCronFireActivities(deps: SkillCronFireDeps): SkillCronFireActivities {

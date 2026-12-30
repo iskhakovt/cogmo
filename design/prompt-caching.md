@@ -64,7 +64,7 @@ Per-turn state is a **turn context block** on each turn-starting user message: a
 | Recall unavailable | One line, only when auto-recall failed or was skipped because recall is down ([liveness.md → Recall](liveness.md#recall)) |
 | Reply modality | `voice` or `text`, from the voice decision frozen with the turn's inputs. Always there, so a text turn after a voice turn says so |
 | Delivery channels | The channel types of the conversation's active sessions, in name order, and those of a chat that asked and has been [moved](transport/sessions.md#replies-follow-a-move-confirmed) |
-| Scheduled skills' results | What Cogmo put in the conversation since its last turn, in the envelope ([skills.md → Scheduled results](skills.md#scheduled-results-confirmed)) |
+| Scheduled skills' results | What Cogmo put in the conversation since its last turn, in the envelope ([skills-runs.md → Scheduled results](skills-runs.md#scheduled-results-confirmed)) |
 | Core-memory changes | Blocks changed since the snapshot and not yet announced ([System Prompt Snapshot](#system-prompt-snapshot-confirmed)) |
 | Turn source and refused tools | For a scheduled task's or a stage's turn ([agents.md → Turn Authority](agents.md#turn-authority-confirmed)) |
 

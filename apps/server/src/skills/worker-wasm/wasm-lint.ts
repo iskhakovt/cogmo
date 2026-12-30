@@ -22,7 +22,7 @@ import { err, ok, type Result } from "neverthrow";
  * It also rejects the modules that reach past Python into the host's
  * JavaScript: `js`, `pyodide_js`, `pyodide.ffi`, `pyodide.code`,
  * `pyodide.http` and `micropip`. The wasm boundary closes each of them
- * (design/skills.md → Wasm-tier boundary, layer 7); the rule tells an honest
+ * (design/skills-runtime.md → Wasm-tier boundary, layer 7); the rule tells an honest
  * author why the import fails and what to use instead.
  */
 

@@ -481,7 +481,7 @@ export type FinishRunTransition =
 
 /**
  * A run in flight past its bound: `started` and never dispatched, or
- * `dispatched` past its `deadline_at` (design/skills.md → Stuck runs).
+ * `dispatched` past its `deadline_at` (design/skills-runs.md → Stuck runs).
  */
 export interface StuckRun {
   id: string;
@@ -537,7 +537,7 @@ export interface SkillStore {
    * skills row at `disabled=true` with the rejected sha; `/enable foo`
    * without this check would smuggle code past the approval gate.
    * A rollback to a target that once had a `live` row passes; one to a
-   * target that never did is refused (design/skills.md → Deploy lifecycle,
+   * target that never did is refused (design/skills-deploy.md → Deploy lifecycle,
    * failure modes).
    */
   hasLiveDeployForSkill(
@@ -832,7 +832,7 @@ function errorColumns(error: SkillRunError): OutcomeColumns {
 
 /**
  * The columns every insert writes. `shadow` has no default, so it is written
- * here: a run started through these inserts runs live (design/skills.md →
+ * here: a run started through these inserts runs live (design/skills-authoring.md →
  * Risk tiers without a human, for the shadow fire).
  */
 function newRunColumns(params: NewRunParams) {

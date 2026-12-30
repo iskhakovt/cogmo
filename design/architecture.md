@@ -90,7 +90,7 @@ Additive-only writes: agents never overwrite each other's memories, so concurren
 | Interfaces | Channel adapters (`AdapterModule` contract) | Table-driven: direct (HTTP routes and a reply feed on the in-process server, [transport/direct-ingress.md](transport/direct-ingress.md)), Telegram (long polling), Web UI (oRPC + SSE from the in-process server, [web-ui.md](web-ui.md)) |
 | MCP integrations | MCP client SDK | Per-integration MCP servers |
 | Skills runtime | Pyodide workers and containers ([skills.md](skills.md)) | One child process per wasm task; sibling containers |
-| Skills egress proxy | `src/skills/egress/`, on when `COGMO_SKILLS_EGRESS_DIR` is set ([skills.md](skills.md)) | Child process |
+| Skills egress proxy | `src/skills/egress/`, on when `COGMO_SKILLS_EGRESS_DIR` is set ([skills-egress.md](skills-egress.md)) | Child process |
 | Sandbox | containers on a rootless Docker daemon behind a Docker API proxy ([sandbox.md](sandbox.md)) | Sibling containers reaped by `sandbox-reaper` |
 | Coding delegation | `coding-task-*` functions driving `claude -p` ([coding-delegation.md](coding-delegation.md)) | CLI subprocess inside a sandbox container |
 | Pipelines | `pipeline-stage-runner` on its conversation's turn lane, and the gate functions ([pipelines.md](pipelines.md)) | Workflows and activities in main process |

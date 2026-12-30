@@ -8,7 +8,7 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import type { SkillEgressStore } from "../store/egress.js";
 import type { EgressCa } from "./proxy.js";
 
-/** Custody of the CA the proxy signs with (design/skills.md → Egress proxy → CA rotation). */
+/** Custody of the CA the proxy signs with (design/skills-egress.md → Egress proxy → CA rotation). */
 
 const EgressCaSchema = z.object({ key: z.string().min(1), cert: z.string().min(1) });
 

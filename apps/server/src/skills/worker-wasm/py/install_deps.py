@@ -4,7 +4,7 @@
 # here is the worker's `fatal`.
 #
 # The host resolved the lockfile and checked every wheel against its
-# `requirements.lock` hash (`design/skills.md` → Wasm-tier boundary, layer 4), so
+# `requirements.lock` hash (`design/skills-runtime.md` → Wasm-tier boundary, layer 4), so
 # micropip installs the files as they are, without resolving dependencies or
 # reaching the network. The version check after the install catches a wheel
 # whose metadata disagrees with its file name.

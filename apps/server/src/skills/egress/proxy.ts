@@ -19,7 +19,7 @@ import { secretPlaceholder, substitute, usesOf } from "./secret-placement.js";
 
 /**
  * The egress proxy: mockttp as the wire, behind the gate and in front of the
- * pin tunnel (design/skills.md → Egress proxy).
+ * pin tunnel (design/skills-egress.md → Egress proxy).
  */
 
 const log = logger.child({ component: "skills.egress" });

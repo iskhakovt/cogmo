@@ -1,5 +1,5 @@
 /**
- * A scheduled skill's result to its user's chat (design/skills.md → Scheduled
+ * A scheduled skill's result to its user's chat (design/skills-runs.md → Scheduled
  * results), over the real stores, with the channels faked: a chat "has" what
  * its `perform` was given.
  */
