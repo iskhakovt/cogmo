@@ -21,7 +21,9 @@ single group:
 3. Majors, one at a time.
 4. Toolchain pins, base images, GitHub Actions, devcontainer images.
    - Compare every pinned image with its newest release, including the ones
-     Dependabot watches: no PR doesn't mean no update.
+     Dependabot watches: no PR doesn't mean no update. Check the pinned
+     image's creation date too: a tag upstream stopped updating always matches
+     its own digest.
    - Read the log of Dependabot's latest run per ecosystem for "already
      exists", and check each PR it names is open. A closed, unmerged one blocks
      that version until it is reopened, and a tag such as `26-slim` is always
