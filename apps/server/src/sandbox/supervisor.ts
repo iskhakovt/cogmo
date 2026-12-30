@@ -508,8 +508,8 @@ export class LocalDockerSandboxClient implements SandboxClient {
     // INVARIANT: only `spec.env` lands here. Do NOT forward host `process.env`
     // entries into the container — `ANTHROPIC_API_KEY` outranks
     // `CLAUDE_CODE_OAUTH_TOKEN` in Claude Code's auth precedence (see
-    // design/coding-delegation.md → Subscription Auth → "Why not
-    // ANTHROPIC_API_KEY"), so a forward-everything change would silently
+    // design/coding-delegation.md → Subscription Auth),
+    // so a forward-everything change would silently
     // bill the user's Console account instead of their Max/Pro subscription.
     const envList = spec.env ? Object.entries(spec.env).map(([k, v]) => `${k}=${v}`) : undefined;
 
