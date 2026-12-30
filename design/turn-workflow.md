@@ -226,7 +226,7 @@ Every guard below, but `interruptTurn`'s and Fail's, also reads the turn `FOR SH
 
 `interruptTurn` leaves a `completed` or `degraded` last iteration as it is. A `failed` iteration on a held turn is a bug, and `interruptTurn` throws on it.
 
-**A paused turn is not runnable.** Every guard reads `paused` as it reads a terminal status and writes nothing. After a resume, a leased write whose generation (`⌊lease / 10⌋`) is below `turns.pauses` returns `turn_stale`, which `llmIteration` returns as `turn_failed` before any provider call, and `prepareTurn` writes nothing once the turn's generation has moved.
+**A paused turn is not runnable.** Every guard reads `paused` as it reads a terminal status and writes nothing. After a resume, a leased write whose generation (`⌊lease / 10⌋`) is below `turns.pauses` returns `turn_stale`. `llmIteration` turns that into `turn_failed` when its claim meets it, and into `stale` when a fence after the claim does, in both cases before the next provider call. `prepareTurn` writes nothing once the turn's generation has moved.
 
 ### Tool call
 
@@ -323,14 +323,14 @@ finishStream(complete) → resolveReplyTargets → persistTurn(targets, streamed
 → deliverToSession × owedDeliveryIds → announceReply → done (completed)
 ```
 
-- **`pausable`** wraps the two activities whose provider failures can pause the turn, `prepareTurn` and `llmIteration`. A failure out of attempts of a pausing kind (`auth`, `billing`, `provider_unavailable`, `timed_out`) [pauses](#pauses); any other kind runs [Fail](#failure-exit-and-cooldown-ordering). A failure out of attempts of any other activity is terminal, `timed_out` for a timeout, else `internal`, with two exceptions: a `toolCall`'s, which `runCalls` leaves to `completeIteration`, and the interrupt watcher's `loadTurnFlags`, which is logged and read again at the next signal.
-- **`turn_failed`**, from any activity, means another writer settled the turn, or that a late attempt's generation has passed: the run writes no exit and returns `superseded`.
+- **`pausable`** wraps the two activities whose provider failures can pause the turn, `prepareTurn` and `llmIteration`. A failure out of attempts of a pausing kind (`auth`, `billing`, `provider_unavailable`, `timed_out`) [pauses](#pauses); any other kind runs [Fail](#failure-exit-and-cooldown-ordering). A failure out of attempts of any other activity is terminal, `timed_out` for a timeout, else `internal`, except where the workflow carries on: a `toolCall`'s, which `runCalls` leaves to `completeIteration`; the interrupt watcher's `loadTurnFlags`, logged and read again at the next signal; a delivery's, which `failDelivery` settles; and best-effort work (notices, `announceReply`, an exit's `finishStream`).
+- **`turn_failed`**, from any activity, means the turn is settled (by another writer, or by `prepareTurn` itself when its rows were deleted), or that a late attempt's generation has passed: the run writes no exit and returns `superseded`.
 - **`admitTurn`** runs non-cancellable, so a cancel during admission acts on the turn it admitted or none.
 - **`runCalls`** runs consecutive `parallelSafe` calls as one group, at most 50 at a time. A position whose activity runs out of attempts is left to `completeIteration`, which reads it from the rows.
 
 **Continue-as-new** happens at an iteration boundary or a resume, with no activity running and every control answered, when `continueAsNewSuggested` or `historyLength` passes 8,000; never while paused, and never before the run has made progress, which stops a continue-as-new loop. The workflow id survives it, and the lane sees one execution.
 
-**History bound.** A call that isn't `parallelSafe` is a group of its own and costs about 7 events, so 64 of them cost about 450 and twenty such iterations about 9,000, which the continue-as-new above cuts. 50 pauses add about 750. A 64-call plan is a few KB.
+**History bound.** A call that isn't `parallelSafe` is a group of its own and costs about 7 events, so 64 of them cost about 450 and twenty such iterations about 9,000, which the continue-as-new above cuts. A pause and its resume cost about 25 to 30 events, so 50 add up to about 1,500. A 64-call plan is a few KB.
 
 **No workflow timeout** ([Detecting workflow failures](https://docs.temporal.io/encyclopedia/detecting-workflow-failures)); the pause ceiling and activity timeouts bound the run.
 
@@ -420,7 +420,7 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 **Stream key and fence.** `RoutingContext.streamKey` is the turn's `execution_key`. An activity that pushes model text first calls `deliveryRouter.prepareIteration(ctx, { iteration, lease })` (`transport/fenced-streams.ts`).
 
 - A key's operations run one at a time, in arrival order.
-- Only an iteration's largest lease opens handles and pushes. A larger lease takes over only once its prepare has opened its handles, so a prepare that throws leaves the smaller one streaming. Every handle is then first sent a `retract` of what it took from the superseded leases; one that fails stays owed and is retried before the handle's next push for the iteration and at its seal, and nothing else is pushed until it lands.
+- Only an iteration's largest lease opens handles and pushes. A larger lease takes over only once its prepare has opened its handles, so a prepare that throws leaves the smaller one streaming. Every handle is then first sent a `retract` of what it took from the superseded leases; one that fails stays owed and is retried before the handle's next push for the iteration and at its seal, and that iteration's leased pushes to the handle wait for it. Appends and other iterations' pushes don't.
 - `seal()`, after the outcome is stored, accepts nothing more for the iteration. The truncation notice, tool cards and the apology are **appends**, which carry no lease, so a retry may append them twice.
 - Each adapter call runs under `STREAM_CALL_DEADLINE_MS` (45 s: above Telegram's longest wait between two writes, below `completeIteration`'s 1 min). A handle whose call runs out is quarantined, and the key's queue moves on.
 - `closeStream` takes effect when called: queued pushes drop, every handle is ended once, and a later prepare returns `stream_closed`. A repeat close returns the first report. The router keeps the 256 most recently closed keys.
@@ -436,7 +436,7 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 
 **Residuals**
 
-- **A repeated send is a duplicate**, except on Direct, whose feed is keyed on the reply's message id. No other adapter takes an idempotency key, so a `deliverToSession` that sent and died sends again. A crash between storing the final iteration and sealing it, or any take-back, makes the session uncovered, and final delivery repeats the reply. A `voice` row's retry synthesizes, and bills, again.
+- **A repeated send is a duplicate**, except on Direct, whose feed is keyed on client, address, reply message id and kind. That holds only until the feed's own retention sweep deletes the entry; a later retry adds it again. No other adapter takes an idempotency key, so a `deliverToSession` that sent and died sends again. A crash between storing the final iteration and sealing it, or any take-back, makes the session uncovered, and final delivery repeats the reply. A `voice` row's retry synthesizes, and bills, again.
 - **A take-back reaches only what the adapter can edit.** Telegram can't take back text already sent as a finished chunk, or a photo or file a tool sent. It cuts from the end of the buffer by call id, so a provider that repeats an id across iterations makes it cut a kept iteration's text too; the web drops the tab's latest card with that id. Final delivery still sends the full reply below.
 - **In another process** a stale attempt's push stays as a stray message.
 - **An abandoned call** may still land after its handle is quarantined, so part of the reply can show above the final delivery.
@@ -448,7 +448,7 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 
 Every call is an activity, and `ToolSpec.retry` sets its attempts: `safe` where a second run returns or converges on the first's effect (a downstream key, an idempotent write, a read), `in_settle` where the handler's only effect is rows in cogmo's Postgres, `once` where neither holds.
 
-`toolCall` (`agent/handle-message/tool-call.ts`) inserts or claims its `started` row, binds the live handler to the frozen table, builds the turn's `Service`, settles the call `rejected` if the [turn's authority](agents.md#turn-authority-confirmed) refuses it, else runs the handler outside any transaction with `ToolCallContext { idempotencyKey, signal, turnId, attempt }`, and settles under its lease.
+`toolCall` (`agent/handle-message/tool-call.ts`) inserts or claims its `started` row, binds the live handler to the frozen table, builds the turn's `Service`, settles the call `rejected` if the [turn's authority](agents.md#turn-authority-confirmed) refuses it, else runs the handler outside any transaction with `ToolCallContext { idempotencyKey, signal, turnId, conversationId, attempt }`, and settles under its lease.
 
 | Write or call | Guard or fence | What a stale or cancelled attempt can still do |
 |-|-|-|
@@ -624,7 +624,7 @@ The rest, by where they happen:
 | The workflow fails before its Fail, or is terminated | Held turn | The lane report, or the reconciler |
 | A termination around the cancel exit's Fail or its notice | `failed` (`cancelled`) | Residual: no notice |
 | The workflow terminated after `persistTurn` | Deliveries `owed` | The reconciler, after 15 minutes |
-| `deliverToSession` sent, then died | `owed` | Residual: the session gets the reply twice, except on Direct |
+| `deliverToSession` sent, then died | `owed` | Residual: the session gets the reply twice, except on Direct while its feed still holds the entry |
 | A delivery out of attempts | `failed` (`out_of_attempts`) | The transcript holds the reply |
 | An `owed` delivery past retention, its owner closed or unknown | Row deleted | Residual: the reply is lost to that session; the transcript holds it |
 | A system move takes the chat elsewhere while its turn runs | Unchanged | Streams, deliveries and notices follow the chat ([sessions.md → Replies follow a move](transport/sessions.md#replies-follow-a-move-confirmed)) |
