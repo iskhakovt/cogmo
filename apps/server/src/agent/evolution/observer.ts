@@ -19,9 +19,13 @@
  * tool stages into `pending_memories`; step 3 catches those rows up
  * during the same idle pass.
  *
- * Each step is an `ObserverCalls` call: an activity of `observerWorkflow`
- * on `conversation/idle`, or a direct call under `/reflect`. Calls take and
- * return ids, counts and verdicts, never message text or memory content.
+ * A fire takes a bounded number of turns per phase and, with turns left, asks
+ * for a follow-up fire (design/observation.md → Follow-ups).
+ *
+ * Each step is an `ObserverCalls` call: an activity of `observerWorkflow` on
+ * `conversation/idle` or `observer/backlog`, or a direct call under `/reflect`.
+ * Calls take and return ids, counts and verdicts, never message text or memory
+ * content.
  * The phases are independent: a step that fails after its retries costs its
  * own phase, which reports an empty result (a turn phase: the turns it
  * finished before the failure), and the rest of the fire still runs and
@@ -32,6 +36,7 @@
 import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { ActivityOutcome } from "../../temporal/activity.js";
+import type { EmittedEvent } from "../../temporal/flow/activities.js";
 import type { OpenTurn } from "../store/index.js";
 import type { ConsolidationResult } from "./consolidate-rules.js";
 import type {
@@ -41,23 +46,44 @@ import type {
   PendingClassification,
   PendingIdBatch,
 } from "./drain-pending-memories.js";
-import type { EvolutionTrigger, ObserverPhase } from "./event-schema.js";
+import type {
+  EvolutionTrigger,
+  FireTurns,
+  FollowUpKind,
+  ObserverPhase,
+  TurnCounts,
+} from "./event-schema.js";
 import type { ExtractionResult, ExtractionScope } from "./extract-corrections.js";
 import type { MemoryExtractionResult } from "./extract-memories.js";
 import { addExtractionResults, NO_CORRECTIONS } from "./extraction-result.js";
 import type { TurnPlan } from "./observation/discover-turns.js";
+import {
+  decideFollowUp,
+  type FollowUpRun,
+  followUpEvent,
+  type PhaseStanding,
+} from "./observation/follow-up.js";
 import type { ObserverLog, Settled, StepFailure } from "./observation/settled.js";
 import type { MemoryTurnOutcome, TurnOutcome, TurnSettled } from "./observation/turn-outcome.js";
-import { type TurnAttempt, walkTurns } from "./observation/walk-turns.js";
+import {
+  type TurnAttempt,
+  type WalkablePlan,
+  type WalkedPhase,
+  walkTurns,
+} from "./observation/walk-turns.js";
 
-/** Max pending rows drained per fire; the rest wait for the next `conversation/idle`. */
+/** Max pending rows drained per fire; the rest wait for the user's next fire. */
 const PENDING_DRAIN_BATCH_SIZE = 100;
 
 /**
- * Turns one fire observes per phase, oldest first; the rest wait for the
- * next fire. `/reflect` takes fewer, since the user waits on its reply.
+ * Turns one fire observes per phase, oldest first; its follow-up takes the
+ * next. `/reflect` takes fewer, since the user waits on its reply.
  */
-const TURNS_PER_PHASE: Readonly<Record<EvolutionTrigger, number>> = { idle: 10, manual: 3 };
+const TURNS_PER_PHASE: Readonly<Record<EvolutionTrigger, number>> = {
+  idle: 10,
+  manual: 3,
+  follow_up: 10,
+};
 
 /** The fire's conversation as its steps need it, or why there is no fire. */
 export type LoadedFire =
@@ -83,6 +109,8 @@ export interface ObserverOutcome {
   memories: MemoryExtractionResult;
   drained: DrainPendingResult;
   failedPhases: ObserverPhase[];
+  turns: FireTurns;
+  followUp: FollowUpKind;
 }
 
 /**
@@ -136,8 +164,13 @@ export interface ObserverCalls {
     rows: ReadonlyArray<ClassifiedPending>;
   }): Promise<string[]>;
   deletePendingMemoryBatch(args: { ids: ReadonlyArray<string> }): Promise<void>;
-  /** The audit row; at least once, since a retry after its commit inserts a second. */
+  /**
+   * The audit row, one per `runId`: a retry after its commit returns it. A
+   * call an earlier release scheduled carries no `runId`, and its retry may
+   * insert a second.
+   */
   recordObserverEvent(args: {
+    runId?: string;
     conversationId: string;
     userId: string;
     profileId: string;
@@ -178,12 +211,14 @@ export function observerSteps(
   };
 }
 
-/** Which fire this is: its conversation, what triggered it, and the run that extracts. */
-export interface ObserverRun {
-  conversationId: string;
+/**
+ * Which fire this is: its conversation, what triggered it, how many follow-ups
+ * came before it, and the run that extracts. `runId` is the workflow's id, or a
+ * fresh uuid per `/reflect`; it is recorded on each stored extraction and keys
+ * the audit row, where the workflow adds its execution's id, and the follow-up.
+ */
+export interface ObserverRun extends FollowUpRun {
   triggeredBy: EvolutionTrigger;
-  /** The workflow's id, or a fresh uuid per `/reflect`; recorded on each stored extraction. */
-  runId: string;
 }
 
 export type ObserverResult =
@@ -201,9 +236,30 @@ interface SettledPhase<T> {
   failed: boolean;
 }
 
-/** A turn phase's result, and how many turns it planned: a fire that planned none may have no news. */
+/** A turn phase's result, how many turns it planned, and where it leaves the rest. */
 interface TurnPhase<T> extends SettledPhase<T> {
   planned: number;
+  counts: TurnCounts;
+  standing: PhaseStanding;
+}
+
+/** What a walk leaves behind, for the audit row and the follow-up. */
+function leftBy(
+  walked: WalkedPhase<WalkablePlan, unknown>,
+): Pick<TurnPhase<unknown>, "failed" | "planned" | "counts" | "standing"> {
+  const { plan, remaining, progressed, stalled, failed, modelCalls } = walked;
+  return {
+    failed,
+    planned: plan?.turns.length ?? 0,
+    counts: { remaining: plan === null ? null : remaining, modelCalls },
+    standing: {
+      remaining,
+      progressed,
+      stalled,
+      failed,
+      budgetResumesInSeconds: plan?.budgetResumesInSeconds ?? null,
+    },
+  };
 }
 
 /** A drain that retained and withheld nothing. */
@@ -277,8 +333,7 @@ async function observeCorrections(
   });
   return {
     phase: "corrections",
-    failed: walked.failed,
-    planned: walked.plan?.turns.length ?? 0,
+    ...leftBy(walked),
     result: applied.reduce((sum, o) => addExtractionResults(sum, o.result), NO_CORRECTIONS),
   };
 }
@@ -341,9 +396,8 @@ async function observeMemories(
   });
   return {
     phase: "memories",
-    failed: walked.failed,
     // A released row lands in the same plan.
-    planned: walked.plan?.turns.length ?? 0,
+    ...leftBy(walked),
     result,
   };
 }
@@ -424,13 +478,37 @@ async function drainPending(
   };
 }
 
+/** The turns left, as a log line says it. */
+const FOLLOW_UP_LOG: Readonly<Record<Exclude<FollowUpKind, "none">, string>> = {
+  immediate: "observer: turns left — a follow-up reads on",
+  delayed: "observer: a phase stopped early — a follow-up reads on after a delay",
+  daily_budget: "observer: daily budget spent — a follow-up reads on once it frees",
+  chain_budget:
+    "observer: chain budget spent — the turns left wait for the next idle fire or a catch-up",
+};
+
+function logFollowUp(
+  log: ObserverLog,
+  kind: FollowUpKind,
+  attrs: Record<string, unknown> & { chain: number; delaySeconds: number | null },
+): void {
+  match(kind)
+    .with("none", () => undefined)
+    .with("immediate", "delayed", (k) => log.info(FOLLOW_UP_LOG[k], attrs))
+    .with("daily_budget", "chain_budget", (k) => log.warn(FOLLOW_UP_LOG[k], attrs))
+    .exhaustive();
+}
+
 /**
- * One Observer fire. `run.triggeredBy` is `"idle"` on the autonomous path and
- * `"manual"` for `/reflect`, so the `evolution_events` row records the source.
+ * One Observer fire. `run.triggeredBy` is `"idle"` on the autonomous path,
+ * `"follow_up"` for the fires that read on after it and `"manual"` for
+ * `/reflect`, so the `evolution_events` row records the source. `send` emits
+ * the follow-up a fire asks for, as its last act.
  */
 export async function runObserver(
   run: ObserverRun,
   steps: ObserverSteps,
+  send: (event: EmittedEvent) => Promise<void>,
   log: ObserverLog,
 ): Promise<ObserverResult> {
   const { conversationId, triggeredBy } = run;
@@ -488,11 +566,13 @@ export async function runObserver(
   const failedPhases = [corrections, consolidation, memories, drain.phase].flatMap((p) =>
     p?.failed === true ? [p.phase] : [],
   );
+  const followUp = decideFollowUp(run, [corrections.standing, memories.standing]);
   if (
     corrections.planned === 0 &&
     memories.planned === 0 &&
     drain.staged === 0 &&
-    failedPhases.length === 0
+    failedPhases.length === 0 &&
+    followUp.kind === "none"
   ) {
     log.debug("observer: nothing new to observe", { conversationId });
     return { status: "skipped", reason: "nothing_new" };
@@ -503,10 +583,14 @@ export async function runObserver(
     memories: memories.result,
     drained: drain.phase.result,
     failedPhases,
+    turns: { corrections: corrections.counts, memories: memories.counts },
+    followUp: followUp.kind,
   };
 
-  // The audit row last. Status is implied: only a `processed` fire earns a row.
+  // The audit row before the follow-up, which counts its calls against the
+  // daily budget. Status is implied: only a `processed` fire earns a row.
   const { id: eventId } = await steps.calls.recordObserverEvent({
+    runId: run.runId,
     conversationId,
     userId: fire.userId,
     profileId: fire.profileId,
@@ -514,6 +598,16 @@ export async function runObserver(
     outcome,
     durationMs: Date.now() - startedAt,
   });
+
+  logFollowUp(log, followUp.kind, {
+    conversationId,
+    correctionsRemaining: outcome.turns.corrections.remaining,
+    memoriesRemaining: outcome.turns.memories.remaining,
+    chain: run.chain,
+    delaySeconds: "delaySeconds" in followUp ? followUp.delaySeconds : null,
+  });
+  const event = followUpEvent(run, followUp);
+  if (event !== null) await send(event);
 
   return { status: "processed", conversationId, eventId, ...outcome };
 }
