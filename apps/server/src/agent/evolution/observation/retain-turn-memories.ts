@@ -1,7 +1,7 @@
 /**
  * `extracted → applied | held_extracted`: retain a turn's stored facts, or hold
  * them while a rule binds the profile that extracted them (design/observation.md
- * → Slice 2a → Keys, Held).
+ * → Memories by Turn).
  */
 
 import { err, ok, type Result } from "neverthrow";

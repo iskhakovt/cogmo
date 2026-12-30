@@ -1,6 +1,6 @@
 /**
  * Observe one pending turn's corrections: the body of one step
- * (design/observation.md → Slice 1a). The row is the re-entry guard: a
+ * (design/observation.md → Corrections by Turn). The row is the re-entry guard: a
  * re-run after the apply committed finds it `applied` and calls no model.
  * Each move out of `pending` is its own use case: `applyTurnCorrections`,
  * `skipEmptyTurn` and `recordTurnAttempt`.

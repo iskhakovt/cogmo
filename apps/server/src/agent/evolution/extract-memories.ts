@@ -1,6 +1,6 @@
 /**
  * Memory extraction over one turn: the prompt, the call and the parse
- * (design/observation.md → Slice 2a). Classifies each fact into a memory
+ * (design/observation.md → Memories by Turn). Classifies each fact into a memory
  * network, compartment and trust tier. Storing and retaining the facts is the
  * turn's use cases' (`observation/observe-turn-memories.ts`).
  */

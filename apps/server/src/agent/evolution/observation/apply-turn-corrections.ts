@@ -1,7 +1,7 @@
 /**
  * `pending → applied`: one turn's corrections, written on the transaction
  * that moves the turn's row, so the writes and the move commit together and
- * a turn's corrections commit once (design/observation.md → Slice 1a → Keys).
+ * a turn's corrections commit once (design/observation.md → Corrections by Turn).
  */
 
 import { match } from "ts-pattern";

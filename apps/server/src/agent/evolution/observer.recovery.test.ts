@@ -2,8 +2,7 @@
  * An Observer fire's recovery, against PGlite: a turn's step run again after
  * its apply committed or its extraction was stored, as an activity retried
  * after its commit is, a step that fails after its retries, a fire after one
- * that failed part-way (design/observation.md → Slices 1a and 2a, Failure
- * modes), and two fires on one turn.
+ * that failed part-way (design/observation.md → Failure Modes), and two fires on one turn.
  */
 
 import { randomUUID } from "node:crypto";
