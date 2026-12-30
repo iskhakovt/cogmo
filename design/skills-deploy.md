@@ -368,7 +368,7 @@ A reply carries 100 findings, each cut at 400 characters and masked.
 
 **The reply is the tests' own claim.** Code under test runs beside the runner and can forge it. A forged pass is one an assertion-free test earns too, and a forged failure holds back only its own tip.
 
-**Determinism.** A suite can be flaky, so one tip can get two verdicts. A tip equal to `main` skips it, which keeps off the suite a register whose commit failed after `update-ref`, and a `register_skill` whose result was lost after a live deploy. After a pending one the branch is still ahead of `main`, so a repeat runs the suite again.
+**Determinism.** A suite can be flaky, so one tip can get two verdicts. A tip equal to `main` skips it, which keeps off the suite a register whose commit failed after `update-ref`, and a `register_skill` whose result was lost after a live deploy. After a pending one the branch is normally still ahead of `main`, so a repeat runs the suite again; a disabled skill registered from `main`'s own commit skips it.
 
 | Residual | |
 |-|-|
