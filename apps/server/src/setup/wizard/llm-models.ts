@@ -4,9 +4,11 @@
  */
 
 import * as p from "@clack/prompts";
+import { match } from "ts-pattern";
 import { addModelRouting } from "../../agent/provider/add-model-routing.js";
 import { type DiscoveredModel, discoverModels } from "../../agent/provider/discover-models.js";
 import { describeLlmCatalogError } from "../../agent/store/errors.js";
+import { budgetEntry } from "../../llm/litellm-upstream.js";
 import { cancelGuard, WizardCancelled, type WizardDeps } from "./step.js";
 
 interface ProviderRegistrationContext {
@@ -179,8 +181,33 @@ async function pickModelInteractive(
     initialUserInput: "",
   });
   const picked = cancelGuard(choice);
-  const match = discovered.find((m) => m.id === picked);
-  return match ?? null;
+  return discovered.find((m) => m.id === picked) ?? null;
+}
+
+/**
+ * The limits to store for a discovered model. An output limit is capped as the
+ * catalog caps it, since the chat budget is the window less the output limit
+ * and an endpoint may report one as large as the window; a model too small to
+ * leave a budget gets no limits.
+ */
+function limitsOf(
+  picked: DiscoveredModel,
+): Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens"> {
+  const { contextWindow, maxOutputTokens } = picked;
+  if (contextWindow === undefined || maxOutputTokens === undefined) {
+    return {
+      ...(contextWindow !== undefined && { contextWindow }),
+      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+    };
+  }
+  return match(budgetEntry(contextWindow, maxOutputTokens))
+    .returnType<Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens">>()
+    .with({ kind: "kept" }, ({ entry }) => ({
+      contextWindow: entry.contextWindow,
+      maxOutputTokens: entry.maxOutputTokens,
+    }))
+    .with({ kind: "unusable" }, () => ({}))
+    .exhaustive();
 }
 
 /**
@@ -192,16 +219,15 @@ async function registerModelForProvider(
   ctx: ProviderRegistrationContext,
   picked: DiscoveredModel,
 ): Promise<boolean> {
-  // Inline OpenRouter-style limits go straight into the row override.
-  // For everything else we leave both columns null so the resolver
-  // falls through to LiteLLM → conservative default. Operators who want
-  // to pin can do so via `cogmo model add --context N --max-output N`.
+  // Inline OpenRouter-style limits go into the row override. For everything
+  // else we leave both columns null so the resolver falls through to LiteLLM →
+  // conservative default. Operators who want to pin can do so via `cogmo model
+  // add --context N --max-output N`.
   const added = await addModelRouting(deps, {
     model: picked.id,
     providerId: ctx.providerId,
     userSelectable: true,
-    ...(picked.contextWindow != null && { contextWindow: picked.contextWindow }),
-    ...(picked.maxOutputTokens != null && { maxOutputTokens: picked.maxOutputTokens }),
+    ...limitsOf(picked),
   });
   if (added.isErr()) {
     p.log.error(`Failed to register model: ${describeLlmCatalogError(added.error)}`);

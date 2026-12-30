@@ -7,6 +7,7 @@ import * as schema from "./db/schemas.js";
 import { transactor } from "./db/transactor.js";
 import { logger } from "./logger.js";
 import { SandboxBackendSchema } from "./sandbox/backend-config.js";
+import { resolveEnvFile } from "./secrets/env-file.js";
 import { migrateAndSeed } from "./setup/migrate-and-seed.js";
 import { DrizzleTransportStore } from "./transport/store/index.js";
 
@@ -16,7 +17,7 @@ import { DrizzleTransportStore } from "./transport/store/index.js";
  * Idempotent — safe to run multiple times.
  * Creates: user, profile, direct and web channels with their wildcard identities.
  *
- * Only requires DATABASE_URL — no other env vars needed. Reads
+ * Only requires DATABASE_URL (or DATABASE_URL_FILE) — no other env vars needed. Reads
  * `process.env` directly (no `env.ts` import) so the seed entrypoint
  * stays minimal: an operator running `cogmo seed` shouldn't need to
  * supply the full runtime infra env (HINDSIGHT_URL, TEMPORAL_ADDRESS,
@@ -29,7 +30,8 @@ export async function seed(): Promise<void> {
   if (!backend.success) {
     throw new Error(`SANDBOX_BACKEND: ${backend.error.issues.map((i) => i.message).join("; ")}`);
   }
-  const databaseUrl = process.env.DATABASE_URL ?? "postgresql://cogmo@localhost/cogmo";
+  const databaseUrl =
+    resolveEnvFile(process.env, "DATABASE_URL") ?? "postgresql://cogmo@localhost/cogmo";
   const client = postgres(databaseUrl, { onnotice: pinoNoticeHandler });
   const db = drizzle({ client, schema });
 

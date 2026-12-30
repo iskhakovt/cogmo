@@ -12,12 +12,14 @@ vi.mock("@clack/prompts", async () =>
   (await import("../../test/clack-prompts-mock.js")).clackPromptsMock(),
 );
 
-const { addProviderSpy } = vi.hoisted(() => ({
+const { addProviderSpy, validateSpy } = vi.hoisted(() => ({
   addProviderSpy: vi.fn(),
+  validateSpy: vi.fn(),
 }));
 
 vi.mock("../../agent/provider/add-provider.js", () => ({
   addProvider: addProviderSpy,
+  validateProviderKey: validateSpy,
 }));
 
 vi.mock("../../agent/provider/discover-models.js", async () => {
@@ -34,6 +36,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetClackPrompts();
   addProviderSpy.mockReset();
+  validateSpy.mockReset().mockResolvedValue({ valid: true });
 });
 
 describe("stepConfigureProvider", () => {
@@ -49,27 +52,38 @@ describe("stepConfigureProvider", () => {
     expect(addProviderSpy).not.toHaveBeenCalled();
   });
 
-  it("'replace' deletes every existing provider before re-prompting for type", async () => {
+  it("'replace' deletes every existing provider once the new key is accepted", async () => {
     const deps = buildWizardDeps();
     deps.agentStore.listProviders.mockResolvedValue([
-      { id: "p-1", name: "anthropic", type: "anthropic", baseUrl: null, secretId: "s" } as never,
-      {
-        id: "p-2",
-        name: "openrouter",
-        type: "openai_compatible",
-        baseUrl: null,
-        secretId: "s2",
-      } as never,
+      { id: "p-1", name: "anthropic", type: "anthropic", baseUrl: null, attrs: {} },
+      { id: "p-2", name: "openrouter", type: "openai_compatible", baseUrl: null, attrs: {} },
     ]);
-    deps.agentStore.deleteProvider.mockResolvedValue(undefined);
+    deps.agentStore.listAllModelProviders.mockResolvedValue([]);
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    vi.mocked(p.select).mockResolvedValueOnce("replace").mockResolvedValueOnce("openrouter");
+    vi.mocked(p.password).mockResolvedValueOnce("sk-or-test-1234567890");
+    vi.mocked(p.text).mockResolvedValueOnce("m"); // model id
+    vi.mocked(p.confirm).mockResolvedValueOnce(false); // try another?
+
+    await stepConfigureProvider(deps);
+
+    expect(deps.agentStore.deleteProvider.mock.calls.map(([, id]) => id)).toEqual(["p-1", "p-2"]);
+    const lastDelete = expectDefined(deps.agentStore.deleteProvider.mock.invocationCallOrder[1]);
+    expect(addProviderSpy.mock.invocationCallOrder[0]).toBeGreaterThan(lastDelete);
+  });
+
+  it("'replace' keeps the existing providers when the operator cancels", async () => {
+    const deps = buildWizardDeps();
+    deps.agentStore.listProviders.mockResolvedValue([
+      { id: "p-1", name: "anthropic", type: "anthropic", baseUrl: null, attrs: {} },
+    ]);
     vi.mocked(p.select).mockResolvedValueOnce("replace");
-    // After deletion, the wizard prompts for new provider type — make this throw via cancel
     vi.mocked(p.select).mockResolvedValueOnce(Symbol.for("clack:cancel") as unknown as string);
     vi.mocked(p.isCancel).mockReturnValueOnce(false).mockReturnValueOnce(true);
 
     await expect(stepConfigureProvider(deps)).rejects.toBeInstanceOf(WizardCancelled);
 
-    expect(deps.agentStore.deleteProvider).toHaveBeenCalledTimes(2);
+    expect(deps.agentStore.deleteProvider).not.toHaveBeenCalled();
   });
 
   it("provider-type select followed by cancel throws WizardCancelled", async () => {
@@ -120,6 +134,100 @@ describe("stepConfigureProvider", () => {
       baseUrl: "https://openrouter.ai/api/v1",
       apiKey: "sk-or-test-1234567890",
       cacheDialect: "openrouter",
+      validation: { valid: true },
+    });
+  });
+
+  describe("a key that fails its check", () => {
+    const REFUSED = { valid: false, error: "HTTP 401" };
+
+    function refusedKey(deps: ReturnType<typeof buildWizardDeps>, saveAnyway: boolean): void {
+      validateSpy.mockResolvedValue(REFUSED);
+      addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: REFUSED }));
+      deps.agentStore.listAllModelProviders.mockResolvedValue([]);
+      vi.mocked(p.password).mockResolvedValueOnce("sk-or-test-1234567890");
+      vi.mocked(p.confirm).mockResolvedValueOnce(saveAnyway).mockResolvedValueOnce(false);
+    }
+
+    it("isn't stored when the operator declines to save it", async () => {
+      const deps = buildWizardDeps();
+      deps.agentStore.listProviders.mockResolvedValue([]);
+      vi.mocked(p.select).mockResolvedValueOnce("openrouter"); // provider type
+      refusedKey(deps, false);
+
+      await stepConfigureProvider(deps);
+
+      expect(addProviderSpy).not.toHaveBeenCalled();
+      expect(discoverModels).not.toHaveBeenCalled();
+    });
+
+    it("leaves the provider it was to replace", async () => {
+      const deps = buildWizardDeps();
+      deps.agentStore.listProviders.mockResolvedValue([
+        { id: "p-1", name: "openrouter", type: "openai_compatible", baseUrl: null, attrs: {} },
+      ]);
+      vi.mocked(p.select).mockResolvedValueOnce("replace").mockResolvedValueOnce("openrouter");
+      refusedKey(deps, false);
+
+      await stepConfigureProvider(deps);
+
+      expect(deps.agentStore.deleteProvider).not.toHaveBeenCalled();
+    });
+
+    it("is stored with its failed check when the operator saves it anyway", async () => {
+      const deps = buildWizardDeps();
+      deps.agentStore.listProviders.mockResolvedValue([]);
+      vi.mocked(p.select).mockResolvedValueOnce("openrouter"); // provider type
+      vi.mocked(p.text).mockResolvedValueOnce("m"); // model id
+      refusedKey(deps, true);
+
+      await stepConfigureProvider(deps);
+
+      expect(addProviderSpy).toHaveBeenCalledExactlyOnceWith(
+        deps,
+        expect.objectContaining({ name: "openrouter", validation: REFUSED }),
+      );
+    });
+  });
+
+  it.each([
+    ["caps an output limit that would leave no room", 200_000, 200_000, 50_000],
+    ["keeps one that leaves room", 200_000, 8_000, 8_000],
+  ])("%s when it stores a discovered model", async (_, contextWindow, reported, stored) => {
+    const deps = buildWizardDeps();
+    existingProvider(deps, []);
+    vi.mocked(discoverModels).mockResolvedValueOnce(
+      added([{ id: "vendor/model", contextWindow, maxOutputTokens: reported }]),
+    );
+    vi.mocked(p.autocomplete).mockResolvedValueOnce("vendor/model");
+    vi.mocked(p.confirm).mockResolvedValueOnce(false); // add another?
+
+    await stepConfigureProvider(deps);
+
+    expect(vi.mocked(addModelRouting)).toHaveBeenCalledExactlyOnceWith(deps, {
+      model: "vendor/model",
+      providerId: "p-1",
+      userSelectable: true,
+      contextWindow,
+      maxOutputTokens: stored,
+    });
+  });
+
+  it("stores no limits for a discovered model too small for them", async () => {
+    const deps = buildWizardDeps();
+    existingProvider(deps, []);
+    vi.mocked(discoverModels).mockResolvedValueOnce(
+      added([{ id: "vendor/tiny", contextWindow: 8_000, maxOutputTokens: 8_000 }]),
+    );
+    vi.mocked(p.autocomplete).mockResolvedValueOnce("vendor/tiny");
+    vi.mocked(p.confirm).mockResolvedValueOnce(false); // add another?
+
+    await stepConfigureProvider(deps);
+
+    expect(vi.mocked(addModelRouting)).toHaveBeenCalledExactlyOnceWith(deps, {
+      model: "vendor/tiny",
+      providerId: "p-1",
+      userSelectable: true,
     });
   });
 
@@ -134,8 +242,7 @@ describe("stepConfigureProvider", () => {
 
     await stepConfigureProvider(deps);
 
-    const spinner = expectDefined(vi.mocked(p.spinner).mock.results[0], "spinner").value;
-    expect(spinner.stop).toHaveBeenCalledWith(
+    expect(vi.mocked(p.log.error)).toHaveBeenCalledWith(
       'Failed to add provider: a provider named "openrouter" already exists',
     );
     expect(discoverModels).not.toHaveBeenCalled();
