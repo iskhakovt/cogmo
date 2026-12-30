@@ -262,6 +262,12 @@ export function createConversations(
             reason: "conversation not owned by caller",
           });
         }
+        if (!conv.isPrivate) {
+          return err({
+            code: "access_denied" as const,
+            reason: "history of a non-private conversation stays in its own thread",
+          });
+        }
         const history = toChatHistory(
           await agentStore.listMessages(tx, conversationId),
           await agentStore.listTurnRequests(tx, conversationId),

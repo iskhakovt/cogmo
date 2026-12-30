@@ -6,6 +6,7 @@ import {
   renderInboundText,
 } from "../../agent/conversation/inbound-content.js";
 import { DrizzleAgentStore } from "../../agent/store/index.js";
+import type { StoredContent } from "../../agent/stored-content.js";
 import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation as seedStampedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
@@ -940,6 +941,26 @@ describe("DrizzleTransportStore", () => {
       expect(resolved?.userId).toBe(wildcardUser);
     });
 
+    it.each(["mapped", "create"] as const)(
+      "ignores a wildcard row on a %s channel, which admits only its handles",
+      async (identityMode) => {
+        const wildcardUser = (await tx((trx) => agentStore.createUser(trx))).id;
+        const listedUser = (await tx((trx) => agentStore.createUser(trx))).id;
+        const { id: channelId } = await tx((trx) =>
+          store.createChannel(trx, { type: "telegram", credentials: {}, identityMode }),
+        );
+        await tx((trx) => store.createWildcardIdentity(trx, { userId: wildcardUser, channelId }));
+        await tx((trx) =>
+          store.createIdentity(trx, { userId: listedUser, channelId, platformHandle: "111" }),
+        );
+
+        expect(await tx((trx) => store.resolveUser(trx, channelId, "999"))).toBeUndefined();
+        expect(await tx((trx) => store.resolveUser(trx, channelId, "111"))).toEqual({
+          userId: listedUser,
+        });
+      },
+    );
+
     it("returns null when no identity matches", async () => {
       const channelId = await seedChannel();
       expect(await tx((trx) => store.resolveUser(trx, channelId, "unknown"))).toBeUndefined();
@@ -1762,13 +1783,13 @@ describe("DrizzleTransportStore", () => {
     async function seedUserMessage(
       conversationId: string,
       profileId: string,
-      text: string,
+      content: StoredContent,
     ): Promise<void> {
       await tx((trx) =>
         agentStore.insertMessage(trx, {
           conversationId,
           role: "user",
-          content: text,
+          content,
           profileId,
           model: "test",
           lastInboundMessageId: "00000000-0000-7000-8000-000000000000",
@@ -1807,6 +1828,25 @@ describe("DrizzleTransportStore", () => {
         store.peekPriorClosedConversation(trx, channelId, "chat-B", 3, 25),
       );
       expect(peek).toBeUndefined();
+    });
+
+    it("counts the user's own messages, not tool results or harness prompts", async () => {
+      const channelId = await seedChannel();
+      const { profileId, conversationId } = await seedConversation();
+      const sessionId = await seedSession(channelId, conversationId, "chat-T");
+      await seedUserMessage(conversationId, profileId, "what's the weather?");
+      await seedUserMessage(conversationId, profileId, [
+        { type: "tool_result", toolUseId: "t1", content: "sunny" },
+      ]);
+      await seedUserMessage(conversationId, profileId, [
+        { type: "text", text: "Please complete your response.", harness: "continuation" },
+      ]);
+      await tx((trx) => store.closeSession(trx, sessionId));
+
+      const peekAt = (minUserTurns: number) =>
+        tx((trx) => store.peekPriorClosedConversation(trx, channelId, "chat-T", minUserTurns, 25));
+      expect(await peekAt(2)).toBeUndefined();
+      expect((await peekAt(1))?.userTurnCount).toBe(1);
     });
 
     it("returns undefined when the prior session is still active", async () => {
