@@ -88,7 +88,7 @@ Cogmo writes runtime state under `/var/lib/cogmo` inside the container:
 |-|-|
 | `/var/lib/cogmo/skills` | Bare git repository for the skill library. Authoritative — losing it means losing every registered skill. |
 | `/var/lib/cogmo/repos` | Git clones of the repos registered with `/repo add`, which coding tasks branch from. Keep it: Cogmo doesn't clone a lost one again. |
-| `/var/lib/cogmo/worktrees` | One clone per coding task. Holds the unpushed work of unfinished tasks; disposable otherwise. |
+| `/var/lib/cogmo/worktrees` | One clone per coding task. Holds the unpushed work of tasks still running, and of failed or cancelled ones whose work couldn't be pushed. |
 | `/var/lib/cogmo/askpass` | Short-lived credential helpers for git over HTTPS. Regenerable. |
 | `/var/lib/cogmo/sockets` | Per-task Docker API proxy sockets. Regenerable. |
 
@@ -117,7 +117,7 @@ To run under another UID and GID, put them in place of `1000` in your setup abov
 
 Elsewhere:
 
-- **Podman:** the `:U` mount flag (`-v /var/lib/cogmo:/var/lib/cogmo:U`) chowns the directory at every start, in place of the setup above.
+- **Podman:** the `:U` mount flag (`-v /var/lib/cogmo:/var/lib/cogmo:U`) chowns the host directory and everything in it at every start, in place of the setup above.
 - **Kubernetes hostPath:** `securityContext.fsGroup` does not apply to it. Chown the host path first, or in an `initContainer` with `runAsUser: 0` and `CAP_CHOWN`.
 - **NixOS:** a `systemd.tmpfiles.rules` entry such as `"d /var/lib/cogmo 0750 1000 1000 -"`.
 
@@ -179,7 +179,7 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | Variable | Default | Purpose |
 |-|-|-|
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | — / `cogmo-files` / — / — / `us-east-1` | Object storage for the file tools and image attachments. Any S3-compatible store works; dev and tests run RustFS. |
-| `S3_CLIENT_ENCRYPT` | — | `true` / `1` enables client-side AES-256-GCM for **both** attachments and workspace files. The bucket sees only ciphertext bodies, stored as `application/octet-stream`. An object written before is still read as plaintext, so the flag is safe to turn on for a populated bucket; turned *off* again, it leaves the encrypted objects unreadable. **Object keys stay plaintext**, file names included. Rotating `COGMO_MASTER_KEY` requires re-encrypting every object. Off by default. |
+| `S3_CLIENT_ENCRYPT` | — | `true` / `1` enables client-side AES-256-GCM for **both** attachments and workspace files. The bucket sees only ciphertext bodies, stored as `application/octet-stream`. An object without the encryption prefix is read as plaintext, so the flag is safe to turn on for a populated bucket; turned *off* again, it leaves the encrypted objects unreadable. **Object keys stay plaintext**, file names included. Rotating `COGMO_MASTER_KEY` requires re-encrypting every encrypted object. Off by default. |
 
 #### Session & debounce
 
@@ -233,9 +233,9 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 |-|-|-|
 | `COGMO_REPOS_DIR` | `/var/lib/cogmo/repos` | Host root for git clones registered via `/repo add`. Bind-mount this for persistence. |
 | `COGMO_WORKTREES_DIR` | `/var/lib/cogmo/worktrees` | Host root for per-task git clones. |
-| `COGMO_DEVBASE_IMAGE` | `ghcr.io/iskhakovt/cogmo-devbase:<VERSION>` | Base image for task containers when a repo has no `.devcontainer/`. Defaults to the matched-version image inside the cogmo container, or `:latest` outside. Override at deploy time to pin or roll back. |
+| `COGMO_DEVBASE_IMAGE` | `ghcr.io/iskhakovt/cogmo-devbase:<VERSION>` | Image for task containers, unless the repo's database row names one. A repo added with `/repo add` names none, whatever its `.devcontainer/` says. Defaults to the matched-version image inside the cogmo container, or `:latest` outside. Override at deploy time to pin or roll back. |
 | `CODING_CLAUDE_MODEL` | `opus` | Claude Code model for coding tasks: an alias or a full model id. A `model` in the target repo's `.claude/settings.json` wins over it. Set `sonnet` for an account without Opus, or to use up a Claude plan more slowly. For Haiku, use the full id: the CLI ignores the alias as a default. |
-| `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Idle TTL after which a task container is reaped. |
+| `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Lifetime of a task container from its creation. Work doesn't extend it, so a longer run loses its container. |
 
 Each task pushes a branch of its own, `cogmo/<task-id>`. The tasks of [skill drafts](#skill-drafts) push `draft/<task-id>` to the skills repo's remote. If a remote's rules limit which branches Cogmo's identity can create and push, allow `cogmo/*`, and on the skills repo's remote `draft/*` too.
 
@@ -260,7 +260,7 @@ With `COGMO_SKILLS_EGRESS_DIR` set, a skill reaches only the hosts its manifest 
 |-|-|-|-|
 | `ctx.http` | Ports 80 and 443 of an allowed host, unless the `network.allow` entry names another (`host:port`). The proxy connects to the address it checked, serves a run only while it is in flight, and records every request. | Requests fail. | Sent by Cogmo itself. |
 | Container-tier skills | No network of their own. Their HTTP clients reach the same hosts, at up to 64 MiB a response, through the proxy and certificate variables in their environment. A client that reads neither, a host the skill doesn't declare and any protocol but HTTP fail. Dependencies install from PyPI through it. | One with a `network:` block or dependencies to install doesn't start; its run ends `egress_unavailable`. | The container's network. |
-| Registering, approving and checking a skill | Dependencies resolve and install through it. The skill's import and tests get a recorded placeholder answer from the hosts it declares and nothing from any other. Needs this release's skills image: an older one's sessions fail each time. | Refused with `registrar_unavailable: index`, as before the first start has made the certificate; a retry proceeds. | The container's network. |
+| Registering, approving and checking a skill | Dependencies resolve and install through it. The skill's import and tests get a recorded placeholder answer from the hosts it declares and nothing from any other. Needs this release's skills image: an older one's sessions fail each time. | Refused with `registrar_unavailable: index`, as before the first start has made the certificate; a retry proceeds. Approving a skill without dependencies needs no proxy. | Dependencies install over the container's network. The skill's import and tests have none. |
 | A secret bound to a place in a request (`secrets[].binding`, `substitute: "header:…"` included) | Reaches the skill as a placeholder; the proxy writes the value in at the bound destination alone. One the skill uses in any other way stops working until its binding says so or is removed. | | The skill holds the value. |
 
 `cogmo skills egress-check` lists what in the enabled container-tier skills would not work with the egress proxy as their only way out: no `network:` block, hosts it does not list, private addresses, and clients that cannot use the proxy. Setting `COGMO_SKILLS_EGRESS_DIR` puts that restriction in force; without it, container-tier skills reach the network directly. So run the command before you set it, and fix what it lists. It reads the deployed code without running it and changes nothing, so it misses hosts built at run time and what a dependency does. It takes the same environment as `serve` but connects only to the database, which must already be on this release's schema, and reads the repo at `COGMO_SKILLS_PATH`.
@@ -473,7 +473,7 @@ The image entrypoint dispatches based on the first arg:
 | `profile` | List the profiles with their tool sets (`list`), replace one's tool set (`tools <profile> <tool>...`) and mark one private (`private <profile> --yes`), org profiles included; see [Profiles](#profiles). |
 | `mcp private <server>` | Offer a tool server's tools only to private profiles that name it; see [A private tool server](#a-private-tool-server). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
-| `skills` | Register, approve, deny, roll back, deregister, run and list skills. `skills egress-check` and `skills rotate-egress-ca` serve the [egress proxy](#skills-runtime). |
+| `skills` | Register, approve, deny, roll back, deregister and list skills, and run a wasm-tier one. `skills egress-check` and `skills rotate-egress-ca` serve the [egress proxy](#skills-runtime). |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
 | `direct-client` | Add a Direct client and print its token once, rotate or revoke its token, and list clients. See [Direct clients](#direct-clients). |
 | `coding cancel <task-id>` | Cancel a coding task that has not ended, freeing its repo's admission slot. A run working on it stops at its next status change, and a PR it was already opening can still open: close that by hand. A task stopped at `awaiting_approval`, `pending_verify` or `pending_fix` keeps its worktree. `coding list` shows each task's full id. |
@@ -481,7 +481,7 @@ The image entrypoint dispatches based on the first arg:
 | `turn wake <conversation-id>` | Record a wake for a conversation whose pending messages nothing answers; the running `serve` publishes it. With no pending message it records nothing and says so; an unknown conversation exits 1. |
 | `turn resume\|abandon <conversation-id>` | `resume` retries the conversation's paused turn now. `abandon` fails its held turn, paused or running, and asks no confirmation. Both reach the turn through Temporal. |
 | `pipeline resume <run-id>` | Restart the stage a pipeline run stopped at, or the timeout and reminders of the checkpoint it waits at. |
-| `schedules fires list\|retry\|discard` | `list` shows the scheduled-task fires nothing claimed, and those skipped in the last 24 hours. `retry <fire-id>` admits an owed fire now; `discard <fire-id>` skips it unrun. |
+| `schedules fires list\|retry\|discard` | `list` shows the scheduled-task fires nothing claimed, and those skipped in the last 24 hours. `retry <fire-id>` tries to admit an owed fire now, which can also settle it as skipped (expired, superseded, or no channel to answer on); `discard <fire-id>` skips it unrun. |
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `temporal rebuild` | Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work. See [Losing Temporal's databases](#losing-temporals-databases). |
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
@@ -677,16 +677,16 @@ A failed `chat` or `memory.recall` span records the error's class, HTTP status, 
 | `cogmo.memory.recall.failures` counter | `bank_id` | Turns that went on without memories, once per preparation attempt: auto-recall failed, or was skipped while [`memory:recall`](#memory-checks) has it down. **Alert on a sustained non-zero rate.** A reranker failover isn't counted ([Hindsight reranker](#hindsight-reranker)). |
 | `cogmo.prompt.prefix_violations` counter | `site` ∈ `turn`/`iteration`/`stage` | Requests or histories that changed with no known cause ([design/prompt-caching.md → Head check](design/prompt-caching.md#head-check-confirmed)). A sustained rate means requests are rebuilt differently from how they were sent; a warning names the first row or iteration that differs. |
 | `cogmo.prompt.server_mismatches` counter | `type`, `reason`, `site` | Thinking blocks the provider reported dropping, or letting through on a failed binding check. `prefix_binding_mismatch` means a request edited history its thinking was bound to. |
-| `cogmo.owed_events.oldest_pending_age` gauge | | Age in seconds of the oldest event not yet published, 0 when none waits. |
+| `cogmo.owed_events.oldest_pending_age` gauge | | Age in seconds of the oldest pending event, 0 when none is pending. Refused events aren't counted. |
 | `cogmo.flow.lane_alarms` counter | `kind` | Temporal lanes past their backlog threshold, or unable to continue as new. |
 | `cogmo.llm.tokens` counter | `type` ∈ `input`/`output`/`cache_read`/`cache_create`, `model`, `provider` | The four types are disjoint: the prompt's size is `input + cache_read + cache_create`, for OpenAI-compatible providers too. |
-| `cogmo.agent.iterations` histogram | `model` | Model calls per turn. |
-| `cogmo.debounce.wait_ms` histogram | `kind` | Time messages waited for the burst to end. |
-| `cogmo.agent.reply_announce_failures` counter | `reason` ∈ `refused`/`unreachable` | Delivered replies whose `response/ready` couldn't be published. |
+| `cogmo.agent.iterations` histogram | `model` | Recorded loop iterations per finished turn. |
+| `cogmo.debounce.wait_ms` histogram | `kind` | Age of a burst's last arrival when its turn is triggered. |
+| `cogmo.agent.reply_announce_failures` counter | `reason` ∈ `refused`/`unreachable` | Replies whose `response/ready` was refused, or whose publication couldn't be confirmed. |
 | `cogmo.attachments.placeholders` counter | `reason` | Attachments sent to the model as a placeholder instead of their content. |
 | `cogmo.core_memory.edits` counter | `key` ∈ `identity`/`user_profile`/`active_projects`/`preferences`/`other`; `target` ∈ `shared`/`unclassed`/`class`/`override` ([scopes](design/memory.md#core-memory-scope-by-profile-class-confirmed)); `change` ∈ `created`/`updated`/`deleted` | `core_memory_update` writes that changed a block, counted after the commit, at most once. Operator deletes (`/classes unrestrict`, deleting a class) aren't counted. |
 
-**Logs.** Lines logged inside a span carry `trace_id`, `span_id` and `trace_flags`, so they correlate from the log stream alone. Exporting them over OTLP as well is opt-in (`OTEL_LOGS_EXPORTER=otlp`): a failed LLM request is logged with its whole payload, URL and headers, of which only known credential headers are redacted. A database error under `err` is written as its class and stack frames, with its SQLSTATE or network code and constraint when it is in the chain of causes: its text quotes the statement's parameters and the row.
+**Logs.** Lines logged inside a span carry `trace_id`, `span_id` and `trace_flags`, so they correlate from the log stream alone. Exporting them over OTLP as well is opt-in (`OTEL_LOGS_EXPORTER=otlp`): a failed LLM request is logged with its URL, its headers, of which only known credential headers are redacted, and up to 100 KB each of the request's and the response's body. A database error under `err` is written as its class and stack frames, with its SQLSTATE or network code and constraint when it is in the chain of causes: its text quotes the statement's parameters and the row.
 
 ### Secrets in URLs
 
@@ -888,12 +888,12 @@ WHERE trigger_source = 'skill_draft' AND status NOT IN ('pr_open', 'failed', 'ca
 
 ### Boot refuses the skills repo
 
-Every boot makes sure the database's one `skills_repo_layout` row names the commit on the skills repo's `main` that moved the skills to `skills/<name>/`, and writes the row if it is missing. Where it can't tell which commit that is, `serve` doesn't start, nor does any command that uses the database, `setup`, `seed` and `skills egress-check` aside. The message starts with `migrateSkillsLayout:`.
+Every boot makes sure the database's one `skills_repo_layout` row names the commit on the skills repo's `main` that moved the skills to `skills/<name>/`, and writes the row if it is missing or stale. Where it can't tell which commit that is, `serve` doesn't start, nor does any command that uses the database, `setup`, `seed` and `skills egress-check` aside. The message starts with `migrateSkillsLayout:`.
 
 | Message | Cause | Fix |
 |-|-|-|
-| `main's history merges more than one layout commit … <shas>` | The row is missing, and `main` merged histories that each moved the skills. | Record the commit the skills moved in, with `psql`, then start `serve`: `INSERT INTO skills_repo_layout (singleton, layout_commit_sha) VALUES (true, '<sha>');` |
-| `skill '<name>' at <sha> has no skill files at the repo root` | The row is missing, and no layout commit on `main` fits the database: the two are from different moments. | Restore the database and the skills repo from the same backup, or record the commit as above if you know it. |
+| `main's history merges more than one layout commit … <shas>` | The row is missing or stale, and `main` merged histories that each moved the skills. | Record the commit the skills moved in, with `psql`, then start `serve`: `INSERT INTO skills_repo_layout (singleton, layout_commit_sha) VALUES (true, '<sha>') ON CONFLICT (singleton) DO UPDATE SET layout_commit_sha = EXCLUDED.layout_commit_sha;` |
+| `skill '<name>' at <sha> has no skill files at the repo root` | The row is missing or stale, and no layout commit on `main` fits the database: the two are from different moments. | Restore the database and the skills repo from the same backup, or record the commit as above if you know it. |
 
 If instead `serve` runs and every skill fails with `the skills repo's layout commit is not recorded`, restart `serve`: a change of the skills repo's remote died midway, and the next boot records the commit.
 
@@ -916,7 +916,7 @@ Expect some repeats: an answer or pipeline stage that was in progress starts aga
 1. Stop every `serve`, and anything that would restart it.
 2. Restore the database and the skills repo from the same backup. The new host may be amd64 or arm64, whichever the old one was; a container-tier skill then needs its packages to exist for the new architecture ([design](design/skills.md#moving-between-architectures)).
 3. Give Temporal an empty start, as in step 2 [above](#losing-temporals-databases), even if it is healthy: it remembers work the restored database has yet to do, and would refuse it as already done.
-4. If a 2.x release made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
+4. If the database was never handed to Temporal (a 2.x backup, or a 3.x one made before its first start finished), skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
 5. Before starting `serve`, repeat every revocation, key change and switch-off made since the backup:
    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
    - **Provider, fal, voice, search and Claude Code keys, and Telegram's bot token:** `cogmo secrets set <name>` for each ([Replacing a secret](#replacing-a-secret)).
