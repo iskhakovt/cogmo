@@ -38,7 +38,7 @@ CI is strict — unmatched LLM requests fail the build.
 - Open a PR against `main`. CI must be green before merge.
 - Keep PRs reviewable — split mechanical refactors from behavioural changes when practical.
 - The PR title is what ends up in the auto-generated GitHub release notes (semantic-release reads it), so it must follow Conventional Commits — see below.
-- For non-trivial PRs, drop a longer-form fragment under [`changelog.d/`](changelog.d/) — file `YYYY-MM-DD-short-slug.md` (slug specific enough to disambiguate from parallel same-day PRs), plain Markdown body, rich rationale/side-effects/test counts welcome. One fragment per PR; never edit existing fragments.
+- A PR that changes shipped behaviour adds one fragment under [`changelog.d/`](changelog.d/): `YYYY-MM-DD-short-slug.md`, with a slug no parallel PR of the same day would pick, in plain Markdown. A docs-only PR adds none. Never edit existing fragments.
 
 ## Conventional Commits
 
@@ -79,13 +79,14 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 
 ## What CI runs
 
-`.github/workflows/ci.yml` on every PR and push to `main`:
+`.github/workflows/ci.yml` on every PR and push to `main`. A PR that changes only docs runs PR Title, Schema ⇒ design doc and Required Checks:
 
 | Job | What |
 |-|-|
 | **PR Title** | Validates Conventional Commits format (PRs only) |
 | **Schema ⇒ design doc** | Fails a PR that changes a store schema, a migration or a `jsonbZod` column's Zod schema without touching `design/`. A PR body line that is exactly `[schema-only]` waives it (PRs only) |
 | **Typecheck, Lint & Knip** | `pnpm typecheck && pnpm lint && pnpm knip` |
+| **Connector contract** | `buf lint`, `buf breaking`, and that the generated code matches the `.proto` files |
 | **Unit Tests** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM) + Codecov upload |
 | **Unit Tests (Pyodide)** | `pnpm test:unit-pyodide`, the `unit-pyodide` project of `pnpm test`: the files that boot Pyodide, beside Unit Tests + Codecov upload |
 | **Integration Tests** | `pnpm test:integration` against testcontainers + llmock fixtures |

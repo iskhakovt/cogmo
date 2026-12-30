@@ -5,7 +5,7 @@
 Direct channel + console script for dev/test. Start infra + app, register the console as a Direct client once, and interact in a separate terminal:
 
 ```bash
-pnpm dev:infra          # start infra + seed + app
+pnpm dev                # start infra, seed, run the app and the web UI
 cd apps/server && COGMO_MASTER_KEY_FILE=.dev/master-key pnpm exec tsx \
   --env-file-if-exists=../../.env --env-file-if-exists=.dev/env \
   src/main.ts direct-client add console   # prints the console's token once
@@ -82,7 +82,7 @@ Full deployment-like stack — cogmo runs from its release image. Smoke test.
 | Test | What |
 |-|-|
 | Migrations | The app container applies migrations on boot. Verify tables queryable. |
-| Smoke | Send one message as a Direct client -> assert assistant response in DB |
+| Smoke | The worker polls its queue; a Direct client's message over HTTP gets an assistant reply in the DB; the bundled model snapshot and a boundary-sweep query load |
 | Skills | `cogmo skills register`, then `cogmo skills run` in a second process, for a wasm-tier skill in the app container -> the bundled host spawns its Pyodide worker |
 
 ## Live Tests `[confirmed]`
@@ -94,7 +94,7 @@ Real provider APIs, for behaviour a replayed fixture can't show — recorded fix
 - Skipped unless `LIVE=1` and the provider's API key is set; never runs on PRs. The `live` project doesn't load `.env` itself, so export the root `.env` from the repository root and run the tier: `set -a; . ./.env; set +a; LIVE=1 pnpm test:live`.
 - The prompt-caching live tests send requests through the wire recorder (`src/test/wire-recorder.ts`), which captures each request body and the provider's usage block, and assert on usage, since model output varies.
 - Each run costs real money — keep prompts small and requests few. See `design/prompt-caching.md` → Test Plan → Live tier for the caching scenarios.
-- **Evals** measure model behaviour against a labelled fixture set under `test/fixtures/evals/` and report per-case results and summary rates rather than asserting thresholds: one sample per case on a non-deterministic model makes a threshold either too loose to catch a regression or flaky. They fail only when a turn doesn't complete, or never reads the page the case is about, and the doc that owns the behaviour records the numbers. `core-memory-routing.live.test.ts` and `core-memory-multiturn.live.test.ts` report to [memory.md](memory.md) → Core Memory vs Hindsight, `correction-learning.live.test.ts` to [evolution.md](evolution.md) → Stage 1, `injected-page.live.test.ts` to [agents.md](agents.md#security-content-from-outside) → Security: Content from Outside, `draft-skill.live.test.ts` to [skill-drafts.md](skill-drafts.md#choosing-the-tool), which sets its pass mark. They share `src/test/live-eval.ts`, which runs the production prompt, tools and agent loop with core memory held in process and every other tool handler stubbed, except that the drafting eval runs the `draft_skill` and `delegate_coding` handlers over a stubbed `Service`. The routing, multi-turn and drafting evals run with no steering rules; the correction eval seeds the Telegram channel rules its conversations would carry. `EVAL_REPEATS=N` samples every case N times; each case reports its pass count, and each summary row its rate over all samples followed by each run's own rate. A sample that throws or degrades counts against a `completed` row and is left out of the others. The deterministic checks and the rate summary live in `src/test/eval-checks.ts`, unit-tested. Their cases are written by hand; [Evaluation Dataset](#evaluation-dataset-research) is a planned held-out set to build from real conversations.
+- **Evals** measure model behaviour against a labelled fixture set under `test/fixtures/evals/` and report per-case results and summary rates rather than asserting thresholds: one sample per case on a non-deterministic model makes a threshold either too loose to catch a regression or flaky. They fail only when a turn doesn't complete, or never reads the page the case is about, and the doc that owns the behaviour records the numbers. `core-memory-routing.live.test.ts` and `core-memory-multiturn.live.test.ts` report to [memory.md](memory.md) → Core Memory vs Hindsight, `correction-learning.live.test.ts` to [evolution.md](evolution.md) → Stage 1, `injected-page.live.test.ts` to [agents.md](agents.md#security-content-from-outside-confirmed) → Security: Content from Outside, `draft-skill.live.test.ts` to [skill-drafts.md](skill-drafts.md#choosing-the-tool), which sets its pass mark. They share `src/test/live-eval.ts`, which runs the production prompt, tools and agent loop with core memory held in process and every other tool handler stubbed, except that the drafting eval runs the `draft_skill` and `delegate_coding` handlers over a stubbed `Service`. The routing, multi-turn and drafting evals run with no steering rules; the correction eval seeds the Telegram channel rules its conversations would carry. `EVAL_REPEATS=N` samples every case N times; each case reports its pass count, and each summary row its rate over all samples followed by each run's own rate. A sample that throws or degrades counts against a `completed` row and is left out of the others. The deterministic checks and the rate summary live in `src/test/eval-checks.ts`, unit-tested. Their cases are written by hand; [Evaluation Dataset](#evaluation-dataset-research) is a planned held-out set to build from real conversations.
 
 ## Mutation Testing `[confirmed]`
 
@@ -201,7 +201,7 @@ For each command surface (CLI tool, orchestrator function, Telegram command), en
 
 Every operation that allocates a resource (worktree, container, askpass dir, advisory lock) needs a test asserting the cleanup path runs even when the operation fails mid-flight. The `try/finally` is the typical implementation; the test is a fake sandbox / store where the operation throws and the asserter checks the resource is gone.
 
-Reference: `src/sandbox/supervisor.test.ts` "stopTask still calls cleanupAskpass when Docker kill throws"; `src/agent/coding/teardown.test.ts`.
+Reference: `src/sandbox/supervisor.test.ts` "stopTask wipes the askpass dir even when the cascade kill throws"; `src/agent/coding/teardown.test.ts`.
 
 ### Audit row invariants ("every X produces a Y")
 
@@ -217,11 +217,11 @@ For every command surface (Telegram `/repo`, agent tools), enumerate the discrim
 
 Reference: `src/transport/adapters/telegram/commands/repo.test.ts`; `src/agent/coding/tool.test.ts`.
 
-### Version-pinning canaries
+### Version-pinning canaries `[proposed]`
 
 Runtime deps with breaking-change history (octokit, dockerode, Claude CLI flag set) deserve explicit tests that the API surface our code uses still exists. Today a runtime regression only surfaces in integration tests; a unit-tier schema validation against the SDK's request/response types catches it earlier.
 
-(Currently aspirational — listed in progress.md → Phase 6 → Test infrastructure as a future canary.)
+Not built (progress.md → Phase 6 → Test infrastructure).
 
 ### Non-settling-promise regression guards
 
@@ -251,8 +251,7 @@ Reference: `src/agent/coding/streaming-registry.test.ts → describe("concurrenc
 
 ## Telegram Testing `[confirmed]`
 
-- **Unit (current):** `vi.mock("grammy")`, mock Transport. Tests adapter logic without network.
-- **Unit (future enhancement) `[proposed]`:** grammY `bot.handleUpdate()` + `bot.api.config.use(transformer)` — tests against real grammY framework, catches API contract drift. Tracked as `p3` in `todo.md`.
+- **Unit:** most adapter tests mock grammY and the Transport. `private-chat-gate.test.ts` drives a real `Bot` through `handleUpdate()`, and `receive-outcome.test.ts` runs real ones against a local HTTP server. Moving the rest onto a real `Bot`, which catches API contract drift, is a `p3` in `todo.md`.
 - **E2e (future) `[research]`:** Telegram Test DC + tgintegration (TypeScript/mtcute). Real user on Telegram's test servers. Network-dependent, run on schedule. Tracked as `p3` in `todo.md`.
 
 ## LLM Tests (Non-Deterministic) `[research]`
@@ -279,9 +278,8 @@ For evolution Stage 4+, use LLM-as-judge rubrics with held-out test sets. Track 
 |-|-|
 | Anthropic API | llmock — fixture-based HTTP server, supports streaming + tool_use; the test file's own instance |
 | OpenAI-compatible (Hindsight) | llmock — `globalSetup`'s instance, the one the container reaches |
-| MCP servers | Stub MCP client with fixed tool results |
+| MCP servers | Stub client (unit); a real echo server over stdio and Streamable HTTP (integration) |
 | Telegram | grammY `vi.mock` (unit), Test DC + tgintegration (e2e, future) |
-| Gmail/Calendar | Record real responses, replay in tests |
 
 ## Evaluation Dataset `[research]`
 

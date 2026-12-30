@@ -1,6 +1,6 @@
 # Tooling
 
-TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/server`), the web UI SPA (`apps/web`), and the contracts they share (`packages/contracts`).
+TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/server`), the web UI SPA (`apps/web`), the contracts they share (`packages/contracts`), and the connectors' protobuf contract (`packages/connector-proto`).
 
 ## Core Stack
 
@@ -19,7 +19,8 @@ TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/s
 | Migrations | drizzle-kit | Schema diffs → SQL files, comes with Drizzle |
 | Testing | Vitest | 10-20x faster than Jest, native TS/ESM, same API |
 | Logging | Pino | Structured JSON, 5x faster than Winston |
-| Linter/formatter | Biome | Replaces ESLint + Prettier, 20x faster, one tool |
+| Linter/formatter | Biome | Replaces ESLint + Prettier, 20x faster, one tool; the repo's own rules are Grit plugins in `biome-plugins/` |
+| Dead code | knip | Unused files, exports, types and dependencies; CI runs it |
 | Collections | Remeda + ES2025 | Kotlin-feel pipe chains, groupBy, lazy eval |
 | Error handling | neverthrow | Result\<T, E\> without exceptions |
 | CLI parsing | cmd-ts | Typed argument decoders, nested subcommands, generated help — see [decisions.md](decisions.md) |
@@ -220,5 +221,5 @@ The TypeScript host is the primary stack, but container-tier skills run inside a
 - **mutmut** for mutation testing of `images/skills/`, in its own `mutation` dependency group, which neither CI nor the published image installs (`design/testing.md` → Mutation Testing).
 - src layout: `src/<package_name>/`, `tests/`, `py.typed` marker.
 - Every python sub-project ships its CI in `.github/workflows/ci.yml` as a separate job that runs `uv sync --locked`, `ruff check`, `ruff format --check`, `pyrefly check`, `pytest`.
-- Multi-stage Dockerfile: builder syncs locked deps into a venv; runtime stage copies just the venv to `/opt/<name>/.venv` and adds it to `PATH`. `UV_NO_DEV=1`, `UV_NO_EDITABLE=1`, `UV_COMPILE_BYTECODE=1`. No build deps in the runtime stage.
+- Multi-stage Dockerfile: builder syncs locked deps into a venv; runtime stage copies the built venv to `/opt/<name>/.venv` and adds it to `PATH`. The skills image also carries uv, a tools venv and the skills repo's toolchain, which registering a skill and installing its dependencies use. `UV_NO_DEV=1`, `UV_NO_EDITABLE=1`, `UV_COMPILE_BYTECODE=1`. No build deps in the runtime stage.
 - Python that runs inside the TypeScript host's Pyodide worker is a `.py` file beside its host, not a string in TS: `apps/server/src/skills/worker-wasm/py/`. Its `ruff.toml` extends `images/skills/pyproject.toml`, and the `skills-runtime` job runs `ruff check` and `ruff format --check` over it. No pyrefly: `pyodide.ffi`, `js` and `micropip` resolve only inside Pyodide.

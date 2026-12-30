@@ -2,7 +2,7 @@
 
 What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gate, and the layout that meets both. The workflows live in `.github/workflows/`; [CONTRIBUTING.md](../CONTRIBUTING.md) → What CI runs summarizes the jobs.
 
-## Requirements `[proposed]`
+## Requirements `[confirmed]`
 
 | # | Requirement | Today |
 |-|-|-|
@@ -16,7 +16,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met except fork PRs that change code: record/replay fixtures ([testing.md](testing.md)), but a fork's read-only token fails each `dorny/test-reporter` step those PRs run |
 | R9 | **Supply chain.** Actions pinned to SHAs, `permissions: {}` by default, workflow linting, dependency review, CodeQL, the weekly audit, the 7-day release-age soak. | Met except workflow linting: no actionlint or zizmor |
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
-| R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
+| R11 | **Gate latency** under 10 min at p90. | Not met: median 9.9 min, p90 12.8 min ([Measurements](#measurements)) |
 
 ## Gate semantics `[confirmed]`
 
@@ -126,7 +126,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on every push to `main` and every PR that changes code; it has no push or PR trigger and no path filter of its own. The skill-authoring suite, which runs there ([testing.md](testing.md#skill-authoring-integration-confirmed) → Skill-Authoring Integration), boots the whole server, so a narrower path list would miss changes that break it.
    - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no repository secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
    - **Both architectures.** It runs on an amd64 and an arm64 runner, each building the images natively, on every PR that changes code. A path filter would miss what breaks only on ARM: a dependency bump, a test image, the server code the suites boot.
-   - **Cost.** Two jobs on every code PR, side by side and beside Unit Tests. On #1079 they took 4.3 min on amd64 and 5.4 min on arm64, the latter with an empty build cache, against a median 8.4 min for Unit Tests: neither is the gate's critical path.
+   - **Cost.** Two jobs on every code PR, side by side and beside Unit Tests. On #1079 they took 4.3 min on amd64 and 5.4 min on arm64, the latter with an empty build cache, and neither is the gate's critical path.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
