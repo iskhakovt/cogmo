@@ -669,7 +669,7 @@ Cogmo emits OpenTelemetry traces, metrics, and trace-correlated logs when an OTL
 
 A failed `chat` or `memory.recall` span records the error's class, HTTP status, known code and stack frames (`error.type`, `cogmo.error.*`, an `exception` event with no message; `cogmo.llm.error_code` on `chat`), and a failed retain only its `error.type`: an error's message can quote a prompt, a provider's reply or the content Hindsight rejected.
 
-**Metrics.** A collector between cogmo and the backend needs a metrics pipeline on its OTLP receiver, or it refuses every one ([design/liveness.md → Alerting](design/liveness.md#alerting-proposed)).
+**Metrics.** A collector between cogmo and the backend needs a metrics pipeline on its OTLP receiver, or it refuses every one ([design/liveness.md → Alerting](design/liveness.md#alerting-confirmed)).
 
 | Metric | Labels | What it says |
 |-|-|-|

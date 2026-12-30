@@ -485,7 +485,7 @@ An hour is a heuristic. A consolidation batch is usually one LLM call of at most
 | Hindsight's `/health` as the probe | Green while embeddings or the reranker fail, the outage of #429. |
 | Reading Hindsight's database, or `hindsight-admin` from cogmo | Another service's schema and credentials, for what its API lists. |
 
-## Alerting `[proposed]`
+## Alerting `[confirmed]`
 
 | Signal | Alert when | Absence means |
 |-|-|-|
