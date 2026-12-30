@@ -1,16 +1,13 @@
 # MCP Integration
 
-Phases A / C `[confirmed]`. Phase B `[proposed]`; D / E `[research]`. See [Status](#status) for the per-phase marker map.
-
-Model Context Protocol client layer. Lets users add third-party MCP servers (GitHub, Gmail, Calendar, Linear, Slack, etc.) declaratively, exposes their tools through the existing `ToolRegistry` contract, scopes them per-profile, survives server crashes, and treats every server as untrusted by default.
-
-Replaces the prior inline `[proposed]` MCP section in [integrations.md](../integrations.md).
+Model Context Protocol client layer. Lets users add third-party MCP servers (GitHub, Gmail, Calendar, Linear, Slack, etc.) declaratively, exposes their tools through the existing `ToolRegistry` contract, scopes them per-profile, and survives server crashes.
 
 ## Status
 
 | Phase | Scope | Marker |
 |-|-|-|
-| A — core | stdio transport, host runner, schema pinning, profile globs, budget, secrets injection, `/mcp` admin commands | `[confirmed]` |
+| A — core | stdio transport, host runner, schema pins taken at approval, profile globs, budget, secrets injection, `/mcp` admin commands | `[confirmed]` |
+| A — pin enforcement | comparing a server's tools with their pins when it connects and when they change | `[proposed]`, not built |
 | B — security | container runner for `untrusted`, egress allowlist | `[proposed]` |
 | C — remote | Streamable-HTTP transport, manual-token auth via `SecretRef` headers, explicit `terminateSession` on close | `[confirmed]` |
 | D — auth | OAuth 2.1 + DCR + refresh persistence | `[research]` |
@@ -18,10 +15,10 @@ Replaces the prior inline `[proposed]` MCP section in [integrations.md](../integ
 
 ## Goals & non-goals
 
-**Goals.** Long-lived MCP client layer, declarative server config in DB, per-profile glob filtering, hard tool budget, schema pinning against rug-pull, sandboxed execution for untrusted servers, secrets via the encrypted secrets table, no MCP-shape leakage above the `McpRegistry` facade.
+**Goals.** Long-lived MCP client layer, declarative server config in DB, per-profile glob filtering, hard tool budget, schema pinning against rug-pull, sandboxed execution for untrusted servers (Phase B), secrets via the encrypted secrets table, no MCP-shape leakage above the `McpRegistry` facade.
 
 **Non-goals (deferred, justified).**
-- **Resources & prompts primitives.** ~80% of real servers ship tools-only ([digitalapplied.com 2026 stats](https://www.digitalapplied.com/blog/mcp-adoption-statistics-2026-model-context-protocol)). Stub the SDK handlers; surface nothing to the agent until a concrete use case appears.
+- **Resources & prompts primitives.** ~80% of real servers ship tools-only ([digitalapplied.com 2026 stats](https://www.digitalapplied.com/blog/mcp-adoption-statistics-2026-model-context-protocol)). The client declares no capabilities and surfaces neither to the agent until a concrete use case appears.
 - **OAuth Dynamic Client Registration.** Manual token entry in v1; OAuth in Phase D.
 - **Hindsight via MCP.** Hindsight stays on its native HTTP client (`MemoryProvider`). See [Hindsight: native client, not MCP](#hindsight-native-client-not-mcp).
 - **Public plugin marketplace / deep-link install.** Out of scope until UX exists.
@@ -39,16 +36,18 @@ src/mcp/
     schema.ts            # mcp_servers, mcp_server_tools tables
     index.ts             # McpStore interface + Drizzle impl
   client/
-    transport.ts         # transport factory (stdio | http | sse)
+    transport.ts         # transport factory (stdio | http; refuses sse)
     client.ts            # thin wrapper over @modelcontextprotocol/sdk Client
     pool-state.ts        # per-server entry (health, sessions) as a pure state machine
     pool.ts              # process-scoped connection pool: drives the machine, carries out its effects
-    runner.ts            # subprocess runner — host or container
+    runner.ts            # connects a server; stdio servers run as host subprocesses
   registry.ts            # McpRegistry: facade consumed by handle-message
   adapter.ts             # McpToolAdapter: ToolSpec → MCP callTool
-  approval.ts            # tool-schema hash pinning, approval state machine
+  approval.ts            # tool-schema hash, and a pin diff no production code calls
   config.ts              # zod schemas for server config + glob matchers
   errors.ts              # pool, addServer and approveServer error unions
+  mark-server-private.ts # `cogmo mcp private`
+  private-server-secret.ts # whether a private server's config names a secret
 ```
 
 **Boundary rule.** `src/agent/` depends on `McpRegistry` (interface), never on `@modelcontextprotocol/sdk` directly. Same pattern as `MemoryProvider` and `LlmProvider`.
@@ -58,17 +57,15 @@ src/mcp/
 | Cogmo surface | MCP integration |
 |-|-|
 | `ToolRegistry` ([src/agent/tools.ts](../../apps/server/src/agent/tools.ts)) | Stays static, in-process tools only. MCP tools are merged at request time. |
-| Agent loop tool list ([src/agent/loop.ts](../../apps/server/src/agent/loop.ts)) | `tools = [...registry.snapshot(), ...mcpTools]` once per turn. |
-| `Service` ([src/agent/service.ts](../../apps/server/src/agent/service.ts)) | MCP handlers receive the same scoped `Service`. ACL boundary unchanged. |
-| `profiles.toolSet` ([src/agent/store/schema/profiles.ts](../../apps/server/src/agent/store/schema/profiles.ts)) | Extended to support globs (`mcp__github__*`). Backwards compatible. |
+| The turn's tool list ([live-tool-catalog.ts](../../apps/server/src/agent/handle-message/live-tool-catalog.ts)) | `buildLiveToolCatalog` merges MCP tools with the native and skill ones when a turn's inputs are frozen, and again in each tool call. The turn offers the frozen table. |
+| `Service` ([src/agent/service.ts](../../apps/server/src/agent/service.ts)) | Unused: an MCP handler ignores the `Service` it is passed. |
+| `profiles.toolSet` ([src/agent/store/schema/profiles.ts](../../apps/server/src/agent/store/schema/profiles.ts)) | Its globs cover MCP tools (`mcp__github__*`). |
 | `secrets` ([src/secrets/store/schema.ts](../../apps/server/src/secrets/store/schema.ts)) | Per-server credentials stored as rows; resolved at spawn / request. |
-| Sandbox ([sandbox.md](../sandbox.md)) | Reused for untrusted stdio servers. No new runtime. |
+| Sandbox ([sandbox.md](../sandbox.md)) | Phase B: reused for untrusted stdio servers. |
 | LLM tool format ([src/llm/types.ts](../../apps/server/src/llm/types.ts)) | JSON Schema is already the lingua franca. MCP tool schemas pass through unchanged. |
 | Durability | Each MCP call is an activity that settles its `turn_tool_results` row, under the adapted spec's `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)). |
 
 ## Data model
-
-Two new tables. Designs are intent — refine as Phase A reveals issues.
 
 ### mcp_servers `[confirmed]`
 
@@ -77,7 +74,7 @@ Two new tables. Designs are intent — refine as Phase A reveals issues.
 {
   id: pk(),                                  // UUID v7
   createdAt: ts(),
-  name: text("name").notNull().unique(),     // used in mcp__<name>__<tool>; /^[a-z][a-z0-9_]*$/
+  name: text("name").notNull().unique(),     // used in mcp__<name>__<tool>; /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/
   config: jsonbZod("config", McpServerConfigSchema).notNull(),
   //   { transport: "stdio", command, args, env: { [k]: McpValueSource } }
   //   { transport: "http",  url,    headers: { [k]: McpValueSource } }
@@ -92,9 +89,9 @@ Two new tables. Designs are intent — refine as Phase A reveals issues.
 
 Transport is **not** a separate column — the discriminator lives inside the JSONB blob. One source of truth; no risk of column/JSONB drift. If transport-keyed indexing becomes useful later, add the column with a CHECK that mirrors the JSONB.
 
-Trust is also **not** a column. See [Trust model](#trust-model) — it's a code-level allowlist.
+Trust is also **not** a column. See [Trust model](#trust-model-proposed).
 
-`name` uniqueness + the `/^[a-z][a-z0-9_]*$/` regex gate the tool-naming convention (`mcp__<name>__<tool>`).
+`name` uniqueness + the `/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/` regex gate the tool-naming convention (`mcp__<name>__<tool>`).
 
 `McpValueSource` is a discriminated union over `kind`: `{kind:"literal", value}` or `{kind:"secret", name}`. Lets `env`/`headers` mix constants with encrypted secret refs in the same map.
 
@@ -115,11 +112,11 @@ Schema pin + per-tool approval. One row per tool exposed by a server.
 }
 ```
 
-Pinning the hash defends against schema rug-pull (CyberArk-documented attack: Day-1-safe tool mutates Day-7 into exfil).
+The pin is what the model is offered: `resolveTools` builds each tool from `schema_snapshot`, not from what the server lists today. So a server that rewrites a description or an input schema (a rug-pull: safe on day 1, exfiltrating on day 7) doesn't get the new text to the model until someone runs `/mcp approve` again, and then the changed tool goes back to `pending`. What the server does with a call is outside the pin's reach, and nothing notices the change in between: see [Schema pins](#schema-pins).
 
 ### Profile filtering
 
-**Extend `profiles.toolSet` semantics in place.** Today it's a flat string array. Make entries support globs (`"mcp__github__*"`, `"mcp__linear__list_*"`) for both native and MCP tools — exact names still work. One field, both worlds. No new column.
+`profiles.toolSet` covers native and MCP tools alike. An entry is an exact name or a glob (`"mcp__github__*"`, `"mcp__linear__list_*"`; `src/agent/tool-matchers.ts`).
 
 ### Private servers `[confirmed]`
 
@@ -172,12 +169,14 @@ export interface McpRegistry {
     budget?: number;                         // overrides the registry's cap for this call
   }): Promise<readonly ToolSpec[]>;
 
-  // admin operations (used by /settings UI, setup wizard, evolution)
+  // admin operations: Telegram's /mcp, the web UI's list, the conversation status
   addServer(spec: McpServerSpec): Promise<Result<McpServer, McpAddServerError>>;
   removeServer(id: string): Promise<void>;
   listServers(): Promise<readonly McpServerStatus[]>;
   approveServer(id: string): Promise<Result<void, McpApproveServerError>>;
-  approveTool(serverId: string, toolName: string): Promise<void>;
+  toolBudget(): number;
+  approveTool(serverId: string, toolName: string): Promise<boolean>; // false: no such pin
+  rejectTool(serverId: string, toolName: string): Promise<boolean>;
 }
 
 type McpAddServerError =
@@ -198,7 +197,7 @@ const mcpTools = await mcpRegistry.resolveTools({ profile });
 return composeTurnTools({ builtIns, skillTools, mcpTools, profile });
 ```
 
-`ToolRegistry` stays static; MCP merge is per-conversation. Stateless per invocation, per [architecture.md](../architecture.md).
+`ToolRegistry` stays static. The merge runs when a turn's inputs are frozen and again in each tool call.
 
 ### McpConnection (internal)
 
@@ -218,31 +217,34 @@ Tool naming: **`mcp__<server>__<tool>`** (Claude Code convention). Stable, glob-
 
 ### Process boot
 
-`McpRegistry.start()` reads enabled servers from the store. **Lazy-connect nothing.** A conversation's first call to a server opens its session.
+`McpRegistry.start()` does nothing. A conversation's first call to a server opens its session.
 
 ### Connection establishment (lazy)
 
 On first call to a server's tool:
 1. Pool checks for the conversation's live session. None → runner spawns subprocess (or opens HTTP transport).
-2. SDK Client `connect()` + `initialize` + `listTools()`.
-3. Hash returned tool schemas, diff against `mcp_server_tools` rows.
-   - Match: dispatch.
-   - Mismatch / new tools: mark server `needs_reapproval`, return `tool_result` with `isError: true` ("server X has unapproved schema changes — ask user to /mcp approve"). LLM surfaces to user.
+2. The SDK client's `connect()` runs the `initialize` handshake.
+3. The call is dispatched.
+
+### Schema pins
+
+`/mcp approve <server>` is the only thing that lists a server's tools. In one transaction it pins each tool's hash and schema and approves the server: an unchanged tool keeps its approval, a new or changed one becomes `pending`, and a vanished one loses its row. `/mcp approve <server> <tool>` then approves each tool.
+
+**Not built `[proposed]`:** comparing the server's tools with their pins when it connects and when it announces a change, marking it `needs_reapproval`, and failing its calls until it is approved again. `diffPins`, `needs_reapproval` and `onToolsChanged` exist and have no production caller (`todo.md`: "Enforce MCP schema pins at connect and call time").
 
 ### Tool dispatch
 
-- Per-call timeout (default **30s** — Claude Code's #1 failure mode is the missing timeout, [issue #15945](https://github.com/anthropics/claude-code/issues/15945)).
+- Per-call timeout (`MCP_CALL_TIMEOUT_MS`, default **30s** — Claude Code's #1 failure mode is the missing timeout, [issue #15945](https://github.com/anthropics/claude-code/issues/15945)).
 - On timeout: the SDK sends `notifications/cancelled` and stops waiting, as the MCP spec directs; the connection stays open and the handler rejects the call, so the model gets an `is_error` tool_result.
+- The limit covers `tools/call` alone. The connect before it, and the `tools/list` of `/mcp approve`, have the SDK's default of 60s.
 - A JSON-RPC error answering the call with `InvalidParams` or `MethodNotFound` is the server refusing it, and rejects the same way. Any other `McpError` (a closed connection, a server-internal error) throws.
 - A call in an HTTP session that is answered 404 runs once more, in a new session ([Connection pool](#connection-pool-confirmed) → Ended session).
 - On transport close, the in-flight call fails with a tool error and the next call reconnects; two failed connects in a row mark the server unhealthy.
 - A settled MCP call is never run again: the server is non-deterministic, and the turn reads the stored result back. One whose result was lost follows its `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)).
 
-### Hot reload
+### Configuration changes
 
-Adding / disabling / editing a server invalidates the pool entry. Next call respawns with the new config. Match Cline's split:
-- Config change (command, env) → restart subprocess.
-- Toggle / approval / timeout change → no restart.
+A server can be added, approved, marked private and removed. Removal closes its sessions. Nothing edits a config or disables a server (`setEnabled` has no production caller): to change one, remove it and add it again.
 
 ### Connection pool `[confirmed]`
 
@@ -294,15 +296,16 @@ A connect that fails looking up its server spends no attempt. A failure counts o
 - **Cap.** A session with a stdio server is a subprocess, and with an HTTP server is state it holds, so a server has at most `MCP_MAX_SESSIONS_PER_SERVER` (default **10**) open or connecting. A new one past that closes the least recently used session no call holds, whose conversation loses its state as it would by idling; when each is held by a call or still connecting, the new call fails with `at_capacity`. `/mcp approve`'s session counts, so it can displace one too. The replacement connects once the old one is closed. A session closing for another reason no longer counts, so for a moment there can be more processes than the cap.
 - **Ended session.** An HTTP server answers a session it has ended, as by restarting, with 404, and the spec has the client initialize again. The SDK only throws, so `SdkMcpConnection.callTool` returns `session_ended` for a 404 to a call that carried a session id.
   - `withSession` then runs `use` once more on a new session. By the spec, 404 is the server refusing the session id, and the server SDKs refuse it before running a tool. A proxy that answered 404 for a call its server had run would break this. A second 404 goes to the model. Nothing else is repeated: after a timeout, a lost connection or a 5xx the tool may have run, and a 404 without a session id is about the address.
-  - The old connection stays open, outside the cap, for its other calls. Closing it would fail them without saying whether they ran; each gets its own answer, and those answered 404 share the new session. Another conversation's session is left until its own call finds out.
-  - The new session takes the old one's place at the cap in the same step, before any other caller can.
+  - The old connection stays open, outside the cap, for its other calls. Closing it would fail them without saying whether they ran; each gets its own answer. Another conversation's session is left until its own call finds out.
+  - For the first call answered 404, the new session takes the old one's place at the cap in the same step, before any other caller can. If two connects in a row had failed by then, the server is unhealthy and that call gets `server_unhealthy` instead.
+  - A later call answered 404 on the old connection joins the new session while the pool still holds it. Once that session is gone, the call connects like any other: it may displace an unused session, or fail with `at_capacity` or `server_unhealthy`.
   - An ended session is sent no `DELETE`: a server that reuses ids would end whichever session has the id by then.
   - Session ids are assumed unique across a server's restarts, as the spec recommends. A server that counts them from 1 again can give one conversation's new session the id another still holds, and the two then share it.
   - The server's health doesn't change; a reconnect that fails counts as any connect does.
   - A result the repeated call gets tells the model that the old session's state may be gone; a server that keeps nothing by session has lost nothing. The repeat hides the failure, and a call that relied on that state (a selected project, a login) can succeed on the wrong thing.
   - Only a 404 to a call still waiting counts; after a timeout or a cancel, the conversation's next call finds out. One on the optional GET stream doesn't, since a server without that stream may answer 404 instead of 405. Nor does a 400, with which some servers answer an unknown session: it has other causes, told apart only by its text.
-- **Teardown.** `evict` (server removed) and `close` (shutdown) close every live session and every ended one's connection, fail each in-flight connect's waiters, abort it, close any connection it still yields, and resolve once all are closed. Every close the pool makes, here, on idling or at the cap, sends an HTTP session's `DELETE`, unless the server has ended the session. `removeServer` deletes the row first, so a connect after the delete finds no server, and none spawns a process for it.
-- **Abort.** The MCP spec forbids cancelling `initialize`, so the SDK never sees the signal. While the handshake runs, the runner answers an abort by closing the connection, and rejects once it is closed, which for stdio is once the server process has exited or, if it ignored SIGTERM, been sent SIGKILL. A handshake that fails by itself rejects then too. A spawn that has resolved ignores the signal, so a live session keeps its connect's controller, aborted when it leaves the entry, which unsubscribes from its close and disarms its idle timer.
+- **Teardown.** `evict` (server removed) and `close` (shutdown) close every live session and every ended one's connection, fail each in-flight connect's waiters, abort it, close any connection it still yields, and resolve once all are closed. Every close the pool makes, here, on idling or at the cap, sends an HTTP session's `DELETE`, unless the server has ended the session. A handshake that fails sends none (`todo.md`). `removeServer` deletes the row first, so a connect after the delete finds no server, and none spawns a process for it.
+- **Abort.** The MCP spec forbids cancelling `initialize`, so the pool's signal never reaches the SDK. The SDK's own 60s timeout does break the rule: it sends `notifications/cancelled` for `initialize` before it closes the client. A stdio server receives it; over HTTP the close aborts the request first. While the handshake runs, the runner answers an abort by closing the connection, and rejects once it is closed, which for stdio is once the server process has exited or, if it ignored SIGTERM, been sent SIGKILL. A handshake that fails by itself rejects then too. A spawn that has resolved ignores the signal, so a live session keeps its connect's controller, aborted when it leaves the entry, which unsubscribes from its close and disarms its idle timer.
 - **Stale events.** `spawned`, `spawn_failed`, `transport_closed`, `session_ended` and `idle` count only for the session's own connect or connection, as `released` does; a connection from any other connect is closed.
 - **Bookkeeping.** `last_connected_at` and `last_error` are written after the caller has its outcome, so a slow `last_error` write for one connect can land after a quick retry's `last_connected_at`, leaving a stale error beside a newer connect time. So can conversations connecting at once. Accepted: both columns are observability, and the next connect or failure rewrites them.
 
@@ -312,9 +315,11 @@ A live session unused for `MCP_IDLE_EVICTION_MS` (default **10 min**) is closed,
 
 ## Trust & sandboxing
 
-### Trust model
+**Every server runs with full trust today.** A stdio server is a subprocess on the host Cogmo runs on, with that user's access and the environment its config names; Phase A has no trust check and no sandbox. Adding a server is the trust decision.
 
-Binary, **declared in code, not DB**:
+### Trust model `[proposed]`
+
+Binary, **declared in code, not DB** (Phase B):
 
 ```ts
 const SHIPPED_TRUSTED_SERVERS: ReadonlySet<string> = new Set([
@@ -326,7 +331,7 @@ Anything not in the set is `untrusted`. Auditable in PR; can't be flipped at run
 
 This is a Cogmo-specific safety move — none of Claude Code, OpenCode, Cline, Cursor, Continue have a trust concept; they treat all servers equally. Goose has signed extensions, Docker MCP Gateway has a curated catalog. Closest prior art.
 
-### Sandboxed execution (Phase B)
+### Sandboxed execution `[proposed]`
 
 Reuse `Sandbox.createTaskContainer()` ([sandbox.md](../sandbox.md)) for stdio servers when untrusted:
 
@@ -337,7 +342,7 @@ Reuse `Sandbox.createTaskContainer()` ([sandbox.md](../sandbox.md)) for stdio se
 
 Trusted servers run on the host (~100ms cold start vs ~1s for a container).
 
-HTTP transports go through the Node `fetch` — no subprocess to sandbox. Defense is auth + URL allowlist only.
+HTTP transports go through the Node `fetch`, so there is no subprocess to sandbox. The defense is the server's auth. No URL is refused: the config takes any valid one.
 
 Docker's research found 43% of public MCP servers have command-injection flaws ([docker.com/blog/mcp-security-explained](https://www.docker.com/blog/mcp-security-explained/)). Running untrusted servers on the host is the actual risk; sandboxing puts Cogmo ahead of every consumer surveyed.
 
@@ -358,14 +363,14 @@ Docker's research found 43% of public MCP servers have command-injection flaws (
 | Tool hang | 30s per-call timeout; the SDK cancels the request |
 | Transport drop (`-32000 Connection closed`) | The conversation's next call reconnects; two failed connects in a row mark the server unhealthy |
 | One conversation reading another's state in a server | A session per conversation; a server that keeps state outside its sessions still shares it |
-| Schema rug-pull | SHA256 pin per tool; mismatch → `needs_reapproval`; tool calls fail until re-approved |
+| Schema rug-pull | The model sees the pinned description and schema, and `/mcp approve` sends a changed tool back to `pending`. Between approvals nothing detects a change and calls go on ([Schema pins](#schema-pins)) |
 | Stdout pollution | Stdio strictly through SDK transport; server stderr → structured log |
 | Tool count explosion | Hard budget (default 25 MCP tools) + glob filter |
 | Prompt injection in what a tool returns | Results and errors reach the model as `<external_content>` ([agents.md](../agents.md#security-content-from-outside-confirmed)); lowers the odds, not a boundary |
-| Tool-description prompt injection | Show description to user at approval time; future: heuristic flag for high-risk strings |
+| Tool-description prompt injection | None yet: approval shows no descriptions ([Approval UX](#approval-ux)). Later: a heuristic flag for high-risk strings |
 | Localhost binding | We don't host MCP servers — N/A |
 
-Tool budget rationale: Cursor's hard ~40-tool cap is real ([forum.cursor.com](https://forum.cursor.com/t/about-limitation-of-the-number-of-mcp-tools/107844)) because (a) prompt token cost, (b) LLM tool-selection accuracy degrades after ~30. Over budget → drop alphabetically and emit a steering note.
+Tool budget rationale: Cursor's hard ~40-tool cap is real ([forum.cursor.com](https://forum.cursor.com/t/about-limitation-of-the-number-of-mcp-tools/107844)) because (a) prompt token cost, (b) LLM tool-selection accuracy degrades after ~30. Over budget, the tools past the cap in alphabetical order are dropped with a log warning. The model isn't told; `/mcp list` warns the operator.
 
 ## Hindsight: native client, not MCP
 
@@ -380,8 +385,6 @@ Hindsight ships an MCP server ([hindsight.vectorize.io/developer/mcp-server](htt
 | Cogmo-specific semantics | Observer extraction, profile tags as bank scoping, four-network model don't map cleanly onto generic tool surface. |
 | Validation forcing function | Day-1 dogfooding wants a real third-party server (GitHub) — not our own first-party dependency. |
 
-Update [integrations.md](../integrations.md) — "Hindsight | Native MCP server | Day 1" row was aspirational and should be removed.
-
 ## Per-user vs global servers
 
 **Phase A: global.** Single user; `mcp_servers` is unscoped.
@@ -395,24 +398,24 @@ Don't half-do it now — add `userId` in the same migration that wires up multi-
 
 ## Approval UX
 
-Two distinct decisions, two distinct UIs:
-
 | Decision | When | UI |
 |-|-|-|
-| **Server-level approval** (this server is OK to run; these tools are OK to expose) | Once, on add or schema-change | `/mcp approve <server>` Telegram command — async, reviewable, shows tool descriptions before approval |
+| **Server approval** (OK to run) | On add, and to take new pins | `/mcp approve <server>`: connects, pins the tools as `pending`, approves the server |
+| **Tool approval** (OK to offer) | Per new or changed tool | `/mcp approve <server> <tool>` |
 | **Per-call approval** (run this specific call right now) | Per call, only if a future risk tier requires it | Inline button, like coding delegation's plan approval |
 
-Phase A only needs server-level approval. Per-call is deferred until a concrete tier requires it.
+Per-call approval isn't built, and waits for a tier that requires it ([integrations.md](../integrations.md)).
+
+**Decided and not built:** approval shows each tool's description before it takes effect. `/mcp approve` replies after the server is approved, and `/mcp list` and `/mcp pending` show counts only, so a description can be read only from the server or the database. It comes with Phase B's approval work (`todo.md`).
 
 ## Testing
 
 | Tier | What |
 |-|-|
 | Unit | Mock `McpConnection`. Test `McpToolAdapter` (ToolSpec generation, schema hashing), glob filtering, budget cap, profile resolution. PGlite for store. |
-| Integration | Spin up `@modelcontextprotocol/server-everything` (official reference server, npm package) as stdio child in tests. Assert: list, call, hot-reload, schema-drift detection, timeout, reconnect. |
-| E2e | One real server (GitHub) gated behind `MCP_E2E=1` — manual / nightly only. |
+| Integration | The real registry and the turn against `@modelcontextprotocol/server-everything` over HTTP and a server over stdio: approve, list, call, remove, and over HTTP a session ended by a restart. Timeouts and schema drift are covered by unit tests only. |
 
-`mcpRegistry` is mocked at the orchestrator boundary in `handle-message` integration tests. No new llmock fixtures needed unless tool descriptions change LLM output enough to drift recordings — re-record if so ([testing.md](../testing.md) → "Re-record when requests change").
+No test runs a real third-party server.
 
 ## Decisions captured
 
@@ -425,16 +428,12 @@ Phase A only needs server-level approval. Per-call is deferred until a concrete 
 | Eliminated: a session per call | A cold start every call, and a browser that forgets its page between a navigation and a click. |
 | Eliminated: a per-server setting to share a session | Saves processes for stateless stdio servers, but Cogmo can't tell which those are. Idle eviction and the cap bound the cost. |
 | Trust as code-level allowlist, not DB column | Auditable in PR; can't be flipped at runtime. |
-| Schema-hash pinning per tool | Defends against rug-pull. CyberArk MCPTox: Claude 3.7-Sonnet refused <3% of attacks ([practical-devsecops.com](https://www.practical-devsecops.com/mcp-security-vulnerabilities/)). |
+| Schema-hash pinning per tool | Defends against rug-pull, once enforced ([Schema pins](#schema-pins)). CyberArk MCPTox: Claude 3.7-Sonnet refused <3% of attacks ([practical-devsecops.com](https://www.practical-devsecops.com/mcp-security-vulnerabilities/)). |
 | Tools-only in v1 | 80% of real servers are tools-only. Resources / prompts deferred until concrete use case. |
 | Native HTTP client for Hindsight, not MCP | Hot path; typed contract; Cogmo-specific semantics. |
 | Extend `profiles.toolSet` with globs in place | Symmetry with native tools. Backwards compatible. |
 | Budget cap (25) | LLM tool-selection accuracy degrades > ~30 (Cursor data). |
 | Use the official `@modelcontextprotocol/sdk` | ~17 transitive deps including unused server-side HTTP frameworks (express, hono, ajv, jose, pkce-challenge, eventsource — the SDK ships client + server in one package, no split available as of 2026-05). Accepted because runtime cost is zero (server-side TS, no browser bundle) and tracking spec changes upstream is more valuable than dep minimalism. Alternatives evaluated: `mcp-use` (smaller, but lags spec), hand-rolled JSON-RPC client (~300-500 LOC, no help when OAuth lands in Phase D). Re-evaluate if a CVE in the unused server path forces it. |
-
-## Open questions
-
-None blocking Phase A. Re-evaluate before Phase D (OAuth) and Phase E (resources / prompts).
 
 ## References
 

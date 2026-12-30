@@ -9,11 +9,11 @@ Each adapter implements the `AdapterModule` contract (`channelType` + `setup()`)
 - [web-ui.md](web-ui.md) — Web UI: single-user browser cockpit (chat channel + admin surface over `Transport`)
 - Discord, Slack — future
 
-## MCP Integrations `[proposed]`
+## MCP Integrations `[confirmed]`
 
-See [integrations/mcp.md](integrations/mcp.md) for the full client design (server config, lifecycle, sandboxing, secrets, schema pinning, profile filtering, phasing).
+The client is built for stdio and Streamable HTTP servers. See [integrations/mcp.md](integrations/mcp.md) for its design and the phases still open.
 
-Target third-party servers (priority order):
+Target third-party servers, in priority order. Cogmo ships and preconfigures none of them; an operator adds a server with `/mcp add`:
 
 | Integration | MCP Server | Priority |
 |-|-|-|
@@ -74,6 +74,8 @@ Phase transition at ~50-100 skills: selection accuracy degrades, need hierarchic
 | Read-write (auto) | Create, modify low-risk items | Create calendar event, draft email (not send) |
 | Read-write (approval) | Destructive or irreversible | Send email, transfer money, delete data |
 
+Not built. A tool's only per-tool authority today is `requires` (`any_turn` or `user_turn`, `src/agent/tools.ts`).
+
 Approval tier parks a row, with a workflow that waits out its deadline and Telegram callback buttons that resolve it, as pipeline gates do ([pipelines.md](pipelines.md)).
 
 ## Plugin Extensibility `[research]`
@@ -118,8 +120,8 @@ Plugins (and profiles that use them) operate at different trust levels. The trus
 | **Third-party sandboxed** | Untrusted/new plugins | No memory access | Minimal capabilities (e.g., no network, no filesystem) |
 
 Trust tier is enforced at two layers:
-1. **Memory:** tag-based filtering via `trust:*` tags in Hindsight (see `memory.md` → Memory Access Control)
-2. **Capabilities:** the WASM bridge exposes different `Service` based on trust tier — a sandboxed plugin simply doesn't have memory or network capabilities available
+1. **Memory (built):** tag-based filtering via `trust:*` tags in Hindsight (see `memory.md` → Memory Access Control)
+2. **Capabilities (not built):** the WASM bridge exposes different `Service` based on trust tier — a sandboxed plugin simply doesn't have memory or network capabilities available
 
 ### WASM maturity (as of 2026)
 
@@ -130,19 +132,20 @@ Trust tier is enforced at two layers:
 
 ### Plugin tool validation
 
-Plugin tools (WASM, MCP, future execution models) provide JSON Schema for input validation. In-process TypeScript tools use Zod (converted to JSON Schema via `z.toJSONSchema()`). No dynamic JSON Schema → Zod conversion — each environment uses its native validator:
+Plugin tools (WASM, MCP, future execution models) describe their input in JSON Schema. In-process TypeScript tools use Zod (converted to JSON Schema via `z.toJSONSchema()`). No dynamic JSON Schema → Zod conversion — each environment uses its native validator:
 
 | Environment | Schema source | Validator | Typed handler |
 |-|-|-|-|
 | In-process (TypeScript) | Zod → JSON Schema | Zod `.parse()` | Yes (`input: T`) |
+| MCP server | JSON Schema from its tool pin | The server's own: Cogmo sends the model's input unchecked, and the server refuses it with `InvalidParams` | No |
 | Plugin (WASM, future) | JSON Schema directly | ajv or alternative (decide at implementation time) | No (`input: Record<string, unknown>`) |
 
 JSON Schema is the universal contract format. Zod is a convenience, not a requirement. See `agents.md` → Tool Architecture for the full design.
 
 ### Phased approach (not a final decision)
 
-1. **Now:** In-process `ToolSpec` with `Service` interface, Zod input validation, direct function calls. Capability interface from day 1 — same contract that WASM plugins will use later.
-2. **Phase 2:** MCP client for third-party tools (subprocess isolation, proven pattern, growing ecosystem)
+1. **Built:** in-process `ToolSpec` with `Service` interface, Zod input validation, direct function calls. Capability interface from day 1 — same contract that WASM plugins will use later.
+2. **Built:** MCP client for third-party tools (subprocess isolation, proven pattern, growing ecosystem)
 3. **Phase 3+:** Evaluate WASM + capability bus for open-source plugin ecosystem. MCP and WASM can coexist — MCP for power-user integrations that need full OS access, WASM for sandboxed community plugins. `Service` becomes host-imported WASM functions.
 
-These cover tools a model calls. Work that cogmo's own state machines drive — a coding task's execution, later a channel — goes to out-of-process connectors over gRPC: [connectors.md](connectors.md) `[proposed]`.
+These cover tools a model calls. Work that cogmo's own state machines drive — a coding task's execution, later a channel — is to go to out-of-process connectors over gRPC: [connectors.md](connectors.md), whose contract and server are built.
