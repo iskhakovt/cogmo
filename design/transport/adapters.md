@@ -2,7 +2,7 @@
 
 The interface between a channel adapter and the transport layer. The first-party adapters (Telegram, Direct, web) use it, and it is meant to be the boundary for third-party plugins.
 
-An adapter does platform IO. It gets a `Transport` scoped to its channel and the narrow deps in `AdapterDeps`, and holds no store, with one exception: Telegram reads a coding task's row through `codingProgress`.
+An adapter does platform IO. It gets a `Transport` scoped to its channel and the narrow deps in `AdapterDeps`, and holds no database store, with one exception: Telegram reads a coding task's row through `codingProgress`. `AdapterDeps` also hands it the whole `AttachmentStore`, which can list, read and delete any attachment, so limiting `Transport` alone doesn't confine a third-party adapter.
 
 ## Transport
 
@@ -102,7 +102,7 @@ interface ChannelActions {
 
 - **Actions and verdicts are plain data**, so an adapter in another process could take them over RPC. The port parses an action before the adapter sees it.
 - **The answer** is `performed` with the kind and its outcome, `unsupported` (also for an adapter with no `act`), or `no_channel` when none runs for the id. An answer for another kind is a bug, and the port throws.
-- **A failed action is an outcome, never a throw.** The adapter logs it with ids and `loggableError`, since a channel library's error can hold the message.
+- **A failed action is an outcome, never a throw.** The adapter logs it with ids and `loggableError`, since a channel library's error can hold the message. The edit of a resolved boundary prompt logs the raw error; the only text it sends is the prompt's fixed outcome.
 - **`performOnSessions`** acts on every active session of a conversation at once, so a send that hangs holds up no other chat. The coding failure, the deploy outcome, the scheduled result and the auto-register's rejection use it; the gate prompt and the coding progress take their sessions in turn.
 - **A new kind** adds a variant, its outcomes, and each adapter's handling. A function that acts on a channel depends on `ChannelActions` alone.
 

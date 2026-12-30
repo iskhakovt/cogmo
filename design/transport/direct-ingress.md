@@ -35,7 +35,7 @@ stateDiagram-v2
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `active` | `cogmo direct-client add <name>` | `INSERT … ON CONFLICT DO NOTHING` on the active-name index (`targetWhere` its predicate), as the connector store's `insert` does, so a repeat never updates an existing row; in the same transaction the client's `direct_reply_cursors` row. A returned row prints the token once; none is `name_taken` and prints nothing. A name of another shape is `invalid_name` |
+| — | `active` | `cogmo direct-client add <name>` | `INSERT … ON CONFLICT DO NOTHING` on the active-name index (`where` its predicate), as the connector store's `insert` does, so a repeat never updates an existing row; in the same transaction the client's `direct_reply_cursors` row. A returned row prints the token once; none is `name_taken` and prints nothing. A name of another shape is `invalid_name` |
 | `active` | `active` | `cogmo direct-client rotate <name>`, `WHERE name = $1 AND status = 'active'` | `token_hash`; the new token printed once; no row is `not_found` |
 | `active` | `revoked` | `cogmo direct-client revoke <name>`, `WHERE name = $1 AND status = 'active'` | `status`, `revoked_at`, and in the same transaction every active session at `<clientId>/…` closed; no row is `not_found` |
 
@@ -119,7 +119,7 @@ stateDiagram-v2
 
 - **Write.** `deliver` and `sendVoice` write the entry.
   - **Images** keep the `generated/` keys they have ([image-generation.md](../image-generation.md)), which reach the adapter as each `OutboundImage`'s `path`.
-  - **Voice** goes to `direct-voice/<messageId>/<sha256 of platform_address>`, a key from durable state, so each address keeps one object for the message. Speech is synthesized per attempt, so the entry names whichever rendering landed last. `sendVoice` looks for the entry before it uploads, so a retry that finds one stops there; one whose entry the sweep has removed uploads again before it inserts.
+  - **Voice** goes to `direct-voice/<messageId>/<sha256 of platform_address>` plus the store's extension, a key from durable state, so each address keeps one object for the message. Speech is synthesized per attempt, so the entry names whichever rendering landed last. `sendVoice` looks for the entry before it uploads, so a retry that finds one stops there; one whose entry the sweep has removed uploads again before it inserts.
   - **`messageId`** comes in the delivery context (`DeliveryContext`): `sendToSession` passes the delivery row's `reply_message_id`, a pipeline stage's reply included.
   - A delivery with no context is a `notice`: what `notifyConversation` sends, a turn's pause or failure notice, a scheduled skill's result, and the note that replaces a clip over the voice cap, which is not the reply and so cannot take its `reply` entry. The feed has no documents: a reply's are not sent to a client (`todo.md`).
   - The existence check runs under the cursor row's lock, so a retried `reply` or `voice` lands once and consumes no position; a unique index on `(client_id, platform_address, message_id, kind)` backs it. The address is in the key because two of a client's addresses can share a conversation: a scheduled fire or a pipeline run rotates every reachable address of the user and profile onto one, and each of its sessions is owed the reply.
@@ -142,7 +142,7 @@ stateDiagram-v2
 | Process dies after the commit, before the response | Row, owed event | The retry replays; the relay publishes the event ([owed-events.md → Relay](../owed-events.md#relay-confirmed)). |
 | Two requests with one key at once | One row, one session | The insert arbitrates; the loser rolls back whole. |
 | Rotate or revoke during an accept | The accept commits first or is refused | The client row lock. |
-| A revoke overlaps an accept, a scheduled fire or a pipeline start that opens a session at an address with no active one | That session active, its client revoked | The lookups for a conversation's sessions and a user's channels skip it. Residual: the feed refuses a reply owed to it, and the delivery is recorded `delivered`. |
+| A revoke overlaps an accept, a scheduled fire or a pipeline start that opens a session at an address with no active one | That session active, its client revoked | The lookups for a conversation's sessions and a user's channels skip it, and a reply already owed to it settles `skipped`, reason `refused`. |
 | Rotate or revoke during a `DELETE` | The close commits first or is refused | The client row lock. |
 | A close during an accept at its session | The accept retries | The session's share lock raises `40001`; the retry opens a new session. |
 | Rotate or revoke during a poll | `401` if it commits before the poll's cutoff read | Residual: one committing after the cutoff does not stop that one response. |

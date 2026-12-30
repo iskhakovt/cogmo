@@ -34,7 +34,7 @@ A debounce window per conversation on the flow layer ([orchestration-temporal.md
 | set | set | Fires after the smaller of the two in quiet, or `maxWait` after the burst's first message |
 | set | 0 | Fires after quiet, however long that takes |
 | 0 | set | Fires `maxWait` after the burst's first message |
-| 0 | 0 | Fires right after each arrival |
+| 0 | 0 | Fires after 1 ms of quiet, so arrivals closer than that share a fire |
 
 A message that arrives while a turn runs is the [busy policy](../turn-batching.md#busy-policy)'s, `TURN_BUSY_POLICY`. Boot refuses a set `DEBOUNCE_RESUME_POLICY` and names each old value's replacement.
 

@@ -47,7 +47,7 @@ Any other file over the limit, or one `getFile` refuses as too big, isn't emitte
 | `/sessions` | `conversations.list` | Show user's conversations (below). |
 | `/resume <alias or id>` | `resumeConversation`; during a boundary hold, `boundary.resolve` | Switch the DM to an existing conversation. |
 | `/name <alias>` | `conversations.setAlias` | Set/clear an alias on the current conversation. |
-| `/end` | `closeActiveSession` | Close current session without opening a new one. Next message creates a new conversation. |
+| `/end` | `closeActiveSession` | Close current session without opening a new one. Next message creates a new conversation, or raises the resume prompt. |
 | `/profile` | `profiles.list` | Show current profile + list available. |
 | `/profile switch <name>` | `conversations.setProfile` | Change the active profile of the current conversation. Effective next turn. |
 | `/profile new <name>` | `profiles.create` | Interactive flow: prompt, model, confirm. Tools get a default. |

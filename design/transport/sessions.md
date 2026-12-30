@@ -186,11 +186,11 @@ The unique key allows one hold per chat. The adapter's per-chat dispatch queue k
 
 ### `/new` Command
 
-`createConversation(address, handle, { supersede: true })` opens the new conversation and swaps the chat's active session onto it in one transaction. A reply still running for the old conversation is then skipped at delivery: `sendToSession` refuses a session whose chat the user has left ([Replies follow a move](#replies-follow-a-move-confirmed)).
+`createConversation(address, handle, { supersede: true })` opens the new conversation and swaps the chat's active session onto it in one transaction. A reply still running for the old conversation can finish streaming its current iteration, opens no stream for a later one, and is then skipped at delivery: `sendToSession` refuses a session whose chat the user has left ([Replies follow a move](#replies-follow-a-move-confirmed)).
 
 ### `/end` Command
 
-`closeActiveSession(address)` closes the chat's active session; with none, the bot replies "No active conversation." The next message starts a fresh one. A running reply is skipped, as after `/new`.
+`closeActiveSession(address)` closes the chat's active session; with none, the bot replies "No active conversation." The next message starts a fresh one, or raises the [resume prompt](#boundary-hold-resume--start-fresh-prompt-confirmed), since a session closed by `/end` counts like any other. A running reply is cut off as after `/new`.
 
 **Stopping the turn** `[proposed]`. `/new` and `/end` will also stop the closed conversation's running chat turn through the interrupt ([turn-workflow.md → Busy policy and interrupt](../turn-workflow.md#busy-policy-and-interrupt)), so a reply nobody will receive costs no more tokens (`todo.md`). A turn whose conversation still has an active session, such as an open web tab, runs on. The interrupt is recorded only by a newer message's wake today, so closing a session needs a request and a closing copy of its own. Until then the turn finishes and its reply is skipped at delivery.
 
@@ -218,7 +218,7 @@ This is the canonical "where can we reach this user for this profile?" query, us
 
 ## Cleanup
 
-Closed sessions are never deleted. A cleanup, if table size ever asks for one, keeps each address's newest row per profile and every row one of those names: [Reachability Lookups](#reachability-lookups) read them, `continues_session_id` references them, and an owed reply names one.
+No job deletes closed sessions. Removing a channel, which reconfiguring Telegram in setup does, and a setup reset delete them with the active ones and their inbound rows. A cleanup, if table size ever asks for one, keeps each address's newest row per profile and every row one of those names: [Reachability Lookups](#reachability-lookups) read them, `continues_session_id` references them, and an owed reply names one.
 
 ## Aliases
 
@@ -248,7 +248,7 @@ channel_sessions (
 inbound_messages (
   id                  UUID v7 PK,
   channel_session_id  UUID FK → channel_sessions,            -- NULL ⟺ source <> 'user'
-  conversation_id     UUID FK → conversations NOT NULL,
+  conversation_id     UUID FK → conversations NOT NULL,       -- a user row's is copied from its session at the insert and never changed, so admission needs no join
   content             JSONB NOT NULL,                        -- InboundContentSchema
   platform_ts         TIMESTAMPTZ NOT NULL,
   source              inbound_message_source NOT NULL,       -- 'user' | 'scheduled' | 'pipeline'

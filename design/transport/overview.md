@@ -53,7 +53,8 @@ The source of truth is the Drizzle schema in `src/<module>/store/schema.ts`.
 
 | Table | In |
 |-|-|
-| `channel_sessions`, `inbound_messages`, `boundary_pending` | [sessions.md](sessions.md#schema) |
+| `channel_sessions`, `inbound_messages` | [sessions.md](sessions.md#schema-1) |
+| `boundary_pending` | [sessions.md](sessions.md#schema) |
 | `users`, `user_identities` | [identity.md](identity.md#schema) |
 | `profiles` | Below; memory columns in [memory.md](../memory.md) and [evolution.md](../evolution.md), voice in [voice.md](../voice.md), streaming in [streaming.md](streaming.md#per-profile-presentation-knobs-confirmed) |
 

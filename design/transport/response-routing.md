@@ -2,7 +2,7 @@
 
 Which chats get a reply. How it is sent is in [streaming.md](streaming.md).
 
-The turn delivers its own reply. `DeliveryRouter` (`src/transport/delivery-router.ts`) resolves the target sessions each time the turn opens its stream and again when it ends, so a chat the user leaves mid-turn gets no reply, and one the system moves still does ([sessions.md](sessions.md#replies-follow-a-move-confirmed)). `response/ready` announces the reply and delivers nothing.
+The turn delivers its own reply. `DeliveryRouter` (`src/transport/delivery-router.ts`) resolves the target sessions each time the turn opens its stream, once per iteration, and again when it ends. So a chat the user leaves mid-turn sees at most the rest of the iteration already streaming to it and gets no final delivery, while one the system moves still gets its reply ([sessions.md](sessions.md#replies-follow-a-move-confirmed)). `response/ready` announces the reply and delivers nothing.
 
 ## Strategies
 

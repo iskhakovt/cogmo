@@ -69,5 +69,5 @@ The adapter sets `isPrivate` when it creates a conversation. No adapter serves g
 
 - Only source routing: a broadcast throws ([response-routing.md](response-routing.md)).
 - No alias or resume (`access_denied`).
-- Not listed in `/sessions`, nor shown in the web UI.
+- Not listed in `/sessions` or the web UI. Known gap: the web UI's history read checks only the owner, so its owner can still load one by opening `/chat/<conversation id>`. Close it before an adapter serves groups.
 - Owned by the user who invoked the agent. Other people's messages would be context, not separate users.
