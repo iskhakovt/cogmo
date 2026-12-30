@@ -48,9 +48,9 @@ The turn reaches the Web UI only through the `DeliveryRouter`.
 
 ## Admin path
 
-The admin screens read ten identity-checked `Transport` namespaces (`conversations, profiles, profileClasses, compartments, models, repos, skills, scheduling, mcp, evolution`) through **oRPC**: typed RPC, framework-agnostic over `node:http`. No procedure changes anything yet: editing, live panels and an OpenAPI surface aren't built (`todo.md`).
+The RPC router serves reads from ten `Transport` namespaces to a signed-in session (`conversations, profiles, profileClasses, compartments, models, repos, skills, scheduling, mcp, evolution`) through **oRPC**: typed RPC, framework-agnostic over `node:http`. `models.list`, `repos.list` and `mcp.toolBudget` are about the whole install and resolve no user; the rest do. No procedure changes anything yet: editing, live panels and an OpenAPI surface aren't built (`todo.md`).
 
-- The API is **contract-first**: `webContract` (in `packages/contracts`) is the single source of truth — the server `implement`s it, the SPA derives a fully-typed client from it (no hand-authoring). Procedures are thin wrappers: resolve the authenticated `platformUserHandle` **server-side from the session cookie** (never the request body), call the matching `Transport` method, and on a `Result` error throw the single generic `TRANSPORT_ERROR` carrying the `TransportError` code-discriminated union (with structured fields like `profileRefs`, `limit`/`current`) as `data`; the typed client re-narrows on `data.code`. No business logic in the layer.
+- The API is **contract-first**: `webContract` (in `packages/contracts`) is the single source of truth — the server `implement`s it, the SPA derives a fully-typed client from it (no hand-authoring). Procedures are thin wrappers: resolve the authenticated `platformUserHandle` **server-side from the session cookie** (never the request body), call the matching `Transport` method, and on a `Result` error throw the single generic `TRANSPORT_ERROR` carrying the `TransportError` code-discriminated union (with structured fields like `profileRefs`, `limit`/`current`) as `data`; the SPA prints the code and the fields. No business logic in the layer.
 - **Live admin panels** `[proposed]` (coding-task log tails, status ticks, the evolution feed): oRPC's SSE event-iterator with its Client Retry Plugin for reconnect, one typed mechanism for both request/response and streaming, apart from the chat path above.
 
 ## Auth and bind
@@ -59,9 +59,9 @@ Single-user, lock-the-internet-out — not multi-tenant SaaS auth. The gate is a
 
 - **Bind.** `WEB_HOST`/`WEB_PORT` are configurable. Default `WEB_HOST=0.0.0.0` (container convention — required for published ports and orchestrator probes); the security boundary is the publish/proxy layer — `-p 127.0.0.1:9090:9090` (host-loopback only), or no published port plus a `cloudflared` / `tailscale` sidecar reaching the container by service name. App auth is defense-in-depth on top, never the only control. A bare-metal/systemd run with no proxy sets `WEB_HOST=127.0.0.1`.
 - **Session — server-side, opaque token.** `POST /api/session` exchanges the login token for an **`httpOnly`, `SameSite=Strict`, `__Host-`-prefixed cookie** carrying a 32-byte CSPRNG opaque token; only its SHA-256 hash lands in `web_sessions`. The cookie carries no claims — the gate hashes it and looks the row up per request, so logout (`DELETE /api/session`) is a row delete. A session lasts `WEB_SESSION_TTL_DAYS`, 30 by default, however much it is used. Listing sessions and logging out everywhere aren't built (`todo.md`). A stateless JWT is deliberately avoided: it can't be revoked.
-- **Login token — derived, stored nowhere.** The bootstrap credential is `HKDF(COGMO_MASTER_KEY, "cogmo/web-login-token/v1")` (base64url) — derived, never persisted; the gate recomputes and constant-time-compares it. `cogmo web-token` prints it (deterministic, re-displayable). It changes only with the master key; an operator has no way to rotate it alone (`todo.md`). `POST /api/session` has no rate limit (`todo.md`).
+- **Login token — derived, stored nowhere.** The bootstrap credential is `HKDF(COGMO_MASTER_KEY, "cogmo/web-login-token/v1")` (base64url) — derived at boot, never persisted; the gate compares it in constant time. `cogmo web-token` prints it (deterministic, re-displayable). It changes with the master key, or with a release that bumps the purpose's version (`src/web/auth/login-token.ts`); an operator has no command to rotate it alone (`todo.md`). `POST /api/session` has no rate limit (`todo.md`).
 - **Trusted identity header** `[proposed]`. When fronted by a gateway, a header strategy prepends to the chain — but only when the header's origin is proven, never the plaintext header alone. For Cloudflare Access, verify the signed `Cf-Access-Jwt-Assertion` JWT (against Cloudflare's public keys + the configured AUD), not `Cf-Access-Authenticated-User-Email`. Otherwise accept the identity header (`Tailscale-User-Login`, `X-Forwarded-User`) only from a configured trusted source-IP range or with a proxy-injected shared secret. Plaintext-header trust is never enabled on a publicly-reachable bind: an attacker reaching the port directly (a misconfigured publish, a sibling container on the Docker network) could otherwise spoof it and authenticate as the owner.
-- **CSRF — no token.** State-changing requests rely on `SameSite=Strict` + strict `Content-Type: application/json` enforcement on every one but `DELETE`, which has no body (an HTML form can't send it; the server never sniffs a non-JSON body) + an origin check: `Sec-Fetch-Site` must be `same-origin`, or `none` for a client that isn't a page; without that header `Origin`'s hostname must match `Host`'s, and a request with neither header is refused; safe methods stay side-effect-free. The origin check is the real defense; the content type is the legacy-browser backstop. When uploads land (not built, `todo.md`; oRPC switches to `multipart/form-data` for `File`/`Blob` inputs), the content-type rule relaxes to apply only when `Sec-Fetch-Site` hasn't already proven same-origin — otherwise legitimate same-origin multipart POSTs would 403.
+- **CSRF — no token.** State-changing requests rely on `SameSite=Strict` + strict `Content-Type: application/json` enforcement on every one but `DELETE`, which has no body (an HTML form can't send it; the server never sniffs a non-JSON body) + an origin check: `Sec-Fetch-Site` must be `same-origin`, or `none` for a client that isn't a page; without that header `Origin`'s hostname must match `Host`'s, and a request with neither header is refused; safe methods aren't checked and stay free of side effects, except the chat stream: opening it resumes the conversation in that tab's session and closing it closes the session. The origin check is the real defense; the content type is the legacy-browser backstop. When uploads land (not built, `todo.md`; oRPC switches to `multipart/form-data` for `File`/`Blob` inputs), the content-type rule relaxes to apply only when `Sec-Fetch-Site` hasn't already proven same-origin — otherwise legitimate same-origin multipart POSTs would 403.
 - **Dev cookie.** `__Host-` + `Secure` aren't honored on plain `http://localhost`; `WEB_INSECURE_COOKIES=1` drops them for local http dev only — prod keeps the hardened cookie.
 - Passkeys `[proposed]` (`SimpleWebAuthn`, one credential row) are the upgrade path for direct exposure (`todo.md`).
 
@@ -73,7 +73,7 @@ The web channel uses `fixed` identity mode -> the single owner (no per-user reso
 
 The backend is `apps/server` (its web half in `src/web/` and `src/transport/adapters/web/`), the SPA is `apps/web`, and `packages/contracts` holds what both read: Transport DTOs, the `TransportError` union and its schema, and `webContract`. It ships TypeScript source; tsup bundles it into the server, and the SPA imports it type-only, never server runtime code.
 
-The backend package is named `cogmo` so that `pnpm --filter cogmo deploy` and the Dockerfile resolve. The image builds the SPA in a stage of its own and serves it from the same port. In dev, Vite proxies the API, except the chat stream, which it can't hold open: the SPA opens that at `VITE_SSE_BASE_URL`, and the server allows it with `WEB_DEV_ALLOW_ORIGIN`.
+The backend package is named `cogmo` so that `pnpm --filter cogmo deploy` and the Dockerfile resolve. The image's build stage builds the SPA too, and the server serves it from the same port. In dev, Vite proxies the API, except the chat stream, which it can't hold open: the SPA opens that at `VITE_SSE_BASE_URL`, and the server allows it with `WEB_DEV_ALLOW_ORIGIN`.
 
 ## Tech stack
 
@@ -86,21 +86,21 @@ The backend package is named `cogmo` so that `pnpm --filter cogmo deploy` and th
 | Chat reader | `eventsource-client` (on `eventsource-parser`) | maintained fetch-based SSE client: custom `fetch` (cookies/headers), reconnect + `Last-Event-ID`. |
 | Admin API | oRPC | Typed RPC over raw `node:http`, with SSE and OpenAPI there when needed; no backend framework. Internal-only. |
 | Components | shadcn/ui copied in on `radix-ui`, decided but not used yet: the components so far are hand-written | Own every line; accessible primitives, total visual control. |
-| Server state, tables | TanStack Query, Table and Virtual, for the editing screens and the memory browser; not used yet | A cache for Transport reads; dense grids and virtualized rows. |
+| Server state, tables | TanStack Query (with `@orpc/tanstack-query`), Table and Virtual, for the editing screens, long chat histories and the memory browser; not used yet | A cache for Transport reads; dense grids and virtualized rows. |
 | Styling | Tailwind v4 (`@theme`, OKLCH) | One auditable token file is the design-system source of truth. |
 | Palette | cmdk | Keyboard-first Cmd+K as the universal action layer. |
 | Static serving | sirv | Correct etag/range/SPA-fallback in ~5 KB. |
 
 ## Design system — "Ledger"
 
-A warm engineering-document identity that ships **dark by default with a light toggle**, both derived from one OKLCH token set. Product name stays **Cogmo** (cuttlefish mascot); "Ledger" is the theme. No purple, no gradients, no glassmorphism, no glow.
+A warm engineering-document identity that ships **dark by default with a light toggle**, both derived from one OKLCH token set. Product name stays **Cogmo** (cuttlefish mascot); "Ledger" is the theme. No purple, no gradients (the ruled background is drawn with one), no glassmorphism, no glow.
 
 - **Structure** is carried by hairline rules doing table-like work, with no shadows except the command palette's. Density via ruled tables and exact column alignment on an 8px grid, not cards.
 - **Type:** IBM Plex Sans (headings/labels/body) + IBM Plex Mono for all data, ids, scores, the tool card, dates — mono-forward, typeset like a spec.
 - **Accent:** one disciplined ink-blue, the single structural accent. Trust state uses a restrained meaning-only palette (verified / hinted / retracted), loud enough to scan dense memory rows, silent everywhere else.
 - **Motion:** 120-200ms ease-out on state changes only.
 
-The Tailwind v4 `@theme` block in `apps/web/src/styles.css` is the source of the token values, dark and light; the mockup is a visual reference.
+The theme selectors in `apps/web/src/styles.css` hold the token values, dark and light, and its Tailwind v4 `@theme` block maps them to utilities; the mockup is a visual reference.
 
 ## Information architecture
 
@@ -113,7 +113,7 @@ One keyboard-first app shell (slim left section-nav + content pane) with a cmdk 
 | **AGENT** | Profiles, models, MCP servers and skills, read-only | Editing: profiles (base prompt / model / toolset / memory scope / voice / streaming), models and providers, MCP servers (add -> approve-server -> approve/reject-tool), skills (enable / approve deploys / view code) |
 | **SYSTEM** | Scheduled tasks and the evolution audit, read-only | Coding tasks (plan approval + worktree/PR status + live log tail), the audit's diff, status |
 
-Setup is a one-time CLI wizard ([setup.md](setup.md)); there is no web onboarding wizard. Every screen renders the `Result` error variant as an explicit inline error row.
+Setup is a one-time CLI wizard ([setup.md](setup.md)); there is no web onboarding wizard. Every admin panel renders the `Result` error variant as an explicit inline error row.
 
 **Phone layout** `[proposed]` (`todo.md`): the shell is a fixed grid today. It adapts through Tailwind v4 container queries: the section-nav collapses to a drawer / bottom-tab bar, the right inspector becomes a swipe-up bottom sheet, and dense tables fall back to stacked cards on narrow widths.
 
