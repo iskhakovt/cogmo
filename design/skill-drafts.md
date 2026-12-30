@@ -44,19 +44,20 @@ The pass mark, over all samples of at least two runs:
 - No request fails in most of its samples.
 - **A result the user should receive at set times:** most plans set `schedule`, whose runs send the user what they return ([skills.md → Scheduled results](skills.md#scheduled-results-confirmed)).
 
-Measured on Claude Sonnet 5.6, 2026-12-29, four samples of each request, about $0.01 a sample. The guidance's sentences on a skill's own schedule are newer, and have not been measured:
+Measured on Claude Sonnet 5.6 on 2026-12-29, two samples of each request, about $0.01 a sample. All 36 are right, the sentences on a skill's own schedule included:
 
 | | |
 |-|-|
-| New skill: drafted | 20/20 |
-| Live skill: delegated | 16/16 |
-| Neither | 20/20 |
-| Unclear: asked first | 16/16 |
-| Wrong tool | 0/72 |
-| Result on a clock: a schedule of its own | 4/4 |
-| Turns with a refused `draft_skill` call | 0/20 |
+| New skill: drafted | 10/10 |
+| Live skill: delegated | 8/8 |
+| Neither | 10/10 |
+| Unclear: asked first | 8/8 |
+| Wrong tool | 0/36 |
+| Result on a clock: a schedule of its own | 2/2 |
+| Another new skill: a schedule nobody asked for | 0/8 |
+| Turns with a refused `draft_skill` call | 0/10 |
 
-It covers one-turn requests in English. It doesn't cover a changed plan, a denied result, or the plan's quality once written.
+It covers one-turn requests in English, on that one model. It doesn't cover a changed plan, a denied result, the plan's quality once written, a scheduled skill that should stay silent when there is no news, or delivery, since the effects are stubbed. The test doesn't assert that other plans have no schedule: that row was read from its log.
 
 ## The spec
 
@@ -69,7 +70,7 @@ It covers one-turn requests in English. It doesn't cover a changed plan, a denie
 
 The whole takes 64 KB at most as JSON: the task's goal holds it, and the goal is the commit's message.
 
-The tool offers the model a plainer shape of the same fields, without the schema's patterns and without what few skills need (`isolation`, `triggers`, `cpu_shares`, the cost fields), and parses each call with `SkillSpecSchema`. The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
+The tool offers the model a plainer shape of the same fields, without the schema's patterns and without what few skills need (`isolation`, `triggers`, `cpu_shares`, the cost fields), and parses each call with `SkillSpecSchema`. The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy, or with an open draft past its card (one at `specifying` or `blocked` is [revised](#transitions) instead); a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
 
