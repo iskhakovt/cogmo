@@ -231,7 +231,7 @@ A turn's row counts only failures the turn caused, so an outage or an expired ke
 | Hindsight refuses or misses a retain (`retain_unavailable`) | — | The same. A 4xx can be account-wide, so it isn't the turn's |
 | The model doesn't resolve (`config`), or the worker died (`worker_lost`) | — | The phase stops; uncounted |
 
-A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resultActivity` converts once; `readStepFailure` reads them back. A counted failure's message is stored in `turn_observations.failure_message`, a provider's or a parser's words included; every other failure is logged by its class, codes and stack frames alone (`loggableError`), and no text reaches Temporal.
+A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resultActivity` converts once; `readStepFailure` reads them back. A counted failure's message is stored in `turn_observations.failure_message`, a provider's or a parser's words included; every other failure is logged without its text, by its class, codes and stack frames (`loggableError`) or by its step and kind, and no text reaches Temporal.
 
 ## Failure Modes `[confirmed]`
 
