@@ -57,6 +57,7 @@ Node.js, on the `engines` floor in `apps/server/package.json`, over two alternat
 | Collection chains, `groupBy`, sequences | ES2025 built-ins (`Object.groupBy()`, `Map.groupBy()`, lazy iterator helpers) where they suffice; Remeda's `pipe` for richer processing |
 | `Result`, sealed errors | neverthrow's `Result` over a discriminated union, chained with `.map`, `.andThen`, `.match` |
 | Exhaustive `when` | ts-pattern's `match(…).exhaustive()`: a missed case is a type error |
+| Value classes | Branded types, `type Brand<K, T> = K & { readonly __brand: T }`, so one kind of id can't be passed for another; none in the code yet |
 | Exposed / jOOQ | Drizzle: the schema is TypeScript, queries are SQL-like chains |
 
 ## Drizzle

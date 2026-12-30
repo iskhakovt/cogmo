@@ -51,14 +51,14 @@ Integration tests run against frozen wire fixtures captured from real upstreams.
 | openai-voice-mock | `src/test/openai-voice-mock.ts` | OpenAI `/v1/audio/{speech,transcriptions}` for TTS/STT |
 | xAI llmock | `src/test/xai-grok.integration.test.ts` | One-off llmock proxying `openai → openrouter.ai/api` |
 
-**To re-record:** `pnpm test:record` (or `:e2e`) sets `RECORD=1` and runs the integration tier. Each mock guards on its own upstream API key — only adapters with keys present in `.env` actually record. CI never sets `RECORD=1`; unmatched requests fail with `503` (or `1011` for WS); llmock's `503` names the closest fixtures and where each differs (Cassettes below).
+**To re-record:** `pnpm test:record` runs the integration tier with `RECORD=1`, `pnpm test:record:e2e` the e2e tier. Each mock needs its own upstream's API key in `.env`; without it some suites skip recording and others (the pipeline and OpenAI image ones) fail. CI never sets `RECORD=1`; unmatched requests fail with `503` (or `1011` for WS); llmock's `503` names the closest fixtures and where each differs (Cassettes below).
 
 **Cassettes.** llmock recordings live under `test/fixtures/recorded/`, one directory per consumer, and a recording lands in the cassette of the llmock that proxied it:
 
 | Cassette | Consumer | Served by |
 |-|-|-|
 | `suites/<file>/` | one integration file's own calls; `<file>` is its name without `.integration.test.ts` | that file's llmock |
-| `hindsight/` | the shared Hindsight container's embedding and extraction calls | `globalSetup`'s llmock, the only one a container reaches |
+| `hindsight/` | the shared Hindsight container's embedding and extraction calls | `globalSetup`'s llmock, the one that container reaches |
 | `e2e/` | the e2e stack, app and Hindsight alike | the e2e setup's llmock |
 
 Anthropic's thinking signatures hold an id that is constant across recordings. A recording llmock zeroes it in its cassette's files when it stops (`src/test/llmock-signature.ts`); one that was killed, or never stopped because a container's teardown failed, leaves it in, and another `RECORD=1` run that stops cleanly masks the whole cassette. Delete a cassette that holds signatures before re-recording it: Anthropic refuses an altered one, and a partial re-record sends the masked ones back.
@@ -67,7 +67,7 @@ Hindsight's cassette is one pool for every file, which is safe because its keys 
 
 **When to re-record:** prompt structure changes, new tools in the system prompt, auto-recall on/off, model swap, SDK version bump for fal/etc. The failing test's error surface points at the fixture file that needs refreshing.
 
-**Sandbox-id and other stable identifiers in URLs:** fixture matching is `(method, path)` FIFO. Random per-test UUIDs that appear in URLs (`sessionId`, etc.) must be pinned to fixed strings in the test, otherwise the recorded path won't match the replay path. Body-only identifiers (labels, request payloads) can stay random — body comparison is intentionally loose.
+**Random values in a request:** a mock finds its recording by content. llmock keys on the request after `requestTransform` normalizes it (`test/llmock-setup.ts`), fal-mock and venice-mock on a hash of the request's fields, openai-voice-mock on the text or the audio's bytes. So pin to a fixed string any random per-test value (a UUID, a `sessionId`) that ends up in a key and that no normalizer strips, or the replay won't match.
 
 ## Integration Test Isolation
 
@@ -106,6 +106,6 @@ Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace 
 
 ## Telegram Testing
 
-- **Unit:** grammY transformers + `handleUpdate()` for testing adapter logic without network, as `private-chat-gate.test.ts` does. Most existing tests still use `vi.mock("grammy")`.
+- **Unit:** grammY transformers + `handleUpdate()` for testing adapter logic without network: `private-chat-gate.test.ts` calls `handleUpdate()`, and `receive-outcome.test.ts` uses a transformer. Most existing tests run handlers over stub contexts, and a few use `vi.mock("grammy")`.
 - **Integration:** The tier runs the Direct adapter. Each file's database is seeded with a Telegram channel whose bot talks to the shared mock (`test/telegram-mock.ts`), for sessions and deliveries that need the channel to exist.
 - **E2e (future):** Telegram Test DC + tgintegration (TypeScript/mtcute). Real user account on Telegram's test servers.

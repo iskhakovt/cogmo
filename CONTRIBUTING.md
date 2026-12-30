@@ -79,7 +79,7 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 
 ## What CI runs
 
-`.github/workflows/ci.yml` on every PR and push to `main`. A PR that changes only docs runs PR Title, Schema ⇒ design doc and Required Checks:
+`.github/workflows/ci.yml` on every PR and push to `main`. A PR that changes only docs runs the job that detects it, PR Title, Schema ⇒ design doc and Required Checks:
 
 | Job | What |
 |-|-|
@@ -87,13 +87,13 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 | **Schema ⇒ design doc** | Fails a PR that changes a store schema, a migration or a `jsonbZod` column's Zod schema without touching `design/`. A PR body line that is exactly `[schema-only]` waives it (PRs only) |
 | **Typecheck, Lint & Knip** | `pnpm typecheck && pnpm lint && pnpm knip` |
 | **Connector contract** | `buf lint`, `buf breaking`, and that the generated code matches the `.proto` files |
-| **Unit Tests** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM) + Codecov upload |
-| **Unit Tests (Pyodide)** | `pnpm test:unit-pyodide`, the `unit-pyodide` project of `pnpm test`: the files that boot Pyodide, beside Unit Tests + Codecov upload |
+| **Unit Tests** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM) + Codecov upload on pushes to `main` |
+| **Unit Tests (Pyodide)** | `pnpm test:unit-pyodide`, the `unit-pyodide` project of `pnpm test`: the files that boot Pyodide, beside Unit Tests + Codecov upload on pushes to `main` |
 | **Integration Tests** | `pnpm test:integration` against testcontainers + llmock fixtures |
 | **Hadolint** | Lints the Dockerfiles |
 | **Skills Runtime** | ruff, pyrefly and pytest over the Python skills runtime |
 | **Web Tests** | `pnpm --filter web build` and `pnpm --filter web test` (Vitest Browser Mode on Chromium) |
-| **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. Always on pushes to `main`; on a PR, in every run while the PR carries the `e2e` label |
+| **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. Always on pushes to `main`; on a PR that changes code, in every run while it carries the `e2e` label |
 | **Container E2E** | On every push to `main` and every PR that changes code, calls `.github/workflows/container-e2e.yml`: the suites that run task containers, on amd64 and arm64 runners, under `runc` on a rootless Docker daemon, against the skills and devbase images the commit builds. A skipped test fails it |
 | **Required Checks** | Aggregates the jobs above; the merge gate |
 

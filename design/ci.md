@@ -97,7 +97,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **Live reads.** A rerun keeps its event payload, so CI reads from the API:
      - `changes` reads the PR's labels and fails when the read fails (R2);
      - PR Title reads the title, as Schema ⇒ design doc reads the body.
-   - **The label stays until removed.** While a PR carries `e2e`, every CI run on it includes E2E, and whoever added the label removes it. CI doesn't remove it: a removal can race a newer push's run reading the labels, and a rerun of a Dependabot run lacks the write access. Requests are rare ([Measurements](#measurements)), so the extra E2E runs are few.
+   - **The label stays until removed.** While a PR that changes code carries `e2e`, every CI run on it includes E2E, and whoever added the label removes it. CI doesn't remove it: a removal can race a newer push's run reading the labels, and a rerun of a Dependabot run lacks the write access. Requests are rare ([Measurements](#measurements)), so the extra E2E runs are few.
    - **`e2e-request.yml`** runs on `labeled`. Its job runs only for the `e2e` label, in a concurrency group keyed on the PR and the label name, so a newer `e2e` request replaces a pending one; each re-reads the head, so nothing is lost. The job:
      - waits for the newest `pull_request` run on the head and never cancels it, since a cancel is asynchronous and races the rerun;
      - does nothing where another run will read the label itself (no run yet, the head moved), where the PR closed or lost the label, or where the run's newest attempt ran E2E;

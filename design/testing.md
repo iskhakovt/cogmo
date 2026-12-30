@@ -6,7 +6,8 @@ Direct channel + console script for dev/test. Start infra + app, register the co
 
 ```bash
 pnpm dev                # start infra, seed, run the app and the web UI
-cd apps/server && COGMO_MASTER_KEY_FILE=.dev/master-key pnpm exec tsx \
+cd apps/server && NODE_ENV=development COGMO_SKILLS_PATH=.dev/skills \
+  COGMO_MASTER_KEY_FILE=.dev/master-key pnpm exec tsx \
   --env-file-if-exists=../../.env --env-file-if-exists=.dev/env \
   src/main.ts direct-client add console   # prints the console's token once
 COGMO_DIRECT_TOKEN=<token> pnpm console   # interactive console (separate terminal)
@@ -76,13 +77,13 @@ Full deployment-like stack — cogmo runs from its release image. Smoke test.
 
 | Test | What |
 |-|-|
-| Migrations | The app container applies migrations on boot. Verify tables queryable. |
-| Smoke | The worker polls its queue; a Direct client's message over HTTP gets an assistant reply in the DB; the bundled model snapshot and a boundary-sweep query load |
+| Migrations | `cogmo seed` in the image applies the migrations before the app starts; the tables can then be queried. |
+| Smoke | The worker polls its queue; an inbound written to the database gets an assistant reply there; a Direct client's message over HTTP gets its reply in the client's feed; the bundled model snapshot and a boundary-sweep query load |
 | Skills | `cogmo skills register`, then `cogmo skills run` in a second process, for a wasm-tier skill in the app container -> the bundled host spawns its Pyodide worker |
 
 ## Live Tests `[confirmed]`
 
-Real provider APIs, for behaviour a replayed fixture can't show — recorded fixtures carry content, not usage, so replay can't prove a provider actually served a request from its prompt cache.
+Real provider APIs, for behaviour a replayed fixture can't show — a recording repeats the usage it was made with, so replay can't prove a provider would serve today's request from its prompt cache.
 
 **Naming:** `.live.test.ts` suffix, the `live` Vitest project. `pnpm test:live`.
 
@@ -139,7 +140,7 @@ A fixture matches on the model, the turn index, whether the turn carries a tool 
 
 **Skill network.** The authored skill's `ctx.http` call is answered in-process by a stand-in network: a resolver and a `fetch` passed through `BootstrapOptions.skillCtxHttpOverride`, serving the one CoinGecko endpoint the skill calls. It applies in record mode as well as replay. The cassette covers the model, not the skill's own request, so without it the suite would depend on a public API's uptime and rate limits and fail offline. The allowlist and address checks still run against what the stand-in answers, since the override replaces the network, not the policy. A loopback stub server is not an alternative. A manifest can list `127.0.0.1` in `network.allow`, but the resolved-address check refuses loopback, so reaching a local server would take an injected resolver that misreports its address. That goes around the guard instead of through it. For the same reason the override takes both halves or neither: a resolver alone would pass the guard on its own answer while the global `fetch` connects wherever the name really points.
 
-**Git remote.** The skills repo's remote is a repo on a Gitea container (`gitea()` in `dev/containers.ts`) in both modes, at `http://<host address>:<port>/…`: a TCP forwarder in the test process listens on the host address and relays to the mapped port, since a daemon may publish it on loopback only, which a task container can't reach. The repo is private. The task container's push and the pre-submit's fetch authenticate with the token Gitea mints for the test user, the container's through the askpass helper, so a session that can't read its credentials fails. Registration's mirror push of `main` sends the identity only to an HTTPS remote, so here it fails and is logged; the suite asserts the skill registered locally. `beforeAll` pushes an empty commit as `main`, which the skills repo fetches before the boot. A stub Octokit answers `POST /pulls` and throws on any other call, so neither mode reaches GitHub or needs a token for it.
+**Git remote.** The skills repo's remote is a repo on a Gitea container (`gitea()` in `dev/containers.ts`) in both modes, at `http://<host address>:<port>/…`: a TCP forwarder in the test process listens on the host address and relays to the mapped port, since a daemon may publish it on loopback only, which a task container can't reach. The repo is private. The task container's push and the pre-submit's fetch authenticate with the token Gitea mints for the test user, the container's through the askpass helper, so a session that can't read its credentials fails. Registration's mirror push of `main` sends the identity only to an HTTPS remote, so here it fails and is logged; the suite asserts the skill registered locally. `beforeAll` pushes an empty commit as `main`, which the skills repo fetches before the boot. A stub Octokit creates, lists and fetches PRs and throws on any other call, so neither mode reaches GitHub or needs a token for it.
 
 **Fixtures.** `RECORD=1` records the llmock misses into `test/fixtures/recorded/suites/skill-authoring/`: the host loop's two turns on `claude-sonnet-5` and the CLI's sessions on `claude-haiku-4-5-20251001`, thinking off. llmock records only misses, so a re-record deletes the cassette first. Re-record on an agent prompt, model or tool registry change, a coding prompt or CLI flag change, and a `CLAUDE_CODE_VERSION` bump. The skills repo's author loads no `CLAUDE.md`, setting or git status into its prompt, and what it reads by tool is not in the key, so a change to those replays: the CLI repeats the recorded edits on the new tree, and the pre-submit judges the result. A recording that took a fix pass also keys on the suite output its fix prompt quotes, so a toolchain change that alters that output, such as a new Python or ruff, needs a re-record.
 
@@ -202,7 +203,7 @@ Reference: `src/sandbox/supervisor.test.ts` "stopTask wipes the askpass dir even
 
 Cross-module contracts that no single module test can verify:
 - Every coding task that enters `failed` owes one `coding/task/failed` event, recorded in the same transaction.
-- Every `ctx.*` skill RPC produces a `skill_context_calls` audit row with method + target.
+- A `ctx.*` skill RPC records a `skill_context_calls` audit row with method + target. The audit is best-effort: a failed write is logged and the call goes on, and a dispatch that throws records none.
 
 These belong in **integration tests** that exercise the workflow, the publisher and the audit table together, not in module-isolated unit tests.
 
@@ -238,27 +239,28 @@ Reference: `src/sandbox/supervisor.test.ts → "timeoutMs: total cap on a held-o
 
 For in-process pub/sub (`CodingStreamingRegistry`, `EventEmitter` wrappers): pin listener-set snapshot semantics (subscribers added mid-emit don't fire for the in-flight event), a release during delivery (the event that ends a stream still reaches every subscriber), re-entrant publish, and burst ordering across multiple subscribers. Catches refactors that introduce async dispatch or live-iteration regressions.
 
-For SQL-level atomic operations (`approvePlanIfPending`, `transitionTaskStatus`): the atomic SQL is the contract; module tests verify the discriminated outcomes (`approved` / `already_approved` / `not_pending`). End-to-end "two concurrent Telegram callbacks" tests are deferred to the integration tier with real Postgres.
+For SQL-level atomic operations (`approvePlanIfPending`, `transitionTaskStatus`): the atomic SQL is the contract; module tests verify each one's outcomes (`approved` / `already_approved` / `not_pending` / `not_found`, and `transitioned` / `stale` / `not_found`). End-to-end "two concurrent Telegram callbacks" tests are deferred to the integration tier with real Postgres.
 
 Reference: `src/agent/coding/streaming-registry.test.ts → describe("concurrency invariants")`.
 
 ## Telegram Testing `[confirmed]`
 
-- **Unit:** most adapter tests mock grammY and the Transport. `private-chat-gate.test.ts` drives a real `Bot` through `handleUpdate()`, and `receive-outcome.test.ts` runs real ones against a local HTTP server. Moving the rest onto a real `Bot`, which catches API contract drift, is a `p3` in `todo.md`.
+- **Unit:** most adapter tests run handlers over stub contexts and a mocked Transport; a few mock the grammY module. `private-chat-gate.test.ts` drives a real `Bot` through `handleUpdate()`, and `receive-outcome.test.ts` runs real ones against a local HTTP server. Moving the rest onto a real `Bot`, which catches API contract drift, is a `p3` in `todo.md`.
 - **E2e (future) `[research]`:** Telegram Test DC + tgintegration (TypeScript/mtcute). Real user on Telegram's test servers. Network-dependent, run on schedule. Tracked as `p3` in `todo.md`.
 
 ## LLM Tests (Non-Deterministic) `[research]`
 
-What a model does is measured by the live tier's evals ([Live Tests](#live-tests-confirmed)). For evolution Stage 4+: LLM-as-judge rubrics over a held-out set, scores tracked over time.
+Assert on the structure of a model's output, never its exact text. What a model does is measured by the live tier's evals ([Live Tests](#live-tests-confirmed)). For evolution Stage 4+: LLM-as-judge rubrics over a held-out set, scores tracked over time.
 
 ## Mocking External Services `[confirmed]`
 
 | Service | Mock strategy |
 |-|-|
 | Anthropic API | llmock — fixture-based HTTP server, supports streaming + tool_use; the test file's own instance |
-| OpenAI-compatible (Hindsight) | llmock — `globalSetup`'s instance, the one the container reaches |
+| OpenAI-compatible (Hindsight) | llmock — `globalSetup`'s instance, the one the Hindsight container reaches |
 | MCP servers | Stub client (unit); a real echo server over stdio and Streamable HTTP (integration) |
-| Telegram | grammY `vi.mock` (unit), Test DC + tgintegration (e2e, future) |
+| Telegram | Stub contexts or grammY `vi.mock` (unit), Test DC + tgintegration (e2e, future) |
+| Gmail/Calendar (future) | Record real responses, replay in tests |
 
 ## Evaluation Dataset `[research]`
 
