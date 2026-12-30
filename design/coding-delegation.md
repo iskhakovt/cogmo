@@ -45,7 +45,7 @@ The *Execution Model* table claims "User's Max/Pro subscription". This subsectio
 |-|-|
 | User runs `claude setup-token` once on a machine with a browser | Claude.ai OAuth flow, prints a 1-year token to stdout. The CLI does *not* persist it — copy required. |
 | User pastes the token into Cogmo's setup wizard | Stored as `claude_code_oauth_token` in the encrypted `secrets` table ([infrastructure.md](infrastructure.md) → Secrets). Setup is re-runnable, so re-pasting is the rotation path. |
-| Non-interactive bootstrap path | `COGMO_CLAUDE_CODE_OAUTH_TOKEN` (and `_FILE` variant) migrates into the secrets table on first boot, same pattern as the GitHub PAT. Not consulted thereafter. |
+| Non-interactive bootstrap path | `COGMO_CLAUDE_CODE_OAUTH_TOKEN` (and `_FILE` variant) is read by `cogmo setup` in non-interactive mode, on every such run, and stored in the secrets table, as the GitHub PAT is. `cogmo serve` never reads it. |
 | Orchestrator checks before `createTaskSandbox` | `checkTaskCredentials` is a fail-fast gate alongside identity resolution — never throw away a container or askpass dir on a missing token. `createTaskSandbox` reads the token itself and passes it to `sandbox.create()` via `SessionSpec.env`, so it never enters workflow history. |
 | Supervisor injects on container create | `Docker.createContainer({ ..., Env: [\`CLAUDE_CODE_OAUTH_TOKEN=${token}\`] })`. The token lives only in the container's process env — never lands on the home volume, never gets `docker cp`'d in. |
 
@@ -55,7 +55,7 @@ The *Execution Model* table claims "User's Max/Pro subscription". This subsectio
 
 **Why not `ANTHROPIC_API_KEY`.** Bills against Console (API), not the user's Max/Pro subscription — defeats the entire premise of *Execution Model*. It also wins precedence over `CLAUDE_CODE_OAUTH_TOKEN` if both are set ([authentication docs](https://code.claude.com/docs/en/authentication) → *Authentication precedence*), so Cogmo must never set `ANTHROPIC_API_KEY` on the coding container's env, even by accident from the host shell.
 
-**Token rotation.** 1-year TTL. The secrets row already carries `created_at`; re-running the wizard's auth step replaces the secret in place. Token expiry at runtime surfaces as `claude -p` exiting non-zero on the next task, which records `cli_exit_error` with the exit code and the CLI's error text as its `failure_detail`. `claude_auth_failed` is reserved for it (*Task lifecycle → Failure reasons*) and has no writer: the CLI runner does not yet tell an expired token from any other non-zero exit. **Pro-active expiry warning is deferred** — surfacing "X days to rotation" via `/status` belongs in a follow-up once the conversation-status `/status` command grows a configuration-health section. Tracked in `todo.md` as a `p3`.
+**Token rotation.** 1-year TTL. Re-running the wizard's auth step replaces the secret in place, and leaves the row's `created_at` at the first store, so that column doesn't date the token. Token expiry at runtime surfaces as `claude -p` exiting non-zero on the next task, which records `cli_exit_error` with the exit code and the CLI's error text as its `failure_detail`. `claude_auth_failed` is reserved for it (*Task lifecycle → Failure reasons*) and has no writer: the CLI runner does not yet tell an expired token from any other non-zero exit. **Pro-active expiry warning is deferred** — surfacing "X days to rotation" via `/status` belongs in a follow-up once the conversation-status `/status` command grows a configuration-health section. Tracked in `todo.md` as a `p3`.
 
 **Codex parallel.** Out of scope for slice 2. Codex CLI does not currently have a headless-token equivalent of `claude setup-token`; the Codex auth path will likely require seeding `~/.codex/auth.json` into the per-task home volume from a value held in the secrets table — same "freshly seeded per task, never bind-mounted" discipline. Tracked as a P2 follow-up; design slot reserved here so the secrets-table key namespace stays consistent (`codex_auth_json` alongside `claude_code_oauth_token`).
 
@@ -69,7 +69,7 @@ Shared abstraction over both CLIs, lives in `src/agent/coding/`:
 interface CodingBackend {
   plan(ctx: BackendCallContext): AsyncIterable<CodingEvent>;
   execute(ctx: BackendCallContext, sessionId: string): AsyncIterable<CodingEvent>;
-  fix(ctx: BackendCallContext, findings: readonly string[]): AsyncIterable<CodingEvent>;
+  fix(ctx: BackendCallContext, fix: FixContext): AsyncIterable<CodingEvent>;  // the cause, and the token budget left
 }
 
 type CodingEvent =
@@ -78,10 +78,11 @@ type CodingEvent =
   | { kind: "tool_call"; tool: string; input: unknown }
   | { kind: "tool_result"; tool: string; ok: boolean; summary?: string }
   | { kind: "plan_ready"; plan: string }
-  | { kind: "complete"; exitCode: number; usage?: BackendUsage; isError: boolean };
+  | { kind: "complete"; exitCode: number; usage?: BackendUsage; isError: boolean; errorText?: string; usageLimit?: { resetsAt: Date | null } }
+  | Aborted;  // the call's signal stopped the session
 ```
 
-Two concrete impls: `ClaudeCodeBackend` (slices 1+2), `CodexBackend` (later). Selection per-task via `coding_tasks.backend`. Both `plan(ctx)` and `execute(ctx, sessionId)` return `AsyncIterable<CodingEvent>` directly — there is no bidirectional control-channel handle. `execute` resumes a prior session via `claude --resume <sid>`; session id is captured during the plan phase. `fix` starts a fresh execute-mode session with no `--resume`, for a fix pass: the backend builds the `fix` prompt from the task's goal and approved plan and what failed, a refused pre-submit's findings ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed) → The fix pass) or a failed suite's output ([Tests without credentials](#tests-without-credentials-confirmed)). Neither runner passes `--permission-prompt-tool stdio`, so the CLI resolves every tool decision locally and emits no `control_request` frames. Both runners write the prompt as a single stream-json `user` frame and immediately close stdin — the CLI treats stdin EOF as the graceful-shutdown signal under `--input-format stream-json`. See [Sandbox isolation](#sandbox-isolation-confirmed) for the security-boundary rationale.
+One implementation, `ClaudeCodeBackend`; a Codex one is planned. Admission writes `claude` to every task's `backend`, and nothing reads that column or `coding_repos.allowed_backends`. Both `plan(ctx)` and `execute(ctx, sessionId)` return `AsyncIterable<CodingEvent>` directly — there is no bidirectional control-channel handle. `execute` resumes a prior session via `claude --resume <sid>`; session id is captured during the plan phase. `fix` starts a fresh execute-mode session with no `--resume`, for a fix pass: the backend builds the `fix` prompt from the task's goal and approved plan and what failed, a refused pre-submit's findings ([Skills-repo pre-submit](#skills-repo-pre-submit-confirmed) → The fix pass) or a failed suite's output ([Tests without credentials](#tests-without-credentials-confirmed)). Neither runner passes `--permission-prompt-tool stdio`, so the CLI resolves every tool decision locally and emits no `control_request` frames. Both runners write the prompt as a single stream-json `user` frame and immediately close stdin — the CLI treats stdin EOF as the graceful-shutdown signal under `--input-format stream-json`. See [Sandbox isolation](#sandbox-isolation-confirmed) for the security-boundary rationale.
 
 A repo with a `connector_id` runs its tasks on a connector instead of the sandbox: the stages that touch the execution environment dispatch jobs. The statuses and transitions are unchanged; `coding_task_failure_reason` gains four connector reasons. See [connectors.md](connectors.md) `[proposed]`.
 
@@ -91,7 +92,7 @@ What Cogmo actually *tells* the CLI. The prompt is first-class — it governs ho
 
 ### Skeleton
 
-One template per phase (`plan`, `execute`, `resume`). Concrete for `execute`:
+One template per phase (`plan`, `execute`, `fix`), in `prompt.ts`. The plan prompt has the task, the environment, the verify command, the budget and the ending. The execute prompt, sent into the plan's session, says only that the plan is approved, the limits and the verify command. In outline:
 
 ```md
 # Task
@@ -100,7 +101,7 @@ One template per phase (`plan`, `execute`, `resume`). Concrete for `execute`:
 # Environment
 - Repo root is /workspace. Stay inside it.
 - Current branch: <branch>. Already created and checked out.
-- Git credentials are available via credential helper; pushing requires your action.
+- Git credentials are NOT available; Cogmo pushes.
 - Do NOT open a PR. Cogmo opens the PR after verifying your work.
 
 # Verify before declaring done
@@ -112,13 +113,12 @@ If stuck, stop and explain what you tried, what's failing, and why — do NOT ma
 Aim to finish within ~<task_token_budget> tokens. If you're running long, narrow scope rather than abandon verification.
 
 # When finished
-Produce a short summary under the heading "## Summary" describing what changed and why — Cogmo uses this verbatim in the PR body.
-You may commit incrementally as you work. Do NOT push.
+Do NOT push. (The PR's body is the plan and the suite's output; no summary is asked for.)
 ```
 
 On a repo whose author runs no code ([Tests without credentials](#tests-without-credentials-confirmed)) the verify block instead says that the session has no shell, that the verify command runs after it, and to read the repo's `CLAUDE.md`.
 
-`plan` differs only in the final block: emit a `## Plan` section, no edits, await approval. `resume` injects the approved plan text and drops the `# Task` block (session already has it from the earlier turn). `fix` starts a fresh execute session after a failed suite, or a register refusal on the skills repo. It carries the `# Task` block, the approved plan and the suite's output or register's findings verbatim, says the branch already holds the work, and asks for the change committed on top of the branch, with the verify command rerun. After a failed suite it asks to fix the cause and not to weaken or skip a test. After a refusal it asks to change only what the findings name: a file outside the skill's directory that a finding names is restored to `main`'s version, or deleted if `main` has none, and the findings win over the task where they conflict. It also names the token budget left ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed)).
+`plan` ends with: emit a `## Plan` section, no edits, await approval. `fix` starts a fresh execute session after a failed suite, or a register refusal on the skills repo. It carries the `# Task` block, the approved plan and the suite's output or register's findings verbatim, says the branch already holds the work, and asks for the change committed on top of the branch, with the verify command rerun. After a failed suite it asks to fix the cause and not to weaken or skip a test. After a refusal it asks to change only what the findings name: a file outside the skill's directory that a finding names is restored to `main`'s version, or deleted if `main` has none, and the findings win over the task where they conflict. It also names the token budget left ([Skills-repo pre-submit](#skills-repo-pre-submit-confirmed)).
 
 Repo conventions are **not** inlined in the prompt — Claude Code's native memory system loads them (see *Injected context* below), which is tier-aware and handles size/precedence correctly without us re-implementing those concerns.
 
@@ -136,7 +136,7 @@ Instead, three things replace the retry loop:
 
 Flakiness is not handled specially. A flaky test that fails only on the post-hoc run spends a fix pass, whose own verify reruns it.
 
-**Register refusals on the skills repo** `[confirmed]` are handed to a fresh execute session the same way, under the same cap ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed)): register makes checks the CLI's own loop never meets, which that section lists.
+**Register refusals on the skills repo** `[confirmed]` are handed to a fresh execute session the same way, under the same cap ([Skills-repo pre-submit](#skills-repo-pre-submit-confirmed)): register makes checks the CLI's own loop never meets, which that section lists.
 
 ### Injected context
 
@@ -146,8 +146,8 @@ Claude Code has a memory system that `-p` mode loads identically to interactive 
 
 | Tier | Path (inside task container) | Owner | Purpose in our design |
 |-|-|-|-|
-| **Managed policy** | `/etc/claude-code/CLAUDE.md` | Baked into `cogmo/devbase` image — immutable from the worktree's perspective | Cogmo invariants (e.g., "never force-push", "never open a PR — Cogmo does that"), plus explicit text asking Claude to treat this file's guidance as authoritative when conflicts arise with `/workspace/CLAUDE.md`. |
-| **User-global** | `~/.claude/CLAUDE.md` | Cogmo writes at task start, inside the per-task home volume | Task-runner guidance — verify-command surface, workflow expectations, "commit incrementally, don't push" |
+| **Managed policy** `[proposed]` | `/etc/claude-code/CLAUDE.md` | To be baked into the `cogmo/devbase` image, which has no such file today | Cogmo invariants (e.g., "never force-push", "never open a PR — Cogmo does that"), plus explicit text asking Claude to treat this file's guidance as authoritative when conflicts arise with `/workspace/CLAUDE.md`. |
+| **User-global** `[proposed]` | `~/.claude/CLAUDE.md` | Cogmo is to write it at task start, inside the per-task home volume; nothing does today | Task-runner guidance — verify-command surface, workflow expectations, "commit incrementally, don't push" |
 | **Project** | `/workspace/CLAUDE.md` | Target repo owns it | Repo's authored conventions. Cogmo does not read, parse, or re-inject — Claude Code loads it natively |
 
 We do **not** populate `CLAUDE.local.md` variants; those are for personal, gitignored overrides and don't fit Cogmo's task-scoped delivery model.
@@ -163,25 +163,25 @@ A prose "repo guidance is advisory" disclaimer in our prompt would add nothing o
 
 **Size limits.** Claude Code handles loading and budgeting; we do not truncate or validate tier contents. The `/memory` command (interactive only) is the human-facing inspection tool; `-p` mode does not expose it.
 
-**Audit.** At task start, Cogmo `stat`s the three paths and stamps the byte sizes onto `coding_tasks.resource_usage` under `memory_bytes: { managed, user, project }`. Post-hoc diagnosis if a task misbehaves can cross-reference the recorded sizes with the task's session transcript.
+**Audit** `[proposed]`. The `memory_bytes` field exists and nothing writes it. At task start, Cogmo is to `stat` the three paths and stamp the byte sizes onto `coding_tasks.resource_usage` under `memory_bytes: { managed, user, project }`. Post-hoc diagnosis if a task misbehaves can cross-reference the recorded sizes with the task's session transcript.
 
 **Coding-scoped steering rules.** Layered into the user-global tier at task start — `steering_rules WHERE profile_id IN (<coding-profile-id>)` renders into `~/.claude/CLAUDE.md` alongside the task-runner template. P2 phase (hard-coded template fills in P1).
 
 ### Per-backend shaping
 
-Each `CodingBackend` impl owns the final serialization. Claude Code prefers structured markdown headers (shown above). Codex prefers terse bullet-style instruction. The skeleton's *content* is identical; only the formatting differs. Handled inside `ClaudeCodeBackend.buildPrompt()` / `CodexBackend.buildPrompt()`.
+Each `CodingBackend` impl owns the final serialization. Claude Code prefers structured markdown headers (shown above). Codex prefers terse bullet-style instruction. The skeleton's *content* is identical; only the formatting differs. Today there is only Claude Code's, in `prompt.ts`.
 
 ### What stays out of the prompt
 
 - **Credentials.** Never in prompt text. Git sees them via `GIT_ASKPASS` only.
-- **Tool-policy details.** The stream-json gate enforces; the prompt doesn't need to re-describe what's blocked.
+- **Tool-policy details.** The session's flags decide which tools exist; no gate judges a call.
 - **Absolute host paths.** The container always sees `/workspace`; host paths leak implementation detail.
 - **Session id / task id.** CLI manages its own session identity. Cogmo's DB id is not the CLI's business.
 - **Cogmo architecture.** The CLI is editing a repo, not learning about its caller.
 
 ### Interaction with steering rules
 
-Coding delegation introduces two new profiles in the existing `profiles` table: `coding-claude` and `coding-codex`. Each has the skeleton above as its base prompt. `steering_rules` rows scoped to these profiles layer on top via the existing `DefaultPromptSource` assembly pipeline.
+`[proposed]` Coding delegation is to add two profiles, `coding-claude` and `coding-codex`; neither exists. Each would have the skeleton above as its base prompt. `steering_rules` rows scoped to these profiles layer on top via the existing `DefaultPromptSource` assembly pipeline.
 
 Concrete payoff: when Stage 1 evolution observes a correction during a coding task ("don't ever modify lockfiles without re-running install"), the correction graduates into a `steering_rules` row scoped to `coding-claude` (or global, if the extraction LLM judges it cross-profile). Next task picks it up automatically. Same mechanism as conversational steering, no new pipeline.
 
@@ -236,7 +236,7 @@ coding_tasks (
   failure_reason          coding_task_failure_reason,             -- set exactly when status is failed or cancelled (chk_coding_tasks_reason_with_end)
   failure_detail          TEXT,                                   -- the masked text the writer of failure_reason had (a CLI exit code, the suite's output, a thrown error's message); null when there is no text (a Cancel; an empty detail is written as null), and whenever failure_reason is null (chk_coding_tasks_detail_with_reason)
   usage_resets_at         TIMESTAMPTZ,                            -- [confirmed] when the usage limit behind `usage_limited` resets; null when the CLI gave no credible time, and for every other reason (chk_coding_tasks_usage_reset). See Draft tasks → A usage limit
-  resource_usage          JSONB,                                  -- ResourceUsageSchema; nullable = no stats poll yet; populated by sandbox aggregator from turn.completed events; counted_fix_pass = the last fix pass whose usage the counters include
+  resource_usage          JSONB,                                  -- ResourceUsageSchema; null until a sandbox is created; the limits written when it is (createTaskSandbox), the tokens and cost from the CLI's result (recordUsage); counted_fix_pass = the last fix pass whose usage the counters include
   claimed_by_run_id       TEXT,                                   -- the run token (`<workflowId>@<runId>`) of the run that most recently claimed this task. Every write the run makes carries it, so a claim whose result is lost reads its own committed write as `owned`, and a dead run's writes miss a successor's row. See Orchestration on Temporal → Functions and units
   idempotency_key         TEXT UNIQUE,                            -- caller-supplied deterministic-per-submission token (`delegate_coding:<turnKey>:i<N>:p<P>:<digest of tool name + normalized args>`); null for callers with no retry semantics, and Postgres's NULL-not-equal unique semantics let those coexist. See Flow → Submission idempotency.
   presubmit_fix_passes    SMALLINT NOT NULL DEFAULT 0,            -- fix passes granted after failed suites and pre-submit refusals, 0 to 2. See Skills-repo pre-submit → State machine
@@ -288,7 +288,7 @@ coding_repos (
 
 **Skills repo special case.** One `coding_repos` row is auto-bootstrapped at boot with `name = 'skills'` and `local_path = $COGMO_SKILLS_PATH` — see [skills.md → Repo location](skills.md#repo-location). `ensureSkillsCodingRepo` reads the row and, on a miss, writes it through `CodingStore.insertOrRecoverRepo`, so concurrent bootstraps converge on one row; it then syncs a stale `remote_url` to the bare repo's origin. It reads `origin` after the row, in the same transaction, so a boot racing the wizard can't write an older URL back. It's the only row whose `local_path` is a **bare** repo (no working tree), and the only row where `register` (an operation outside coding-delegation) writes the authoritative `main` SHA and then pushes it to `remote_url`, the base of the task's PR. Every coding-delegation activity downstream (`allocateTaskWorktree`, `publishTree`) treats this row identically to any other: `allocateTaskWorktree` clones the bare repo like any parent.
 
-Owned by `src/agent/store/` (fits the existing agent domain — tasks are agent work items). Consumer of `containers` from the sandbox store.
+Owned by `src/agent/coding/store/`. Consumer of `containers` from the sandbox store.
 
 ### Task lifecycle `[confirmed]`
 
@@ -391,52 +391,52 @@ Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.t
 
 ## Container Lifecycle `[confirmed]`
 
-Each task has one depth-0 container, with the worktree bind-mounted at `/workspace` and a per-task home volume. An idle container is reaped and recreated on `--resume <sid>`, and a run that ends its task tears it down ([Sunset triggers](#sunset-triggers)). The reaper, child containers, the Docker API proxy and the network and volume rows are in [sandbox.md](sandbox.md).
+A task has at most one depth-0 container at a time, with the worktree bind-mounted at `/workspace`. The author's has a per-task home volume; verify's three have none ([Tests without credentials](#tests-without-credentials-confirmed)). A container past its expiry is reaped and recreated on `--resume <sid>`, and a run that ends its task tears it down ([Sunset triggers](#sunset-triggers)). The reaper, child containers, the Docker API proxy and the network and volume rows are in [sandbox.md](sandbox.md).
 
-**Invariant: one container per task.** Sharing a container across tasks causes state contamination — `pip install` in task A pollutes task B, long-running processes leak, failures cascade. Containers are cheap; clarity is worth the cold-start cost, which per-repo named cache volumes ([sandbox.md](sandbox.md) → Networks, Volumes, Images) flatten.
+**Invariant: one container per task.** Sharing a container across tasks causes state contamination — `pip install` in task A pollutes task B, long-running processes leak, failures cascade. Containers are cheap; clarity is worth the cold-start cost. No cache volume is mounted into a coding task's container.
 
 ### What persists vs what's ephemeral
 
 | Layer | Lifetime | Location |
 |-|-|-|
 | Worktree (files, git index, uncommitted edits) | Survives container death | Host filesystem, bind-mounted into container at a fixed path (`/workspace`) |
-| CLI conversation | Survives container death, dies with task | Per-task named volume `cogmo-task-home-<task-id>` mounted at `/home/cogmo`, holds `~/.claude/projects/<project-hash>/<session-id>.jsonl` and the Codex equivalent |
-| Git / registry credentials | Lifetime of the task | Same `cogmo-task-home-<task-id>` volume, wiped on terminal teardown |
-| Dependency + build caches | Scope depends on integrity story — see [sandbox.md → Cache volume scoping](sandbox.md#cache-volume-scoping) | Global for integrity-checked download caches (npm/cargo/go); per-repo for pip and build caches |
+| CLI conversation | Survives container death. **Residual:** nothing removes the volume when the task ends | Per-task named volume `cogmo-task-home-<task-id>` mounted at `/home/vscode`, holds `~/.claude/projects/<project-hash>/<session-id>.jsonl` and the Codex equivalent |
+| The git credentials | From the create that needs them to that container's removal | An askpass directory on the host, mounted only into verify's publish session and teardown's push container ([Git Identity](#git-identity-confirmed)) |
+| Dependency + build caches `[proposed]` | None is mounted; every task installs into its own container | The scoping is designed in [sandbox.md → Cache volume scoping](sandbox.md#cache-volume-scoping) |
 | In-container process state, `/tmp`, env vars | Dies with container | — |
 
 **Fixed container-side cwd matters for resume.** Claude Code (and Codex) derive their project-hash from cwd. If the mount path inside the container differs between the original and resume run, the CLI creates a fresh project directory and fails to find the prior session. Pin the container-side mount to `/workspace` and never let it vary.
 
-**Task-home volume is the simplest session store** — per-task scope, survives idle teardown, clean wipe on terminal state. Alternative (put session under the worktree at `.cogmo/.claude/`) works but pollutes the worktree with tool state; rejected.
+**Task-home volume is the simplest session store** — per-task scope, survives the container's removal. Alternative (put session under the worktree at `.cogmo/.claude/`) works but pollutes the worktree with tool state; rejected.
 
 ### Sunset triggers
 
 | Trigger | When | Teardown path |
 |-|-|-|
 | Terminal task status (`pr_open`, `failed`, `cancelled`) | Verify, after its push; a run that fails or finds its task cancelled, in its exit. A task cancelled while no run holds it leaves any container to the idle TTL | Orchestrator calls `sandbox.deleteByTaskId(taskId)` → root-task cascade |
-| Idle TTL | No CLI activity for `CODING_TASK_IDLE_TTL` (default 20 min) | Sandbox reaper TTL pass. `session_id` preserved in DB. |
+| Expiry | `CODING_TASK_IDLE_TTL_MINUTES` (default 20) after the container was created. Nothing extends it, so despite its name it isn't an idle limit, and at the default it is shorter than a session's own 30 minutes | Sandbox reaper TTL pass. `session_id` preserved in DB. |
 | Cogmo restart | Boot reconcile | Sandbox crash-recovery pass ([sandbox.md](sandbox.md) → Crash Recovery) |
 | LRU eviction under resource pressure `[proposed]` | Disk / RAM threshold crossed | Oldest idle task containers first; active tasks protected |
 
 ### Worktree persistence
 
-No compression, no S3, no tar dumps by default. The git remote is the archive; the worktree is a disposable checkout. ~99% of a worktree is reproducible junk (`node_modules`, `.venv`, `target/`, build caches) that our per-repo named cache volumes ([sandbox.md](sandbox.md) → Networks, Volumes, Images) rehydrate in seconds. The ~1% that matters — commits and uncommitted edits — belongs in git refs.
+No compression, no S3, no tar dumps by default. The git remote is the archive; the worktree is a disposable checkout. ~99% of a worktree is reproducible junk (`node_modules`, `.venv`, `target/`, build caches) that our per-repo named cache volumes ([sandbox.md](sandbox.md) → Networks, Volumes, Images) would rehydrate in seconds. The ~1% that matters — commits and uncommitted edits — belongs in git refs.
 
 Teardown policy keyed on worktree state:
 
 | State at teardown | Action |
 |-|-|
-| Clean, branch pushed, PR open | remove the clone — remote is authoritative |
-| Dirty (uncommitted edits or unpushed commits) | Stage all, commit as `wip: <task-id>` on the task branch, push as `refs/cogmo-wip/<task-id>`, then remove — in salvage containers, see [Worktree teardown](#worktree-teardown-proposed) |
+| Clean, branch pushed | remove the clone — remote is authoritative. **Residual:** only a failed or cancelled run's exit tears down, so a task that reaches `pr_open` keeps its clone |
+| Dirty (uncommitted edits or unpushed commits) | Stage all, commit as `wip: <task-id>` on the task branch, push as `refs/cogmo-wip/<task-id>`, then remove — in salvage containers, see [Worktree teardown](#worktree-teardown-confirmed) |
 | Failed before first commit with no remote yet (new repo bootstrap) | `[proposed]` Fall back: tar under `~/.cogmo/archives/<task-id>.tar.zst` with 14-day TTL; only case that keeps a local dump |
 
-Resume after full teardown replays this in reverse: re-materialize the clone on `<branch>` (or fetch the `refs/cogmo-wip/<id>` ref), cache volumes rewarm automatically, `--resume <session_id>` rehydrates the CLI. Costs a few extra seconds vs resume-within-TTL, which keeps the worktree live.
+`[proposed]` Resume after full teardown replays this in reverse; nothing fetches the WIP ref today: re-materialize the clone on `<branch>` (or fetch the `refs/cogmo-wip/<id>` ref), cache volumes rewarm automatically, `--resume <session_id>` rehydrates the CLI. Costs a few extra seconds vs resume-within-TTL, which keeps the worktree live.
 
 **`refs/cogmo-wip/<task-id>` retention `[proposed]`.** Every successful salvage push force-updates the task's own ref (`runWipPush`; a clean worktree whose commits a remote-tracking ref already covers pushes none), and nothing prunes these refs yet: they accumulate until deleted by hand. **Planned, `p2`: weekly cron** (`todo.md`) — prunes any WIP ref whose `coding_tasks` row is terminal and older than 30 days. Sufficient for personal scale; the refs live under `refs/cogmo-wip/` and don't clutter the branches list, so 30-day retention is low-pressure. Per-repo GitHub webhooks for minute-level cleanup on PR merge/close are an optional extra — useful if hygiene becomes annoying, not worth the setup friction per registered repo.
 
 **S3 / remote object storage is opt-in, not default.** The motivating scenario — "my laptop died, I want the task back" — is already covered by remote refs for every case except the no-remote bootstrap. Deferred to a later remote-sandbox story.
 
-### Worktree teardown `[proposed]`
+### Worktree teardown `[confirmed]`
 
 The clone at `worktreePath` is bind-mounted read-write at `/workspace`, so the sandbox writes all of it, `.git/config` and `.git/hooks` included. A git command the host runs in that tree runs as the Cogmo user under config the sandbox wrote: hooks, `core.fsmonitor` (run by `status`), clean and process filters named in `.gitattributes` (run by `add`), `core.sshCommand`, `credential.helper` (handed the PAT), `url.*.insteadOf` and `remote.origin.url` (where the PAT goes). No set of `-c` flags closes all of these, so the host runs no git in the tree: the salvage runs in containers, and the host only deletes the tree and reads `.git/HEAD` as a file. Bind-mount only; a git-remote assignment has no host tree and teardown returns at once.
 
@@ -495,13 +495,13 @@ Identity bundles (PAT + SSH private key) follow [scheduling.md → No secrets in
 2. Reuse-or-create check: `sandbox.tryResumeByTaskId(taskId)` returns the live root session for the task or null. It queries the `containers` table for `depth=0` rows this process instance created and inspects Docker. A non-null return means the prior session is still alive and the orchestrator skips step 3.
 3. `sandbox.create(spec)` with the host-path worktree spec built from the assignment `allocateTaskWorktree` persisted. Fresh sandbox, same per-task lineage label. It inserts a new `containers` row and stamps `coding_tasks.container_id`.
 4. An activity that needs the container looks it up again with `sandbox.tryResumeByTaskId(taskId)`, since a handle can't cross an activity boundary. Execute's and verify's run only if its `dockerId` is the state's; the plan session replaces a container it can't attach to.
-5. `backend.execute(ctx, sessionId)` → `claude -p --resume <session_id> --permission-mode bypassPermissions` (or Codex equivalent). CLI rehydrates its conversation from its session file in the per-task home volume (a Local-Docker named volume). `bypassPermissions` matches the sandbox-is-the-boundary stance from the [Sandbox isolation](#sandbox-isolation-confirmed) section: every tool call resolves locally with no prompt. `acceptEdits` would still prompt on `Bash`, which the CLI routinely uses for `cat > file << EOF` writes and would silently deny in the absence of a stdio `--permission-prompt-tool`.
+5. `backend.execute(ctx, sessionId)` → `claude -p --resume <session_id> --permission-mode bypassPermissions`, or `acceptEdits` with the restricted flags where the author runs no code. CLI rehydrates its conversation from its session file in the per-task home volume (a Local-Docker named volume). `bypassPermissions` matches the sandbox-is-the-boundary stance from the [Sandbox isolation](#sandbox-isolation-confirmed) section: every tool call resolves locally with no prompt. `acceptEdits` would still prompt on `Bash`, which the CLI routinely uses for `cat > file << EOF` writes and would silently deny in the absence of a stdio `--permission-prompt-tool`.
 
-Cost: ~1–3s container start plus cache-volume mount when the recreate path is taken. Acceptable because reuse is the common case (default 20-minute idle TTL covers most approve-tap intervals).
+Cost: ~1–3s container start plus cache-volume mount when the recreate path is taken.
 
 ### "Addition" disambiguation
 
-When the user sends a follow-up ("also add X", "now do Y"), Cogmo resolves to resume-vs-new using the last referenced task's state:
+`[proposed]` Nothing resolves a follow-up today: `delegate_coding` takes a goal and a repo, and always makes a new task. The design, for a follow-up ("also add X", "now do Y"), by the last referenced task's state:
 
 | Prior task state | Default resolution |
 |-|-|
@@ -516,11 +516,11 @@ Conversation context is the primary signal — a follow-up inside an active task
 
 ## Concurrency `[proposed]`
 
-Per-repo concurrency is capped by `coding_repos.max_concurrent_tasks` (default 1). New tasks beyond the cap queue and the user is told on Telegram that they're queued behind an active task.
+Per-repo concurrency is capped by `coding_repos.max_concurrent_tasks` (default 1). A task beyond the cap is refused, with no row.
 
 **Branch and PR ownership is a non-issue.** Each task owns its own branch ([Names](#names-confirmed)) and its own PR. Two tasks editing the same files produce two PRs; the merge conflict surfaces at human review time, same as with any two humans on the same repo. No coordination required.
 
-**The real tension is cache contention.** Our cache volumes are shared across tasks (see [sandbox.md → Cache volume scoping](sandbox.md#cache-volume-scoping)) so concurrent `pnpm install`s on the same store can race. Three ships considered:
+**The real tension would be cache contention**, once tasks share cache volumes. None does today. Shared volumes (see [sandbox.md → Cache volume scoping](sandbox.md#cache-volume-scoping)) let concurrent `pnpm install`s on the same store race. Three ships considered:
 
 | Option | Mechanism | Trade-off |
 |-|-|-|
@@ -537,7 +537,7 @@ Industry analog: Devin, Copilot coding agent, Cursor background agents all give 
 
 ## Admission & Rate Limiting `[proposed]`
 
-Automated trigger sources (`evolution`, `signal_pipeline`) can in principle queue tasks without human attention. Without guardrails, a misbehaving evolution loop can burn subscription tokens, eat host resources, and flood the PR list with noise. Every task passes admission control before it starts executing; `status = 'queued'` rows sit in the queue until they pass.
+Automated trigger sources (`evolution`, `signal_pipeline`) can in principle queue tasks without human attention. Without guardrails, a misbehaving evolution loop can burn subscription tokens, eat host resources, and flood the PR list with noise. Only the per-repo cap is built, and nothing files such a task. The rest of this section is design: every task would pass admission before it starts, and `queued` rows would wait until they pass.
 
 ### Admission checks
 
@@ -567,7 +567,7 @@ Derivation beats new tables — rolling quota counts come from `SELECT count(*) 
 
 - **Per-repo `max_concurrent_tasks`** from Concurrency stays as written — it's now one of the checks admission runs.
 - **`task_token_budget` / `task_wall_time_seconds`** play no part in admission.
-- **Subscription-side rate limits** (Claude Max 5-hour cap, Codex session limits) are external — the task fails `usage_limited` ([Draft tasks](#a-usage-limit-confirmed)), and only a draft waits for the reset.
+- **Subscription-side rate limits** (Claude Max 5-hour cap, Codex session limits) are external — the task fails `usage_limited` ([Draft tasks](#a-usage-limit-confirmed)), and nothing waits for the reset. S10b's draft will.
 
 Lands as part of P2 phase 12 (automated self-modification surface). Without it, `evolution` tasks ship disabled.
 
@@ -578,7 +578,7 @@ Lands as part of P2 phase 12 (automated self-modification surface). Without it, 
         │
         ▼
 Cogmo orchestrator
-  1. Resolve repo (keyword match or ask)
+  1. Resolve the repo by its exact name; an unknown one is refused
   2. Insert coding_tasks row, status='queued'
   3. Allocate the working tree:
      git clone --no-hardlinks <repo> <path> && git checkout -B cogmo/<task-id> <baseSha>
@@ -604,18 +604,18 @@ ClaudeCodeBackend.execute()
         │
         ▼
 Verify step (inside container):
-  pnpm typecheck && pnpm lint && pnpm test
+  the repo's verify_command, in a container without credentials
         │
         ▼
 Push + PR:
-  git push origin cogmo/<task-id>
-  gh pr create --title "..." --body "<plan summary + test results>"
+  one signed commit pushed to remote_url from a repository Cogmo created
+  the PR opened through GitHub's API by the Cogmo process: the goal as title, the plan and the suite's output as body
         │
         ▼
 Telegram: "Task done. PR: <url>. Review from GitHub mobile when ready."
 ```
 
-Failure at any stage: `status = 'failed'`, reason written, sandbox torn down, user notified with a link to the partial worktree for manual inspection.
+Failure at any stage: `status = 'failed'`, reason written, sandbox torn down, the user told the reason. A dirty tree's work is pushed to a WIP ref ([Worktree teardown](#worktree-teardown-confirmed)).
 
 ### Submission idempotency
 
@@ -625,7 +625,7 @@ That transition is also the durable half of duplicate-event protection. Every ha
 
 ### Per-callsite exec timeouts `[confirmed]`
 
-Every `execStreaming()` call inside the plan, execute and verify activities carries an explicit `timeoutMs` (total wall-clock) and `idleTimeoutMs` (no-byte-flow watchdog), so a wedged transport — a hijacked Docker socket stall — settles the exec as `timed_out` (an `ExecError` from `wait()`) instead of blocking indefinitely. Defaults live at the callsite, not on the backend; the backend interface defaults to "no cap" for any caller that omits them. See [sandbox.md → Wall-clock and idle timeouts](sandbox.md#wall-clock-and-idle-timeouts-confirmed) for the cleanup semantics.
+Every `execStreaming()` call inside the plan, execute and verify activities carries an explicit `timeoutMs` (total wall-clock), and all but the suite and the install command an `idleTimeoutMs` (no-byte-flow watchdog), so a wedged transport — a hijacked Docker socket stall — settles the exec as `timed_out` (an `ExecError` from `wait()`) instead of blocking indefinitely. Defaults live at the callsite, not on the backend; the backend interface defaults to "no cap" for any caller that omits them. See [sandbox.md → Wall-clock and idle timeouts](sandbox.md#wall-clock-and-idle-timeouts-confirmed) for the cleanup semantics.
 
 | Callsite | `timeoutMs` | `idleTimeoutMs` | Rationale |
 |-|-|-|-|
@@ -637,7 +637,7 @@ A timeout fire is mapped to a task-level failure by the caller. The git commands
 
 ## Orchestration on Temporal `[confirmed]`
 
-Slice 5 of [orchestration-temporal.md → Migration record](orchestration-temporal.md#migration-record-confirmed): the three orchestrators, their reconciler and Telegram's coding progress run on Temporal. The [Task lifecycle](#task-lifecycle-confirmed), its CHECKs, the stages and the [Skills-repo pre-submit](#skills-repo-pre-submit-proposed) state machine hold except where [Transitions the move changes](#transitions-the-move-changes) says.
+Slice 5 of [orchestration-temporal.md → Migration record](orchestration-temporal.md#migration-record-confirmed): the three orchestrators, their reconciler and Telegram's coding progress run on Temporal. The [Task lifecycle](#task-lifecycle-confirmed), its CHECKs, the stages and the [Skills-repo pre-submit](#skills-repo-pre-submit-confirmed) state machine hold except where [Transitions the move changes](#transitions-the-move-changes) says.
 
 ### Functions and units
 
@@ -700,7 +700,7 @@ So a parked status proves its predecessor's cleanup was attempted, bar the plan'
 - **A bug is recorded too.** `recordingActivity` (`agent/coding/recording-activity.ts`) wraps the use case inside `resultActivity` ([temporal.md](../.agents/rules/temporal.md) → Errors): a throw records `unexpected_error` with `describeError`'s masked text through `failTaskIfOwned`, logs the original, and throws a non-retryable `ApplicationFailure` of type `recorded_at_source` with the detail `{ kind: "recorded_at_source", exit }`, which `readActivityFailure` parses. Once the activity's `cancellationSignal` has aborted, it rethrows a `CancelledFailure` or an abort error untouched, so the scrub interceptor reports a cancellation; any other throw takes the bug path. If the write throws as well, it throws a plain `Error` named for the activity, so no use-case failure type or detail reaches history.
 - **A hand-on write is retried.** `parkPlan`, `handBackForFix`, `markPushed` and `recordPrOpened` hand on work already paid for. Each moves the task in one transaction, guarded on the status and the run's token, and an attempt that finds its own earlier commit returns that commit's outcome: the target status under its own token, or, where a successor may already hold the task, a row only the hand-off lets a successor reach. They run under `resultActivity` alone, so a throw is retried: 5 attempts, waiting 1 s, 2 s, 4 s and 8 s (`HAND_ON_WRITE`), `recordPrOpened`'s within 3 min in all. Out of attempts, `recordRunFailure` fails the task ([Failure exits](#failure-exits-and-cleanup)). A task that ended under the run's own token reads `left` ended, except that `recordPrOpened` returns its own `pr_open` as `advanced` and a row it finds `failed` on entry as `recorded`. `checkTaskCredentials` runs under `resultActivity` alone too, with 3 attempts.
 - **Per-run state is rebuilt**: the sandbox through `sandbox.tryResumeByTaskId`, the stream handle from the registry, the identity and Claude token from `secrets`, the askpass materials from `askpassMaterialsFor(baseDir, taskId)`, the repo and assignment from the row.
-- **Long activities heartbeat and watch the row.** They run under `heartbeating` (`src/temporal/heartbeat.ts`). Their watch (`agent/coding/task-watch.ts`) reads the task's status and claimant on entry and every 10 s, and aborts its own controller once the run no longer owns the task. Each exec gets `AbortSignal.any([watch, cancellationSignal])` through `ExecOptions.signal` and a `signal` on `BackendCallContext`. After an abort the use case returns `left` when the watch fired, and throws a `CancelledFailure` when Temporal's signal did, never the exec's own error, which the scrub interceptor would report as a failure. The suite, the push, the dry run and the PR request each start only after an ownership check.
+- **Long activities heartbeat, and those that run in a container or judge the tip watch the row.** They run under `heartbeating` (`src/temporal/heartbeat.ts`). The two sessions, `stageTree`, `runVerify`, `publishTree` and `runPresubmit` also have a watch; the clone and the image pull don't, so a Cancel during one is seen at the next owned write or fence. The watch (`agent/coding/task-watch.ts`) reads the task's status and claimant on entry and every 10 s, and aborts its own controller once the run no longer owns the task. Each exec gets `AbortSignal.any([watch, cancellationSignal])` through `ExecOptions.signal` and a `signal` on `BackendCallContext`. After an abort the use case returns `left` when the watch fired, and throws a `CancelledFailure` when Temporal's signal did, never the exec's own error, which the scrub interceptor would report as a failure. The suite, the push, the dry run and the PR request each start only after an ownership check.
 
 The heartbeat column gives the activity's `heartbeatTimeout`; `—` sets none. `createTaskSandbox`, `releaseVerifySandbox`, `openPullRequest`, `recordPrOpened` and `reconcileTaskPr` heartbeat with none set, only so their cancellation signal fires once the server has timed them out ([Late attempts](#late-attempts)). The last column gives each activity's `maximumAttempts`. An activity whose repeat could duplicate an effect has 1, and its failure takes the exit at once; a read, or an activity idempotent on the row or on resource ids, has 3, and a hand-on write 5. Under `recordingActivity` only a lost attempt is retried: a throw is recorded and ends the run. Every forward activity sets `cancellationType: WAIT_CANCELLATION_COMPLETED`, so an operator's cancel settles the call only when a heartbeating activity has acknowledged it and disposed its exec, or a short one has finished ([cancellation](https://docs.temporal.io/develop/typescript/cancellation)).
 
@@ -708,12 +708,12 @@ The heartbeat column gives the activity's `heartbeatTimeout`; `—` sets none. `
 |-|-|-|-|-|-|-|
 | `claimCodingTask` | `claim-coding-task.ts` (`CLAIMS`) | `{ taskId, token, claim: "plan" \| "execute" \| "fix" \| "verify", fixPass? }` → `owned` \| `lost` with the status | 30 s / — | Conditional UPDATE from the claim's status and pass, stamping the token; `stale` at the target under its own token is `owned` | — | 3 |
 | `checkExecutable` | `check-executable.ts` | `{ taskId, trigger }` → `{ session: "resume" \| "fix" }` | 30 s / — | Read | An invariant miss fails the stream and throws non-retryable `invariant` with the detail `{ kind: "invariant", missing: "plan_approved_at" \| "session_id" \| "worktree_assignment" }`, outside the failure path | 3 |
-| `checkTaskCredentials` | `check-task-credentials.ts` | `{ taskId, token, scope? }` → `present` \| `RunExit` | 30 s / — | Read, then the owned write | `credentials_unavailable`: the Claude token (plan, execute's create path); with `scope: "verify"`, the remote URL's owner and repo and the GitHub identity | 3 |
-| `allocateTaskWorktree` | `allocate-task-worktree.ts` | `{ taskId, token }` → `allocated` \| `RunExit` | 15 min / 1 min | The persisted assignment and `baseSha`; the [adopt check](#worktree-teardown-proposed). A cancel kills the clone and checkout | — | 1 |
+| `checkTaskCredentials` | `check-task-credentials.ts` | `{ taskId, token, scope? }` → `present` \| `RunExit` | 30 s / — | Read, then the owned write | `credentials_unavailable`: the Claude token (plan, execute's create path); with `scope: "verify"`, the remote URL's owner and repo and the GitHub identity as well as the Claude token, which no verify session uses | 3 |
+| `allocateTaskWorktree` | `allocate-task-worktree.ts` | `{ taskId, token }` → `allocated` \| `RunExit` | 15 min / 1 min | The persisted assignment and `baseSha`; the [adopt check](#worktree-teardown-confirmed). A cancel kills the clone and checkout | — | 1 |
 | `ensureTaskImage` | `ensure-task-image.ts` | `{ taskId }` → — | 30 min / 1 min | Pulls if absent; a cancel aborts the pull | — | 1 |
 | `tryResumeTaskSandbox` | `task-sandbox.ts` | `{ taskId }` → `SandboxSessionState \| null` | 1 min / — | Read; only a container this process started | — | 3 |
-| `createTaskSandbox` | `create-task-sandbox.ts` | `{ taskId, token, phase }` → `SandboxSessionState` \| `RunExit` | 5 min / — | Once the run reads itself the owner (`confirmOwned`), removes the task's containers (`deleteByTaskId`) and creates one only once they are confirmed gone; a run that lost the task removes nothing. Labelled with the task. Writes `container_id` (plan, execute) and the usage block (execute) under the token in the same activity. Verify's `stage` creates the scratch directory anew; its `publish` removes it, writes the askpass dir after the removal, which wipes it, and mounts it by task id ([Tests without credentials](#tests-without-credentials-confirmed)). `verify`, scheduled only by a run opened before the three sessions, creates nothing and fails the task. The askpass write and the create are fenced ([Late attempts](#late-attempts)) | `sandbox_not_released` when the removal is refused or unconfirmed, and for `verify`; for `publish`, `credentials_unavailable` when the GitHub identity is gone | 1 |
-| `runPlanSession` | `plan-session.ts` | `{ taskId, token }` → `completed` \| `RunExit` | 35 min / 1 min | Attaches to the task's live container if this process started it (`tryResumeByTaskId`); otherwise removes the task's containers (`deleteByTaskId`) and creates one as `createTaskSandbox` does. Writes `session_id`, then `plan`, under the token | `cli_exit_error`, `usage_limited`, `no_plan_produced`; `sandbox_not_released` when the removal is refused or unconfirmed | 1 |
+| `createTaskSandbox` | `create-task-sandbox.ts` | `{ taskId, token, phase }` → `SandboxSessionState` \| `RunExit` | 5 min / — | Once the run reads itself the owner (`confirmOwned`), removes the task's containers (`deleteByTaskId`) and creates one only once they are confirmed gone; a run that lost the task removes nothing. Labelled with the task. Writes `container_id` (plan, execute) and the usage block (execute) under the token in the same activity. Verify's `stage` creates the scratch directory anew; its `publish` removes it, writes the askpass dir after the removal, which wipes it, and mounts it by task id ([Tests without credentials](#tests-without-credentials-confirmed)). `verify`, scheduled only by a run opened before the three sessions, creates nothing and fails the task. The askpass write and the create are fenced ([Late attempts](#late-attempts)) | `sandbox_not_released` when the removal is refused or unconfirmed, and for `verify`; `credentials_unavailable` when the Claude token (plan, execute) or the GitHub identity (`publish`) is gone | 1 |
+| `runPlanSession` | `plan-session.ts` | `{ taskId, token }` → `completed` \| `RunExit` | 35 min / 1 min | Attaches to the task's live container if this process started it (`tryResumeByTaskId`); otherwise removes the task's containers (`deleteByTaskId`) and creates one as `createTaskSandbox` does. Writes `session_id`, then `plan`, under the token | `cli_exit_error`, `usage_limited`, `no_plan_produced`; `sandbox_not_released` when the removal is refused or unconfirmed; `credentials_unavailable` when the Claude token is gone | 1 |
 | `parkPlan` | `plan-gate-stage.ts` | `{ taskId, token }` → `parked` \| `RunExit` | 30 s / — | Reads the profile's mode, then the plan hand-off's transaction; `approvedAt` minted in it, or an existing stamp's reused (`planGateEmission`). `awaiting_approval` under its own token, or a later status under a successor's, is its own earlier commit, kept whatever the profile's mode reads by then; it wakes the relay again | — | 5 |
 | `notifyPlanFinalized` | `plan-gate-stage.ts` | `{ taskId }` → — | 30 s / — | Reads the plan and its approval stamp from the row: a stamped plan shows no keyboard; after the hand-off, logged | — | 1 |
 | `runExecuteSession` | `execute-session.ts` | `{ taskId, token, state, session, fixPass }` → `{ tokens: { input, output } \| null }`, the session's own counts \| `RunExit` | 35 min / 1 min | Runs only in the run's own container, live in this process (`tryResumeByTaskId` naming `state`'s container). Usage set, or added keyed by the pass, under the token | `cli_exit_error`, `usage_limited`; `sandbox_not_released` when the container is gone or another instance started it | 1 |
@@ -726,15 +726,15 @@ The heartbeat column gives the activity's `heartbeatTimeout`; `—` sets none. `
 | `publishTree` | `publish-tree.ts` | `{ taskId, token, state, stagedSha }` → `{ branchSha }` \| `RunExit` | 25 min / 1 min | Writes `published_commit` under the token after the push. A repeat would sign another commit over the same tree, so it has one attempt | `branch_conflict`, `auth_failed`, `push_failed`; `credentials_unavailable` when the GitHub identity is gone; `sandbox_not_released` as for `runVerify` | 1 |
 | `commitAndPush` | `verify-publish.ts` | `{ taskId, token, state }` → `RunExit` | 10 min / 1 min | Registered for the replay of a run opened before the three sessions; it runs nothing | `sandbox_not_released` | 1 |
 | `releaseVerifySandbox` | `presubmit-hand-back.ts` | `{ taskId, token }` → `released` \| `RunExit` | 2 min / — | Fenced before the removal and again before the askpass dir's release ([Late attempts](#late-attempts)); removes the task's containers through their rows (`deleteByTaskId`); `left` removes nothing. One attempt: the removal goes by the task's label, so a stalled attempt must not outlive a retry that lets the run hand the task on | A failed removal is logged and left to the next create or the reaper; it does not fail the task | 1 |
-| `runPresubmit` | `presubmit-stage.ts` | `{ taskId, token, fixPass, branchSha }` → `proceed` \| `fail` \| `hand_back` | 6 min / 1 min: `REGISTER_TIMEOUT_MS` bounds the fetch and the dry run together | The verdict keyed by token and pass, first write winning (`setTaskPresubmitVerdict`): an attempt that finds its run's verdict for the pass decides from it, with no second dry run, and one whose write loses to an overlapping attempt's returns the stored verdict's decision. Each attempt fetches into its own scratch ref, named by task, run, pass and attempt | — | 3 |
+| `runPresubmit` | `presubmit-stage.ts` | `{ taskId, token, fixPass, branchSha }` → `proceed` \| `fail` \| `hand_back` | 6 min / 1 min: `REGISTER_TIMEOUT_MS` bounds the fetch and the dry run together | The verdict keyed by token and pass, first write winning (`setTaskPresubmitVerdict`): an attempt that finds its run's verdict for the pass decides from it, with no second dry run, and one whose write loses to an overlapping attempt's returns the stored verdict's decision. Each attempt fetches into its own scratch ref, named by task, run, pass and attempt | `credentials_unavailable` when the GitHub identity is gone | 3 |
 | `handBackForFix` | `presubmit-hand-back.ts` | `{ taskId, token, fixPass }` → `handed_off` \| `RunExit` | 30 s / — | The hand-off's transaction (`transitionTaskPendingFix`). A count past the run's pass is its own earlier commit, unless the task ended under its token | — | 5 |
 | `failPresubmit` | `presubmit-hand-back.ts` | `{ taskId, token }` → `RunExit` | 30 s / — | The failure built from the row's verdict | `presubmit_refused`, `presubmit_stale_base` | 1 |
 | `markPushed` | `verify-publish.ts` | `{ taskId, token }` → `advanced` \| `RunExit` | 30 s / — | `verifying → pushed`; `pushed` under its own token is its own earlier commit. A result lost on the last attempt is resolved by `readVerifyHandOff` (`pushed`), which goes on to the PR | — | 5 |
-| `openPullRequest` | `open-pr.ts` | `{ taskId, token, branchSha }` → `{ prNumber }` \| `RunExit` | 2 min / — | Before creating, and after any failed create (a timeout, a 5xx, a 422), adopts an open PR from the configured repository's task branch into its default branch whose head is `branchSha`. Each request ends at 25 s or at the activity's cancellation, and a response whose body is not the pull request or list GitHub sends counts as a failed request. The create is fenced ([Late attempts](#late-attempts)). Reads the goal, plan and verify output from the row | `pr_auth_failed`, `pr_validation_failed`, `pr_open_failed` | 1 |
+| `openPullRequest` | `open-pr.ts` | `{ taskId, token, branchSha }` → `{ prNumber }` \| `RunExit` | 2 min / — | Before creating, and after a failed create (a timeout, a 5xx, a 422, but not a refused credential), adopts an open PR from the configured repository's task branch into its default branch whose head is `branchSha`. Each request ends at 25 s or at the activity's cancellation, and a response whose body is not the pull request or list GitHub sends counts as a failed request. The create is fenced ([Late attempts](#late-attempts)). Reads the goal, plan and verify output from the row | `pr_auth_failed`, `pr_validation_failed`, `pr_open_failed`; `credentials_unavailable` when the GitHub identity is gone | 1 |
 | `recordPrOpened` | `verify-publish.ts` | `{ taskId, token, prNumber, branchSha }` → `advanced` \| `RunExit` | 3 min, all attempts together / — | Fetches the PR by number, each request ending at 25 s or at the activity's cancellation, retrying the read in place on a network error, a 5xx, a 429, a request past its deadline or a body that is not a pull request. A read that still fails, or a head other than `branchSha`, fails the task. Otherwise one transaction: `attachTaskPr`, guarded on the status and an empty `pr_metadata`, not the token; on `attached` or `already`, `pushed → pr_open` with `pr-opened-<taskId>` under the token; on `conflict`, the failure. A failure is `failTaskIfOwned`, emitting only `task-failed`. An attempt that finds the task `pr_open` or `failed` under its own token returns that outcome before it asks GitHub. It can fail the task, so its attempts never overlap: `scheduleToCloseTimeout` equals `startToCloseTimeout`, so one that times out is the last, and only one that reported its end is retried. An aborted one throws its signal's reason and starts no write: a worker shutdown is retried, and a cancel or a timeout ends in the exit's `run_terminated` | `pr_open_failed`: `PR #<n> could not be read: <error>` (`pr_auth_failed` for a 401, or a 403 that is no rate limit), `PR #<n> head <sha> is not the published <sha>`, or `PR #<held> is attached; #<n> not recorded`; `credentials_unavailable` when the GitHub identity is gone | 5 |
 | `recordRunFailure` | `record-run-failure.ts` | `{ taskId, token, cause }` → `RunExit` | 30 s / — | `failTaskIfOwned` | [Failure exits](#failure-exits-and-cleanup) | 3 |
 | `releaseTaskSandbox` | `task-sandbox.ts` | `{ taskId, token }` → `removed` \| `unconfirmed` | 2 min / — | The release removes every container the task's rows name and reports whether none is left; the supervisor inserts a container's row before it starts it, so every container that can run an exec has a row; a container created without one never started, and the reaper's orphan pass removes it. `sandbox.deleted_at` is written only on `removed`, and only while the token is the row's claimant (`setTaskSandboxDeletedAt`), so a run another has taken the task from stamps nothing | Logged | 3 |
-| `teardownTaskWorktree` | `teardown.ts` (`safeTeardownWorktree`) | `{ taskId }` → the teardown kind, never its `reason` text | 30 min / 1 min | Re-derives from the tree and the remote. It takes no cancellation: it runs only in the exit's non-cancellable scope, where the signal fires only at its own timeout or at a worker shutdown, when the process is about to end it anyway, and a salvage cut mid-push saves nothing a retry wouldn't | Never throws | 3 |
+| `teardownTaskWorktree` | `teardown.ts` (`safeTeardownWorktree`) | `{ taskId }` → the teardown kind, never its `reason` text | 30 min / 1 min | Re-derives from the tree and the remote. It takes no cancellation: it runs only in the exit's non-cancellable scope, where the signal fires only at its own timeout or at a worker shutdown, when the process is about to end it anyway, and a salvage cut mid-push saves nothing a retry wouldn't | The salvage never throws; a failed read of the task does, and is retried | 3 |
 | `reconcileTaskPr` | `reconcile-task-pr.ts` | `{ taskId }` → `{ prNumber: number \| null }` | 2 min / — | Lists open PRs from the task's branch into the default branch, the request ending at 25 s or at the activity's cancellation; `attachTaskPr` for one. A skill draft's PR is matched at its published commit, then closed ([Closing a PR](#closing-a-pr-confirmed)) | Logged; an `unreachable` close throws | 3 |
 | `notifyCodingStream` | `notify-coding-stream.ts` | `{ taskId, phase, notice: "failed" \| "ended" }`, or `{ taskId, phase: "execute", notice: "handed_off", tokens }` → — | 30 s / — | Builds the message from the row; the handed-off banner shows the session's own tokens from `runExecuteSession`, not the row's, which sums a fix pass's into the task's | Logged | 3 |
 
@@ -762,6 +762,7 @@ verify:  claim ─lost→ skipped
          → create sandbox (stage) → stage tree
          → create sandbox (suite) → run verify
              ─hand_back→ release verify sandbox → hand back for fix  ── hand-off committed
+         (stage tree ─hand_back→ the same; ─unavailable→ release, wait, image, create stage again)
          → create sandbox (publish) → publish tree
          → release verify sandbox → presubmit
              ─fail→ fail presubmit → exit
@@ -796,7 +797,7 @@ Whether the workflow itself is cancelled is read from its scope, since `isCancel
 
 **One non-cancellable scope.** `recordRunFailure` and the exit run in one `CancellationScope.nonCancellable`: a cancelled scope can't schedule activities, and a non-cancellable one is never considered cancelled ([cancellation scopes](https://docs.temporal.io/develop/typescript/workflows/cancellation-scopes)). The exit sends nothing: the announcement is owed with the failure, so an unreachable publisher can't hold cleanup.
 
-**Quiescence before destruction.** A timed-out activity may still run in a stalled process, and an exec handle can settle before its container lets go, so the exit removes the task's containers through their rows, and tears the worktree down only when `releaseTaskSandbox` reports none left: `deleteByTaskId` resolves only once each container is confirmed gone, one another path is still removing included, and a container not confirmed in 20 s keeps its live row, so a retried release finds it again ([sandbox.md → Lifecycle](sandbox.md#lifecycle-confirmed)); that ends every exec in them (CLI, suite, push). `unconfirmed` keeps the tree (a kept tree, [Worktree teardown](#worktree-teardown-proposed)), as does a lost `allocateTaskWorktree`, host-side work the exit can't stop; both log the task. A lost `runPresubmit` leaves only its scratch ref, which is inert. A container created after the sweep goes to the reaper's TTL pass.
+**Quiescence before destruction.** A timed-out activity may still run in a stalled process, and an exec handle can settle before its container lets go, so the exit removes the task's containers through their rows, and tears the worktree down only when `releaseTaskSandbox` reports none left: `deleteByTaskId` resolves only once each container is confirmed gone, one another path is still removing included, and a container not confirmed in 20 s keeps its live row, so a retried release finds it again ([sandbox.md → Lifecycle](sandbox.md#lifecycle-confirmed)); that ends every exec in them (CLI, suite, push). `unconfirmed` keeps the tree (a kept tree, [Worktree teardown](#worktree-teardown-confirmed)), as does a lost `allocateTaskWorktree`, host-side work the exit can't stop; both log the task. A lost `runPresubmit` leaves only its scratch ref, which is inert. A container created after the sweep goes to the reaper's TTL pass.
 
 **GitHub.** A push of the task's branch at one sha is idempotent upstream: a repeat is a fix pass pushing a descendant, and the teardown's salvage reads the remote. A PR create is not, so `openPullRequest` adopts only an open PR from the configured repository's task branch into the default branch at the published sha, the revision verify passed. `reconcileTaskPr`, on a row that is `failed` or `cancelled`, attaches an open PR from that branch into the default branch, whatever its sha but for [a skill draft's](#closing-a-pr-confirmed), and advances nothing. `attachTaskPr(tx, id, metadata)` is the one write outside ownership: `SET pr_metadata WHERE status IN ('pushed', 'pr_open', 'failed', 'cancelled') AND pr_metadata IS NULL`, returning `attached`; when it sets nothing, one read of the row returns `already` (the same PR), `conflict` (another PR, logged, never overwritten) or `not_attachable` (no row, or a status before the push). Its writers are `recordPrOpened`, the exit's `reconcileTaskPr` and the cutover re-arm.
 
@@ -842,7 +843,7 @@ Each orchestrator has its own lane scope keyed on `taskId`, limit 1: `lane:codin
 
 A coding run's workflow fails only when its designed channel couldn't run: an exit activity exhausted its attempts, a claim or `checkExecutable` failed before the `try`, the workflow was cancelled (after its cleanup) or terminated, or the lane threw. The lane reports each as `flow/function.failed` ([Lane](orchestration-temporal.md#lane)) with `childRunId` (the child's first execution's run id, absent when it never started) and the event id `failed:<jobId>@<childRunId>`, or `failed:<jobId>` without one: the report names the execution whose token the row holds, and a later execution of the same job id reports under its own id.
 
-**What the consumer receives is closed.** `coding-task-run-failed` starts only for the four orchestrator functions, through `where` ([Surface](orchestration-temporal.md#surface)). Their triggers carry ids only, and each coding workflow turns any `TemporalFailure` that reaches its top, other than its own cancellation, into a non-retryable `ApplicationFailure` of type `coding_run_failed` with the one detail `{ kind: "coding_run_failed", phase }`; any other throw is a workflow-task failure, which stalls the run. So the report's `failure` is that, or null (a cancel, a terminate, a timeout). The workflow parses it with `CodingRunReportSchema`; a failure the schema refuses is a producer's breach, logged at error, and the report is reconciled with `failure` as null. It reads `functionId`, `jobId`, `childRunId`, `reason`, the phase and the trigger's `taskId`, `fixPass` and `approvedAt`, and calls `reconcileCodingRun` (`agent/coding/reconcile-coding-run.ts`; 30 s, 4 attempts), which tries the rows below in order in one transaction, `task-failed-<taskId>` owed in it. A claim activity still running after its run ended commits against the trigger's row; under one snapshot that conflicts with the trigger arm's UPDATE (`40001`), and the transactor's retry reads the claimed row, which the token arm matches:
+**What the consumer receives is closed.** `coding-task-run-failed` starts only for the four orchestrator functions, through `where` ([Surface](orchestration-temporal.md#surface)). Their triggers carry ids only, and each coding workflow turns any `TemporalFailure` that reaches its top, other than its own cancellation, into a non-retryable `ApplicationFailure` of type `coding_run_failed` with the one detail `{ kind: "coding_run_failed", phase }`; any other throw is a workflow-task failure, which stalls the run. So the report's `failure` is that, or null (a cancel, a terminate, a timeout). The workflow parses the report with `CodingRunReportSchema` and its failure with `CodingRunFailureSchema`; a failure that schema refuses is a producer's breach, logged at error, and the report is reconciled with `failure` as null. It reads `functionId`, `jobId`, `childRunId`, `reason`, the phase and the trigger's `taskId`, `fixPass` and `approvedAt`, and calls `reconcileCodingRun` (`agent/coding/reconcile-coding-run.ts`; 30 s, 4 attempts), which tries the rows below in order in one transaction, `task-failed-<taskId>` owed in it. A claim activity still running after its run ended commits against the trigger's row; under one snapshot that conflicts with the trigger arm's UPDATE (`40001`), and the transactor's retry reads the claimed row, which the token arm matches:
 
 | The row | Write |
 |-|-|
@@ -929,11 +930,11 @@ stateDiagram-v2
 | A restart while a verify run holds a container | `failed: sandbox_not_released` | `stageTree`, `runVerify` and `publishTree` run only in the container their run created, live in this process; one the previous instance started fails the task `sandbox_not_released`, and the exit's release removes it. No exec runs in a container boot's crash reconcile is killing. |
 | No coding sandbox is configured | Nothing new admitted: `delegate` refuses | The database-only activities (`claimCodingTask`, `checkExecutable`, `readHandOff`, `readVerifyHandOff`, `recordRunFailure`, `notifyCodingStream`, `reconcileCodingRun`), a `releaseTaskSandbox` that returns `removed`, and a `teardownTaskWorktree` that keeps the tree and returns `errored` are registered either way, so a run that starts fails its task at its first sandbox activity, its exit still sends the notice, and the report still reconciles; the cutover releases the askpass dir of a `queued`, approved, `pending_fix`, `pending_verify`, `verifying` or `pushed` task and abandons it ([Cutover re-arm](#cutover-re-arm)). |
 | The exit's sandbox release is `unconfirmed` | `failed` or `cancelled`, tree kept | **Residual:** a kept tree; the container goes to the reaper's TTL pass. |
-| An exit activity exhausts its attempts after the row is `failed` | `failed`, announced, tree maybe kept | The exit runs once; its failure fails the workflow. The announcement was owed with the failure; the report reads the row and writes nothing. A teardown that fails keeps the tree ([Worktree teardown](#worktree-teardown-proposed)). |
+| An exit activity exhausts its attempts after the row is `failed` | `failed`, announced, tree maybe kept | The exit runs once; its failure fails the workflow. The announcement was owed with the failure; the report reads the row and writes nothing. A teardown that fails keeps the tree ([Worktree teardown](#worktree-teardown-confirmed)). |
 | The result of `parkPlan`'s last attempt lost after it committed | `awaiting_approval` | The exit reads `left` moved from `parking` and sends `notifyPlanFinalized`, the keyboard as the row's stamp says; nothing is released. **Residual:** if a successor took the task and it has ended since, the exit reads that end as its own and removes the successor's containers. |
 | The relay or Temporal is down after a hand-off or failure commits | Parked or `failed`, the event `pending` | The relay sends it once Temporal is back ([owed-events.md → Failure modes](owed-events.md#failure-modes)). |
 | The dispatcher refuses a hand-off's owed trigger | Parked, the event `refused` | **Residual:** the task holds its admission slot until an operator runs `cogmo events owed retry` after a fix, or `cogmo coding cancel`; the `events:owed` check warns meanwhile. |
-| A deploy mid-session | `failed: run_terminated` | [Sandbox, restarts and deploys](#sandbox-restarts-and-deploys). |
+| A deploy mid-session | `failed: run_terminated` | [Sandbox, restarts and deploys](#sandbox-restarts-and-deploys). A deploy during `openPullRequest` ends the task `pr_open_failed` or `pr_validation_failed` instead, since its own abort reads as a failed request (`todo.md`). |
 | A deploy with a run between activities | Unchanged | Replay; `patched()` for a command-order change. |
 | Workflow-task failure (a bug, non-determinism) | The run stalled, its lane slot held | The server retries the task until a deploy fixes it ([Lane](orchestration-temporal.md#lane)). |
 | A duplicate trigger, within retention | One run | The lane drops it while queued or running, the server refuses it after. |
@@ -941,7 +942,7 @@ stateDiagram-v2
 | Two runs of one function for one task | One | The lane's limit 1, then the claim. |
 | A predecessor fails after its hand-off | Parked or a successor's | Its failure write reads `left` moved; the report's token arm matches only the predecessor's own execution, and its trigger arm only the predecessor's own unclaimed trigger state. |
 | A late report after its job id recurs past retention | The new execution's | The report carries the old run id, so neither arm matches the new token. |
-| Cancel at a parked status, or with the job queued in its lane | `cancelled` | The claim skips. **Residual:** the tree stays until the task's resources are swept. |
+| Cancel at a parked status, or with the job queued in its lane | `cancelled` | The claim skips. **Residual:** the tree stays on disk; nothing sweeps it. |
 | Cancel during allocation, image pull, container create | `cancelled` | The next owned write returns `left` ended; the exit reclaims. |
 | Cancel during a session, the suite, the push or the dry run | `cancelled` | The watch aborts the exec; `left` ended; the exit reclaims. A push that landed stays on the remote. |
 | Cancel between `pushed` and `pr_open` | `cancelled`, `pr_metadata` set if the PR opened | `recordPrOpened` writes the metadata and its transition reads `left` ended; or the exit's `reconcileTaskPr` attaches it. `pr-opened` is not sent. |
@@ -954,7 +955,7 @@ stateDiagram-v2
 | An approval arrives late (days) | `executing` | Nothing holds the task while it waits; `tryResumeTaskSandbox` misses and the create path runs. |
 | `coding-progress` starts after the plan finalized | Keyboard shown | The snapshot renders it ([Telegram coding progress](#telegram-coding-progress)). Other progress events before the subscription are lost ([Progress stream](#progress-stream-confirmed)). |
 | `followCodingTask` meets `no_channel` or exhausts its attempts | No keyboard for an unstamped `user` plan | **Residual:** the task waits in `awaiting_approval` until the user asks again or an operator cancels it. |
-| A failure no live subscriber renders (`run_terminated` from the report, `cutover_abandoned`, any reason after a restart) | `failed`, its `coding/task/failed` sent | The announcer posts only a skills-repo task's failures: its pre-submit's, its install command's, and any after a fix pass ([Announcing](#skills-repo-pre-submit-proposed)). On another repo that includes a fix session's own failure, since the task's progress ends with its first execute session. **Residual:** the user learns of it by asking ([Not in this slice](#not-in-this-slice)). |
+| A failure no live subscriber renders (`run_terminated` from the report, `cutover_abandoned`, any reason after a restart) | `failed`, its `coding/task/failed` sent | The announcer posts only a skills-repo task's failures: its pre-submit's, its install command's, and any after a fix pass ([Announcing](#skills-repo-pre-submit-confirmed)). On another repo that includes a fix session's own failure, since the task's progress ends with its first execute session. **Residual:** the user learns of it by asking ([Not in this slice](#not-in-this-slice)). |
 | The process restarts while a task runs | Progress lost for that task | Subscribers are in process. |
 | The process restarts while `parkPlan` runs or waits for its next attempt, or before the notice after it | `awaiting_approval` | The next worker parks the plan, but a channel follows a task only on `coding/task/start`, so `notifyPlanFinalized` publishes to no subscriber. **Residual:** an unstamped `user` plan shows no keyboard and holds its admission slot until `cogmo coding cancel`. |
 | The cutover lands mid-run | Re-armed, or `cutover_abandoned` | [Cutover re-arm](#cutover-re-arm). **Residual:** an abandoned task's tree stays on the host. |
@@ -965,18 +966,18 @@ stateDiagram-v2
 |-|-|-|
 | Unit | `recording-activity.test.ts` | A throw records `unexpected_error` and throws `recorded_at_source` with an `exit` that `readActivityFailure` parses; on a row the run doesn't own, `left`; an aborted `cancellationSignal` rethrows the cancellation untouched; a failing write throws a plain `Error`. Red first: a use case that throws under bare `resultActivity`. |
 | Unit (PGlite) | `store.test.ts` | `failTaskIfOwned`'s arms (`failed`, `ours`, `left` ended and moved, `not_found`); `failTaskAtTrigger` only at the exact pending state (a different stamp or pass writes nothing); `attachTaskPr`'s `attached`, `already` and `conflict`; an advance under another token is `stale`; `task-failed` owed in the failure's transaction and rolled back with it; `transitionTaskPendingFix` clears the verify output; `listTasksForCutover`. Red first: `failTaskIfNonTerminal` fails a successor's `verifying` row. |
-| Unit | each use case over fake deps (`claim-coding-task`, `check-task-credentials`, `plan-session`, `park-plan`, `check-executable`, `create-task-sandbox`, `execute-session`, `execute-outcomes`, `stage-tree`, `verify-stage`, `publish-tree`, `verify-publish`, `presubmit-stage`, `presubmit-hand-back`, `verify-outcomes`, `open-pr`, `reconcile-task-pr`, `close-task-pr`, `fetch-task-tip`, `record-run-failure`, `reconcile-coding-run`) | Each outcome arm; text stays on the row; a hand-off and its owed trigger commit together; the container is removed before the hand-off; a failing suite owes `coding/task/failed` alone; `stageTree`, `runVerify` and `publishTree` refuse a container that is not the run's live one; `openPullRequest` adopts an existing PR before and after a failed create, a 422 included; `readVerifyHandOff` resolves a lost hand-back or PR record from one read; a claim under an old execution's token is `lost`. |
+| Unit | each use case over fake deps (`claim-coding-task`, `check-task-credentials`, `plan-session`, `plan-gate-stage`, `check-executable`, `create-task-sandbox`, `execute-session`, `execute-outcomes`, `stage-tree`, `verify-stage`, `publish-tree`, `verify-publish`, `presubmit-stage`, `presubmit-hand-back`, `verify-outcomes`, `open-pr`, `reconcile-task-pr`, `close-task-pr`, `fetch-task-tip`, `record-run-failure`, `reconcile-coding-run`) | Each outcome arm; text stays on the row; a hand-off and its owed trigger commit together; the container is removed before the hand-off; a failing suite owes `coding/task/failed` alone; `stageTree`, `runVerify` and `publishTree` refuse a container that is not the run's live one; `openPullRequest` adopts an existing PR before and after a failed create, a 422 included; `readVerifyHandOff` resolves a lost hand-back or PR record from one read; a claim under an old execution's token is `lost`. |
 | Integration | `hand-on-retries.integration.test.ts` | The real hand-on writes and credentials gate on the file's database: a first attempt that fails before its commit, or commits and loses its result, still advances the task once with its event owed once; a write out of attempts fails the task `unexpected_error`, runs the exit and frees the lane; an operator's cancel during `recordPrOpened`'s read ends the task `run_terminated`. |
 | Unit | `task-watch.test.ts` | Losing ownership aborts the exec within one poll; a failed read changes nothing; Temporal's abort throws a `CancelledFailure`, the watch's returns `left`. |
 | Unit | `rearm-coding-tasks.test.ts` | The action per status, cleanup before a parked trigger; a second run lands on the same ids and fails nothing twice. |
-| Unit | `bundle.test.ts`, `define.test.ts`, `task-functions.test.ts` | The workflow files bundle with no forbidden import; the execute functions share one scope and limit (`task-functions.test.ts`); `where` keeps a non-coding report from starting `coding-task-run-failed`; `CodingRunReportSchema` refuses a failure other than `coding_run_failed`; the lane's report carries the child's run id and its id. |
-| Unit, replay | `temporal/flow/replay.test.ts` | Histories `coding-task-start`, `coding-task-start-cancelled`, `coding-task-start-shutdown`, `coding-task-start-left`, `coding-task-start-kept-worktree`, `coding-task-start-lost-hand-off`, `coding-task-execute`, `coding-task-execute-fix`, `coding-task-execute-shutdown`, `coding-task-execute-lost-hand-off`, `coding-task-verify`, `coding-task-verify-hand-back`, `coding-task-verify-presubmit-failed`, `coding-task-verify-pr-failed`, `coding-task-verify-lost-push-mark`, `coding-task-verify-unrecorded-failure`, `coding-task-verify-sessions`, `coding-task-verify-publish-failed`, `coding-task-verify-suite-hand-back`, `coding-task-verify-install-hand-back`, `coding-task-run-failed`, `coding-progress`, recorded with `RECORD=1` by the integration files below. |
+| Unit | `bundle.test.ts`, `define.test.ts`, `task-functions.test.ts` | The workflow files bundle with no forbidden import; the execute functions share one scope and limit (`task-functions.test.ts`); `where` keeps a non-coding report from starting `coding-task-run-failed`; `CodingRunFailureSchema` refuses a failure other than `coding_run_failed` (`run-exit.test.ts`); the lane's report carries the child's run id and its id. |
+| Unit, replay | `temporal/flow/replay.test.ts` | Histories `coding-task-start`, `coding-task-start-cancelled`, `coding-task-start-shutdown`, `coding-task-start-left`, `coding-task-start-kept-worktree`, `coding-task-start-lost-hand-off`, `coding-task-execute`, `coding-task-execute-fix`, `coding-task-execute-shutdown`, `coding-task-execute-lost-hand-off`, `coding-task-verify`, `coding-task-verify-hand-back`, `coding-task-verify-presubmit-failed`, `coding-task-verify-pr-failed`, `coding-task-verify-lost-push-mark`, `coding-task-verify-unrecorded-failure`, `coding-task-verify-sessions`, `coding-task-verify-publish-failed`, `coding-task-verify-suite-hand-back`, `coding-task-verify-install-hand-back`, `coding-task-verify-install-waits`, `coding-task-run-failed`, `coding-progress`, recorded with `RECORD=1` by the integration files below. |
 | Integration | `plan.integration.test.ts`, `execute.integration.test.ts`, `verify.integration.test.ts` | With stubbed activities on the file's task queue: a lost claim; each `RunExit`; `left` moved touches nothing; an exhausted exit activity fails the run with one exit; a cancel during the exit or answered by a mapped failure ends it cancelled; the workflow's own cancel waits for the activity, runs `recordRunFailure` and the exit in `nonCancellable` and rethrows. |
 | Integration | `verify-orchestrator.integration.test.ts` | The real verify activities through the flow harness, from `pending_verify`, against Gitea and a sandbox that runs the suite and git on the host: a passing suite ends `pr_open` with the branch pushed; a failing one with a fix pass left ends `pending_fix` with its output in `verify_findings` and nothing pushed; one with none left ends `failed: verify_failed`, pushes the WIP ref and removes the tree; a Cancel mid-suite stops it within the poll. Run with their peers ([testing.md](../.agents/rules/testing.md)). The Local-Docker flow from start to `pr_open` is a manual check. |
 | Integration | `plan-no-sandbox.integration.test.ts` | On a worker registered as boot registers it with no coding sandbox, a plan run fails its task at its first sandbox activity and its exit still sends the notice. |
 | Integration | `run-failed.integration.test.ts` | A terminated run fails its task `run_terminated` once; a job that failed before its claim fails its parked task; a predecessor's report leaves the successor's task alone. |
 | Integration | `coding-shutdown.integration.test.ts` | A worker shut down mid-plan and mid-execute, and a second worker on the queue: the session's activity fails typed `WorkerShutdown`, the task ends `failed: run_terminated` once, its container and tree are removed, no second session starts, and the lane runs its next job. |
-| Integration | `transport/coding-progress.integration.test.ts` | `follow_coding_task` reaches the Telegram subscriber once per task and chat; a follow after the plan finalized renders the keyboard; a channel without it answers `unsupported`. |
+| Integration | `transport/coding-progress.integration.test.ts` | A redelivered start follows the task once. That a late follow renders the keyboard is `progress-subscriber.test.ts`'s, and `unsupported` the adapters' tests'. |
 
 ### Build order
 
@@ -1014,7 +1015,7 @@ Docs move with each PR.
 - Re-following progress after a restart.
 - An integration test of a `TimeoutFailure` read as `run_terminated`, with the containers removed before the teardown: the activities' timeouts are the workflow's constants, so the harness can't shorten one, and the shortest is 30 s.
 
-## Skills-repo pre-submit `[proposed]`
+## Skills-repo pre-submit `[confirmed]`
 
 A coding task on the skills repo ends in a PR that the auto-register deploys ([skills.md → Where the classifier runs](skills.md#where-the-classifier-runs)). A register refusal reaches the owner as a message after the task has ended, and never reaches the author. Register makes checks that the CLI's `.cogmo/verify` does not:
 
@@ -1042,7 +1043,7 @@ verify:  claim → credentials → stageTree → runVerify → publishTree → r
                                          pending_fix ──▶ execute: fix pass ──▶ pending_verify ──▶ verify
 ```
 
-- **After the push.** Register reads commits: `locateSkill` diffs `main...tip` and reads the author's commits, and every later check reads blobs at the tip. That commit exists once `publishTree` makes it. Nothing earlier can be read the way register reads it. The host runs no git in a sandbox-written tree ([Worktree teardown](#worktree-teardown-proposed)), and `SandboxSession` has no file read, so reading the tree through the sandbox would mean re-implementing register's git reads over a file list.
+- **After the push.** Register reads commits: `locateSkill` diffs `main...tip` and reads the author's commits, and every later check reads blobs at the tip. That commit exists once `publishTree` makes it. Nothing earlier can be read the way register reads it. The host runs no git in a sandbox-written tree ([Worktree teardown](#worktree-teardown-confirmed)), and `SandboxSession` has no file read, so reading the tree through the sandbox would mean re-implementing register's git reads over a file list.
 - **Register's read.** `runPresubmit` fetches the pushed branch from `remote_url` into the bare repo, as `autoRegisterSkill` does, under `refs/cogmo-presubmit/<task-id>-<run>-<fixPass>-<attempt>`, one flat ref per activity attempt, where `<run>` is the first 16 hex digits of the run token's SHA-256 (the token's `:` is not allowed in a ref name). No attempt, pass or run shares a ref, and none nests beneath another, so a ref an earlier build left at `refs/cogmo-presubmit/<task-id>` never blocks the fetch. That ref sits outside `refs/heads/`, so no `cogmo skills register --branch` can name it, and the activity deletes it when the dry run returns. The fetch reaches the PAT through `withGitAskpass` inside the activity. The dry run judges the fetched tip, the one the auto-register will fetch. A fetched sha other than `publishTree`'s, when something else pushed the branch, is `unavailable` (`branch_moved`): the PR names `publishTree`'s sha, and register will judge the other.
 - **After `runVerify`**, so the dry run's sessions are spent only on a tip that passed `.cogmo/verify`, and a finding never competes with a red suite.
 - **Before `markPushed`**, so a refused tip opens no PR and reaches no register.
@@ -1054,7 +1055,7 @@ verify:  claim → credentials → stageTree → runVerify → publishTree → r
 | Register step | In the dry run |
 |-|-|
 | 1. Lock | no: it is inside the deploy transaction |
-| 2. Base, and the spec comparison, for a draft's register | both read-only: with S10 spec drift is a finding; a moved base is a `base_moved` verdict once drafts edit live skills |
+| 2. Base, and the spec comparison, for a draft's register | both read-only: for a draft's task, a manifest that differs from the approved one is a `spec_drift` finding; a moved base is a `base_moved` verdict once drafts edit live skills |
 | 3. Fast-forward | yes, read-only; `main` not an ancestor of the tip is `stale_base`, and the dry run stops there, as register does |
 | 4. Read and classify | yes: host-side, no session. A `blocked` tier is a verdict, not a finding: the dry run goes on through step 5, and a refusal there wins over it, as register's would |
 | 5. Lockfile, Pyodide, CPython checks, schemas, ajv | yes: sandbox sessions, and nothing of the deploy written |
@@ -1069,10 +1070,10 @@ type RegisterDryRun =
   | { kind: "blocked"; sha: string; reasons: readonly SkillRiskReason[] }   // joins with the blocked tier
   | { kind: "refused"; sha: string; findings: readonly string[] }  // register's terminal rejections, as RegisterResult.errors writes them
   | { kind: "stale_base"; sha: string; mainSha: string }
-  | { kind: "unavailable"; sha: string | null; cause: DryRunUnavailable; detail: string };
-type DryRunUnavailable =
-  | "registrar_unavailable" | "schema_import_unavailable" | "lockfile_transport"  // register's pausing rejections
-  | "fetch_failed" | "branch_moved" | "deadline";
+  | { kind: "unavailable"; sha: string; cause: RegisterPause; detail: string };
+type RegisterPause =
+  "registrar_unavailable" | "schema_import_unavailable" | "lockfile_transport";  // register's pausing rejections
+// the stage adds three causes of its own, with a null sha where nothing was fetched: "fetch_failed", "branch_moved", "deadline"
 // once drafts edit live skills, a draft's dry run adds (PresubmitVerdictSchema holds it already) | { kind: "base_moved"; sha: string; liveGitSha: string | null }
 ```
 
@@ -1086,9 +1087,9 @@ type DryRunUnavailable =
 
 A `refused` verdict with a fix pass left moves the task to `pending_fix`, owing `coding/task/presubmit-refused` in the same transaction. That event starts `coding-task-execute-fix`, the execute workflow's second function. It claims `pending_fix → executing`, creates a fresh sandbox, and starts a fresh execute session (`claude -p`, no `--resume`, with [an author without a shell](#a-repo-whose-author-runs-no-code-confirmed)'s flags) with the `fix` prompt ([Skeleton](#skeleton)), through `CodingBackend.fix`. The branch holds the work. Then the execute tail runs: `handOffToVerify`, owing `cli-done` at the pass. The next verify run runs `runVerify`, pushes and dry-runs again. No plan gate applies, since the pass works inside the approved plan.
 
-**The bound.** Two fix passes per task (`PRESUBMIT_FIX_PASSES`), so a task runs at most three execute sessions, three verify suites and three dry runs, then the real register. A refusal with no pass left fails the task `presubmit_refused`. So does a repeated refusal: a `refused` verdict that an earlier pass stored for the same tip sha under the same `releaseVersion`, since the same tip under the same release gets the same verdict, unless `[proposed]` a flaky or slowed test suite gave it ([skills.md → Register-time tests](skills.md#register-time-tests-confirmed-except-where-marked) → Determinism). `runPresubmit` reports it without a dry run ([Activities](#activities)), and an unchanged tip under a new release gets a fresh dry run. Failing beats opening the PR: register would reach the same verdict, such a suite aside, after paying for its sessions again, and the PR would only be closed.
+**The bound.** Two fix passes per task (`PRESUBMIT_FIX_PASSES`), so a task runs at most three execute sessions, three verify suites and three dry runs, then the real register. A refusal with no pass left fails the task `presubmit_refused`. So does a repeated refusal: a `refused` verdict that an earlier pass stored for the same tip sha under the same `releaseVersion`, since the same tip under the same release gets the same verdict. A flaky or slowed test suite is the exception, and the code makes none for it ([skills.md → Register-time tests](skills.md#register-time-tests-confirmed-except-where-marked) → Determinism). `runPresubmit` reports it without a dry run ([Activities](#activities)), and an unchanged tip under a new release gets a fresh dry run. Failing beats opening the PR: register would reach the same verdict, such a suite aside, after paying for its sessions again, and the PR would only be closed.
 
-**The sandbox.** Every verify run releases its sandbox and its askpass dir in `releaseVerifySandbox`, after the push and before the dry run, which needs neither; it removes the task's containers only once `confirmOwned` reads the row as the run's. So a hand-back owes the fix pass's trigger only after the release, which never removes the fix pass's container, though it carries the same task label. The fix pass never calls `tryResumeTaskSandbox`. It creates its sandbox through execute's create path: `checkTaskCredentials` (the Claude token), then `createTaskSandbox`, which removes the task's containers first. The container mounts the host tree, which holds the work and any commit verify made, and no askpass dir, as execute's does.
+**The sandbox.** Every verify run releases its sandbox, its askpass dir and its scratch directory in `releaseVerifySandbox`: after the push and before the dry run, which needs none of them, and before a hand-back or an install wait when nothing was pushed; it removes the task's containers only once `confirmOwned` reads the row as the run's. So a hand-back owes the fix pass's trigger only after the release, which never removes the fix pass's container, though it carries the same task label. The fix pass never calls `tryResumeTaskSandbox`. It creates its sandbox through execute's create path: `checkTaskCredentials` (the Claude token), then `createTaskSandbox`, which removes the task's containers first. The container mounts the host tree, which holds the work and any commit verify made, and no askpass dir, as execute's does.
 
 **Budgets.** `task_token_budget` is the task's, and prompt guidance only ([Self-verify clause](#self-verify-clause)). The fix prompt names the token budget left after the recorded usage. A fix pass adds its usage to the row's: `runExecuteSession` writes through `addTaskResourceUsage`, which sums tokens and cost in one UPDATE, while every other execute run writes through `setTaskResourceUsage`. The same UPDATE records the pass as `resource_usage.counted_fix_pass` and runs only while the recorded pass is below this one, so a repeat after a lost result adds nothing. Both writes carry the run's token.
 
@@ -1100,7 +1101,7 @@ A `refused` verdict with a fix pass left moves the task to `pending_fix`, owing 
 
 **Unit.** The `coding_tasks` row. A pass is its `presubmit_fix_passes`, the count of fix passes granted, from 0 to 2. Every claim, guard and id of a pass reads it.
 
-**States.** `pending_fix` joins `coding_task_status`. It means the pre-submit refused, or the suite failed ([Tests without credentials](#state-machine-1)), and a fix pass is owed, with no run holding the task: an automatic transient, by the naming convention.
+**States.** `pending_fix` joins `coding_task_status`. It means the pre-submit refused, or the install command or the suite failed ([Tests without credentials](#state-machine-1)), and a fix pass is owed, with no run holding the task: an automatic transient, by the naming convention.
 
 ```text
 verifying ──passed, blocked, unavailable──▶ pushed → pr_open
@@ -1116,7 +1117,7 @@ Every non-terminal status, `pending_fix` included, keeps its `→ failed` and `�
 | `verifying`, no status change | verify, `runPresubmit` | conditional on `verifying`; skipped when the row already holds this run's verdict for this pass, or a repeated refusal | `presubmit_verdict`, keyed by this run and pass | a re-run tells its own earlier write from an earlier pass's refusal by the key |
 | `pending_verify → verifying` | verify, `claimCodingTask` | the verify claim, also matching `presubmit_fix_passes` to the trigger's `fixPass` | `claimed_by_run_id` | a trigger from an earlier pass loses here |
 | `verifying → pushed` | verify, `markPushed` ([Task lifecycle](#task-lifecycle-confirmed)) | a `passed`, `blocked` or `unavailable` verdict, or `base_moved`, which the stage reads and nothing writes before drafts edit live skills | — | `base_moved` ends nothing here: the draft's register ends the draft ([skills.md → Coding failures](skills.md#coding-failures)). `blocked` is the owner's call: the author cannot fix a deployment that lacks enforcement, so register writes the `blocked` deploy row, and once the `blocked` tier ships the draft parks at `risk_blocked` for the owner's Override. `unavailable` is skipped, neither paused nor failed: `coding_tasks` has no pausing state, failing would end the task on an outage, and register runs the same checks again with its own pausing outcome |
-| `verifying → pending_fix` | verify, `handBackForFix` | conditional on `verifying` under this run's token, on the row's verdict being `refused` and keyed to this run at pass `$n`, and on `presubmit_fix_passes = $n`, where `$n` is the trigger's `fixPass` and `$n < 2`; taken only when `runPresubmit`'s decision is `hand_back`, so is not a repeated refusal | `presubmit_fix_passes = $n + 1`, `verify_output` cleared; `coding/task/presubmit-refused` follows only when it fires | [The fix pass](#the-fix-pass) |
+| `verifying → pending_fix` | verify, `handBackForFix` | conditional on `verifying` under this run's token, on a `refused` verdict or `verify_findings` keyed to this run at pass `$n`, and on `presubmit_fix_passes = $n`, where `$n` is the trigger's `fixPass` and `$n < 2`; taken only when `runPresubmit`, `stageTree` or `runVerify` decided `hand_back`, so never for a repeated refusal | `presubmit_fix_passes = $n + 1`, `verify_output` cleared; `coding/task/presubmit-refused` follows only when it fires | [The fix pass](#the-fix-pass) |
 | `pending_fix → executing` | execute, `claimCodingTask` at the fix pass | conditional on `pending_fix` and `presubmit_fix_passes` equal to the trigger's `fixPass` | `claimed_by_run_id` | — |
 | `verifying → failed` | verify, `failPresubmit` | conditional on `verifying` under this run's token; a `refused` verdict that is repeated (keyed to an earlier pass, whose refusal of the same tip and release `runPresubmit` returned) or has no pass left, or `stale_base` | `presubmit_refused` with the findings, or `presubmit_stale_base` with both shas | `refused`: [The bound](#the-fix-pass). `stale_base`: register refuses the tip whatever the author changes, since `main` only moves forward. The fix is a merge of `main`, which Cogmo makes at an attempt's start (S9), and the sandbox's `origin/main` can lag the bare repo's. Failing here spares register's sessions and a PR, and S10 reads it as a new attempt |
 
@@ -1144,7 +1145,7 @@ Both claims match the pass, so a trigger from an earlier pass, redelivered or re
 | Activity | Run | Notes |
 |-|-|-|
 | `runPresubmit` | verify, every repo | Returns `proceed`, `hand_back` or `fail`, never the verdict. A task outside the skills repo proceeds at once. Otherwise it reads the row's verdict first, with three outcomes. (1) A verdict keyed to this run and pass is its own earlier commit, whose result Temporal lost: it decides from it with no second dry run. (2) A `refused` verdict an earlier pass stored for the same tip sha and `releaseVersion` decides `fail`, and nothing is written. (3) Anything else runs the fetch and the dry run, deletes the scratch ref, then writes the verdict under this run's key and decides from it. Heartbeats, and a Cancel or the run's own cancellation always wins over the dry run |
-| `releaseVerifySandbox` | verify, after the push | `confirmOwned`, then `deleteByTaskId` and the askpass dir's release; `left` when the row is no longer the run's |
+| `releaseVerifySandbox` | verify, after the push, and before a hand-back or an install wait | `confirmOwned`, then `deleteByTaskId` and the askpass dir's release; `left` when the row is no longer the run's |
 | `handBackForFix` | verify, `hand_back` | Conditional under the token. When it fires, its transaction records `presubmit-refused` owed, `{ taskId, fixPass: $n + 1 }` under id `presubmit-refused-<taskId>-f<n+1>`, and the relay is woken after the commit |
 | `failPresubmit` | verify, `fail` | Conditional `verifying → failed` under the token, owing `task-failed-<taskId>`; the exit tears the worktree down, as on verify's other failure exits |
 
@@ -1184,7 +1185,7 @@ A draft is the outer loop. In its first version an exhausted pre-submit, a regis
 
 **Credentials.** The dry run is a draftless register for credentials, on a draft's task too. Where the egress proxy is on, it takes its own `skill_register_sessions` row ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → Draftless register phases), so its sessions hold the egress credentials a draftless register's hold. With S10b it never moves the attempt's `verify_phase`, which the draft's verify and register stages own.
 
-Under S10 the draft reports its own attempts, so the announcer skips a `skill_draft` task.
+The draft reports its own attempts, so the announcer skips a `skill_draft` task, whose conversation is null.
 
 ### Residual
 
@@ -1214,7 +1215,7 @@ An `unavailable` verdict judged nothing.
 
 That is 1.11k to 1.32k production lines. Tests run two to three times that: replay tests on both orchestrators, PGlite tests of the guards and CHECKs, a migration test, and a test that a tip the dry run passes registers. The skill-authoring e2e dry-runs the commit its task container pushes ([testing.md](testing.md#skill-authoring-integration-confirmed) → What runs and what replays). Slice 3 holds together, since a `pending_fix` with no claimant strands the task; `cogmo coding cancel` is the owner's way out, as for a task stuck at `pending_verify`. Nothing here is new infrastructure.
 
-## Draft tasks `[proposed]`
+## Draft tasks `[confirmed]`
 
 A skill draft authors each attempt through a coding task of its own ([skills.md → The coding task](skills.md#the-coding-task)). The draft's workflow starts the task and reads its row until it is terminal. The task is an ordinary one: the same statuses, claims, workflows, events and cancel, with no new activity. What differs is where it comes from, what its branch is called, what it starts from, and who reports its end. Two failures that are nobody's fault, a package index that is down and a spent usage limit, are told apart for every task.
 
@@ -1249,7 +1250,8 @@ Every place that reads the source, or acts on a finished skills-repo task:
 | The cutover re-arm (`rearm-coding-tasks.ts`) | an unstamped `awaiting_approval` is approved, as `evolution`'s; every other status takes its existing arm |
 | `autoRegisterSkill` | skipped, `draft_task`, read from the row in its snapshot transaction. The draft registers its own attempt |
 | `announceTaskFailure` | skipped by its existing `no_conversation` arm. The draft turns the failure into a finding, a new attempt or a park |
-| `reconcileTaskPr` | closes the PR it attaches ([Closing a PR](#closing-a-pr-confirmed)) |
+| `reconcileTaskPr` | closes the PR it attaches, which it matches at the task's `published_commit` ([Closing a PR](#closing-a-pr-confirmed)) |
+| `runPresubmit` | compares the tip's manifest with the draft's approved one (`spec_drift`) |
 
 Two CHECKs hold the shape. The first lists the sources that exist without naming the new one, so it shares the `ADD VALUE`'s migration file, and a later source joins the list in its own; the second comes with its column, in a later file.
 
@@ -1286,7 +1288,7 @@ A UUIDv7's first 48 bits are its millisecond, so names cut to them can be shared
 - `{ kind: "user", conversationId }`
 - `{ kind: "skill_draft", draftId, seed }`, which requires the idempotency key; `seed` is null, or `from` and the findings one by one ([The seed](#the-seed-confirmed))
 
-`startDraftTask` calls it and moves the draft in the same transaction ([skill-drafts.md](skill-drafts.md#transitions)). A refusal is the value `rejected`: the transaction writes nothing and the draft stays without a task. After the commit the caller does what `delegate` does: wakes the relay, and logs a refused owed event. Before the transaction it checks that a coding sandbox is configured, and parks at `sandbox_unavailable` when none is.
+`startDraftTask` calls it and moves the draft in the same transaction ([skill-drafts.md](skill-drafts.md#transitions)). A refusal is the value `rejected`: the transaction writes nothing and the draft stays without a task. After the commit the caller does what `delegate` does: wakes the relay, and logs a refused owed event. Before the transaction it checks that a coding sandbox is configured, and parks at `sandbox_unavailable` when none is, or at `repo_unconfigured` when there is no `skills` repo row. In it, a name that went live meanwhile parks at `skill_exists`. A `rejected` admission is tried again every 5 minutes.
 
 ### The seed `[confirmed]`
 
@@ -1372,7 +1374,7 @@ After the last wait a draft parks at `task_failed`, and Retry buys a new task. A
 
 **Residuals.** An index that answers for PyYAML and not for the skill's package is charged to the author, as is an outage that ends between the failure and the control. A toolchain that can never be fetched, a fault of the release, is waited for like an outage.
 
-**Register's own compile** (`skills/deps.ts`) takes the same control in its own container, since an outage can begin after this step: when `uv` refuses and the control fails too, it returns the existing `transport_failed` in place of `resolver_failed`, and register pauses (`lockfile_transport`) as for any compile that could not run. The pre-submit records that as `unavailable` and goes on to the PR, so no fix pass is spent, and a draft runs register's checks itself in `verifying`.
+**Register's own compile** (`skills/deps.ts`) takes the same control in its own container, since an outage can begin after this step: when `uv` refuses and the control fails too, it returns the existing `transport_failed` in place of `resolver_failed`, and register pauses (`lockfile_transport`) as for any compile that could not run. The pre-submit records that as `unavailable` and goes on to the PR, so no fix pass is spent, and a draft runs register's checks itself in `registering`.
 
 ### A usage limit `[confirmed]`
 
@@ -1385,7 +1387,7 @@ A session that the subscription's limit ended fails its task `usage_limited`, fo
 
 `coding_tasks.usage_resets_at`, nullable `TIMESTAMPTZ`, holds the reset: `resetsAt` of the session's last `rate_limit_event` whose `status` is `rejected`, when it lies ahead and within eight days, a day past the longest window; otherwise null. `failOwnedTask` writes it with the reason, in its one UPDATE. `chk_coding_tasks_usage_reset`: `usage_resets_at IS NULL OR failure_reason IS NOT DISTINCT FROM 'usage_limited'`, since a bare `=` passes a null reason. It names the new reason, so it goes in the migration file after the `ADD VALUE`.
 
-- **A draft** waits and goes on after the reset ([skills.md → Coding failures](skills.md#coding-failures)).
+- **A draft** parks at `task_failed`, its card naming the reset, until the owner taps Retry. `[proposed]` With S10b it waits and goes on after the reset by itself ([skills.md → Coding failures](skills.md#coding-failures)).
 - **A user's own task**, or another automated one, ends. The failure names the reset time; nothing starts it again, since its conversation has moved on, and the user asks again. It keeps no slot and no container.
 - **What the limit costs.** At the plan, a worktree and a container. Later, the session's unpublished edits, as with any session that dies.
 
@@ -1500,7 +1502,7 @@ stageTree ──unavailable──▶ release → wait → image → create(stage
 
 **`publishTree`** `{ taskId, token, state, stagedSha }` → `{ branchSha }` \| `RunExit` runs no git inside the worktree's repository, whose config and hooks the task could write:
 
-1. `init --bare` a scratch repository in the container, and fetch the worktree's HEAD and the task's `baseSha` into it with the salvage's fetch hardening ([Worktree teardown](#worktree-teardown-proposed)). A HEAD other than `stagedSha` is `push_failed`. Only `git-upload-pack` reads the worktree's config, and it runs no hook or filter.
+1. `init --bare` a scratch repository in the container, and fetch the worktree's HEAD, and the task's `baseSha` when it is the parent, into it with the salvage's fetch hardening ([Worktree teardown](#worktree-teardown-confirmed)). A HEAD other than `stagedSha` is `push_failed`. Only `git-upload-pack` reads the worktree's config, and it runs no hook or filter.
 2. Resolve the parent, the first that applies, a published commit fetched from `remote_url`:
    - the row's `published_commit`;
    - the sha of the row's `refused` pre-submit verdict, for a task first pushed by a release without `published_commit`;
@@ -1671,7 +1673,7 @@ Each slice's migration adds its own columns ([Slices](#slices-1)). `author_runs_
 | 2 `[confirmed]` | `verify_findings`, the hand-back after a failed suite, `chk_coding_tasks_fix_owed`, the fix prompt |
 | 3 `[confirmed]` | `author_runs_code`, `verify_install_command`, `install_failed`, the restricted author, `.cogmo/prepare`, the networkless suite, `--only-binary` at register |
 
-## Autonomy Gates `[proposed]`
+## Autonomy Gates `[confirmed]`
 
 Two gates remain: plan approval (human reviews + approves the plan before execute) and merge (human reviews + merges the PR). The execute phase runs unattended inside the sandbox container — there is no per-tool-call runtime permission gate.
 
@@ -1699,7 +1701,7 @@ This keeps automated self-improvement flows non-blocking while preserving a huma
 During execute phase. **The sandbox container is the security boundary.** There is no runtime per-tool-call permission gate; the CLI runs to completion against its prompt without bidirectional control-channel back-pressure. Two reasons this is the right call:
 
 1. **The CLI doesn't expose the gate we'd need without explicit opt-in.** Anthropic's stream-json control protocol routes per-tool decisions through stdin/stdout only when `--permission-prompt-tool stdio` is passed (verified by reading the `@anthropic-ai/claude-agent-sdk` source: the SDK adds that flag only when a `canUseTool` callback is supplied, and OAuth-token auth is ToS-blocked from using the Agent SDK at all). Cogmo's CLI invocation doesn't pass it, so the CLI resolves every tool decision locally; a wrapper that reads `control_request` frames and writes `control_response` is reading frames that never arrive.
-2. **The blast radius is bounded by sandbox + credential hygiene.** The namespaces of the supported rootless daemon isolate the filesystem; the Docker API proxy rebuilds every container and exec create from an allowlist, so no child is privileged, joins a host namespace or mounts a host path, forwards container and exec requests only for the task's own containers, and lets image creates only pull and through the registry-host rule; networks and volumes are held to the task's own, under a create policy and a cap. What the proxy leaves open is under [sandbox.md → Enforced today](sandbox.md#enforced-today-confirmed). The task container runs with no capabilities and under `no-new-privileges` ([sandbox.md → Hardening](sandbox.md#hardening-proposed)). The session holds the Claude OAuth token and no other credential. It has network access, so a hijacked session can use that token until the task ends. The verify container, which runs the repo's suite, also holds the configured `github_identity:<name>` PAT, whose GitHub permissions cap what `git push` / `gh` can do, and the SSH signing key. On a rootless daemon an escape from the container reaches the daemon's user ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)). The remaining surface has two parts:
+2. **The blast radius is bounded by sandbox + credential hygiene.** The namespaces of the supported rootless daemon isolate the filesystem; the Docker API proxy rebuilds every container and exec create from an allowlist, so no child is privileged, joins a host namespace or mounts a host path, forwards container and exec requests only for the task's own containers, and lets image creates only pull and through the registry-host rule; networks and volumes are held to the task's own, under a create policy and a cap. What the proxy leaves open is under [sandbox.md → Enforced today](sandbox.md#enforced-today-confirmed). The task container runs with no capabilities and under `no-new-privileges` ([sandbox.md → Hardening](sandbox.md#hardening-proposed)). The session holds the Claude OAuth token and no other credential. It has network access, so a hijacked session can use that token until the task ends. The PAT and the signing key are in verify's publish container and the PAT in teardown's push container, and neither runs code from the worktree ([Tests without credentials](#tests-without-credentials-confirmed)). On a rootless daemon an escape from the container reaches the daemon's user ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)). The remaining surface has two parts:
    - what the proxy leaves open, such as a pull from any registry a public name reaches;
    - "Claude burns cycles on a long-running command", bounded by the per-session wall-clock and idle timeouts on `claude -p`.
 
@@ -1713,8 +1715,8 @@ During execute phase. **The sandbox container is the security boundary.** There 
 | `--include-partial-messages` | ✅ | ✅ | Streams `text_delta`s so the user sees progress. |
 | `--verbose` | ✅ | ✅ | Required by `--output-format stream-json`. |
 | `--permission-mode plan` | ✅ | ❌ | Plan mode is read-only by CLI contract. |
-| `--permission-mode bypassPermissions` | ❌ | ✅ | Default mode prompts on every tool call; with no stdio `--permission-prompt-tool` the CLI denies its own prompts and gives up after a few turns. Sandbox isolation is the boundary, not a per-tool gate. |
-| `--resume <sessionId>` | ❌ | ✅ | Execute resumes the plan-phase session. |
+| `--permission-mode bypassPermissions` | ❌ | ✅, but `acceptEdits` with `--restricted`, `--tools` and `--strict-mcp-config` [where the author runs no code](#a-repo-whose-author-runs-no-code-confirmed), which its plan gets too | Default mode prompts on every tool call; with no stdio `--permission-prompt-tool` the CLI denies its own prompts and gives up after a few turns. Sandbox isolation is the boundary, not a per-tool gate. |
+| `--resume <sessionId>` | ❌ | ✅ | Execute resumes the plan-phase session; a fix pass starts a fresh one. |
 | `ANTHROPIC_DEFAULT_MODEL=<CODING_CLAUDE_MODEL>` (exec env) | ✅ | ✅ | The model of every session: plan, execute, fix pass. The setting defaults to `opus`, the newest Opus the pinned CLI knows. The variable has the lowest rank, so the target repo's `model` in `.claude/settings.json` wins, and `ANTHROPIC_MODEL` in the container's env wins over both ([precedence](https://code.claude.com/docs/en/model-config#set-a-default-model-for-new-sessions)). A resumed session starts on it too, whatever model planned it, unless the account's organization sets a default or restricts models. The CLI ignores `default`, `inherit`, `opusplan` and `haiku` here, so the setting refuses them. On an account that can't use the model, the CLI tries older Opus versions, which cogmo logs (`claude switched models`) and the task doesn't report; when none is available, the session fails as `cli_exit_error` with the CLI's reason. |
 | `--model`, `--effort` | ❌ | ❌ | `--model` would outrank the repo's own settings. Effort is the model's default (`medium` for Opus 5.6), unless the repo's settings set one. |
 | `--permission-prompt-tool stdio` | ❌ | ❌ | Would open the bidirectional control channel. We don't want it — sandbox is the boundary. |
@@ -1725,7 +1727,7 @@ During execute phase. **The sandbox container is the security boundary.** There 
 **Shutdown contract.** Stream-json input mode uses **stdin EOF as the CLI's graceful-shutdown signal**. Both runners write one user frame and close stdin immediately; the CLI emits `result` and exits, because no background work is left to wait for (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` above). The contract is pinned by `src/agent/coding/claude-cli.integration.test.ts` against `cogmo-devbase:test` over `LocalDockerSandboxClient` (dockerode-hijacked stream): the test writes one user frame, closes stdin, and asserts both plan + execute flows emit `complete` within 4 min — well under the CLI's 5-min idle backstop. `stdin.end()` flows through dockerode's hijacked stream as a real pipe close, and the CLI needs that pipe: `claude` 2.1.138 silently exits 0 when its stream-json input is a regular file. The behaviour was originally cross-checked against `@anthropic-ai/claude-agent-sdk` (the official Node SDK published by Anthropic): the `query()` API's single-turn path closes stdin after writing the input message, then awaits the CLI's `result` event before exit. Re-verify against the SDK at any CLI version bump.
 
 **External reach.** What can actually escape the sandbox today:
-- **`git push` / `gh` writes** — bounded by the PAT's GitHub scope. Mitigation: provision the bot account with write access only to repos in `coding_repos`.
+- **`git push`** — from verify's publish session and teardown's push container only, bounded by the PAT's GitHub scope. The PR is opened by the Cogmo process, not in a container. Mitigation: provision the bot account with write access only to repos in `coding_repos`.
 - **Outbound HTTP** — the container has network egress. Cost surface (API spend), not safety surface.
 - **`docker run` via the proxy** — child containers inherit the proxy policy (no privileged, no host-net, no host-path; `no-new-privileges`, and capabilities from a fixed allowlist); same cap as the parent.
 
@@ -1733,15 +1735,15 @@ No deny list, no auto-approve, no decision log, no Telegram inline keyboard, no 
 
 ### Merge gate `[confirmed]`
 
-The final artifact is a **ready-for-review PR**. Cogmo never pushes to `main` and never merges — the merge is the human-approval gate. The skills repo is the exception: its PR is a record, and register advances `main` once the draft's reviewers pass or its owner approves the deploy ([skills.md → Authoring pipeline](skills.md#authoring-pipeline-proposed)). The PR opens ready rather than as a draft: creation is already gated on the verify step passing, the sole reviewer is the user, and the draft state would only add a manual "ready for review" click (and suppress review-request notifications and some CI configurations) without guarding anything the merge gate doesn't. The user reviews the diff in GitHub Mobile (or desktop) using their normal review flow — branch protection, required checks, and reviewers apply.
+The final artifact is a **ready-for-review PR**. Cogmo never pushes to `main` and never merges — the merge is the human-approval gate. The skills repo is the exception: its PR is a record, and register advances `main`: for a draft once its owner approves the deploy, and for another task on that repo when its PR opens, without a tap unless the risk tier is `approve` ([skills.md → Authoring pipeline](skills.md#authoring-pipeline-proposed)). The PR opens ready rather than as a draft: creation is already gated on the verify step passing, the sole reviewer is the user, and the draft state would only add a manual "ready for review" click (and suppress review-request notifications and some CI configurations) without guarding anything the merge gate doesn't. The user reviews the diff in GitHub Mobile (or desktop) using their normal review flow — branch protection, required checks, and reviewers apply.
 
 ## Git Identity `[confirmed]`
 
-**P1 (slice 4):** Fine-grained PAT + Ed25519 SSH signing keypair on a dedicated `cogmo-bot` GitHub account. The PAT and signing key for one bot account are inseparable — they're stored as a single JSON-encoded bundle (`{ pat, sshPrivateKey, sshPublicKey }`, validated by `GitHubIdentitySchema`) in Cogmo's `secrets` table under the name `github_identity:<name>`. The setup wizard provisions `github_identity:default`; multiple identities can coexist and each repo selects one via `coding_repos.identity_name`.
+**P1 (slice 4):** Fine-grained PAT + Ed25519 SSH signing keypair on a dedicated `cogmo-bot` GitHub account. The PAT and signing key for one bot account are inseparable — they're stored as a single JSON-encoded bundle (`{ pat, sshPrivateKey, sshPublicKey, login, id }`, validated by `GitHubIdentitySchema`) in Cogmo's `secrets` table under the name `github_identity:<name>`. The setup wizard provisions `github_identity:default`; multiple identities can coexist and each repo selects one via `coding_repos.identity_name`.
 
 **Setup wizard (slice 4.0b):** prompts for the PAT, validates against `GET https://api.github.com/user`, generates an Ed25519 keypair via `micro-key-producer/ssh.js` (returns OpenSSH-armored `privateKey` + `publicKey` strings + SHA-256 fingerprint), and prints the public key with a `https://github.com/settings/ssh/new` link instructing the operator to install it as a **signing key**. The private key never leaves the encrypted DB. Non-interactive setup accepts `COGMO_GITHUB_PAT` (with `_FILE` variant); pre-supplied private keys are not yet importable (slice 4 always generates a fresh keypair and prints the public key for installation).
 
-**Per-task delivery (slice 4.0d):** the PAT is materialised into a per-task `GIT_ASKPASS` helper file under `${SANDBOX_ASKPASS_DIR}/<task-id>/` (default `/var/lib/cogmo/askpass/`); the SSH private key is dropped alongside and referenced per-invocation via `git -c gpg.format=ssh -c user.signingkey=<path> commit -S` (no global config — the per-`-c` form keeps the signing scope to the single commit and avoids polluting the in-container repo's `.git/config`). Both files are wiped on teardown.
+**Per-task delivery (slice 4.0d):** the PAT is materialised into a per-task `GIT_ASKPASS` helper file under `${SANDBOX_ASKPASS_DIR}/<task-id>/` (default `/var/lib/cogmo/askpass/`); the SSH private key is dropped alongside and referenced per-invocation via `git -c gpg.format=ssh -c user.signingkey=<path> commit-tree -S`, in the scratch repository of verify's publish session. Both files exist from that session's create to its release.
 
 **SSH commit signing:** OpenSSH key + the per-invocation `-c gpg.format=ssh -c user.signingkey=<path>` flags above. Commits show "Verified" on GitHub once the public key is registered as a *signing key* on the bot account. No GPG faff.
 
@@ -1751,7 +1753,7 @@ The final artifact is a **ready-for-review PR**. Cogmo never pushes to `main` an
 
 Two viable patterns, each with real costs:
 
-**A. Disk-based credential helper (P1 proposal)** — generate a per-task PAT-backed `~/.git-credentials` and `~/.netrc` inside the container at start, wipe at teardown. `GIT_ASKPASS=<script>` for the git path, same file covers `gh`, `npm`, `pip`, `curl`.
+**A. Disk-based credential helper (built, for git alone)** — a per-task askpass directory on the host, mounted read-only into the one container that pushes. No `~/.git-credentials` or `~/.netrc` is written, so `gh`, `npm`, `pip` and `curl` in a container have no credential.
 
 - ✅ Zero custom code — every CLI already understands these files.
 - ✅ Easy to debug — `cat` reveals state.
@@ -1770,11 +1772,11 @@ Two viable patterns, each with real costs:
 
 **P1 decision: ship pattern A.** Pair it with short-lived PATs (fine-grained, per-repo, quarterly rotation on the bot account) and aggressive teardown. Revisit vault socket in P2 alongside the GitHub App migration, when we'll have installation tokens that auto-expire in 1 hour and benefit most from no-disk storage.
 
-**Slice 4.0d wiring (concrete shape).** The verify orchestrator provisions a per-task askpass directory before its `sandbox.create`; teardown's push container gets one with the PAT alone:
+**Slice 4.0d wiring (concrete shape).** The `publish` create provisions a per-task askpass directory; teardown's push container gets one with the PAT alone:
 
 ```
 ${SANDBOX_ASKPASS_DIR}/<rootTaskId>/       (parent dir is 0700)
-  helper           0755  — `#!/bin/sh; exec /bin/cat /tmp/cogmo-askpass/pat`
+  helper           0755  — `#!/bin/sh; exec cat '/tmp/cogmo-askpass/pat'`
   pat              0644  — bot account's fine-grained PAT
   signing-key      0600  — OpenSSH-armored Ed25519 private key (ssh-keygen -Y sign refuses anything broader)
   signing-key.pub  0644  — corresponding `ssh-ed25519 ...` line
@@ -1786,21 +1788,15 @@ The directory is bind-mounted **read-only** at `/tmp/cogmo-askpass/` inside the 
 
 ## Repo Registry `[confirmed]`
 
-Repos are first-class. A repo must be registered (via CLI or control command) before Cogmo will work on it:
-
-```bash
-cogmo repo add <name> --path /path/to/clone --remote git@github.com:user/repo.git
-cogmo repo list
-cogmo repo remove <name>
-```
+Repos are first-class. A repo must be registered, in Telegram with `/repo add`, `/repo list` and `/repo remove`, before Cogmo will work on it. There is no CLI command for it.
 
 **Telegram surface (slice 4.0c):** `/repo add` with no positional args opens a guided three-step dialog (name → remoteUrl → confirm). On confirm Cogmo clones the remote into `${COGMO_REPOS_DIR}/${name}` itself, threading the default GitHub identity's PAT through a one-shot `GIT_ASKPASS` helper (host-side, wiped on completion — see `src/secrets/git-askpass.ts`). The positional `/repo add <name> <path> <url>` form stays for scripting and for already-cloned repos (no PAT, no clone, just register).
 
-Each repo can override:
+Each repo has columns for these, and `/repo add` sets none of them:
 
-- **Devcontainer**: `.devcontainer/devcontainer.json` in the repo takes precedence; if absent, falls back to `cogmo/devbase` (opinionated image with node, python, common CLIs, claude, codex).
-- **Allowed backends**: some repos might restrict to Claude only, or opt out of Codex.
-- **Test command**: verify step needs to know how to run tests for this repo.
+- **Devcontainer** `[proposed]`: nothing parses `.devcontainer/devcontainer.json`, and the column is null for every repo, so every task runs `cogmo/devbase` (node, python, common CLIs, claude).
+- **Allowed backends**: always `claude`, and not read.
+- **Test command**: `/repo add` stores the no-op `true`, so verify passes without testing anything until the operator sets `verify_command` in the database.
 
 ## Memory Layers `[proposed]`
 
@@ -1809,8 +1805,8 @@ Four layers, clean separation:
 | Layer | Scope | Storage |
 |-|-|-|
 | **In-session** | A single CLI invocation's rolling context | Claude/Codex's own session file, resumed via `session_id` |
-| **Task** | The lifetime of one `coding_tasks` row — plan, approvals, tool decisions, resource usage | Cogmo DB |
-| **Task-runner (user-global)** | Cogmo's task-runner guidance, coding-profile steering rules | `~/.claude/CLAUDE.md` in the per-task home volume, rendered from template at task start |
+| **Task** | The lifetime of one `coding_tasks` row — plan, approval, resource usage | Cogmo DB |
+| **Task-runner (user-global)** `[proposed]` | Cogmo's task-runner guidance, coding-profile steering rules | `~/.claude/CLAUDE.md` in the per-task home volume, rendered from template at task start |
 | **Repo-knowledge** | Cross-task facts about a repo — "tests always require PG running", "this module is getting rewritten" | The target repo's own `/workspace/CLAUDE.md`, authored by humans or proposed by Cogmo as a `CLAUDE.md`-edit coding task |
 
 **Why repo-knowledge lives in the repo, not in Hindsight.** The natural sink for a fact like "this repo needs PG running for tests" is the place humans and Claude Code both already look — the repo's `CLAUDE.md`. Putting it in a Cogmo-private vector store creates a shadow copy of information the repo should own, splits the canonical source from the one humans read, and adds a Hindsight dependency for coding that its vector-recall shape doesn't particularly fit. Hindsight stays scoped to conversational memory.
@@ -1825,10 +1821,9 @@ This reuses the whole coding-delegation pipeline (sandbox, plan gate for user tr
 
 - Node 26 LTS + pnpm
 - Python 3.12 + uv
-- Go, Rust toolchains (via version managers, not pre-installed)
-- Common CLIs: git, gh, ripgrep, fd, jq, yq, curl, docker client
-- Claude Code CLI and Codex CLI preinstalled
-- `/etc/claude-code/CLAUDE.md` — managed-policy memory file containing Cogmo's non-negotiable invariants (see [Prompt Construction → Injected context](#injected-context)). Baked into the image so the repo cannot override or remove it.
+- Common CLIs: git, gh, ripgrep, fd, jq, curl
+- Claude Code CLI. Codex, Go and Rust wait for a task that needs them
+- `[proposed]` `/etc/claude-code/CLAUDE.md` — managed-policy memory file containing Cogmo's non-negotiable invariants (see [Prompt Construction → Injected context](#injected-context)). To be baked into the image so the repo cannot override or remove it.
 - Non-root user `vscode`, uid 1000 (the rootless daemon's user namespace maps it)
 
 A task on the default `cogmo-devbase` image, which runs as a non-root user, can't install system packages: its container runs under `no-new-privileges`, which blocks `sudo`'s privilege elevation ([sandbox.md → Hardening](sandbox.md#hardening-proposed)). Until devcontainer parsing lands (progress.md), nothing sets a repo's image and every task runs `COGMO_DEVBASE_IMAGE`, so a deployment whose repos need more packages sets it to an image that has them.
@@ -1837,10 +1832,10 @@ Images are pinned versions in Cogmo's deployment; updates happen via image rebui
 
 **Session-file layout is an upstream contract we depend on.** Claude Code writes sessions to `~/.claude/projects/<project-hash>/sessions/<session-id>.jsonl` (project-hash derived from the git repo root, not cwd). Resume correctness hinges on this layout. Mitigation:
 
-- `cogmo/devbase` pins both `claude` and `codex` to exact versions; upgrades are explicit image rebuilds, never floating `:latest`.
-- A smoke test in the integration tier runs a plan-only task and asserts that the expected session file exists at the expected path before declaring the image green. A silent upstream layout change fails the test rather than the first production resume.
+- `cogmo/devbase` pins `claude` to an exact version; upgrades are explicit image rebuilds, never floating `:latest`.
+- `claude-cli.integration.test.ts` plans and then resumes with the pinned CLI, so a layout change that breaks resuming fails there. No test asserts the file's path.
 
-Cache volumes mounted into the container according to the scoping rules in [sandbox.md → Cache volume scoping](sandbox.md#cache-volume-scoping): global shared volumes for integrity-checked download caches (`~/.npm`, `~/.cargo/registry`, `~/go/pkg/mod`); per-repo volumes for caches without ecosystem integrity (`~/.cache/pip`, `~/.cache/go-build`, Rust `target/`). Installed trees (`node_modules`, `.venv`) live in the worktree and are never cached cross-task.
+`[proposed]` Cache volumes would be mounted into the container according to the scoping rules in [sandbox.md → Cache volume scoping](sandbox.md#cache-volume-scoping): global shared volumes for integrity-checked download caches (`~/.npm`, `~/.cargo/registry`, `~/go/pkg/mod`); per-repo volumes for caches without ecosystem integrity (`~/.cache/pip`, `~/.cache/go-build`, Rust `target/`). Installed trees (`node_modules`, `.venv`) live in the worktree and are never cached cross-task.
 
 ## Progress UX `[proposed]`
 
@@ -1882,13 +1877,12 @@ A task awaiting approval keeps its stream, so the execute phase edits the messag
 
 | Failure | Handling |
 |-|-|
-| Plan LLM output unparseable | Retry once with clarification; if still failing, post raw output to Telegram and fail task |
+| Plan LLM output unparseable | The task fails `no_plan_produced`; nothing is retried |
 | Subscription rate-limited `[confirmed]` | The task fails `usage_limited`, naming the reset ([Draft tasks](#a-usage-limit-confirmed)). The user can delegate it again once the window resets. |
-| Tool approval denied | Feed the denial back into the session so the CLI can try a different approach; if it keeps trying denied tools, fail task |
-| Tests fail in post-hoc verify | Hand the output to a fix pass, two per task at most ([Tests without credentials](#tests-without-credentials-confirmed)); with none left, mark task `failed` with the verify output. User sees the failing output and decides whether to resume, file a fix as a new task, or merge as-is. |
-| Register would refuse a skills-repo tip `[confirmed]` | The pre-submit's dry run finds it before the PR opens and hands the findings to a fresh execute session, at most twice; then the task fails `presubmit_refused` ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed)) |
+| Tests fail in post-hoc verify | Hand the output to a fix pass, two per task at most ([Tests without credentials](#tests-without-credentials-confirmed)); with none left, mark task `failed` with the verify output. Nothing was published but a WIP ref; the user delegates again. |
+| Register would refuse a skills-repo tip `[confirmed]` | The pre-submit's dry run finds it before the PR opens and hands the findings to a fresh execute session, at most twice; then the task fails `presubmit_refused` ([Skills-repo pre-submit](#skills-repo-pre-submit-confirmed)) |
 | Git push rejected (non-ff, protected) | Report error, do not force — user decides how to reconcile |
-| Task container crash | Mark task `failed`; sandbox reaper cleans up orphans; `session_id` preserved so the user can explicitly resume |
+| Task container crash | Mark task `failed`; sandbox reaper cleans up orphans; a failed task can't be resumed |
 | Cogmo restart mid-task | Sandbox crash recovery reconciles containers on boot. A run between activities resumes from history, and a parked task waits for its trigger. A run cut off in a session is *not* resumed: it fails the task `run_terminated` and its exit cleans up ([Sandbox, restarts and deploys](#sandbox-restarts-and-deploys)), which avoids silent side effects after a long outage. |
 | Worker stops mid-activity | The activity's heartbeat or start-to-close timeout; the run fails the task `run_terminated` and its exit removes the containers ([Sandbox, restarts and deploys](#sandbox-restarts-and-deploys)). A run whose own exit can't run is finished by [the lane's report](#the-lanes-report). |
 
