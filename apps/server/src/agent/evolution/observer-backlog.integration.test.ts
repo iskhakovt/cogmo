@@ -361,6 +361,31 @@ describe("a conversation with more unread turns than one fire takes", () => {
     expect(retainedBoxes(401, 403)).toEqual([]);
   });
 
+  it("records a fire of its own for a workflow id started again", { timeout: 60_000 }, async () => {
+    const seeded = await seedConversation();
+    await seedTurns(seeded, 601, 602);
+    const first = await idle(seeded.conversationId);
+    await outcomeOf(first);
+    await seedTurns(seeded, 603, 605);
+
+    // A rebuilt Temporal has forgotten the first run, and the reply's event is sent again.
+    await flow.temporal.client.workflow.execute("observerWorkflow", {
+      workflowId: first,
+      taskQueue: flow.taskQueue,
+      args: [
+        {
+          name: "conversation/idle",
+          id: "again",
+          data: { conversationId: seeded.conversationId },
+        },
+      ],
+    });
+
+    expect(
+      (await fires(seeded.conversationId)).map((f) => f.payload.turns?.memories.modelCalls),
+    ).toEqual([2, 3]);
+  });
+
   it("asks for no follow-up when its fire is cancelled", { timeout: 60_000 }, async () => {
     const seeded = await seedConversation();
     await seedTurns(seeded, 501, 503);

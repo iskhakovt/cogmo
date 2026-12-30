@@ -8,6 +8,7 @@ import {
   gt,
   inArray,
   isNull,
+  lt,
   lte,
   ne,
   or,
@@ -349,7 +350,8 @@ function contradictedBy(tx: Transaction, at: Date): SQL {
       .where(
         and(
           eq(turnObservations.id, steeringRules.contradictedInTurnId),
-          lte(messages.createdAt, at),
+          // `at` is the column's microseconds cut to milliseconds.
+          lt(messages.createdAt, new Date(at.getTime() + 1)),
           belongsToTurn(tx),
         ),
       ),

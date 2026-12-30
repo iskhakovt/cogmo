@@ -215,7 +215,7 @@ export function observerSteps(
  * Which fire this is: its conversation, what triggered it, how many follow-ups
  * came before it, and the run that extracts. `runId` is the workflow's id, or a
  * fresh uuid per `/reflect`; it is recorded on each stored extraction and keys
- * the audit row and the follow-up.
+ * the audit row, where the workflow adds its execution's id, and the follow-up.
  */
 export interface ObserverRun extends FollowUpRun {
   triggeredBy: EvolutionTrigger;

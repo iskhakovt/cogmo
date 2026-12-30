@@ -50,7 +50,12 @@ const calls: ObserverCalls = {
   classifyPendingMemoryBatch: remote.classifyPendingMemoryBatch,
   retainPendingMemoryBatch: remote.retainPendingMemoryBatch,
   deletePendingMemoryBatch: store.deletePendingMemoryBatch,
-  recordObserverEvent: store.recordObserverEvent,
+  // Keyed on the execution: a rebuilt Temporal can start a workflow id again,
+  // for a fire of its own.
+  recordObserverEvent: (args) => {
+    const { workflowId, runId } = workflowInfo();
+    return store.recordObserverEvent({ ...args, runId: `${workflowId}@${runId}` });
+  },
 };
 
 const { emit } = proxyActivities<FlowActivities>({

@@ -382,7 +382,7 @@ steering_rules (
   retired_reason    steering_rule_retired_reason, -- nullable: 'contradicted' | 'superseded' | 'removed_by_user' | 'unknown'; set exactly when status = 'retired'
   user_id           UUID FK → users ON DELETE CASCADE, -- nullable: null = every user; set on every instruction row
   quote             TEXT,                     -- nullable: the user's words; set on every instruction row
-  contradicted_in_turn_id UUID FK → turn_observations ON DELETE SET NULL, -- nullable: null = never contradicted while learning; the turn that reset or retired it; only on a learning or retired row
+  contradicted_in_turn_id UUID FK → turn_observations ON DELETE SET NULL, -- nullable: null = never contradicted while learning; the latest turn to contradict it; only on a learning or retired row
   stated_at         TIMESTAMPTZ NOT NULL DEFAULT now(), -- when the statement the rule rests on was made; the turn's date for a learned rule; observation.md → Follow-ups → Read late
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );

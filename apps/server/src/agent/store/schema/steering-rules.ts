@@ -115,10 +115,10 @@ export const steeringRules = pgTable(
     // instructions stay out of another's prompt.
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     quote: text("quote"), // the user's words `rule_set` quoted; set on every instruction row
-    // NULL = never contradicted while learning. The turn, by its
-    // `corrections` observation row, whose contradiction reset the learning
-    // rule's count, then the one whose contradiction retired it; one from the
-    // recorded turn changes nothing. Graduation and any other retirement
+    // NULL = never contradicted while learning. The latest turn, by its
+    // `corrections` observation row, to contradict the rule while it was
+    // learning, whether that reset the count, retired the rule or, for a turn
+    // older than the last statement, neither. Graduation and any other retirement
     // clear it.
     contradictedInTurnId: uuid("contradicted_in_turn_id").references(() => turnObservations.id, {
       onDelete: "set null",

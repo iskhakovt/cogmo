@@ -1251,6 +1251,29 @@ describe("the Observer's rule reads", () => {
       expect(reinforced).toEqual({ kind: "stale" });
     });
 
+    it("doesn't outdate a reinforcement later in the same millisecond", async () => {
+      const id = await row({ rule: "Learning", source: "correction", status: "learning" });
+      const contradicting = await turn();
+      await db.execute(sql`UPDATE ${messages} SET created_at = now() + interval '1 minute'`);
+      await db.execute(
+        sql`UPDATE ${messages} SET created_at = date_trunc('milliseconds', created_at) + interval '123 microseconds'`,
+      );
+      const [message] = await db.select({ createdAt: messages.createdAt }).from(messages);
+      const saidAt = expectDefined(message, "message").createdAt;
+      await contradict(id, contradicting, saidAt);
+
+      const reinforced = await tx((trx) =>
+        store.upsertCorrection(trx, {
+          saidAt,
+          rule: "Learning",
+          category: "style",
+          profileId: null,
+          existingRuleId: id,
+        }),
+      );
+      expect(reinforced.kind).toBe("reinforced");
+    });
+
     it("reports a retry from the recorded turn by what the row shows, writing nothing more", async () => {
       const turnA = await turn();
       const saidAt = new Date();

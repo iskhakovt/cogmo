@@ -43,8 +43,8 @@ export const evolutionEvents = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     triggeredBy: evolutionTrigger("triggered_by").notNull(),
     payload: jsonbZod("payload", EvolutionEventPayloadSchema).notNull(),
-    // The Observer run that wrote the row, its workflow id or a `/reflect`'s
-    // uuid: a repeated write finds it. NULL on rows older than the column.
+    // The Observer run that wrote the row, `<workflowId>@<runId>` or a
+    // `/reflect`'s uuid: a repeated write finds it. NULL on rows older than the column.
     runId: text("run_id"),
     createdAt: ts(),
   },

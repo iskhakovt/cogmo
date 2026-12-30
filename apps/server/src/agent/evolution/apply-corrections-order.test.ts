@@ -7,7 +7,9 @@
  * never late. A turn is read at any time after it took place.
  *
  * What a rule comes to is its evidence: live, or how many statements count
- * toward it. A rule reset to 0 and a retired one are the same here, since each
+ * toward it while it is learning. A live rule's count isn't compared: it only
+ * weighs a merge, and a statement from before a contradiction that was read
+ * late still adds to it, since going live drops the contradiction. A rule reset to 0 and a retired one are the same here, since each
  * needs two new statements and takes none from before.
  *
  * Every order comes to what reading in order does, with one exception: a
@@ -177,6 +179,12 @@ async function read(
   const rows = await db.select().from(steeringRules).where(ne(steeringRules.status, "retired"));
   expect(rows.length).toBeLessThanOrEqual(1);
   const [rule] = rows;
+  // A withdrawal closes what was said before it, so no contradiction from then marks a new rule.
+  const marker = order.find((e) => e.turnId === rule?.contradictedInTurnId);
+  const withdrawal = order.find((e) => e.kind === "W");
+  if (marker !== undefined && withdrawal !== undefined) {
+    expect(marker.at.getTime()).toBeGreaterThan(withdrawal.at.getTime());
+  }
   return { evidence: rule?.status === "live" ? "live" : (rule?.observationCount ?? 0), acting };
 }
 
@@ -191,6 +199,7 @@ describe("applyCorrections in every reading order", { timeout: 60_000 }, () => {
   it.each(TIMELINES)("%s", async (timeline) => {
     const { events, scope } = await seed(timeline);
     const inOrder = expectDefined(await read(events, scope), "reading in order");
+    expect(inOrder.evidence).toBe(evidenceSince(events, inOrder.acting));
     const wrong: string[] = [];
     for (const order of readingOrders(events)) {
       const result = await read(order, scope);
