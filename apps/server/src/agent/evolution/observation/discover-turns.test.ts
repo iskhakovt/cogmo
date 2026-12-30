@@ -3,6 +3,7 @@ import type { Transactor } from "../../../db/index.js";
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAgentStore } from "../../../test/factories.js";
 import type { OpenTurn } from "../../store/index.js";
+import { OBSERVER_TURN_CALLS_PER_DAY } from "./daily-budget.js";
 import { discoverTurns } from "./discover-turns.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -91,6 +92,30 @@ describe("discoverTurns", () => {
 
     expect(plan.turns.map((t) => t.observationId)).toEqual(["obs-0", "obs-1", "obs-2"]);
     expect(plan.remaining).toBe(2);
+  });
+
+  it("plans nothing while the user's daily budget is spent, and says when it frees", async () => {
+    const store = mockAgentStore({
+      listOpenTurns: vi.fn().mockResolvedValue(openTurns(5)),
+      listFireCalls: vi.fn(async (_tx, { since }: { since: Date }) => [
+        {
+          createdAt: new Date(since.getTime() + 60_000),
+          modelCalls: OBSERVER_TURN_CALLS_PER_DAY,
+        },
+      ]),
+    });
+
+    const plan = await discoverTurns(
+      { runInTx: fakeRunInTx, store },
+      { conversationId: "conv-1", phase: "corrections", limit: 3 },
+    );
+
+    expect(plan).toEqual({
+      turns: [],
+      remaining: 5,
+      notUserSpeech: 0,
+      budgetResumesInSeconds: 60,
+    });
   });
 
   it("inserts and plans in one transaction, so a retry plans from the rows it wrote", async () => {

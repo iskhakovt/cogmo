@@ -1,5 +1,5 @@
 /**
- * Fail (design/turn-workflow.md → Turn, `turns`: what slice 6 adds): the
+ * Fail (design/turn-workflow.md → Turn, `turns`): the
  * execution key's open turn `failed` with its kind, in one transaction
  * behind the conversation write, which also writes everything the exit owes:
  *

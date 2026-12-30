@@ -131,6 +131,7 @@ describe("observeTurnCorrections", () => {
     expect(store.contradictLearningRule).toHaveBeenCalledWith(FAKE_TX, {
       id: "rule-1",
       turnObservationId: "obs-1",
+      saidAt: new Date("2026-05-05T10:00:00Z"),
     });
     const moved = vi.mocked(store.transitionPendingTurn).mock.invocationCallOrder[0];
     const wrote = vi.mocked(store.contradictLearningRule).mock.invocationCallOrder[0];

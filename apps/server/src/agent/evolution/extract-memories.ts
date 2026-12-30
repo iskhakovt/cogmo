@@ -26,6 +26,8 @@ export interface MemoryExtractionDeps {
    * LLM picks exactly from `core ∪ customs`. Empty array = core-only.
    */
   customCompartments: ReadonlyArray<CompartmentDefinition>;
+  /** The user's IANA time zone, which the turn's date is given in. */
+  timezone: string;
 }
 
 /** A fact as the model returns it. */
@@ -42,10 +44,12 @@ export interface MemoryExtractionResult {
 
 /**
  * Ask the model for one turn's facts, under the `memory`-category rules the
- * fire's profile sees. Provider failures throw, for the caller to classify.
+ * fire's profile sees. The turn may be read long after `saidAt`, so the prompt
+ * gives the date to read "tomorrow" against. Provider failures throw, for the caller to classify.
  */
 export async function extractTurnMemories(
   text: TurnText,
+  saidAt: Date,
   memoryRules: ReadonlyArray<MemoryRule>,
   deps: MemoryExtractionDeps,
 ): Promise<ReadonlyArray<ExtractedMemory>> {
@@ -55,6 +59,7 @@ export async function extractTurnMemories(
     system: buildMemoryExtractionPrompt(
       deps.customCompartments,
       memoryRules.map((r) => r.rule),
+      formatDay(saidAt, deps.timezone),
     ),
     messages: [{ role: "user", content: turnMessage(text) }],
     schema: buildMemoryExtractionSchema(deps.customCompartments.map((c) => c.name)),
@@ -62,4 +67,9 @@ export async function extractTurnMemories(
     repair: {},
   });
   return data.memories;
+}
+
+/** `Friday, September 25, 2026` in `timezone`. */
+function formatDay(at: Date, timezone: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "full" }).format(at);
 }
