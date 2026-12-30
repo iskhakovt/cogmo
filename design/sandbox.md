@@ -243,7 +243,7 @@ The proxy never forwards the client's URL. It forwards the canonical path it cla
 | `expectation_failed` | 417 | an upgrade with `Expect`, on which client and proxy would wait for each other |
 | `unavailable` | 503 | a store read or daemon lookup failed, the task has no live container or is being torn down, or a volume name stayed locked for 5 s. The client may retry |
 | `daemon_failed` | 502 | the daemon's answer was lost, unreadable, late (a create after 60 s, a network's or volume's `DELETE` after 30 s) or too large (16 MiB; a create's 201, 1 MiB) |
-| `record_failed` | 500 | the object was created and the write of its row wasn't confirmed, though it may have committed. The proxy tries to remove a container, a network or an unnamed volume, and keeps a named one |
+| `record_failed` | 500 | the daemon answered 201 and the write of the row wasn't confirmed, though it may have committed. The proxy tries to remove a container, a network or an unnamed volume, and keeps a named one |
 
 #### Route table `[confirmed]`
 
@@ -531,7 +531,7 @@ A FIFO mutex per volume name, in memory, around every path that reads what a nam
 | A `DELETE` or a reap races a create that would adopt the row | the lock orders them. Without it the create could answer 201 for a volume that is then removed |
 | A `DELETE`'s write is lost, and another task then creates the name | that create supersedes the old row |
 | A task resumed on a new instance recreates a name | `unavailable` until the old instance's volume is reaped |
-| A network's insert fails, or it is cut off after its 201 | the proxy tries to remove the network. A row that commits late moves to `gone` at the next inspect, cap check or reap |
+| A network's insert fails, or it is cut off after its 201 | the proxy tries to remove the network. If that works, a row that commits late moves to `gone` at the next inspect, cap check or reap; if the daemon refuses, the row counts toward the cap until the network is removed |
 | A named volume's insert fails or is cut off | nothing is removed: the orphan pass takes a rowless one, and a late row is correct. `[residual]` One that commits after the cascade stands until its TTL |
 | Crash between the remove and the transition | on a live instance the row stands, counting toward the cap, until a request names it, the network cap's reconcile, the TTL pass or the cascade. `[residual]` A dead instance's row stays `created` until the task's next cascade or a create of the same name (`todo.md`) |
 | A name an owned row records now holds another task's volume | requests for it get a 404, and the row counts toward the cap until a create or a reap supersedes it, the orphan pass's look at the replacement included |
