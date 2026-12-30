@@ -45,7 +45,7 @@ The metadata rides in the stream because the agent loop, the only consumer, drai
 - They throw their own `APIUserAbortError`; the adapter throws the reason instead (`src/llm/abort.ts`).
 - They end an aborted stream quietly, as if it had finished, and the Anthropic SDK first yields the events it had buffered from the current network chunk (the OpenAI SDK checks the signal between lines). The adapters check the signal after the SDK's last event, and the Anthropic adapter before each one, so nothing past the abort is yielded, a `done` frame for the cut-off response included.
 
-An activity that calls a model passes its cancellation signal. The degraded-reply synthesis passes its 5-second cap (see [agent-resilience.md](agent-resilience.md) → Tools-free synthesis on degrade).
+A tool call and the turn's model call pass their activity's cancellation signal; turn preparation, which may summarize, doesn't. The degraded-reply synthesis passes its 5-second cap (see [agent-resilience.md](agent-resilience.md) → Tools-free synthesis on degrade).
 
 `OpenAICompatibleProvider` maps three request parameters by OpenAI model family, matched by bare or fine-tuned model id on any host (`modelFamilyParams`):
 
@@ -157,10 +157,10 @@ Profiles declare **what model** they want, not **which provider** serves it. Nam
 
 ## Model policy
 
-`model_providers.user_selectable` is the org-level policy gate. Two consumers care:
+`model_providers.user_selectable` is the org-level policy gate. Its consumers:
 
 - **`Transport.models.list()`** filters to `user_selectable = true` for the `/model` picker.
-- **`Transport.profiles.update({ model })`** validates the new model is `user_selectable`.
+- **`Transport.profiles.create` and `update`** accept only a `user_selectable` model.
 
 Use cases for `user_selectable = false`:
 
@@ -176,9 +176,9 @@ Setup and `cogmo model add` create every row selectable; only SQL turns `user_se
 
 Dispatch is **per turn**, not per bootstrap. Bootstrap builds a resolver — a function `(model: string) => Promise<ResolvedLlm>`, the adapter and the primary row's limits — and hands it to everything that calls a model: the turn, the Observer, compaction, sub-agents and pipelines. Each turn reads the snapshot's model and calls the resolver, so a profile that targets `claude-sonnet-4-6` lands on `AnthropicProvider` while a sibling profile that targets `x-ai/grok-4` on the same conversation table lands on `OpenAICompatibleProvider` — both running in the same process. Resolving once at boot would misroute as soon as `/model` picked a model that provider can't serve.
 
-The resolver memoizes by model. The first time a model is seen the resolver reads `model_providers`, decrypts each row's secret, and constructs the adapter chain; every subsequent turn for the same model is a `Map` lookup. Adapter instances and decrypted secrets are immutable for a given row, and the single-user deployment never has competing writers, so cache invalidation is unnecessary — DB changes to `model_providers` / `llm_providers` / `secrets` take effect on next process restart. Hot-reload is deferred until there's a workflow that demands it.
+The resolver memoizes by model. The first time a model is seen the resolver reads `model_providers`, decrypts each row's secret, and constructs the adapter chain; every subsequent turn for the same model is a `Map` lookup. Adapter instances and decrypted secrets are immutable for a given row, and the single-user deployment never has competing writers, so a resolved model stays cached: DB changes to `model_providers` / `llm_providers` / `secrets` take effect on next process restart. A failed resolution isn't kept, so a missing route or credential can be fixed without one. Hot-reload is deferred until there's a workflow that demands it.
 
-Every candidate in `listProvidersForModel(model)` is wrapped in a `FallbackLlmProvider` (see [Fallback](#fallback-confirmed)) — consumers receive a plain `LlmProvider` and never see the chain, even when there is only one row (in which case the wrapper is a no-op pass-through).
+Every candidate in `listProvidersForModel(model)` is wrapped in a `FallbackLlmProvider` (see [Fallback](#fallback-confirmed)) — consumers receive a plain `LlmProvider` and never see the chain, even when there is only one row (which then has no next candidate to try).
 
 `handle-message` resolves the turn's model in each activity that calls it, and uses the returned provider for streaming, summarization, and `countTokens`. When `summarization_model` differs from `model`, summarization gets its own resolution — which can land on a different provider entirely (e.g., main turn on Anthropic, summarization on a cheap haiku via OpenRouter). The Observer fixes its extraction model once per fire, and each of its activities resolves that model.
 
@@ -209,7 +209,7 @@ Every candidate in `listProvidersForModel(model)` is tried in position-ASC order
 
 ### Streaming
 
-Streaming fallback applies **only to pre-stream failures**. The wrapper iterates the candidate's stream with `for await` inside a try/catch — if it fails with a transient error before its first frame is forwarded, we move to the next candidate. Once a frame has been yielded to the consumer, we are committed: mid-stream errors propagate, the loop repairs or retries the iteration, and a retry takes back what the failed attempt streamed. A consumer that stops early returns the wrapper's stream, and `for await` returns the candidate's in turn, so the candidate's request is aborted.
+Streaming fallback applies **only to pre-stream failures**. The wrapper iterates the candidate's stream with `for await` inside a try/catch — if it fails with a transient error before its first frame is forwarded, we move to the next candidate. Once a frame has been yielded to the consumer, we are committed: mid-stream errors propagate, the loop classifies them and repairs, retries, degrades or ends the turn ([agent-resilience.md](agent-resilience.md)), and a retry takes back what the failed attempt streamed. A consumer that stops early returns the wrapper's stream, and `for await` returns the candidate's in turn, so the candidate's request is aborted.
 
 This rule avoids two failure modes: yielding duplicated content (the agent sees the primary's tokens then restarts on the fallback), and losing context mid-turn (a tool call emitted by the primary, then a different model continuing from where it didn't start). Pre-stream recovery is safe because nothing has been committed yet.
 
@@ -242,7 +242,7 @@ Validation status is tracked on the **secret** (`secrets.validated_at`), not on 
 
 Model limits (context window + max output tokens) come from a three-layer resolver in `src/llm/models.ts:resolveLimits(model, rowLimits)`. Layers, in priority order:
 
-1. **DB row override.** `model_providers.context_window` and `model_providers.max_output_tokens` (nullable). Set by `cogmo model add` when an operator pins explicit limits, and by the setup wizard for every OpenRouter model picked there, from the limits OpenRouter lists; those rows don't follow the catalog's refresh. Layered per-column: a row that sets only `max_output_tokens` still falls through to the next layer for `context_window`.
+1. **DB row override.** `model_providers.context_window` and `model_providers.max_output_tokens` (nullable). Set by `cogmo model add` when an operator pins explicit limits, and by the setup wizard for an OpenRouter model picked there, from the limits OpenRouter lists for it; a limit set this way doesn't follow the catalog's refresh. Layered per-column: a row that sets only `max_output_tokens` still falls through to the next layer for `context_window`.
 2. **Model catalog.** Two sources pruned to the two fields we consume. An entry's output limit is the smallest of the published one, a quarter of the context window, and 64,000, so a model whose output limit equals its context still has an input budget; an entry left with none is dropped.
    - **LiteLLM's community registry** (`src/llm/litellm-upstream.ts`) supplies every key outside the `openrouter/` namespace.
    - **OpenRouter's model list** (`/api/v1/models`, `src/llm/openrouter-models.ts`) supplies `openrouter/<id>`, which LiteLLM does not publish. The context window is the smaller of the model's `context_length` and its top provider's, and the output limit is the top provider's `max_completion_tokens`, or the context window when none is published, under the same caps as LiteLLM's entries.

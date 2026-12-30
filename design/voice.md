@@ -38,7 +38,7 @@ The agent loop stays modality-agnostic in terms of state; the turn's context sta
 | `ElevenLabsTtsProvider` | TTS only | Pluggable for users who prefer 11labs quality; OGG output via `output_format=opus_48000_128`. Uses `fetch` directly — the official SDK is heavy and the API surface is one POST, so a hand-rolled client carries less weight than a runtime dependency. |
 | `DeepgramSttProvider` *(deferred)* | STT only | Optional; Nova-3 for higher accuracy on noisy inputs |
 
-`VoiceProviderResolver` is the only code that constructs them, so another provider is a branch there and an enum value.
+`VoiceProviderResolver` constructs them at runtime, and the setup wizard for its probe, so another provider is a branch in each and an enum value.
 
 ### Hot reload `[confirmed]`
 
@@ -60,7 +60,7 @@ voice_config (
   stt_secret_id   UUID NOT NULL FK → secrets,
   tts_provider    tts_provider_type NOT NULL,
   tts_model       TEXT NOT NULL,                      -- 'gpt-4o-mini-tts' / 'eleven_turbo_v2_5'
-  tts_voice       TEXT NOT NULL,                      -- 'alloy' / 11labs voice UUID
+  tts_voice       TEXT NOT NULL,                      -- 'alloy' / an ElevenLabs voice id
   tts_base_url    TEXT,                               -- NOT NULL for openai_compatible, NULL otherwise (CHECK)
   stt_provider    stt_provider_type NOT NULL,
   stt_model       TEXT NOT NULL,                      -- 'gpt-4o-mini-transcribe' / 'whisper-large-v3'
@@ -69,7 +69,7 @@ voice_config (
 )
 ```
 
-**Singleton:** at most one row, held by a `singleton boolean NOT NULL DEFAULT TRUE` column with `UNIQUE` and `CHECK (singleton = TRUE)`. The wizard creates the row when the operator opts into voice; `getVoiceConfig` returns `undefined` when voice is unconfigured. If several voice configs are ever needed (a voice per profile, a provider per channel), promote it to `voice_providers` + `voice_models`, like `llm_providers` + `model_providers`.
+**Singleton:** at most one row, held by a `singleton boolean NOT NULL DEFAULT TRUE` column with `UNIQUE` and `CHECK (singleton = TRUE)`. The wizard creates the row when the operator opts into voice; `getVoiceConfig` returns `undefined` when voice is unconfigured, and would take the newest row if the constraint were bypassed. If several voice configs are ever needed (a voice per profile, a provider per channel), promote it to `voice_providers` + `voice_models`, like `llm_providers` + `model_providers`.
 
 **Credential entry.** The wizard configures TTS and STT independently, each with a provider-type select and (for `openai_compatible`) a base-URL prompt. When both directions hit the same provider type and base URL, the wizard offers a "use the same key" shortcut and stores one `secrets` row referenced by both FKs. A shared key is one secret: `openai_voice_key` for OpenAI, `voice_tts_key` for a compatible provider. Otherwise two are stored, `voice_tts_key` and `voice_stt_key`. The wizard makes one billed TTS call before saving; it doesn't check STT.
 
@@ -88,7 +88,7 @@ voice_config (
 
 **No `inbound_messages.source_type` column.** Modality lives in the content: a voice message is a `voice` content block, so a column would repeat it.
 
-**Resolution at turn-start** (`resolveVoiceMode`, `src/voice/mode.ts`): text only when the adapter has no `sendVoice` or voice isn't configured. Otherwise the conversation's mode, or the profile's when it has none, decides: `never` is text, `always` is voice, and `auto` follows the last inbound. A pipeline stage's turn never replies by voice.
+**Resolution at turn-start** (`resolveVoiceMode`, `src/voice/mode.ts`): text only when no session the reply goes to has an adapter with `sendVoice`, or voice isn't configured. Otherwise the conversation's mode, or the profile's when it has none, decides: `never` is text, `always` is voice, and `auto` follows the last inbound. A pipeline stage's turn never replies by voice.
 
 It is decided once per turn and used twice: the turn context tells the agent, which shapes its answer for speech, and delivery synthesizes it.
 
@@ -128,7 +128,8 @@ handle-message orchestrator (per-turn):
 **Voice plus transcript** — text streams normally to the Telegram message edit-loop, then the voice clip arrives as a follow-up. Mirrors the image-generation pattern (text + photo). Trade: mildly noisy (user gets both modalities), but TTS failures don't strand the user — text is already delivered.
 
 ```
-the turn ends → a session whose adapter has sendVoice is owed a `voice` row in reply_deliveries, if voiceMode
+the turn ends → a session whose adapter has sendVoice gets a `voice` row in reply_deliveries, if voiceMode:
+  `owed`, or `skipped` (`no_text`) when the reply has no text
   ↓ deliverToSession takes the row
       if reply.text.length > the smallest voice_max_reply_chars of the conversation's channels and the session's own:
         // Above cap → text-only fallback with one-line note
@@ -165,11 +166,11 @@ Per-conversation. Mutates `conversations.voice_mode` through `Transport.conversa
 - **Mixed turn (voice in, image out).** Three Telegram messages: streamed text, photo, voice clip.
 - **Voice in on a `never` profile.** STT still runs, since the turn needs the text; the reply is text, with no hint that voice replies are off.
 - **Voice config absent.** No voice_config row → `resolveVoiceMode` returns false unconditionally. Voice messages still arrive (they're content blocks); `prepareTurn` reads a voice batch with no speech-to-text configured as `auth` ([turn-workflow.md → Activities](turn-workflow.md#activities)), so the turn pauses, the user gets a notice, and the conversation's later messages wait until voice is configured. If the pause runs out after 24 hours the turn fails, and the next one pauses on the same voice message. Known gap, in `todo.md`.
-- **Cost runaway.** No automatic budget cap. The operator lowers `channels.voice_max_reply_chars`, or turns voice off with `/voice off` or `UPDATE profiles SET voice_mode = 'never'`. A daily cost ceiling is not built (`todo.md`).
+- **Cost runaway.** No automatic budget cap. The operator lowers `channels.voice_max_reply_chars`, or turns voice off with `/voice off` in a conversation. `UPDATE profiles SET voice_mode = 'never'` changes only conversations without a mode of their own. A daily cost ceiling is not built (`todo.md`).
 
 ## Telegram-specific encoding
 
-Telegram's `sendVoice` requires OGG with Opus codec (other formats render as documents, not voice clips). OpenAI's TTS supports `response_format: "opus"` returning OGG/Opus directly — no ffmpeg dependency. ElevenLabs supports `output_format=opus_48000_128` similarly.
+The Telegram adapter sends OGG/Opus as a voice clip (`sendVoice`). OpenAI's TTS supports `response_format: "opus"` returning OGG/Opus directly — no ffmpeg dependency. ElevenLabs supports `output_format=opus_48000_128` similarly.
 
 For any other format (a provider that returns only MP3, say), the Telegram adapter sends a regular audio file with `sendAudio`: still playable, without the voice-bubble UI. No ffmpeg is bundled.
 

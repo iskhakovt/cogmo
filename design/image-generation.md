@@ -12,7 +12,7 @@ Image providers have no common API, as text LLMs have in OpenAI's chat completio
 Agent calls generate_image tool
   → tool calls the picked model's provider: generateImage() (Vercel AI SDK)
       for fal and openai_compatible, VeniceImageProvider for venice
-  → normalized result returned (base64 + mediaType)
+  → normalized result returned (bytes + mediaType)
   → tool uploads to AttachmentStore (generated/ prefix, keyed by turn, call and attempt: turn-workflow.md → Generated objects)
   → tool returns text result to LLM (path + metadata)
   → LLM responds with text
@@ -124,7 +124,7 @@ Two layers, for `openai_compatible` and `venice` providers:
 
 ## Tool Definition `[confirmed]`
 
-The catalog is loaded **live** from `image_models WHERE user_selectable = true`, joined with their `image_providers`. The `ImageToolsLoader` (`src/agent/image-tools-loader.ts`) re-queries when a turn's inputs are frozen, which fixes the tool the model sees for that turn, and again in each `toolCall` activity, for the handler. It rebuilds the Zod enum + tool description from the current rows — so wizard / CLI CRUD takes effect on the next message, not the next process restart, and a model deleted mid-turn is gone for that turn's later calls. Provider adapter instances (`buildImageProvider` output) are cached inside the loader by row id and a fingerprint of the row, so each SDK client is decrypted + constructed once per process until its row changes; only the catalog rows themselves are re-read each time (two cheap selects on small tables). Voice reloads the same way ([voice.md](voice.md#hot-reload-confirmed)); `LlmProviderResolver` doesn't yet (`todo.md`).
+The catalog is loaded **live** from `image_models WHERE user_selectable = true`, joined with their `image_providers`. The `ImageToolsLoader` (`src/agent/image-tools-loader.ts`) re-queries when a turn's inputs are frozen, which fixes the tool the model sees for that turn, and again in each `toolCall` activity, for the handler. It rebuilds the Zod enum + tool description from the current rows — so wizard / CLI CRUD takes effect on the next message, not the next process restart, and a model deleted mid-turn is gone for that turn's later calls. Provider adapter instances (`buildImageProvider` output) are cached inside the loader by row id and a fingerprint of the row, so each SDK client is decrypted + constructed once per process until its row changes; only the catalog rows themselves are re-read each time (two cheap selects on small tables). The fingerprint holds the secret's id, not its value, so a key replaced under the same name takes a restart. Voice reloads the same way, and takes a replaced key too ([voice.md](voice.md#hot-reload-confirmed)); `LlmProviderResolver` doesn't yet (`todo.md`).
 
 The model picks by slug, the last path segment of a model's `name`.
 
@@ -205,7 +205,7 @@ The set survives a retried activity in the same process, not a restart. **Residu
 
 The batch contract is `Adapter.deliver(platformAddress, content, context)` (`src/transport/types.ts`), whose `RenderedMessage` carries the images.
 
-After the reply persists, each session the stream didn't cover, or whose adapter has a batch `deliver` and whose stream handle didn't report every generated medium sent, has an `owed` `text` row in `reply_deliveries`, and `deliverToSession` (`src/agent/handle-message/deliver-to-session.ts`) downloads the turn's generated images and documents and sends them with the reply through the session's batch `deliver` ([turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery)). Downloads go through `Promise.allSettled`, so one slow or failed S3 download is logged and skipped and the rest are sent. A session's stream sends its media mid-stream, so each session is sent only the media its stream handle doesn't report sent, and a session the stream covered is sent those without the text. The bytes flow through the activity in memory; it returns only its outcome. Residuals are in the same section.
+After the reply persists, each session the stream didn't cover, or whose adapter has a batch `deliver` and whose stream handle didn't report every generated medium sent, has an `owed` `text` row in `reply_deliveries`, and `deliverToSession` (`src/agent/handle-message/deliver-to-session.ts`) downloads the turn's generated images and documents and sends them with the reply through the session's batch `deliver` ([turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery)). Downloads go through `Promise.allSettled`, so a failed S3 download is logged and skipped and the rest are sent; a slow one holds up the session's delivery. A session's stream sends its media mid-stream, so each session is sent only the media its stream handle doesn't report sent, and a session the stream covered is sent those without the text. The bytes flow through the activity in memory; it returns only its outcome. Residuals are in the same section.
 
 **Direct adapter** writes the reply to its client's feed, naming each image by its `generated/` key; a poll inlines the bytes as base64 `images: { data, mediaType }[]` ([transport/direct-ingress.md → Replies](transport/direct-ingress.md#replies)). Console clients opt into rendering.
 
@@ -243,7 +243,7 @@ The wizard surfaces two distinct entry points:
 - **`stepConfigureOptionalTools`** handles fal — a single `fal_api_key` prompt. The boot-time `ensureFalImageDefaults` seed wires the canonical 9-model catalog automatically, so the wizard doesn't ask the operator to pick fal models one by one.
 - **`stepConfigureImageProviders`** (`src/setup/wizard/image-providers.ts`) handles `openai_compatible` and `venice` providers — Venice.ai (native API), OpenAI dall-e, custom inference servers. Asks for the provider type first, then prompts for name + base URL + API key (+ `safe_mode` default when type=venice), then loops "add a model? (name, model_string, description, ratios, seed, image-input, negative-prompt)" until the operator declines. Same domain functions back the `cogmo image-provider` / `cogmo image-model` CLI commands — no behaviour drift between wizard and CLI.
 
-Both surfaces are hot-reload-aware: changes take effect on the next message turn, not on process restart.
+Both surfaces are hot-reload-aware: changes take effect on the next message turn, not on process restart. A key replaced with `cogmo secrets set` is the exception.
 
 Deleting an `image_providers` row cascades to its `image_models`. Deleting an `image_models` row removes it from the live tool catalog without affecting historical messages — `messages.content` carries the tool call by `name` only, not by FK.
 
@@ -261,7 +261,7 @@ The unit tier mocks the `ai` package and `AttachmentStore`. The integration tier
 
 ### fal-mock — scoped `fetch` interceptor for fal.ai
 
-llmock covers LLM APIs only, not fal.ai's endpoints or CDN downloads.
+llmock doesn't cover fal.ai's endpoints or CDN downloads.
 
 **Design:** `createFalFetch({ mode, fixturePath })` returns a function with fetch signature. Pass it to `createFal({ fetch })` via `BootstrapOptions.falFetchOverride` in tests. The wrapper handles fal endpoints; everything else delegates to `globalThis.fetch`, so the Anthropic SDK (through llmock), Hindsight and RustFS — all untouched.
 
@@ -275,7 +275,7 @@ Fixtures live in `test/fixtures/fal/`: the response, with its URL rewritten to a
 - **Replay (default, CI):** handler loads `{key}.json` from disk, returns it (with pre-rewritten mock CDN URL `https://fal.media-mock.test/{key}.{ext}`). The SDK then fetches that URL, which routes back to the same handler and returns `{key}.{ext}` bytes. Unmatched fal URLs return 503 (strict).
 - **Record (local, `RECORD=1 FAL_API_KEY=...`):** handler passes through to real fal, captures response, downloads CDN image bytes, writes both fixtures with URL rewritten, returns rewritten response to the SDK. Replay-ready immediately.
 
-To record, see [.agents/rules/testing.md](../.agents/rules/testing.md) → Record/replay mocks.
+To record, see [.agents/rules/testing.md](../.agents/rules/testing.md) → Record/replay mocks. Commit the fal fixtures together with the suite's LLM cassette.
 
 ## Dependencies
 
