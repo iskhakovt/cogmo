@@ -47,7 +47,8 @@ const OpenRouterEntrySchema = z
     context_length: z.number().optional(),
     top_provider: z
       .object({
-        context_length: z.number().nullable().optional(),
+        // Unusable reads as absent, so one bad row doesn't cost the list its limits.
+        context_length: z.number().nullable().optional().catch(null),
         max_completion_tokens: z.number().nullable().optional(),
       })
       .optional(),

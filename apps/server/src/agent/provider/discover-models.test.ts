@@ -60,6 +60,7 @@ describe("discoverModels — OpenRouter's serving endpoint", () => {
     ["the endpoint's window when it is smaller", 32_768, 32_768],
     ["the model's window when it is smaller", 400_000, 200_000],
     ["the model's window when the endpoint lists none", null, 200_000],
+    ["the model's window when the endpoint's is unusable", "32768", 200_000],
   ])("reports %s", async (_, served, contextWindow) => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({
