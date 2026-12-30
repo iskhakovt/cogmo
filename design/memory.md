@@ -78,13 +78,13 @@ Besides which tools a turn calls, it checks each write: an expected block, relat
 | Core writes on Hindsight facts | 0/6 | 0/27 | 0/27 | — | — |
 | Core writes on messages worth storing nowhere | — | 0/24 | 0/24 | — | — |
 
-- **With blocks, routing holds.** Every core fact reaches an expected block and no rewrite loses a line.
-- **With no blocks, onboarding decides.** The guidance alone reached 14–16 of 33, the agent holding off until it knew the user's name. Telling it to save a fact without waiting to learn the rest brought 31 of 33. Ten of those samples also wrote a block outside the case's keys.
+- **In the established and classed states, routing holds.** Every core fact reaches an expected block and no rewrite loses a line.
+- **With no blocks, onboarding decides.** The `identity` routing lines cut recall from 28 of 32 to 14–16 of 33, the agent holding off until it knew the user's name. Telling it to save a fact without waiting to learn the rest brought 31 of 33. Ten of those samples also wrote a block outside the case's keys.
 - **`identity` over legacy blocks** removes name and home from `user_profile` after a move and not after a name change.
 - **A restricted override** always copies the unchanged shared line, so the write strips it ([Behaviour by Profile](#behaviour-by-profile)).
 - **"Current facts only" earned its place:** without it, every rewrite kept a finished project, marked completed.
 
-**Multi-turn** (`src/agent/core-memory-multiturn.live.test.ts`): seven conversations of four or five turns over established blocks. Two samples each: 14 of 14 wrote the fact in its turn, kept every established fact and left no relative time words, and all 6 changes removed the old value. Before "Current facts only" all 6 kept it as history.
+**Multi-turn** (`src/agent/core-memory-multiturn.live.test.ts`): seven conversations of four or five turns over established blocks, run before `identity` and its routing lines existed. Two samples each: 14 of 14 wrote the fact in its turn, kept every established fact and left no relative time words, and all 6 changes removed the old value. Before "Current facts only" all 6 kept it as history.
 
 ## Bank Strategy `[confirmed]`
 
@@ -110,7 +110,7 @@ How the agent replies is a rule's, not a memory's ([evolution.md](evolution.md#t
 
 ### Classification Strategy `[confirmed]`
 
-Tags are assigned at extraction, never by the agent. `network`, `compartment` and `trust` parameters on `memory_retain` would make every call reason about taxonomy, and the Observer classifies with more context anyway; Letta, Mem0 and LangMem do the same. Both paths run at `conversation/idle`, with two prompts that share the taxonomy's text:
+Tags are assigned at extraction, never by the agent. `network`, `compartment` and `trust` parameters on `memory_retain` would make every call reason about taxonomy; Letta, Mem0 and LangMem leave it out too. Both paths run at `conversation/idle`, with two prompts that share the taxonomy's text:
 
 | Path | Source |
 |-|-|
@@ -124,7 +124,7 @@ Access control uses the same tags. Every memory carries one of each, except that
 | Dimension | Purpose | Tags |
 |-|-|-|
 | **Compartment** | Areas of life | `compartment:` `personal`, `work`, `health`, `financial`, `technical`, `misc`, or a [custom one](#custom-compartments) |
-| **Trust tier** | What a third-party profile may see | `trust:first-party`, `trust:any` |
+| **Trust tier** | What a third-party profile may see | `trust:first-party`: only profiles the user controls, and the classifier's choice when in doubt. `trust:any`: safe for a third-party profile |
 | **Profile class** | Which persona wrote it | `profile_class:<name>`, stamped from the writing profile, not classified |
 
 A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust, profileClasses? } | null`, `ProfileMemoryScopeSchema`). The `Service` folds it into a `tag_groups` filter on every recall and reflect: AND across dimensions, OR within. Retain isn't scoped, since tags are assigned later.
@@ -140,7 +140,7 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 - **`any_strict` excludes a memory without the tag,** so an untagged row never reaches a scoped profile.
 - **A null scope** sees everything except restricted classes it doesn't speak as.
 - **Caller filters** (`tags`, `tagsMatch`, `tagGroups`) join the same AND, so a tool can narrow and never widen.
-- **A profile always sees its own class's writes.** The class leaf is `scope.profileClasses ∪ {own class}`, in the opt-in leaf and the exclusion below alike: self-recall belongs to the actor, not to configuration. A profile meant to write without recalling takes a null class and lists what to read in `memory_scope`.
+- **The class filter never excludes a profile's own class.** The opt-in leaf, present only when `profileClasses` is set, is `scope.profileClasses ∪ {own class}`, and the exclusion below skips the own class too. Compartment and trust still apply to it. Self-recall belongs to the actor, not to configuration. A profile meant to write without recalling takes a null class and lists what to read in `memory_scope`.
 - **Setting it:** `/profile scope <name>` shows it, `clear` removes it, `compartments=work,technical trust=first-party [classes=general]` sets it.
 
 ### Restricted classes
@@ -164,8 +164,10 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 
 | Command | Does |
 |-|-|
-| `cogmo migrate-memories <bankId>` | Restages every memory for the drain to classify again. **It drops the memory's `profile_class:*` tag, dates and metadata,** so a restricted class's memories come back visible to others |
-| `cogmo backfill profile-class --tag=<a,b>` | Stamps class tags on existing memories and changes nothing else |
+| `cogmo migrate-memories <bankId>` | Clears the bank and restages every memory for the drain to classify again, so recall misses each one until an idle fire takes it, 100 a fire. **It drops the memory's `profile_class:*` tag, dates and metadata,** so a restricted class's memories come back visible to others |
+| `cogmo backfill profile-class --tag=<a,b>` | Clears the bank and retains every memory again with class tags added, keeping its labels, date and metadata. Its document id and [observation scoping](#observation-scoping-confirmed) are not kept |
+
+Both write a backup before they clear anything.
 
 ### Live Retains via Staging `[confirmed]`
 
@@ -223,6 +225,7 @@ A block renders in every prompt that sees it. Keyed on the user alone, a fact wr
 - **Classes opted in through `memory_scope.profileClasses` are recall-only.** Their blocks don't render, or always-on context would grow with each.
 - **Third-party profiles get no core memory.** A profile whose `memory_scope.trust` excludes `first-party` (a null `memory_scope` admits it), or whose row can't be loaded, gets no `# User`, no onboarding and no core-memory tools, and the Service refuses its writes. `# Capabilities` still describes core memory there, being one list for every profile.
 - **Private profiles write none of it.** A [private profile](agents.md#private-profiles-confirmed) reads within its scope and class and adds to neither store: it is never observed, its staged rows never drain, and its core-memory writes are refused.
+- **Blocks older than the scoping have no recorded writer** (migration `0060`). They sit in the unclassed bucket, so facts a restricted persona wrote before it still show in every unclassed profile, the default org profile included, and are missing from that persona. The fix is by hand: in an unclassed conversation, ask the agent to move name, home, timezone and languages into `identity` and to remove the class-specific facts, then restate those in each persona.
 - **The transcript is not scoped.** `/profile switch` carries a conversation's history across classes, with the core-memory calls, announcements, recall results and summaries in it. A private profile's conversation can't be switched.
 
 ### What the Model Sees
@@ -304,7 +307,7 @@ The facts are stored on the turn's row before any is retained, under document id
 
 ### Observation Scoping `[confirmed]`
 
-Retains use `observation_scopes: "per_tag"`: Hindsight consolidates each of a fact's tags into observations of that tag alone, so a world fact and a preference about one entity aren't merged into one. From 1.3.3 a fact merges only into observations of exactly its own scope. The cost is the [restricted-class gap](#restricted-classes).
+Retains use `observation_scopes: "per_tag"`: Hindsight consolidates each of a fact's tags into observations of that tag alone, so a world fact and a preference about one entity stay apart in the `network:*` observations. From 1.3.3 a fact merges only into observations of exactly its own scope. The cost is the [restricted-class gap](#restricted-classes).
 
 ### Why Post-Conversation, Not Real-Time `[confirmed]`
 
@@ -323,7 +326,7 @@ Calling `HindsightClient` directly loses these:
 Before the loop, each chat turn searches Hindsight for memories relevant to the message. They go in the turn's context block, in a data-not-instructions envelope, and are stored with the turn, so recall never changes the system prompt. A memory a surviving turn context already shows isn't repeated ([prompt-caching.md](prompt-caching.md) → Deduplication).
 
 - **The query** is the turn's text parts, voice transcribed (`recallQueryText`, `src/agent/recall-gate.ts`). An image or document gives only its caption, a forward only its body. A turn with no text skips recall in every mode.
-- **A failed recall** degrades to no memories. The turn context says recall was unavailable, so the model doesn't read the gap as knowing nothing, and `cogmo.memory.recall.failures` counts it. While background probes fail too, turns skip auto-recall until one works; `memory_recall` still tries ([liveness.md → Recall](liveness.md#recall)).
+- **A failed recall** degrades to no memories. The turn context says recall was unavailable, so the model doesn't read the gap as knowing nothing, and `cogmo.memory.recall.failures` counts it. While background probes fail too, turns skip auto-recall until a probe or any turn's recall works; `memory_recall` still tries ([liveness.md → Recall](liveness.md#recall)).
 
 ### Profile Setting `[confirmed]`
 
@@ -348,7 +351,7 @@ A cheap model call answering "does this message need long-term memory?", for pro
 
 ## Hindsight Provider Configuration `[confirmed]`
 
-Hindsight needs three providers: an LLM for extraction, embeddings, and a reranker. The **slim** image bundles no local models and needs all three from outside; tests use it. Pin a release inside `cogmo.hindsightCompat` (`apps/server/package.json`): boot refuses a server outside it, and a floating tag drifts. [deploy.md](../deploy.md) has the operator's steps. Prices and benchmarks below were read in 2026; check them before choosing.
+Hindsight needs three providers: an LLM for extraction, embeddings, and a reranker. The **slim** image bundles no local models, so the LLM and embeddings come from outside, as does the reranker unless it is `rrf`; tests use it. Pin a release inside `cogmo.hindsightCompat` (`apps/server/package.json`): boot refuses a server outside it, and a floating tag drifts. [deploy.md](../deploy.md) has the operator's steps. Prices and benchmarks below were read in 2026; check them before choosing.
 
 ### LLM (Fact Extraction)
 
@@ -356,7 +359,7 @@ Hindsight needs three providers: an LLM for extraction, embeddings, and a rerank
 
 ### Embeddings
 
-**Recommended:** `qwen/qwen3-embedding-8b` through OpenRouter: the best MTEB score of those compared (75.2 on English v2) and the cheapest ($0.01/M tokens). Alternatives are Voyage's `voyage-4` family and OpenAI's `text-embedding-3-small`.
+**Recommended:** `qwen/qwen3-embedding-8b` through OpenRouter: the best published score of those compared (75.2 on MTEB English v2; vendors report different tracks, so scores don't compare exactly) and the cheapest ($0.01/M tokens). It isn't on Hindsight's list of tested models; the startup probe finds its dimensions. Alternatives are Voyage's `voyage-4` family and OpenAI's `text-embedding-3-small`.
 
 **Dimension lock-in:** changing to a model with other dimensions means wiping the stored memories. Hindsight finds an unknown model's dimensions by calling it at startup.
 
@@ -375,7 +378,7 @@ A cross-encoder pass over what fusion produces. Hindsight always fuses its four 
 **Recommended:** `voyageai/rerank-2.5` with `rrf` as the failover member.
 
 - **The failover is load-bearing.** Hindsight isn't fail-open: an unreachable reranker takes recall down with it, and recall runs before a turn's first model call.
-- **Keep the primary's timeout short and its retries off** (`HINDSIGHT_API_RERANKER_MAX_RETRIES=0`). Hindsight sets a failed member aside for 30 s and then tries it again, so a dead primary costs its full delay once per window. With the default three retries, a 2 s timeout costs about 11 s. Cogmo can't cut that short: its retry window starts no new attempt after 5 s but doesn't abort one in flight.
+- **Keep the primary's timeout short and its retries off** (`HINDSIGHT_API_RERANKER_MAX_RETRIES=0`). Hindsight sets a failed member aside for 30 s and then tries it again, so a dead primary costs its full delay to each window's first recall and any that start before it fails ([deploy.md](../deploy.md)). With the default three retries, a 2 s timeout costs about 11 s. Cogmo can't cut that short: its retry window starts no new attempt after 5 s but doesn't abort one in flight.
 - **The price** is that one transient error costs that recall its ordering.
 
 ### Recommended Config
@@ -398,7 +401,7 @@ HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL=qwen/qwen3-embedding-8b
 HINDSIGHT_API_RERANKER_PROVIDER=openrouter
 HINDSIGHT_API_RERANKER_OPENROUTER_MODEL=voyageai/rerank-2.5
 HINDSIGHT_API_RERANKER_OPENROUTER_TIMEOUT=2
-# One attempt, then fail over — see "Retries multiply that cost" above.
+# One attempt, then fail over — see "Keep the primary's timeout short" above.
 HINDSIGHT_API_RERANKER_MAX_RETRIES=0
 
 # Failover member 1 — indexed members inherit nothing, so spell out every
