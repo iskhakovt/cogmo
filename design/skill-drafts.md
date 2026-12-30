@@ -29,7 +29,7 @@ Every coding task is bought by a tap, and a tap buys at most one: Approve the fi
 
 The draft keeps the chat it was asked for in, the channel's type and `platform_address`, and posts everything there. `/new` changes the conversation and not the chat, and a repeated setup replaces the `channels` row and not its type, so nothing has to follow either. The spec card's and the stuck card's buttons check that the tapper resolves to the draft's owner; the approval card's check what every deploy's do, which is only that the tapper is a known user of the channel. The CLI can decide the deploy too, and either decision wakes the draft.
 
-**A private profile starts no draft.** Every profile sees a skill's name and description, so `draft_skill` is one of the tools a [private profile](agents.md#private-profiles-confirmed) never offers, and `Service` refuses it there, a revision included. A draft begun before the profile was marked goes on, as a coding task does: what it carries is the spec its owner approved.
+**A private profile starts no draft.** Any profile whose tool set offers a skill sees its name and description, so `draft_skill` is one of the tools a [private profile](agents.md#private-profiles-confirmed) never offers, and `Service` refuses it there, a revision included. A draft begun before the profile was marked goes on, as a coding task does: what it carries is the spec its owner approved.
 
 ## Choosing the tool
 
@@ -74,7 +74,7 @@ The tool offers the model a plainer shape of the same fields, without the schema
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
 
-**The code can't declare more than the card said.** The task's goal carries the manifest and says the frontmatter must equal it. `prepareRegister` takes the approved manifest and refuses a tip whose own differs, `inputs` and `outputs` aside: `spec_drift: <field>`. The coding task's pre-submit passes it too, for a `skill_draft` task, so a drift gets the task's fix passes. What the code does beyond its manifest is looked for by register's gates and classifier, as for any skill; `[residual]` their rules know only the calls they name, so a third-party SDK can get past them. `[residual]` Nothing compares the models' schemas with the card's input and output lists; the verify stage does.
+**The code can't declare more than the card said.** The task's goal carries the manifest and says the frontmatter must equal it. `prepareRegister` takes the approved manifest and refuses a tip whose own differs, `inputs` and `outputs` aside: `spec_drift: <field>`. The coding task's pre-submit passes it too, for a `skill_draft` task, so a drift gets what is left of the task's two fix passes. What the code does beyond its manifest is looked for by register's gates and classifier, as for any skill; `[residual]` their rules know only the imports and calls they name, so a third-party SDK they don't name gets past them. `[residual]` Nothing compares the models' schemas with the card's input and output lists; the verify stage does.
 
 ## The unit
 
@@ -166,7 +166,7 @@ No other transition is legal. Abandon in `awaiting_approval` answers that the de
 | `skill_exists` | The name went live by another way | none; Abandon |
 | `internal` | A bug or a timeout, logged | the same step again |
 
-A new task starts from local `main` with the skill's directory as the draft's latest task that published left it ([the seed](coding-delegation.md#the-seed-confirmed)), so a retry, or a spec revised after a denial, continues the work rather than starting over. With nothing published there is no seed.
+A new task starts from local `main` with the skill's directory as the draft's latest task that published left it ([the seed](coding-delegation.md#the-seed-confirmed)), so a retry, or a spec revised after a denial, continues the work rather than starting over. With nothing published it starts from `main` alone, and the seed can still carry an earlier attempt's findings.
 
 ### The wake
 
