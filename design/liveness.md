@@ -223,7 +223,7 @@ The 5 minutes cover boot, which reconciles the Schedules after the check starts:
 - **A period under a day:** 5 minutes past the second tick after the reference, so one missed or failed run passes unseen; about 7 minutes for a per-minute ticker.
 - **A day or more:** 30 minutes past the first tick after it, so one missed or failed run warns. 30 minutes covers a usual run and a deploy across the tick, not every retry: `direct-reply-sweep` may take three attempts of ten minutes.
 
-Ticks come from croner in UTC over the schedule the code declares, never the one the server holds. So a Schedule sent to another task queue or workflow, given an end or a limit, edited to fire too rarely for the cutoff, or whose runs hang or fail reads `overdue`. The cutoff is a threshold on completions, with two limits: a Schedule edited to fire a little less often stays inside it (every 3 minutes instead of every minute), and a run still working past it warns as a hung one does, since either way no tick is served meanwhile. `observedValue` is the seconds since that completion, `null` before one; `detail`, for the verdict log line only, is the declared schedule and its time. Under `stale`, `observedValue` is the seconds since a read last succeeded, with no `detail`.
+Ticks come from croner in UTC over the schedule the code declares, never the one the server holds. So a Schedule sent to another task queue or workflow, given an end or a limit, edited to fire too rarely for the cutoff, or whose runs hang or fail reads `overdue`. The cutoff is a threshold on completions, with two limits: a Schedule edited to fire a little less often stays inside it (every 3 minutes instead of every minute), and a run still working past it warns as a hung one does, since either way no tick is served meanwhile. `observedValue` is the seconds since that completion, `null` before one; `detail`, for the verdict log line only, is the declared schedule and its time. Under `stale`, `observedValue` is the seconds since a read last succeeded, or since the check started if none has, with no `detail`.
 
 **Operator action:** `overdue`: open the Schedule `cron:<function id>` in Temporal. A run still open holds the Schedule's single flight, or for `model-catalog-refresh` its lane, `lane:model-catalog-refresh`, so its state is the cause; failed runs carry theirs in the worker's log lines; no runs at all is the Schedule's own spec or the server. `paused` and `missing`: restart cogmo. Boot's reconcile restores a Schedule that is gone, paused, or edited to another workflow, queue, arguments or overlap policy, but not one whose timing or limit alone was edited, since the server doesn't return the cron string it holds: delete that one, then restart.
 
@@ -300,7 +300,7 @@ One entry, `turns:open` / `turn-batching`, over three signals read in one transa
 | d | A pipeline's rows, and its replies | Nothing: `exempt`, and assistant rows are not read | A chat row deferred to a stage's turn can warn `stale` from the turn's end until the stage's job ends. Residual: a warning on healthy work. A stage reply never postpones a stranded row's warning. |
 | e | The app's and the database's clocks differ | Database ages | `lastErroredAt` is stamped with the database's `now()`, and admission compares it with `now()` too, so the check and admission agree on when a cooldown ends. |
 | f | A row the backfill left `pending` | Nothing: before the cutover | Nothing answers it unprompted, so it would hold the check at warn for good. One the re-arm hands to a turn shows through that turn while it is open. |
-| g | A quiet conversation after a failure | The row, from the cooldown's end | The first failure of a streak schedules a wake for the cooldown's end, so the row is answered. After a later one, or if that wake is lost, it reads `stale` 15 min after the cooldown ends: the quiet-conversation residual, which this signal exists to show. |
+| g | A quiet conversation after a failure | The row, from the cooldown's end | The first failure of a streak schedules a wake for the cooldown's end, which gives the row one automatic retry. Admission can defer it, and a retry that fails returns the row to `pending`. After a later one, or if that wake is lost, it reads `stale` 15 min after the cooldown ends: the quiet-conversation residual, which this signal exists to show. |
 | h | `DEBOUNCE_MAXWAIT_SECONDS=0` and a burst longer than 15 min | The burst's first row | `stale` until the window fires. Residual. |
 | i | A second conversation waits while the first warns | The oldest | The log line names the row at a verdict change only. Residual: a row behind the first is named once the entry passes and warns again. |
 | j | The database's clock steps back | Shorter ages | A warning is late by the step. Residual. |
@@ -371,7 +371,7 @@ The unit is this process's view of Hindsight, held in memory: a restart checks a
 | State | Meaning | Probes | Auto-recall |
 |-|-|-|-|
 | `working` | The last evidence is a recall that worked | none | runs |
-| `checking` | A recall failed, or the process just started | on the next tick, then one a minute | runs |
+| `checking` | A recall failed, or the process just started | on the next tick, at most one a minute | runs |
 | `down` | Three probes in a row failed | one a minute | skipped |
 
 | From | To | By | Writes |
@@ -482,7 +482,7 @@ The SPA reads `/health` with its session, so it gets `checks`, and shows a statu
 
 ## Telegram self-notification `[research]`
 
-Messaging the owner when the loop warns works only for a 409 or a wedged handler, since other faults take sending down too, and duplicates any alerting stack. Revisit with the owner channel of skills autonomy S11 (`todo.md`).
+Messaging the owner when the loop warns works only for a fault that leaves sending alone, such as a 409, a wedged handler or a receive loop that ended, and duplicates any alerting stack. Revisit with the owner channel of skills autonomy S11 (`todo.md`).
 
 ## Testing `[confirmed]`
 
