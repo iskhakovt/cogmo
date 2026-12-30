@@ -1,4 +1,4 @@
-# Identity & User Attribution `[proposed]`
+# Identity & User Attribution `[confirmed]`
 
 How platform users map to internal users, and how conversations are scoped.
 
@@ -10,7 +10,7 @@ Each channel has an identity mode controlling how platform users map to internal
 |-|-|-|
 | `fixed` | All messages map to one user (wildcard identity) | Personal TG agent, Direct |
 | `mapped` | Lookup by platform handle, reject if not found | Family / corp — pre-registered users only |
-| `create` | Lookup by platform handle, create if not found | Open access, Web UI signup |
+| `create` `[proposed]` | Lookup by platform handle, create if not found. The creation isn't built and setup makes no such channel, so today it is `mapped` | Open access |
 
 Identity resolution is internal to the transport layer — adapters pass `platformUserHandle`, the transport resolves it. See [adapters.md](adapters.md).
 
@@ -20,7 +20,7 @@ Identity resolution is internal to the transport layer — adapters pass `platfo
 |-|-|-|
 | `fixed` | `WHERE channel_id = ? AND is_wildcard = true` | — (always exists) |
 | `mapped` | `WHERE channel_id = ? AND platform_handle = ?` | Reject |
-| `create` | `WHERE channel_id = ? AND platform_handle = ?` | Auto-create user + identity |
+| `create` | `WHERE channel_id = ? AND platform_handle = ?` | Reject; auto-creating the user and identity isn't built |
 
 ### Invariant
 
@@ -67,9 +67,9 @@ An adapter on a channel that can be `mapped` (Telegram today) asks `transport.se
 
 An update from a sender the channel doesn't admit is dropped silently, whatever it is: a message, media, a command (`/start` included) or a callback tap. It gets no reply, no typing indicator and no download, and nothing is dispatched; the adapter logs the handle, never the content, once at info. A bot is publicly discoverable, so any reply confirms it is live and tells a stranger what it accepts, and any work done before the check, such as downloading a file into the attachment store, is an abuse path. A DB error during the check drops that update unprocessed: failing open would answer strangers.
 
-Transport methods that take the caller's handle check it as well: an admitted user gets `access_denied` on someone else's conversation, and `identity_rejected` on someone else's coding task or pipeline run. The session path (`resolveSession`, `emit`, `boundary.append`, `boundary.resolve`) takes no sender, so two admitted users in one group chat share whatever session is active there.
+Transport methods that take the caller's handle check it as well: an admitted user gets `access_denied` on someone else's conversation, and `identity_rejected` on someone else's coding task or pipeline run. The session path (`resolveSession`, `emit`, `boundary.append`, `boundary.resolve`) takes no sender. Telegram serves private chats only, so no two users share an address; a group channel would have to check the sender there.
 
-The setup wizard populates `user_identities` rows for each Telegram user ID in the allowlist. The `TELEGRAM_ALLOWED_USERS` env var is superseded by these DB rows.
+The setup wizard, or `COGMO_TELEGRAM_ALLOWED_USERS` in a non-interactive setup, writes a `user_identities` row for each allowed Telegram user id. Nothing reads the variable at runtime.
 
 ## User Attribution
 
@@ -79,24 +79,15 @@ In group chats (`isPrivate: false`), the conversation is still owned by one user
 
 ## Memory Scoping
 
-The agent always knows **who** is talking (userId on conversation). But knowing who != accessing their private memory. `isPrivate` on conversations controls memory scope.
+Memory is scoped by the conversation's user and its **profile**: its `memory_scope`, compartments and class ([memory.md](../memory.md), [evolution.md](../evolution.md)). `isPrivate` doesn't scope it. It gates resume, aliases, broadcasts and listing.
 
-| Context | isPrivate | Memory access |
-|-|-|-|
-| DM with agent | `true` | User's full personal memory |
-| Group thread (future) | `false` | Shared/workspace memory only |
-
-```typescript
-const tags = conversation.isPrivate
-  ? ["personal", `user:${userId}`]   // full personal memory
-  : ["shared"];                       // workspace-only
-```
-
-**Why not scope by userId alone?** User A shares personal info in a DM, then @mentions the agent in a group. If memory scoped by userId, the agent could leak A's personal data into a group response.
+So a group channel needs a memory rule before it ships: a user who told the agent something in a DM and then calls it in a group would have it recalled there.
 
 Adapter sets `isPrivate` when calling `createConversation()`.
 
-## Group Chats
+## Group Chats `[proposed]`
+
+No adapter serves them: Telegram drops every update from outside a private chat. What the transport already enforces for a non-private conversation:
 
 Group conversations (`isPrivate: false`) are scoped to their platform thread:
 

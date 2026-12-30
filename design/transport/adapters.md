@@ -1,16 +1,16 @@
-# Adapter Contract `[proposed]`
+# Adapter Contract `[confirmed]`
 
 The interface between channel adapters and the transport layer. First-party adapters (Telegram, Direct) use the same contract — designed for future third-party plugins.
 
 ## Overview
 
-An adapter handles platform-specific IO. It receives a `Transport` scoped to its channel and interacts with the transport layer exclusively through it. The adapter never queries DB tables directly.
+An adapter handles platform-specific IO. It receives a `Transport` scoped to its channel and works through it and the narrow deps in `AdapterDeps`. It holds no store, with one exception: Telegram reads a coding task's row through `codingProgress`.
 
 This boundary also enables future permission tuning — e.g. restricting a third-party adapter from creating `receive: "all"` sessions or accessing certain profiles.
 
 ## Transport
 
-Contract pseudocode — return types shown as `Promise<T>` for readability. Actual return semantics vary by method:
+An excerpt: `transport/transport.ts` has the rest (uploads, keyed acceptance, and the `boundary`, `coding`, `pipelines`, `skills`, `scheduling` and `mcp` namespaces). Return types are shown as `Promise<T>` for readability. Actual return semantics vary by method:
 
 - **Result-based** (`Promise<Result<T, TransportError>>`): `createConversation`, `resumeConversation`, `emit`, and all admin mutators (`conversations.{list, getCurrent, setAlias, setProfile}`, `profiles.{list, create, update, delete}`).
 - **Raw values** (no Result wrapper): `senders.admits` (`boolean`), `resolveSession` (`Session | null`), `closeSession` and `closeActiveSession` (their outcomes), `uploadAttachment` (`string`), `models.list` (`string[]`).
@@ -90,17 +90,18 @@ type TransportError =
   | { code: "profile_not_found" }
   | { code: "profile_in_use" }            // delete blocked: conversations, messages, schedules, skill runs or steering rules reference it
   | { code: "profile_name_taken" }
-  | { code: "model_unavailable"; model: string }  // no model_providers row for this model
+  | { code: "model_unavailable"; model: string }  // no user-selectable model_providers row
   | { code: "alias_taken" }
   | { code: "operation_not_permitted" }   // ACL — see Trust Boundary
   | { code: "access_denied"; reason: string };
+// and session_not_found, session_closed (emit), private_profile_conversation (setProfile), and each namespace's own
 ```
 
 The adapter maps errors to platform-appropriate responses ("No conversation named 'work'", etc.).
 
 `channelId` is not a parameter — it's baked into the context when the runtime creates it for the adapter.
 
-Identity resolution is internal — the adapter passes `platformUserHandle`, the transport resolves it based on the channel's identity mode (`fixed`, `mapped`, `create`). The adapter never sees userIds or touches `user_identities`.
+Identity resolution is internal — the adapter passes `platformUserHandle`, the transport resolves it based on the channel's identity mode (`fixed`, `mapped`, `create`). The adapter never passes a user id or touches `user_identities`. Profile DTOs carry `userId`, which it reads only to tell the user's own profiles from org ones.
 
 ## Operations
 
@@ -136,7 +137,7 @@ Methods:
 - `profiles.list` — returns the union of (a) all org profiles and (b) caller's user profiles. Other users' profiles are never visible.
 - `profiles.create` — always sets `user_id = caller`. Org profiles cannot be created via Transport.
 - `profiles.update` — caller must own the profile (`profile.user_id = caller.userId`). Org profiles always reject with `access_denied`. Validates `model` against `model_providers` (`user_selectable = true` only — see [providers.md](../providers.md)) and unique `(user_id, name)`.
-- `profiles.delete` — caller must own the profile. Rejects with `profile_in_use` while a conversation, stamped message history, a schedule that runs as it (`scheduled_tasks`, a live scheduled skill), a skill run that ran as it or a steering rule scoped to it references it; callers migrate conversations (via `conversations.setProfile`) and remove or disable the schedules first. Message history and skill run history pin a profile for good.
+- `profiles.delete` — caller must own the profile. Rejects with `profile_in_use` while a conversation, stamped message history, a schedule that runs as it (`scheduled_tasks`, a live scheduled skill), a skill run that ran as it or a steering rule scoped to it references it, or while a private profile has pending memories; callers migrate conversations (via `conversations.setProfile`) and remove or disable the schedules first. Message history and skill run history pin a profile for good.
 
 Adapters never touch store rows directly. All profile mutations go through Transport so the ownership check and validation live in one place. There is no admin bypass in Transport — admin ops happen out-of-band.
 
@@ -229,9 +230,6 @@ Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill �
 ## Adapter Interface
 
 ```typescript
-// Factory: connect to platform, return a ready-to-use adapter
-type StartAdapter<T extends Adapter = Adapter> = (transport: Transport, credentials: JsonValue) => Promise<T>;
-
 // Instance: running adapter, batch delivery
 interface Adapter {
   stop(): Promise<void>;
@@ -245,9 +243,9 @@ interface Adapter {
 
 `StreamingAdapter` replaces `deliver` with `openStream`; an adapter may implement both ([streaming.md → Streaming Adapter](streaming.md#streaming-adapter)).
 
-The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, and calls the registered `StartAdapter` for that channel type. The `DeliveryRouter` calls the running adapters directly ([streaming.md](streaming.md)).
+The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, finds the `AdapterModule` with the channel's type and calls its `setup(deps)` (`transport/registry.ts`). The `DeliveryRouter` calls the running adapters directly ([streaming.md](streaming.md)).
 
-Adapters manage their own platform connection (polling, webhooks, WebSocket) — this is internal to `start()`.
+Adapters manage their own platform connection (polling, webhooks, WebSocket) — this is internal to `setup()`.
 
 ### Channel actions
 
@@ -258,7 +256,7 @@ An outbound action on a channel that is not a reply — rewriting a resolved bou
 interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
   post_pipeline_gate: "posted" | "post_failed";
-  follow_coding_task: "following" | "follow_failed"; // [confirmed], plan slice 5
+  follow_coding_task: "following" | "follow_failed";
   post_coding_failure: "posted" | "post_failed";
   post_skill_deploy_outcome: "posted" | "post_failed";
   post_skill_draft_card: "posted" | "post_failed";
@@ -295,7 +293,7 @@ Two layers: the LLM writes **canonical markdown**; adapters transform its output
 
 All behavioral instructions — global, profile-scoped, and channel-scoped — live in the `steering_rules` table. This includes channel-specific guidance like "avoid tables on Telegram" and "prefer concise replies." No separate prompt field on the adapter; no code-level guidance strings.
 
-`steering_rules` gains a nullable `channel_type` column alongside the existing nullable `profile_id`:
+A rule's nullable `profile_id` and `channel_type` say where it applies:
 
 | `profile_id` | `channel_type` | Applies to |
 |---|---|---|
@@ -304,13 +302,13 @@ All behavioral instructions — global, profile-scoped, and channel-scoped — l
 | null | set | all profiles, one channel |
 | set | set | one profile on one channel |
 
-Query at prompt assembly: `(profile_id = $p OR IS NULL) AND active = true`. Every channel's rules render, each labelled with its channel, and the turn context names the channel types the reply can reach ([prompt-caching.md](../prompt-caching.md#system-prompt-snapshot-confirmed) → System Prompt Snapshot).
+Prompt assembly reads the live rules visible to the user and the profile. Every channel's rules render, each labelled with its channel, and the turn context names the channel types the reply can reach ([prompt-caching.md](../prompt-caching.md#system-prompt-snapshot-confirmed) → System Prompt Snapshot).
 
 Default channel rules are seeded when a channel is configured (setup wizard, same pattern as profile seeding), with `source = 'seed'`. They render last in `# Rules`, under Channel defaults, so a user's instruction or learned rule outranks them ([evolution.md](../evolution.md) → Explicit Instructions → Precedence); the Observer and consolidation leave them alone.
 
 ### Output rendering (format-level)
 
-Each adapter implements `renderOutput(markdown) → RenderedMessage` — a pure function from canonical markdown to channel-ready content. The `DeliveryRouter` calls it immediately before sending. This is mechanical conversion, not behavioral — it lives on the adapter, not in steering rules.
+An adapter may implement `renderOutput(markdown) → RenderedMessage`, a pure function from canonical markdown to channel-ready content, which the `DeliveryRouter` calls just before a batch send; Telegram does. Its stream renders its own chunks. This is mechanical conversion, not behavioral — it lives on the adapter, not in steering rules.
 
 ```typescript
 interface AdapterModule {
@@ -322,13 +320,13 @@ interface AdapterModule {
 interface RenderedMessage {
   text: string;
   parseMode?: "HTML" | "MarkdownV2" | undefined;
-  // Future: blocks (Slack), embeds (Discord), attachments
+  // and the images and documents to send with it
 }
 ```
 
 Each adapter picks the rendering path that suits its platform:
 
-- **Telegram**: `marked` (GFM → HTML) + custom post-processor → Telegram HTML subset, `parseMode: "HTML"`. Post-processor handles: table → `<pre>` wrapping, emoji+bold adjacency fix, `<blockquote>` for `>` blocks, stripping unsupported tags. Streaming sends plain; final edit re-sends with formatting. On Telegram 400 *"can't parse entities"*, retry the same edit with plain text. Chunking (if needed for 4096 char limit) splits at the markdown level before rendering, not on rendered HTML. Informed by OpenClaw's production issues: server-side table conversion, emoji preprocessing, native blockquote tags.
+- **Telegram**: `marked` (GFM → HTML) + custom post-processor → Telegram HTML subset, `parseMode: "HTML"`. Post-processor handles: table → `<pre>` wrapping, emoji+bold adjacency fix, `<blockquote>` for `>` blocks, stripping unsupported tags. Streaming sends plain; final edit re-sends with formatting. On Telegram 400 *"can't parse entities"*, retry the same edit with plain text. A stream splits the markdown before it renders; a batch send splits the rendered HTML at the message cap. Informed by OpenClaw's production issues: server-side table conversion, emoji preprocessing, native blockquote tags.
 - **Direct** (console/tests): identity — `{ text: markdown }`.
 - **Slack** (future): `marked` HTML as starting point, different post-processor.
 - **Discord** (future): native markdown, split at 2000 chars.
@@ -344,7 +342,7 @@ A conversation can have sessions on multiple channels simultaneously (e.g., Tele
 
 - **LLMs are fluent in standard markdown** — millions of training tokens. They drift off HTML or MarkdownV2 and emit unsupported constructs. Keep the model in its strongest domain.
 - **Conversion is deterministic** — parsers don't hallucinate; prompts do.
-- **Decoupling** — the model doesn't know which channel it's on. Fan-out to multiple channels requires zero change at the model layer.
+- **Decoupling** — the model writes one reply whatever the channels, though its turn context names them. Fan-out to multiple channels requires zero change at the model layer.
 - **Single evolution surface** — all behavioral instructions (global, profile-scoped, channel-scoped) live in `steering_rules`. One table, one graduation/consolidation lifecycle. No parallel override machinery.
 
 **Researched alternatives considered and rejected:**
@@ -374,6 +372,6 @@ The adapter is a trust boundary. An untrusted or compromised adapter could:
 - Read the content of the responses it delivers
 - Mutate profiles via `profiles.{create, update, delete}` — including changing the active model
 
-**v0 policy:** all first-party adapters (Telegram, Direct, Web UI) are trusted and may call any Transport method. There is no per-adapter ACL today. `operation_not_permitted` is reserved in the error union for the future.
+**v0 policy:** all first-party adapters (Telegram, Direct, Web UI) are trusted and may call any Transport method. There is no per-adapter ACL today. Only `coding.approvePlan` returns `operation_not_permitted`, for a task with no conversation; an ACL would use it too.
 
-**Future:** for third-party plugins, the Transport will be wrapped per-adapter with a permission policy (e.g., "this adapter cannot create profiles" or "this adapter cannot create `receive: all` sessions"). Also consider E2E encryption between the user's device and the agent, making the adapter a blind pipe that routes encrypted content without being able to read or forge it. Tracked in todo.
+**Future:** for third-party plugins, the Transport will be wrapped per-adapter with a permission policy (e.g., "this adapter cannot create profiles" or "this adapter cannot create `receive: all` sessions"). Also consider E2E encryption between the user's device and the agent, making the adapter a blind pipe that routes encrypted content without being able to read or forge it.

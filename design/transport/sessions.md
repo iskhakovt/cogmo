@@ -1,10 +1,10 @@
-# Channel Sessions `[proposed]`
+# Channel Sessions `[confirmed]`
 
 How platform addresses map to conversations. Lifecycle, types, and cleanup.
 
 ## What is a Session
 
-A channel session is a row in `channel_sessions` that links a platform address (Telegram chat ID, Slack thread ts, Web UI tab) to a conversation. Sessions track `status` and `receive` mode but have no lifecycle events or callbacks. The agent never sees sessions.
+A channel session is a row in `channel_sessions` that links a platform address (a Telegram chat id, a Direct client's address, a Web UI tab) to a conversation. Sessions track `status` and `receive` mode but have no lifecycle events or callbacks. The agent never sees sessions.
 
 `status` records **reachability** — whether we can deliver to the user on this channel right now. It is not a record of conversational engagement; that is inferred from `messages.created_at` on the conversation and, for the idle check below, from when the session was opened. A Telegram chat that has been quiet for hours keeps `status='active'` indefinitely, because the bot can still DM the chat_id — the user is "idle," not "unreachable." Web UI sessions are closed when their stream disconnects; `expires_at` exists on the row but nothing reads or writes it (see [Lifecycle](#lifecycle-confirmed)).
 
@@ -22,7 +22,7 @@ A session is a state machine ([state-machines.md](../../.agents/rules/state-mach
 
 `status` has two values. `expires_at` has no writer and, since nothing writes it, no reader: no query on `channel_sessions` filters on it. The column stays until a writer arrives with an explicit state for an expired session and a transition that frees its address, or is dropped — tracked in `todo.md`.
 
-Each open is a use case under `src/transport/sessions/`, composed inside the caller's transaction; `Transport`, the boundary resolver, the scheduled fire's admission (`admitScheduledFire`) and the pipeline start call the same files. A close is one conditional UPDATE on the store and has no use case.
+Each open is a use case under `src/transport/sessions/`, composed inside the caller's transaction; `Transport`, the boundary resolver, the scheduled fire's admission, a scheduled skill's result and the pipeline start call the same files. A close is one conditional UPDATE on the store and has no use case.
 
 ### Transitions
 
@@ -31,8 +31,8 @@ Each open is a use case under `src/transport/sessions/`, composed inside the cal
 | create | ∅ → active, or nothing | the address's active session, read in the same transaction: present → returned as is and nothing is written (the caller's `isPrivate` did not apply; create takes no profile, so nothing else can disagree); absent → the open | conversation insert, then `swapSession` (which closes nothing) | `create-session.ts`, behind `Transport.createConversation` — the first-message path |
 | supersede | active → closed, ∅ → active | none: whatever is active on the address goes | the user's row, unchanged, so a scheduled fire that is keeping their newest conversation decides again ([scheduling.md](../scheduling.md#failure-modes)); conversation insert, then `swapSession`; the closed id is logged — a reply in flight to it is skipped at delivery, and that line is the record | `supersede-session.ts`, behind `createConversation(…, { supersede: true })` (`/new`) and a hold resolved fresh |
 | resume | active → closed, ∅ → active | the target conversation exists, is the caller's and is private | `swapSession` onto it; the closed id is logged | `resume-session.ts`, behind `resumeConversation` (`/resume`, the Web UI stream open) and a hold resolved as resume |
-| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile, a Web UI tab only when nothing else reaches the user ([Reachability Lookups](#reachability-lookups)) | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `moveSession` per channel, keeping each channel's `receive`; each closed id is logged, and the replies owed to it follow the chat | `rotate-sessions.ts`, behind `admitScheduledFire` and the pipeline run start |
-| close | active → closed | by id: `status = 'active'`, a conditional `UPDATE … WHERE id = $1 AND status = 'active'` whose empty RETURNING is `stale` (with the status the row holds) or `not_found`; by address: the address's active row, `none` when there is none; by Direct client: every active row at `<clientId>/…` on a `direct` channel, in the transaction that revokes the client | one conditional UPDATE each: `closeSession` / `closeActiveSession` / `closeDirectClientSessions` on the store, no use case; the last first locks its rows in a rotation's order | by id: `Transport.closeSession` (Web UI stream disconnect) and the lazy rotation in `resolve-session.ts`; by address: `Transport.closeActiveSession` (`/end`, direct `/new`), with no lookup to go stale against; by Direct client: `direct/revoke-client.ts` |
+| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile, a Web UI tab only when nothing else reaches the user ([Reachability Lookups](#reachability-lookups)) | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `moveSession` per channel, keeping each channel's `receive`; each closed id is logged, and the replies owed to it follow the chat | `rotate-sessions.ts`, behind a scheduled fire, a scheduled skill's result (both through `agent/scheduling/destination.ts`) and the pipeline run start |
+| close | active → closed | by id: `status = 'active'`, a conditional `UPDATE … WHERE id = $1 AND status = 'active'` whose empty RETURNING is `stale` (with the status the row holds) or `not_found`; by address: the address's active row, `none` when there is none; by Direct client: every active row at `<clientId>/…` on a `direct` channel, in the transaction that revokes the client | one conditional UPDATE each: `closeSession` / `closeActiveSession` / `closeDirectClientSessions` on the store, no use case; the last first locks its rows in a rotation's order | by id: `Transport.closeSession` (Web UI stream disconnect) and the lazy rotation in `resolve-session.ts`; by address: `Transport.closeActiveSession` (`/end`) and `Transport.closeDirectSession` (Direct's `DELETE` route, which first locks the client row), with no lookup to go stale against; by Direct client: `direct/revoke-client.ts` |
 
 Transitions not in the table are illegal; nothing reopens a closed row. An open whose insert lands on an existing row is an invariant violation — the close in the same transaction freed the address — and throws.
 
@@ -87,16 +87,16 @@ A `broadcast` turn picks its targets from the sessions active on its conversatio
 
 | receive | Example |
 |-|-|
-| `routed` | Telegram DM, Slack thread, Direct — normal routing |
+| `routed` | Telegram DM, Direct — normal routing |
 | `all` | Web UI tab — receives everything, closed when its stream disconnects |
-| `none` | Muted session — input only, no responses delivered |
+| `none` | Nothing writes it. Reply routing skips such a session; broadcasts and notices don't (todo.md) |
 
 ## Session Close Paths
 
 Every open closes whatever is active on the address first; the explicit closes are a separate transition. `status` flips to `closed` by:
 
 1. **Supersede** — `/new` and a boundary hold resolved as fresh.
-2. **Rotate** — a scheduled fire into an idle conversation (which rotates every reachable channel for the user+profile; see [scheduling.md](../scheduling.md) → *Synthetic conversation turn*) and a pipeline run's start.
+2. **Rotate** — a scheduled fire into an idle conversation (which rotates every reachable channel for the user+profile; see [scheduling.md](../scheduling.md) → *Synthetic conversation turn*), a scheduled skill's result and a pipeline run's start.
 3. **Resume** — `/resume`, the Web UI's stream open, a boundary hold resolved as resume.
 4. **Lazy rotation on stale inbound** — `resolveSession` closes a session quiet past the idle window ([What is a Session](#what-is-a-session)) and returns null; the next inbound starts a fresh conversation (or, when the prior was substantial, fires the [boundary hold](#boundary-hold-resume--start-fresh-prompt-confirmed) instead).
 5. **Explicit close** — by address, in one statement: `/end`, Direct's `DELETE` session route; by id: the Web UI's stream disconnect; by Direct client: `cogmo direct-client revoke`.
@@ -107,7 +107,7 @@ The idle timer does **not** close sessions. Its only job is emitting `conversati
 
 Lazy rotation without a signal is invisible to the user: their next message lands in a fresh conversation with no prior thread context, and they don't know they could have continued the previous one. Memory + core memory still carry across, but turn-level context doesn't.
 
-The boundary hold is a single Telegram-native UX move: on rotation, if the prior conversation accumulated at least `BOUNDARY_PROMPT_MIN_USER_TURNS` user turns, the adapter sends an inline-keyboard prompt — **"It's been a while since our last chat. Pick up where we left off, or start fresh?"** — with two buttons (`↶ Resume <alias-or-snippet>` / `✦ Start fresh`). The inbound is buffered, not persisted to `inbound_messages`, until the user picks (or the waiter times out after `BOUNDARY_PROMPT_TIMEOUT_SECONDS`).
+The boundary hold is a single Telegram-native UX move: on rotation, if the prior conversation accumulated at least `BOUNDARY_PROMPT_MIN_USER_TURNS` `user`-role message rows (tool results are stored as user rows, so they count), the adapter sends an inline-keyboard prompt — **"It's been a while since our last chat. Pick up where we left off, or start fresh?"** — with two buttons (`↶ Resume <alias-or-snippet>` / `✦ Start fresh`). The inbound is buffered, not persisted to `inbound_messages`, until the user picks (or the waiter times out after `BOUNDARY_PROMPT_TIMEOUT_SECONDS`).
 
 This avoids the "first reply generated in the wrong context" failure mode of the alternative (eagerly create a fresh conversation, repair on tap): the agent never runs in a conversation the user didn't choose, so there are no side effects to reverse.
 
@@ -136,9 +136,15 @@ send prompt, persist boundary_pending, announce boundary/pending (best effort)
 
 Any inbound (text, photo, document, voice) that arrives while a hold is open is appended to the buffered list rather than starting a second prompt. The buffer drains in arrival order into `inbound_messages` on resolution. One `inbound/arrived` per drained row and the hold's `conversation/boundary/resolved` are owed events ([owed-events.md](../owed-events.md)): recorded in the resolve's transaction, relayed to the publisher after it. The caller wakes the relay and does not wait for its pass.
 
+**Known gaps in a hold** (`todo.md` has the second and third):
+
+- The adapter attaches the keyboard after the hold commits. If that edit fails, it deletes the prompt and sends the message on into a new conversation, but the hold stays open with the same message in its buffer. Later messages join the hold, and the waiter then opens another conversation and drains the first message a second time.
+- An append that races the resolve updates no row, and its message is lost.
+- A `/sessions` button tapped during a hold doesn't resolve it, so the timeout supersedes the session it resumed.
+
 ### Prompt cleanup on resolution `[confirmed]`
 
-Once a hold resolves, the prompt message is rewritten in place to its settled outcome — `↶ Picking up where we left off.` / `✦ Started a fresh chat.` / `✦ No reply — started a fresh chat.` (timeout) — and its keyboard is stripped. Otherwise a resolved hold lingers as an already-answered question: a button tap leaves the question text dangling, a `/new` or `/resume` during the hold leaves the buttons live, and the waiter-timeout path leaves a keyboard whose taps only report "Already resolved."
+Once a hold resolves, the prompt message is rewritten in place to its settled outcome — `↶ Picking up where we left off.` / `✦ Started a fresh chat.` / `✦ No reply — started a fresh chat.` (timeout) / `↶ Resuming that conversation.` (`/resume`) — and its keyboard is stripped. Otherwise a resolved hold lingers as an already-answered question: a button tap leaves the question text dangling, a `/new` or `/resume` during the hold leaves the buttons live, and the waiter-timeout path leaves a keyboard whose taps only report "Already resolved."
 
 Cleanup hangs off `boundary/resolved` rather than the channel callback, so it covers every resolution path uniformly — crucially the timeout path, where no Telegram callback runs. The event carries ids only, since it is a workflow's argument: `promptMessageId` (copied off the holding row before it's deleted in `resolveBoundary`) and `channelSessionId`, the session the resolution bound. `boundary/pending` likewise carries the hold's id, its channel and its timeout, not the chat's address. One Temporal function, `boundary-prompt-edit`, runs once per resolution, reads the chat's address from that session's row (a session id names one row; a channel and a conversation can have several), and asks the channel the event names to perform the `edit_boundary_prompt` action through the channel action port ([adapters.md](adapters.md) → Channel actions). A channel not running in this process is `no_channel`; an adapter that takes no actions is `unsupported`. The edit is best-effort — a user-deleted prompt or a rejected edit logs at warn and no-ops; the resolution already committed and isn't reversed by a failed edit. The button-tap callback still drops the keyboard synchronously for an instant de-fang; the adapter's `edit_boundary_prompt` action, performed by the `boundary-prompt-edit` activity, owns the authoritative text edit.
 
@@ -190,7 +196,7 @@ boundary_pending (
 | Env var | Default | Meaning |
 |-|-|-|
 | `BOUNDARY_PROMPT_TIMEOUT_SECONDS` | `30` | Waiter sleep before defaulting to fresh. |
-| `BOUNDARY_PROMPT_MIN_USER_TURNS` | `3` | Prior must have at least this many user turns. One-shot priors stay silent. |
+| `BOUNDARY_PROMPT_MIN_USER_TURNS` | `3` | Prior must have at least this many `user`-role rows, tool-result rows included. |
 
 These gate the prompt to cases where continuation is plausibly worth the tap; everything else falls through to the silent fresh-create path.
 
@@ -202,7 +208,7 @@ Adapters manage session lifecycle. Three invariants:
 - A session must exist to receive a response (routing resolves target sessions).
 - An address holds at most one active session (`uq_sessions_active_address`); see [Lifecycle](#lifecycle-confirmed).
 
-Session lifecycle is adapter-specific: Telegram creates a long-lived session on first message, Slack team chats spawn a session per thread, Web UI maintains a session while a tab is open.
+Session lifecycle is adapter-specific: Telegram creates a session on a chat's first message, Direct one per client address, and the Web UI keeps one while a tab is open.
 
 ### Inbound emission
 
@@ -241,7 +247,7 @@ Such a tab's stream stays on the old conversation, and takes what is still owed 
 
 Web UI tabs (`receive: 'all'`) are returned only when no other address has a reader: a tab's page load mints its address, so most are closed for good (a fire tells them apart by their streams), and an open one shows the conversation its user chose ([Web UI Sessions](#web-ui-sessions)). A Direct address outside a client's has no feed, so it doesn't count as a reader.
 
-This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire`, to choose the chat a fire goes to and to rotate, and by the pipeline start.
+This is the canonical "where can we reach this user for this profile?" query, used by a scheduled fire and a scheduled skill's result, to choose the chat they go to and to rotate, and by the pipeline start.
 
 ## Cleanup
 
@@ -259,7 +265,7 @@ Sessions are the delivery targets for response routing. See [response-routing.md
 
 Conversations can carry a human-readable alias (`'work'`, `'shopping'`) to enable resume-by-name and friendly listings. Aliases are user-set, not auto-generated:
 
-- **Set/clear:** `transport.conversations.setAlias(conversationId, alias | null)`. Telegram surfaces this as `/name <alias>`. Web UI uses an inline rename.
+- **Set/clear:** `transport.conversations.setAlias(platformUserHandle, conversationId, alias | null)`. Telegram surfaces this as `/name <alias>`. Web UI uses an inline rename.
 - **Uniqueness:** scoped per user. Conflicts return `alias_taken`.
 - **Storage:** the `aliases` table (see [data-model.md](../data-model.md), Phase 2). Separate table because aliases are sparse and users may want to rename without touching the conversation row.
 - **Privacy:** only `isPrivate: true` conversations can carry aliases. Group conversations are scoped to their platform thread.
@@ -322,5 +328,6 @@ CREATE UNIQUE INDEX uq_inbound_idempotency_key
 
 Indexes:
 - `uq_sessions_active_address` — UNIQUE `(channel_id, platform_address) WHERE status = 'active'`: one active session per address, the key of the keyed insert behind every open
-- `(channel_id, platform_address, id DESC)` — active session lookup
+- `idx_sessions_channel_address (channel_id, platform_address, id)` — a chat's sessions, newest by a backward scan
+- `idx_inbound_pending (conversation_id, id) WHERE batch_status = 'pending'` on `inbound_messages` — what admission reads
 - `(conversation_id) WHERE status = 'active' AND receive = 'all'` — receive-all session lookup for routing

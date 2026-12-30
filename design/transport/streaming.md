@@ -33,7 +33,8 @@ type StreamEvent =
 
 Not every member comes from a provider stream — the union is the
 orchestrator→adapter presentation channel. Nothing emits `status`.
-`retract` comes from the degraded off-ramp: it names the streamed
+`retract` comes from the degraded off-ramp, and from the stream fence when another
+attempt takes over an iteration, which names all that iteration showed. The off-ramp's names the streamed
 output the turn will not persist — the degrade-triggering iteration's text (the
 tail of what streamed) and its tool-call ids — so what the user is left reading
 is what history holds (see `design/agent-resilience.md` → Degraded reply).
@@ -118,7 +119,7 @@ A handle reports delivery failures as values, never as rejections. Once it fails
 - `chunkChars` — soft cap on a single message's source length before the adapter rotates to a fresh message. Default 4000 (just under Telegram's 4096 char cap, leaving HTML-tag headroom). DB CHECK constrains the column to 100..4000. Lower it for a "burst of short messages" UX where the reply lands as several smaller bubbles instead of one growing edit.
 - `allowEdits` — when false, the adapter never edits a message mid-stream. It emits whole chunks on boundary / finish, drops in-message tool / status banners (they'd land stale and mid-paragraph at the next chunk boundary), and surfaces progress via the platform-native typing indicator. For Telegram: `sendChatAction("typing")` on first push, refreshed every 3.5s (under the 5s auto-clear), cleared on `finish` / `abort`. The error tail in `abort` emits as a fresh chunk too, since `editMessage` is off the table.
 
-Schema: two columns on `profiles` (`stream_chunk_chars INTEGER NOT NULL DEFAULT 4000`, `stream_edits BOOLEAN NOT NULL DEFAULT true`) plus `chk_profiles_stream_chunk_chars` CHECK. Adapters may ignore knobs that don't apply (a future SSE-style web stream would honor neither).
+Schema: two columns on `profiles` (`stream_chunk_chars INTEGER NOT NULL DEFAULT 4000`, `stream_edits BOOLEAN NOT NULL DEFAULT true`) plus `chk_profiles_stream_chunk_chars` CHECK. Adapters may ignore knobs that don't apply (the web stream honors neither).
 
 ### Adapter Rendering
 
@@ -160,13 +161,14 @@ A turn, a chat message's or a pipeline stage's, streams from its activities: eac
 | `quietStream(streamKey, belowLease)` | `pauseTurn` | Takes the typing hints off the chats while the turn is paused |
 | `closeStream(streamKey, ending)` | `finishStream` | Finishes or aborts every handle and reports what each session was shown |
 | `resolveReplyTargets(ctx)` | the activity of that name, and the freezing of the turn's inputs | The sessions the reply goes to, and whether each takes voice and batch sends |
-| `sendToSession(sessionId, outbound, context)` | `deliverToSession` | Renders one text or voice part for the session's channel and sends it. A session whose chat the user has left ([sessions.md](sessions.md#replies-follow-a-move-confirmed)), or one whose adapter isn't running or lacks the capability, is `refused`; an adapter's failure rejects, for the activity's retry |
+| `sendToSession(sessionId, outbound, context)` | `deliverToSession` | Renders one text or voice part for the session's channel and sends it. A session whose chat the user has left ([sessions.md](sessions.md#replies-follow-a-move-confirmed)), or one whose adapter isn't running or lacks the capability, is `refused`, a part with no content is `nothing_to_send`, and an adapter's failure rejects, for the activity's retry |
 | `notifyConversation(conversationId, text)` | cooldown and pipeline notices | Sends a one-shot text to every active session with a batch `deliver`; a session's failure is logged |
+| `historyChanged(conversationId)` | whatever writes a conversation's history outside a stream | Tells the clients that show it to read history again |
 | `notifyTurn(turn, text)` | the turn's failure and pause notices | `notifyConversation`, and the chats that asked for the turn where a system move has taken them; each session once |
 
 `ctx` is the turn's `RoutingContext`: the conversation, its privacy, the stream key, the routing and the `StreamOpts`. Every prepare resolves the target sessions again, and so does the ending ([response-routing.md](response-routing.md)). Fences, take-backs and coverage are in [turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery).
 
-A push calls every handle at once and errs with a `StreamDeliveryError` listing each target that failed, whether it returned its failure or rejected. One failing target never keeps the others from an event or their ending.
+A push calls every handle at once and errs with a `StreamDeliveryError` listing each target that failed, whether it returned its failure or rejected. One failing target never keeps the others from an event or their ending. Each adapter call has 45 s (`STREAM_CALL_DEADLINE_MS`), past which the handle is quarantined.
 
 ## Retry Deduplication
 
@@ -204,6 +206,7 @@ interface LlmProvider {
   readonly name: string;
   chat(params: ChatParams, options?: ChatOptions): Promise<LlmResponse>;
   chatStream(params: ChatParams, options?: ChatOptions): AsyncIterable<ChatStreamFrame>;
+  // and countTokens, attachmentLimits
 }
 ```
 
@@ -214,9 +217,8 @@ Each provider adapter translates native stream events to canonical `ChatStreamFr
 | Anthropic `content_block_delta` (text) | `text_delta` | Yielded immediately |
 | Anthropic `input_json_delta` | (buffered) | Accumulated internally |
 | Anthropic `content_block_stop` (tool_use) | `tool_start` | Yielded with complete parsed input |
-| OpenAI `response.output_text.delta` | `text_delta` | Yielded immediately |
-| OpenAI `function_call_arguments.delta` | (buffered) | Accumulated internally |
-| OpenAI `response.function_call_arguments.done` | `tool_start` | Yielded with complete parsed input |
+| OpenAI-compatible `choices[0].delta.content` | `text_delta` | Yielded immediately |
+| OpenAI-compatible `choices[0].delta.tool_calls` | (buffered), then `tool_start` | Accumulated, and parsed once complete |
 
 **Contract:** `chatStream()` never yields partial tool input. The agent loop can safely execute tools immediately on `tool_start`.
 
@@ -238,7 +240,7 @@ Rate limits: Telegram allows ~30 messages/sec globally and about one per second 
  idle ─push─► streaming ─finish · abort─► finalizing ─last write lands─► done
   │               │                            │
   │               └──── a write fails ─────────┴──────────────────────► failed
-  └─finish─► done
+  └─finish─► done        (idle ─abort─► finalizing, to write the error)
 ```
 
 - **State.** `streaming` and `finalizing` carry the live message (`messageId?`), the buffer (`segments`), the chunks cut from it at `chunkChars` and not yet written, `lastEditAt`, the write in flight, and whether a retraction emptied the buffer (`takenBack`, cleared by anything buffered after it).
@@ -295,7 +297,7 @@ A session on a streaming adapter that also has `deliver` gets the batch path too
 
 ### Error case: the turn fails
 
-A model call that fails mid-stream is replayed without streaming, degraded, or retried by its activity or after a pause, by its cause ([agent-resilience.md](../agent-resilience.md)); a retry takes back what the failed attempt showed. When the turn itself fails, `finishStream` calls `abort()` on every handle, and the adapter appends an error indicator to the partial message. No reply is persisted, so no delivery row exists and nothing is sent in batch.
+A model call that fails mid-stream is replayed without streaming, degraded, or retried by its activity or after a pause, by its cause ([agent-resilience.md](../agent-resilience.md)); a retry takes back what the failed attempt showed. When the turn itself fails, `finishStream` calls `abort()` on every handle, and the adapter appends an error indicator to the partial message. No reply is persisted, so no delivery row exists and nothing is sent in batch. An interrupted turn aborts its handles too, with "Stopped to read your new message."
 
 ### `response/ready` is a notification
 

@@ -33,8 +33,8 @@ The run reads its trigger in the `newestInboundTrigger` activity ([The window's 
 
 | Event | Payload | Emitted by | Consumed by |
 |-|-|-|-|
-| `inbound/arrived` | conversationId, inboundMessageId; id `inbound-arrived-<inboundMessageId>` | The inbound edge and a scheduled fire, owed in the committing transaction ([owed-events.md](../owed-events.md)) | The debounce router's window; the idle timer's cancel |
-| `inbound/ready` | conversationId, triggerInboundId (nullable), origin (`window`, `settlement`, `cooldown_lapse`; absent reads as `window`), turnId (a settlement wake's) | The router's run; a turn's settlement ([turn-batching.md](../turn-batching.md#admission)); a cooldown's lapse | `route-wake`, which defers the rows to a held turn or records an owed `turn/wake`, the trigger of `handle-message` ([turn-workflow.md → Routing a wake](../turn-workflow.md#routing-a-wake)) |
+| `inbound/arrived` | conversationId, inboundMessageId; id `inbound-arrived-<inboundMessageId>` | The inbound edge, a resolved boundary hold and a scheduled fire, owed in the committing transaction ([owed-events.md](../owed-events.md)) | The debounce router's window; the idle timer's cancel |
+| `inbound/ready` | conversationId, triggerInboundId (nullable), origin (`window`, `settlement`, `cooldown_lapse`; absent reads as `window`), turnId (a settlement wake's) | The router's run; a turn's settlement ([turn-batching.md](../turn-batching.md#admission)); a cooldown's lapse | `route-wake`, which defers the rows to a held turn (under `interrupt` it can also ask that turn to stop), records an owed `turn/wake`, the trigger of `handle-message`, or finds nothing pending ([turn-workflow.md → Routing a wake](../turn-workflow.md#routing-a-wake)) |
 | `response/ready` | conversationId, messageId | orchestrator | the idle timer |
 
 ### Debounce Config
@@ -63,7 +63,7 @@ What happens to a message that arrives while a turn runs is the busy policy, `TU
 
 This single function runs a turn end to end: admit a batch, run the agent, persist the response, deliver it. It runs on the `conversation-turn` lane, one job at a time per conversation in arrival order, shared with `pipeline-stage-runner`: a chat turn or a pipeline stage runs to its end before the next starts (`conversationTurnLane`, `src/agent/turn-functions.ts`).
 
-Admission decides in one transaction whether the wake opens a turn and which pending rows it claims, with explicit outcomes: `admitted`, `none` (nothing the wake may admit is pending), `deferred` (a turn is open and takes the rows for its settlement wake) and `cooldown`. Membership is explicit: the turn's `turns` row names its rows, so a row is answered once whatever order ids commit in ([turn-batching.md → Admission](../turn-batching.md#admission)). Nothing runs after the reply for messages that arrived during the turn: their own wakes, queued behind the turn or woken by its Complete, admit them.
+Admission decides in one transaction whether the wake opens a turn and which pending rows it claims, with explicit outcomes: `admitted`, `none` (nothing the wake may admit is pending), `deferred` (a turn is open and takes the rows for its settlement wake), `cooldown`, and `settled` (a second start of a turn that has ended). Membership is explicit: the turn's `turns` row names its rows, so a row is answered once whatever order ids commit in ([turn-batching.md → Admission](../turn-batching.md#admission)). Nothing runs after the reply for messages that arrived during the turn: their own wakes, queued behind the turn or woken by its Complete, admit them.
 
 #### The window's trigger
 
@@ -99,6 +99,7 @@ The window's own are in [orchestration-temporal.md → Debounce window](../orche
 | An arrival delivered again after its window fired | A second window, or the next fire of the open one | Residual: one extra wake per redelivery, admitted as two runs at once are (below), or as an early admission of rows still waiting for their own window. Batched with a late lower-id arrival, that wake admits the late row. |
 | An arrival while a run is starting, whatever its id | The window `firing`, the arrival held | The window fires again with it, under the next run name ([orchestration-temporal.md → Debounce window](../orchestration-temporal.md#debounce-window)). |
 | A run in flight across a deploy | Run open | The new build replays its history: a release that changes the commands `debounceRouterWorkflow` issues, or their order, puts the change behind `patched()` ([temporal.md](../../.agents/rules/temporal.md) → Versioning). The run carries ids only, so its arguments stay valid. |
+| An operator resets the window's workflow | Its fire count rewinds | Residual: a later fire can reuse a taken run name and wake nothing (`todo.md`). |
 | Two runs for one conversation at once (a successor fire, or a second window) | Two `inbound/ready` | Admission serialises them on the conversation write: the first admits the pending rows; the second is `none` when nothing is left, `deferred` to the open turn for rows that committed since, or a second `cooldown`, with its own notice when a `user` row triggered it. |
 
 ### Adapter: Event Emission
@@ -160,7 +161,7 @@ A `turn/wake` recorded while a job runs on its conversation is **queued on the c
 
 ## Failed Turn Recovery
 
-A turn that fails returns its rows to `pending` and arms the cooldown (the turn's Fail, [turn-batching.md → After a failure](../turn-batching.md#after-a-failure)). The first wake after the lapse admits them with whatever arrived since. The failed turn's user row stays in the transcript; the next turn writes its own.
+A turn that fails returns its rows to `pending` and, for the kinds that arm it, starts the cooldown (the turn's Fail, [turn-batching.md → After a failure](../turn-batching.md#after-a-failure)). The first wake after the lapse admits them with whatever arrived since. The failed turn's user row stays in the transcript; the next turn writes its own.
 
 ## response/ready
 
