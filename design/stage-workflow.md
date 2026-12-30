@@ -1,6 +1,6 @@
 # The Stage on Temporal `[confirmed]`
 
-Slice 6b of [orchestration-temporal.md](orchestration-temporal.md#migration-record-confirmed): `pipeline-stage-runner` as a Temporal workflow on the conversation's turn lane. A stage's agentic turn is a `turns` row driven by the chat turn's body and activities ([turn-workflow.md](turn-workflow.md)); this doc says what the stage adds around it, what it changes in the turn, and what it leaves out. The run's lifecycle, gates and artifacts are [pipelines.md](pipelines.md)'s. Paths are under `apps/server/src/`.
+`pipeline-stage-runner` is a Temporal workflow on the conversation's turn lane. A stage's agentic turn is a `turns` row driven by the chat turn's body and activities ([turn-workflow.md](turn-workflow.md)): this doc says what the stage adds, changes and leaves out. The run's lifecycle, gates and artifacts are [pipelines.md](pipelines.md)'s. Paths are under `apps/server/src/`.
 
 History holds ids, kinds, counts and statuses only, as [turn-workflow.md](turn-workflow.md) states it, for pipelines as for turns: no pipeline name, stage slug, prompt, artifact, notice text or validation message reaches a workflow id, an argument, a result, a signal, an update, a query, an emitted event, a failure detail or a log line the stage's code writes ([Logs](#logs)).
 
@@ -8,9 +8,9 @@ History holds ids, kinds, counts and statuses only, as [turn-workflow.md](turn-w
 
 A stage turn is a `turns` row with `batch_source = 'pipeline'`, opened by the stage workflow instead of admission and driven by the turn workflow's body from `decide` on. Decided by the owner. Its iterations, tool calls and inputs are the turn tables' rows, so a retry replays the committed call plan with the chat turn's windows: the iteration in flight re-bills, a `safe` call whose result was lost runs again with its key, and a `once` call started and not settled reads `unknown`.
 
-**Why not stage-owned rows.** Every turn activity is bound to the `turns` row. The store guard of every iteration and tool write reads the turn `FOR SHARE` and compares its `pauses` with the lease's generation (`agent/store/turn-iterations.ts:1025-1053`); `llmIteration` loads `turn_inputs` and `user_message_id` by turn (`agent/handle-message/llm-iteration.ts:165-180`); the stream key is the turn's `execution_key` (`agent/handle-message/turn-stream-context.ts`); the reconciler's delivery scan joins `reply_deliveries` to `turns.reply_message_id` (`agent/store/turn-reconcile.ts:145`). Stage-owned rows need either a second copy of those use cases and their store transitions, or an owner union through every guard, plus a durable generation of their own so that a re-driven stage outranks a dead attempt's lease. A `turns` row has all of it.
+**Why not stage-owned rows.** Every turn activity is bound to the `turns` row: the guard of each iteration and tool write, the inputs and user message `llmIteration` loads, the stream key, and the reconciler's delivery scan. Rows of the stage's own would need a second copy of those use cases, or an owner union through every guard, and a durable generation so that a re-driven stage outranks a dead attempt's lease.
 
-**Why one workflow per function, sharing a body.** The stage has its own trigger (`pipeline/stage.due`), steps with no turn (load, the origin wait, the gate) and an ending after the turn (artifact, advance); the turn has admission and its own ending. Two workflow types, `turnWorkflow` and `pipelineStageWorkflow`, call one body (the turn's `decide`, `pausable`, iteration loop, controls and exits), `runTurnBody` in `agent/handle-message/turn-body.ts`, with the opening, the preparation, the ending, what follows Fail and the continue-as-new passed in. No child workflow: Temporal advises "There is no reason to use Child Workflows only for code organization" ([Child Workflows](https://docs.temporal.io/child-workflows)), and the turn's `execution_key` already is its workflow's id, which a child would make a second id for.
+**Why one workflow per function, sharing a body.** The stage has its own trigger, steps with no turn (load, the origin wait, the gate) and an ending after the turn (artifact, advance); the turn has admission and an ending of its own. So `turnWorkflow` and `pipelineStageWorkflow` call one body, `runTurnBody` (`agent/handle-message/turn-body.ts`), with the opening, the preparation, the ending, what follows Fail and the continue-as-new passed in. A child workflow would only organize code, which Temporal [advises against](https://docs.temporal.io/child-workflows), and would make a second id for a turn whose `execution_key` is already its workflow's id.
 
 | The stage path | |
 |-|-|
@@ -37,26 +37,26 @@ A job owns the held turn whose `execution_key` is its workflow id, which is uniq
 
 ## Storage
 
-**`turns`.** `turn_batch_source += 'pipeline'`. A pipeline turn's `inbound_ids` is its prompt's inbound, which is `exempt` (`chk_inbound_batch_exempt`), so Complete and Fail move no own row, only a chat turn's (`completeTurn` and `failTurn`, `agent/store/turns.ts`). `probed_cooldown_epoch` is NULL. Fail of an abandoned pipeline turn owes the settlement wake as any abandoned turn's (`chk_turns_settlement_wake`): with no deferred chat row the wake routes nothing. No CHECK names the new value, so one migration carries it.
+**`turns`.** A pipeline turn (`batch_source = 'pipeline'`) differs from a chat turn's row: its `inbound_ids` is its prompt's inbound, which is `exempt` (`chk_inbound_batch_exempt`), so Complete and Fail move no own row, only a chat turn's (`completeTurn` and `failTurn`, `agent/store/turns.ts`). `probed_cooldown_epoch` is NULL. Fail of an abandoned pipeline turn owes the settlement wake as any abandoned turn's (`chk_turns_settlement_wake`): with no deferred chat row the wake routes nothing. 
 
 **`turn_inputs`.** `FrozenTurnInputsSchema.pins.prompt` is `{ kind: "epoch", snapshotId }` for a chat turn, `{ kind: "own", rendered }` for a stage turn, which sends the system prompt its stage assembles over its narrowed tools and opens no epoch. Its reply's stored head has a `base` of its own, so the conversation's next chat turn opens a `configuration` epoch (`checkTurnHead`, [prompt-caching.md](prompt-caching.md)). `rebuildTurnView` reads the epoch's snapshot or the frozen text; under an `own` prompt it strips the thinking before the turn's row only when `pins.attachmentCutoff` is set, the stage turn's rule ([prompt-caching.md](prompt-caching.md) → source (d) → Stage turns), and a rewritten view needs no epoch. Two values follow `batch_source` (`requestClass`): the cache intent, `turnCacheIntent(conversationId, "stage")` for a pipeline turn, which sets the shorter retention, and the `site`, `"stage"`, under which its requests' server mismatches, its forks' included, count and the in-turn head check logs. `[proposed]` Stage turns move to `epoch`, which ends the `configuration` epoch above ([prompt-caching.md → One Prefix per Conversation](prompt-caching.md#one-prefix-per-conversation-proposed)).
 
 **The Observer** reads a failed pipeline turn's user row: the turn-start scan (`listOpenTurns`, `agent/store/turn-observations.ts`) excludes the user row of a failed `user` or `scheduled` turn, because a later turn re-answers it. No later chat turn answers a stage's prompt; a restarted stage's new turn writes a user row of its own over the same inbound, and the Observer groups both rows into one unit by its cursor.
 
-**`pipeline_runs`** gains the approved columns and, by [Open questions](#open-questions) 1, `stage_phase`:
+<a id="open-questions"></a>**`pipeline_runs`** holds the stage's position and phase:
 
 | Column | Type | |
 |-|-|-|
-| `stage_index` | integer NOT NULL, `CHECK (stage_index >= 0)` | The position of `current_stage` in the pinned definition, written with it. The migration backfills it from each run's definition; a terminal run whose stage is absent (`unknown_stage`) gets 0. A non-terminal run the backfill can't place is refused by the boot guard before any migration ([Cutover](#cutover)) |
-| `origin_turn_id` | UUID FK `turns.id`, nullable | The turn whose `start_pipeline` call opened the run, from `ToolCallContext.turnId` (`agent/tools.ts`); NULL for a run opened with no turn, and on every run the cutover finds |
-| `stage_phase` | `pgEnum('stage_phase', ['none', 'gate', 'turn', 'ended'])` NOT NULL | The stage execution's status at the cursor ([States](#states)). The migration writes `gate` on `waiting_gate` runs and `none` elsewhere |
+| `stage_index` | integer NOT NULL, `CHECK (stage_index >= 0)` | The position of `current_stage` in the pinned definition, written with it. 0 on an old terminal run whose stage its definition lacks |
+| `origin_turn_id` | UUID FK `turns.id`, nullable | The turn whose `start_pipeline` call opened the run, from `ToolCallContext.turnId` (`agent/tools.ts`); NULL for a run opened with no turn, and on runs from before 3.0.0 |
+| `stage_phase` | `pgEnum('stage_phase', ['none', 'gate', 'turn', 'ended'])` NOT NULL | The stage execution's status at the cursor ([States](#states)). A column, not the checkpoint's `kind` alone, so a query can group by it without reading JSON |
 | `stage_checkpoint` | JSONB, `StageCheckpointSchema`, nullable | The phase's data. NULL in `none` |
 
 `StageCheckpointSchema`, discriminated on `kind`, which equals `stage_phase`; every variant carries `stageIndex` and `iteration`:
 
 | `kind` | Extra |
 |-|-|
-| `gate` | `waiter`: integer ≥ 0, the current waiter's generation |
+| `gate` | `waiter`: integer ≥ 0, the current waiter's generation. Released rows and waiter ids hold this form |
 | `turn` | `turnId`: the stage's turn |
 | `ended` | `turnId`: the turn, completed with a reply, whose artifact the run is owed |
 
@@ -80,7 +80,7 @@ CHECK chk_pipeline_runs_stage_phase:
 
 `IS TRUE` makes a missing field a violation, not `UNKNOWN`. The cursor and the waiter must be JSON numbers, so a string `"0"` is refused, and nothing casts the JSON, so no malformed value raises in place of the violation. Nine digits keep the waiter a safe integer, past any count of operator resumes. The turn id's format is Zod's alone.
 
-`chk_pipeline_runs_parked_gate_unclaimed` compares the claim's gate key with `id || ':' || stage_index || ':' || iteration`. The migration that rewrites it runs, between the generated `DROP CONSTRAINT` and `ADD CONSTRAINT`, a commented data statement setting `gate_resolution = NULL` on every run: a claim only lets the resolver that wrote it recognise its own commit on a retry, no resolver crosses the cutover, and a retained slug-form claim of an earlier gate can equal a later gate's index-form key when a stage is named with a number.
+`chk_pipeline_runs_parked_gate_unclaimed` compares the claim's gate key with `id || ':' || stage_index || ':' || iteration`.
 
 ## States
 
@@ -182,12 +182,12 @@ Every cell is a value: no actor throws on a row it can read. The one unlimited w
 | A resumed stage | `pipeline-stage-due-…:resume-<id the CLI mints>` | `cogmo pipeline resume`, once per invocation ([temporal.md → Ids and events](../.agents/rules/temporal.md#ids-and-events)) |
 | A stage re-armed by a handover | `pipeline-stage-due-<runId>-<stageIndex>-<iteration>:handover-<id>` | The cursor and the `orchestration_cutovers` row's id, so no `turns` row holds its job's `execution_key`. Recorded owed |
 | The stage job, the stage turn's `execution_key`, the stream key, `reply_deliveries.owner_workflow_id` | `flowWorkflowId("pipeline-stage-runner", <event id>)` | The dispatcher |
-| The prompt's inbound | `pipeline:<runId>:<stageId>:<iteration>` | The cursor; a Postgres key, never in history |
+| The prompt's inbound | `pipeline:<runId>:<stageId>:<iteration>` | The cursor; a Postgres key, never in history. It keeps the slug because released rows do, so a stage run again finds its prompt |
 | Tool calls | `<prompt inbound id>:i<n>:p<position>:<digest>` (`toolCallKey`) | The turn's |
 | `pipeline/gate.pending` | `pipeline-gate-pending-<gateKey>:w<waiter>`; data `{ runId, gateKey, waiter, conversationId, timeoutMs, onTimeout }` | Recorded owed with the park, the resume and the re-arm |
 | The waiter | `pipeline-gate-waiter:<gateKey>:w<waiter>` | The dispatcher's idempotency on `<gateKey>:w<waiter>`; `cancelOn` `pipeline/gate.settled` keyed the same |
 | The gate prompt | `pipeline-gate-prompt:<event id>` | `where: waiter === 0`: a later generation posts no keyboard |
-| The timeout's `pipeline/gate.resolved` | `<gate.pending id>:pipeline-gate-waiter:emit-timeout-resolution` (`agent/pipeline/gate-waiter.workflow.ts:104-110`); data `{ runId, gateKey, decision, waiter }` | The waiter's own event, so each generation's is distinct |
+| The timeout's `pipeline/gate.resolved` | `<gate.pending id>:pipeline-gate-waiter:emit-timeout-resolution` (`agent/pipeline/gate-waiter.workflow.ts`); data `{ runId, gateKey, decision, waiter }` | The waiter's own event, so each generation's is distinct |
 | A tap's `pipeline/gate.resolved` | Keyed on the gate and the decision; data `{ runId, gateKey, decision }` | The tap edge |
 | `pipeline/gate.settled` | `pipeline-gate-settled-<gateKey>:w<waiter>`; data `{ gateKey, waiter }` | Recorded owed with the claim, for the waiter it found |
 | The settlement wake | `turn-settled-<turnId>` | The turn's |
@@ -198,11 +198,11 @@ The keyed inserts are the prompt's inbound (`ON CONFLICT (idempotency_key)` with
 
 **The keyboard.** `postPipelineGatePrompt` posts only while the run is parked at the event's gate key, whatever the waiter, so a delayed prompt still reaches a resumed gate. Residuals: `pipeline/gate.pending` redelivered past retention, the gate still parked, posts a second keyboard, and both settle the same gate; a resume or the re-arm posts none, so a gate whose keyboard never posted has its reminders and its timeout.
 
-**Tap edge.** A button's `callback_data` carries the run id, the action and `gateToken`, the first 8 hex of SHA-256 over a gate key (`agent/pipeline/gate-keyboard.ts`). A keyboard posted from the major uses `pipe2:<runId>:<action>:<token>` over the index-form key, 59 bytes at most against Telegram's 64 ([InlineKeyboardButton](https://core.telegram.org/bots/api#inlinekeyboardbutton)); one posted before the cutover is `pipe:` over the slug-form key. The edge compares a `pipe2:` token only with the index-form token of the run's current gate, and a `pipe:` token only with its slug-form token, then emits the index-form key. Residual: two gates of one run whose tokens collide (2^-32) accept each other's buttons.
+**Tap edge.** A button's `callback_data` carries the run id, the action and `gateToken`, the first 8 hex of SHA-256 over a gate key (`agent/pipeline/gate-keyboard.ts`). A keyboard is `pipe2:<runId>:<action>:<token>` over the index-form key, 59 bytes at most against Telegram's 64 ([InlineKeyboardButton](https://core.telegram.org/bots/api#inlinekeyboardbutton)); one posted before 3.0.0 is `pipe:` over a key with the stage's slug, and is still accepted. The edge compares a `pipe2:` token only with the index-form token of the run's current gate, and a `pipe:` token only with its slug-form token, then emits the index-form key. Residual: two gates of one run whose tokens collide (2^-32) accept each other's buttons.
 
 ## The workflow
 
-`pipelineStageWorkflow` in `agent/pipeline/stage-runner.workflow.ts`: `defineFunction({ id: "pipeline-stage-runner", trigger: "pipeline/stage.due", workflowType: "pipelineStageWorkflow", concurrency: conversationTurnLane })`, the lane `handle-message` declares (`agent/turn-functions.ts:21-25`), exported for it. The dispatcher derives a lane's id from its scope and key, not the function (`laneId`, `temporal/flow/dispatcher.ts`), so stage jobs and chat turns of one conversation share one queue, and the lane runs one stage of a run at a time.
+`pipelineStageWorkflow` in `agent/pipeline/stage-runner.workflow.ts`: `defineFunction({ id: "pipeline-stage-runner", trigger: "pipeline/stage.due", workflowType: "pipelineStageWorkflow", concurrency: conversationTurnLane })`, the lane `handle-message` declares (`agent/turn-functions.ts`). The dispatcher derives a lane's id from its scope and key, not the function (`laneId`, `temporal/flow/dispatcher.ts`), so stage jobs and chat turns of one conversation share one queue, and the lane runs one stage of a run at a time.
 
 **Input:** the event; after a continue-as-new, the turn's carry. J is the job's workflow id.
 
@@ -264,7 +264,7 @@ a cancellation thrown by the turn body, or arriving outside it
 
 ### Pausing, abandon and cancel
 
-- **A pausing kind pauses the stage turn**, as a chat turn's: the run stays `running`, the lane and the conversation are held, the first pause sends the pause notice to the run's sessions, and the timer, `cogmo turn resume <conversation-id>` or `/repair` in the run's conversation resumes it. At the 24 h ceiling or `MAX_PAUSES` the turn fails with its kind, and Fail fails the run `stage_error`.
+- **A pausing kind pauses the stage turn**, as a chat turn's, so the stage resumes with its progress, without a paused status on the run: the run stays `running`, the lane and the conversation are held, the first pause sends the pause notice to the run's sessions, and the timer, `cogmo turn resume <conversation-id>` or `/repair` in the run's conversation resumes it. At the 24 h ceiling or `MAX_PAUSES` the turn fails with its kind, and Fail fails the run `stage_error`.
 - **The stage-only activities never pause.** `finishStage`'s provider failures are read with `readActivityFailure(error, StageActivityErrorSchema)`; out of attempts, any kind is `endStage(stage_error, finish_<kind>)`. The turn is over, and nothing holds the lane to wait for.
 - **`cogmo turn abandon <conversation-id>`** abandons a held stage turn: Fail `operator`, whose arm fails the run; then `notifyStageRun(failed)`. It stops a run mid-stage.
 - **A run made terminal under a running stage** (an operator's statement; a future cancel surface): the turn runs to its end, Complete returns `run_moved` and the stage ends `stale` after delivering, or Fail returns `left`. A cancel surface cancels the run and then abandons the stage turn through `turnControl`; `cancelOn` can't reach a laned job (`temporal/flow/define.ts`).
@@ -272,7 +272,7 @@ a cancellation thrown by the turn body, or arriving outside it
 
 ### The lane report
 
-`report-stage-failure` on `flow/function.failed`, `where: functionId === "pipeline-stage-runner"`, `concurrency: { scope: "turn-report", key: conversationId, limit: 1 }`, the turn report's scope and limit, so the two reports of one conversation queue together. Its workflow is `endStage(stage_error, report_<reason>)` for the failed job, `jobId`, with the turn report's fail kind for an `own_turn` (`reportFailKind`, `agent/handle-message/turn-report-kind.ts`): one use case decides for the job and for its report, and no report activity exists. A `spent` job's report leaves the restarted run while it runs at that cursor; once the cursor has moved or the run has ended, the usual verdicts apply ([Run ownership](#run-ownership)). A child that never started is reported under its `jobId` too: its report fails a `none` or `ended` run, and an own turn an earlier execution of the id left held. A cancel of the report itself lets its `endStage` finish, then ends it cancelled. The report sends the failure notice on `failed` and `already_failed` and the completion notice on `already_completed`, so a job that sent its own, a cancelled one included, is followed by a repeat.
+`report-stage-failure` on `flow/function.failed`, `where: functionId === "pipeline-stage-runner"`, `concurrency: { scope: "turn-report", key: conversationId, limit: 1 }`, the turn report's scope and limit, so the two reports of one conversation queue together. Its workflow is `endStage(stage_error, report_<reason>)` for the failed job, `jobId`, with the turn report's fail kind for an `own_turn` (`reportFailKind`, `agent/handle-message/turn-report-kind.ts`): one use case decides for the job and for its report, and no report activity exists. A `spent` job's report leaves the restarted run while it runs at that cursor; once the cursor has moved or the run has ended, the usual verdicts apply ([Run ownership](#run-ownership)). A child that never started is reported under its `jobId` too: its report fails a `none` or `ended` run, and an own turn an earlier execution of the id left held. A cancel of the report itself lets its `endStage` finish, then ends it cancelled. The report fails a run whose job ended after Complete and doesn't re-drive it: that job used up its own exits first, so a second would meet the same fault. The report sends the failure notice on `failed` and `already_failed` and the completion notice on `already_completed`, so a job that sent its own, a cancelled one included, is followed by a repeat.
 
 A run an operator ended while a terminated job's turn was held reads `already_failed` or `stale` here, and the reconciler fails the turn.
 
@@ -303,20 +303,23 @@ Each is a use-case file under `agent/pipeline/`, registered through `createStage
 
 ### Logs
 
-The lines of the workflow's `log`, every stage and gate activity, the cutover's re-arm and the boot guard carry the run id, the cursor's integers, the turn id, the job id and closed kinds only: no pipeline name, stage slug, skill or tool name, prompt, artifact or validator text. A failed Telegram gate post logs the run id, the gate key, and the error's name, numeric `error_code` and stack frames, never the error: a `GrammyError` holds the request payload, the gate's text in it (`transport/adapters/telegram/pipeline-gate-poster.ts:69-79`). `notifyConversation` logs a failed notice the same way, by conversation and channel id. Captured-log tests plant a distinctive prompt, artifact, pipeline name, stage slug and validator error, and a `GrammyError` holding planted text on both sends, and assert none appears. A failed statement's bound parameters in a logged driver error are the logging layer's concern, outside this design. Residual: the skill catalogue, which every turn's preparation shares, logs a skill whose source can't be read by name, with the error (`skills/listing.ts`).
+The lines of the workflow's `log`, every stage and gate activity, the re-arm and the boot guard carry the run id, the cursor's integers, the turn id, the job id and closed kinds only: no pipeline name, stage slug, skill or tool name, prompt, artifact or validator text. A failed Telegram gate post logs the run id, the gate key, and the error's name, numeric `error_code` and stack frames, never the error: a `GrammyError` holds the request payload, the gate's text in it (`transport/adapters/telegram/pipeline-gate-poster.ts`). `notifyConversation` logs a failed notice the same way, by conversation and channel id. Captured-log tests plant such text and assert none appears. A failed statement's bound parameters in a logged driver error are the logging layer's concern, outside this design. Residual: the skill catalogue, which every turn's preparation shares, logs a skill whose source can't be read by name, with the error (`skills/listing.ts`).
 
 ## Reply delivery
 
-A stage reply is a turn's reply: `resolveReplyTargets` routes a `pipeline` turn as a `scheduled` one, by broadcast to every reachable session of the run's conversation (`turnRouting`, `agent/handle-message/inbound-batch.ts`), voice off; `persistTurn` records its `reply_deliveries` rows with the stage turn's `execution_key` as owner; `deliverToSession` sends each `owed` one through `sendToSession`. The chat turn's policy holds: a send out of attempts is settled `failed` by `failDelivery` and not retried, and the reconciler sends only a row left `owed`, by a job that ended before it settled the row. A stage reply that renders to nothing is refused as `nothing_to_send` like any other. The reconciler's delivery scan reads every turn's reply rows (`agent/store/turn-reconcile.ts:145`), and `turn-retention` sweeps a stage turn's child rows as any terminal turn's; the reply row, which extraction reads, stays.
+A stage reply is a turn's reply: `resolveReplyTargets` routes a `pipeline` turn as a `scheduled` one, by broadcast to every reachable session of the run's conversation (`turnRouting`, `agent/handle-message/inbound-batch.ts`), voice off; `persistTurn` records its `reply_deliveries` rows with the stage turn's `execution_key` as owner; `deliverToSession` sends each `owed` one through `sendToSession`. The chat turn's policy holds: a send out of attempts is settled `failed` by `failDelivery` and not retried, and the reconciler sends only a row left `owed`, by a job that ended before it settled the row. A stage reply that renders to nothing is refused as `nothing_to_send` like any other. The reconciler's delivery scan reads every turn's reply rows (`agent/store/turn-reconcile.ts`), and `turn-retention` sweeps a stage turn's child rows as any terminal turn's; the reply row, which extraction reads, stays.
 
 ## Cutover
 
-No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys](turn-workflow.md#cutover-and-deploys)). The boot's pipeline guard, under the bootstrap lock ahead of migrations, refuses a non-terminal run whose pinned definition or `stage_outputs` doesn't parse with the store's schemas, or whose `current_stage` is absent from that definition, and a `waiting_gate` run the re-arm can't start a waiter for: its stage is not a gate with a configuration, or the `gate` checkpoint or `pipeline/gate.pending` built for it doesn't parse. It writes nothing ([orchestration-temporal.md → Cutover](orchestration-temporal.md#cutover-proposed) has the old release's remedy). After the migrations the re-arm, which a [rebuild](temporal-rebuild.md#the-steps) runs over any phase and waiter:
+**The boot guard** (`checkPipelineRunStages`) acts only on an upgrade from 2.x: ahead of the migrations, under the bootstrap lock, it refuses a non-terminal run the migrations or the re-arm couldn't carry over, and writes nothing. Its definition or `stage_outputs` doesn't parse, its `current_stage` isn't in the definition, or it waits on a gate for which no waiter could be built. [orchestration-temporal.md → Cutover](orchestration-temporal.md#cutover-proposed) has the old release's remedy.
+
+**The re-arm** runs there and in every [Temporal rebuild](temporal-rebuild.md#the-steps), over any phase and waiter:
 
 | Row | Re-arm |
 |-|-|
-| `running` | `pipeline/stage.due` at its cursor, recorded owed under the handover's id. Its phase is `none`, so the stage runs again: the turn opens on the existing prompt inbound, writes a user row of its own beside the last release's, and re-runs its tools under their keys ([orchestration-temporal.md → Cutover residuals](orchestration-temporal.md#cutover-residuals)) |
-| `waiting_gate` | `gate(0)` → `gate(1)` with the owed `pipeline/gate.pending` waiter 1: the waiter runs the gate's full timeout and reminders, and the prompt posts no second keyboard. A boot that re-arms again after a crash moves the gate once more, and the earlier waiter stops at the next check that succeeds |
+| `running` in `none` or `ended` | `pipeline/stage.due` at its cursor, recorded owed under the handover's id. In `none` the stage runs again: it opens its turn on the existing prompt inbound, writes a user row of its own, and re-runs its tools under their keys, which not every tool honours ([temporal-rebuild.md → Stages](temporal-rebuild.md#stages)). In `ended` the job only finishes the stage |
+| `running` in `turn` | the held turn abandoned and the stage back in `none` (`restartStage`), then the same event. A checkpoint that names a turn no longer held, which should be unreachable, is logged at error and owed nothing |
+| `waiting_gate` | `gate(w)` → `gate(w + 1)` with that waiter's owed `pipeline/gate.pending`: the gate's full timeout and reminders, and no second keyboard. A boot that re-arms again after a crash moves the gate once more, and the earlier waiter stops at the next check that succeeds |
 
 ## Failure modes
 
@@ -369,11 +372,11 @@ No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys
 | A restarted stage's lost job and its new one both finish the last stage | `completed`, `ended(T)` kept | The first commit completes the run and the other reads `completed` back. Residual: each sends the completion notice, so the user sees it twice; a `json` output is converted, and billed, twice when neither had committed |
 | A handover finds a stage turn held whose run has already ended | T held, the run terminal | The re-arm reads `running` runs and held chat turns alone. The reconciler abandons T, its owner unknown; Fail reads `left`, and no notice follows |
 | Two runs at once | — | Each run owns its conversation (`pipeline_runs.conversation_id`), so their stages run on different lanes |
-| A deploy mid-stage | As the turn's | Activities retry on the new worker; the workflow replays on the new code, behind `patched()` within the released major ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)) |
+| A deploy mid-stage | As the turn's | Activities retry on the new worker; the workflow replays on the new code, behind `patched()` ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)) |
 | A chat message during a stage | Rows deferred to T | T's exit owes their settlement wake |
 | An abandoned stage turn with no deferred rows | `settlement_wake = 'owed'` | The wake `chk_turns_settlement_wake` requires; it routes nothing |
 | The origin turn never settles its deliveries | Origin `owed` | The wait proceeds at 30 s |
-| The cutover, or a boot that dies mid-re-arm | Runs `running` or `waiting_gate` | [Cutover](#cutover); a stage in flight at the stop runs again. A second re-arm owes the same stage events and moves each gate once more |
+| A boot that dies mid-re-arm | Runs `running` or `waiting_gate` | [Cutover](#cutover). A second re-arm owes the same stage events and moves each gate once more |
 | A boot dies before or after a restart's commit | T held and the run in `turn`; or T `failed`, the run `none`, both events owed | One transaction. The next boot restarts it, or finds `none` and records the same id |
 | A restarted stage's lost job runs again, its event still pending, before, beside or after the new job | Unchanged by it, or the stage finished | It is `spent`: it opens no turn, and `failStageRun` leaves the run. In `ended` it may finish the stage from the new turn's reply, a failure as `artifact_invalid` included; the first commit stands |
 
@@ -383,78 +386,23 @@ No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys
 
 ## Versioning
 
+<a id="build-order"></a>
 A change to one of these workflows' commands goes behind `patched()`, since runs of a released version may be open across a deploy ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)).
 
-| Workflow | Change | History | PR |
-|-|-|-|-|
-| `pipelineGateWaiterWorkflow` | The index-form key and `waiter`; a reminder skipped on an unknown check | `pipeline-gate-waiter-timeout`, `pipeline-gate-waiter-left-gate` re-recorded | 1 |
-| `pipelineGateWaiterWorkflow` | `pipeline/gate.resolved` without the conversation | `pipeline-gate-waiter-timeout` re-recorded | 4 |
-| `pipelineGateResolverWorkflow` | `gate.settled` owed in the resolve's transaction; the waiter carried to the inspection; notices by kind; the next stage still through `emit` | `pipeline-gate-resolver`, `pipeline-gate-resolver-failed` re-recorded | 1 |
-| `pipelineGateResolverWorkflow` | The next stage owed in the resolve's transaction, no `emit` | Both re-recorded | 4 |
-| `pipelineGatePromptWorkflow` | The event without names; `where: waiter === 0` | `pipeline-gate-prompt` re-recorded | 1 |
-| `turnWorkflow` | The body moves into shared code; no command changes | Every turn history replays unchanged, which pins it | 2 |
-| `pipelineStageWorkflow` | New | One per branch, `pipeline-stage-*`: `agentic` (tools, then advance), `completed`, `gate`, `held`, `open-lost`, `persist-lost`, `failed`, `cancelled-waiting`, `-delivering`, `-finishing`, `-streaming`, `-unwritten` (its failure write out of attempts) and `-writing` (during another failure's write), `resumed`, `spent`, `paused`, `abandoned`, `continued` and `continue-as-new`, `truncated`, `degraded-empty`, `degraded-refused`, `invalid` | 4 |
-| `turnReconcileWorkflow` | `notifyStageRun` after an abandon that failed a run | `turn-reconcile` re-recorded with a stage turn | 4 |
-| `reportStageFailureWorkflow` | New | `report-stage-failure`, `report-stage-failure-held` (a turn the job held), `report-stage-failure-cancelled` | 4 |
+| Workflow | Histories (`test/fixtures/temporal/`) |
+|-|-|
+| `pipelineStageWorkflow` | `pipeline-stage-*`, one per branch |
+| `reportStageFailureWorkflow` | `report-stage-failure`, `-held` (a turn the job held), `-cancelled` |
+| `pipelineGateWaiterWorkflow`, `pipelineGateResolverWorkflow`, `pipelineGatePromptWorkflow` | `pipeline-gate-*` |
+| `turnWorkflow` | the turn's own: a change to the shared body must replay them too |
+| `turnReconcileWorkflow` | `turn-reconcile`, with a stage turn |
 
-Every history the series records gets a privacy assertion: no pipeline name, stage slug or content in `fetchHistory()`.
+The stage, report and gate tests assert that no pipeline name, stage slug or content is in `fetchHistory()`. `temporal/history-content.test.ts` checks every recorded history for fields that name user text.
 
 ## Tests
 
-| Test | Tier | Red against |
-|-|-|-|
-| `chk_pipeline_runs_stage_phase`: every legal row, and `{"kind":"turn"}`, a missing `turnId` or `waiter`, `"stageIndex":"0"`, a waiter of `-1`, `0.5` or `"1"`, a mismatched cursor and a phase for the wrong status refused through raw SQL; the `stage_index` backfill over `running`, `waiting_gate`, terminal and `unknown_stage` runs; `gate(0)` on parked runs | Unit, PGlite | The current schema |
-| The claim migration over a run parked at index 1 holding a slug-form claim of a gate named `1` at index 0, and the same run `running` at index 1 that later parks | Unit, PGlite | — |
-| [Run ownership](#run-ownership) as a matrix: each actor over each row state, own and another's, asserting the verdict and that only bold cells write; and its second table, each actor's late attempt, reused workflow id and repeat after commit | Unit, PGlite | — |
-| Job A's open released last: B has opened, completed and finished the stage; A reads `stale`. Two finishes of one ended stage: the first commit stands, whatever the second converted. A finish released after its job's exit reads `stale` and the run stays `failed` | Unit, PGlite | A finish that writes over the first |
-| `failStageRun` over every row state, a turn of the job's own and another's | Unit, PGlite | — |
-| An approval, a completion and a cancel through the resolver's real statements (claim, then advance, complete or cancel) under the CHECK, each owing `gate.settled` for the waiter it found | Unit, PGlite | The claim without the phase reset: refused |
-| The inspection: waiter w's timeout fails the run, its replay reads `failed`, w's after a resume to w + 1 and a tap's leave it parked | Unit, PGlite | The gate-key-only guard fails w + 1's run |
-| A resolution that commits and loses every result: the inspection's `stale` names the claim, and the next stage, owed with it, still runs | Integration | A bare `stale` |
-| The re-arm twice over a parked run: each pass moves the gate once and owes that waiter's event; one waiter acts | Unit, PGlite; integration | A move from waiter 0 alone |
-| The prompt's keyed inbound under a conflict, against the partial index | Unit, PGlite | `ON CONFLICT` without `targetWhere` |
-| Complete and Fail of a pipeline turn: no own row moved, no cooldown, deferred rows' settlement wake, the checkpoint; the run failed by Fail and by a degraded or truncated Complete; a run found elsewhere left; both replays reading the run back; an abandoned pipeline turn with and without deferred rows commits its wake | Unit, PGlite | The chat arms: the own row moved, the cooldown armed |
-| The Observer reads a failed stage turn's user row and still excludes a failed chat turn's | Unit, PGlite | The current exclusion |
-| `prepareStageTurn`: the narrowed frozen tools, `prompt: { kind: "own" }`, no epoch row, the user row once per turn, the fences; `rebuildTurnView` reproduces its bytes | Unit, PGlite | — |
-| `finishStage` after `turn-retention` swept the turn's child rows; no provider call for a text output or none, after its commit, or once cancelled; a second conversion after its transaction failed; `invalid` writes no text into its result | Unit, PGlite | — |
-| The boot guard refuses a `running` and a `waiting_gate` run with an absent stage, and a `waiting_gate` run on an agentic stage, writing nothing | Unit | The re-arm's log-and-skip |
-| `pipe:` and `pipe2:` taps: an old button resolves the re-armed gate, one for an earlier gate is refused (a numeric stage name included), a token equal to both forms resolves | Unit | — |
-| Captured logs of a stage, a gate and the re-arm, planted with distinctive names and content ([Logs](#logs)) | Integration | The re-arm's `stageId` |
-| A failed keyboard post, and a failed `notifyConversation` send, with a `GrammyError` whose payload holds planted text log its name and code only | Unit | The logged error |
-| A stage beside a chat turn on one lane: `chatStart > draftEnd` in `pipeline-run.integration.test.ts`, and a message during a stage deferred to it and answered by its settlement wake | Integration | The suspended assertion |
-| A stage with tools: a retry after a committed iteration and a settled tool row re-runs neither; termination after the advance still runs the next stage | Integration | — |
-| `openStageTurn` and `persistTurn` each out of attempts after their commit: the first fails the turn and the run with the notice, the second still finishes the stage, and the reconciler sends its `owed` rows | Integration | A run left `running` |
-| A delivery out of attempts: its row `failed`, the stage finishes, the reconciler sends nothing | Integration | — |
-| The job terminated after Complete: the report fails the run; a resume after a lost report finishes the stage | Integration | A run left `running` |
-| A native cancel during delivery after `persistTurn`, and one during `finishStage`'s conversion: the run `failed` `cancelled` with its notice, nothing advanced | Integration | A cancelled stage that converts and advances |
-| A cancel whose failure write runs out of attempts, its own or one already running: the job ends cancelled, and the report fails the run `report_cancelled`. A cancel of the report during its write: the run failed with its notice, the report cancelled | Integration | A job that ends `failed`; a report that completes |
-| A run ended under a running stage: the closed job's `stageStateQuery` reads `done`, `stale` | Integration | The turn's phase |
-| `notifyStageRun` out of attempts: the job ends as it would have | Integration | A job that fails on its notice |
-| The reconciler's abandon of a stage turn fails the run and sends its notice; a chat turn's sends none | Integration | No notice |
-| A failure write whose result is lost, in the job and in the report: the notice is sent | Integration | A notice only on `failed` |
-| `finishStage` out of attempts on a provider outage fails the run with its notice | Integration | — |
-| A paused stage turn resumed by the timer and by `/repair`; one at the ceiling fails the run; an abandon fails the run with its notice | Integration, short periods | The Inngest runner: an outage fails the run |
-| A degraded (an empty reply, a refusal), truncated and invalid stage fail the run after the transcript and delivery; an `owed` stage delivery after termination is delivered by the reconciler | Integration | The reconciler reads no stage reply |
-| The origin wait ends at the origin's delivery, before a first-stage gate too; a NULL origin doesn't wait | Integration | The gate parks first |
-| Gate generations: a resume after the waiter closed, two resumes in a row, a late w0 beside w1, a resume after the timeout's resolution and its inspection both ran out; one keyboard, one resolution. A waiter whose checks fail sends no reminder and its timeout still resolves | Integration | A failed check reads as parked |
-| Replay histories ([Versioning](#versioning)) | Unit, `replay.test.ts` | — |
-
-## Build order
-
-Each PR lands on `next-major` with its tests, typechecks alone and leaves no dead export. PRs 1 to 3 leave the Inngest runner live; PR 4 deletes it. PRs 1 and 2 each add a migration; the second to merge regenerates its own.
-
-1. **Pipeline ids and gate generations.** `stage_index`, `origin_turn_id`, `stage_phase` and `stage_checkpoint` with the `gate` variant, the enum and the CHECK in their final form, the backfill and the boot guard; the stage, gate-pending, gate-resolved and gate-settled contracts in the index form with `waiter`, all producers and consumers together; the claim's phase reset; `gate.settled` owed with the claim, and `gate.pending` with a resume and the re-arm; the inspection's waiter guard and the shared `stale` outcome; the waiter's checks; the prompt's `where` and live-gate check; the Telegram poster's and `notifyConversation`'s logs; `notifyPipelineGate` by kind; the tap edge's two forms and the claim migration; the gate re-arm as its own transition and its log without the slug; `cogmo pipeline resume` for `waiting_gate`; pipelines.md's Data Model, Execution Model and Run lifecycle; the gate histories re-recorded with privacy assertions. The Inngest stage runner reads the new event, parks with `gate(0)`, sends `gate.pending` and waits on `response/ready` for the conversation of `origin_turn_id`. Its park is guarded on its cursor, and `failRunAt` on a `running` run at its cursor, so a committed park survives its job's failure: a park whose `gate.pending` was lost is recovered by the gate resume, which starts the waiter and posts no keyboard. `pipeline/stage.due` stays an emit at every producer: the runner has no guard against a redelivery past Inngest's 24-hour dedup, which an owed event allows ([owed-events.md → Consumer guards](owed-events.md#consumer-guards)). Residual of the train until PR 4: a next stage whose emit is lost, by the runner, by `start_pipeline`, or by a tap's resolution that commits after its inspection read the gate parked, leaves the run `running` with nothing scheduled, and `cogmo pipeline resume` answers `not_resumable`; the user starts the pipeline again.
-2. **The turn's body and the pipeline source.** The turn body moved into shared workflow code with the preparation and ending passed in; `turn_batch_source += 'pipeline'` with its arms (routing, Complete's and Fail's own rows, cooldown, notice, `toolCall`'s `Service`, the Observer's exclusion); `pins.prompt`; the cache intent and the prefix check's site by source. The turn's histories replay unchanged. Parallel with 1: it touches no pipeline file.
-3. **The stage's use cases.** The `turn` and `ended` variants; `loadStageRun`, `readOriginTurn`, `openStageTurn`, `prepareStageTurn`, Complete's and Fail's run arms with `persistTurn`'s and `failTurnAndArm`'s verdicts, `finishStage`, `failStageRun`, `parkStageAtGate`, `notifyStageRun`, `@public` for 4, beside the methods the Inngest runner uses; the ownership tests and the other unit tests; pipelines.md's Data Model, Execution Model and Run lifecycle; turn-workflow.md's results of `persistTurn` and `failTurnAndArm`. After 1 and 2.
-4. **The stage move.** `pipelineStageWorkflow` on `conversationTurnLane`, exported from `agent/turn-functions.ts`; `report-stage-failure`; the reconciler's notice; the owed `pipeline/stage.due` at start, advance and the resolver's advance, whose two histories are re-recorded, and the owed `pipeline/gate.pending` with the park; the stage re-arm; `cogmo pipeline resume` for `running`; `ToolCallContext.turnId`'s doc comment naming the run's origin; replay histories; the integration tests above, `chatStart > draftEnd` restored; turn-batching.md's line on a message behind a stage, and turn-workflow.md's on what follows a reconciler's abandon. Deleted: the Inngest `pipeline-stage-runner`, `run-agentic-stage.ts`, its `already_terminal` arm, the store methods only it used, the resolver's stage emit, `ToolSpec.durable` with its durability policy, and slice 6's concurrency exception in orchestration-temporal.md. After 3.
-
-## Open questions
-
-The series builds each as recommended. 1, 2 and 6 are irreversible once released, so the owner signs them off before the major ships.
-
-1. **`stage_phase` as a pgEnum column**, beyond the approved columns. (a) The column, with the checkpoint as its per-phase data and the CHECK above tying them ([state-machines.md](../.agents/rules/state-machines.md): status is a `pgEnum` column, never inferred). (b) No column: the run's `status` is the status, and the stage execution's phase is the checkpoint's `kind`, which the CHECK requires (`(stage_checkpoint->>'kind' IN ('gate', 'turn', 'ended')) IS TRUE`) and pairs with `status`; every guard reads `stage_checkpoint->>'kind'` as text, `none` is NULL, and the design is otherwise unchanged. *Recommend (a)*: the rule, and a phase a query can group by without JSON. **Irreversible**: a released column.
-2. **Where the waiter generation lives.** (a) In the checkpoint's `gate` variant, which extends `stage_checkpoint` to `waiting_gate` runs: no new column. (b) A `gate_waiter` integer column. (c) None: no gate resume, the waiter's id stays `pipeline-gate-waiter:<gateKey>`, and a gate whose waiter is lost, or whose timeout resolution and inspection both ran out, waits for a tap: residual. *Recommend (a)*. **Irreversible**: released rows and waiter ids hold the form.
-3. **Does a stage turn pause?** (a) Yes, as a chat turn: a provider outage holds the run's conversation up to the 24 h ceiling and the stage resumes with its progress. (b) No: a pausing kind fails the run, and the user restarts it. *Recommend (a)*: it gives the run a pause without a run status. Reversible.
-4. **A degraded stage's apology.** (a) `degradedReply` as in a chat turn: the take-back, then a billed apology, then the run's failure notice. (b) No apology, which needs a `persistTurn` arm with no reply row for a turn that kept nothing, against `chk_turns_reply`. *Recommend (a)*. Reversible.
-5. **A run whose stage job failed after Complete.** (a) The lane report fails it, as above; `cogmo pipeline resume` finishes the stage when the report was lost. (b) The report re-drives the stage with an owed `pipeline/stage.due` keyed on the checkpoint and a re-drive count in it, failing the run past a bound. *Recommend (a)*: the failed job exhausted its own exit first, so a re-drive meets the same fault. Reversible.
-6. **The prompt inbound's key.** (a) Keep `pipeline:<runId>:<stageId>:<iteration>`, a Postgres key that never reaches history, so the cutover's re-run finds the prompt row the last release wrote. (b) The index form, so a later stage rename can't matter; the cutover re-run writes a second inbound. *Recommend (a)*. **Irreversible** in practice: released rows hold the form, and a change needs a lookup over both.
+- **Ownership is tested as a matrix** (unit, PGlite): each actor of [Run ownership](#run-ownership) over each row state, its own turn's and another's, asserting the verdict and that only the bold cells write; then each actor's late attempt, reused workflow id and repeat after its commit.
+- **`chk_pipeline_runs_stage_phase`** is tested through raw SQL: every legal row, and each malformed checkpoint refused.
+- **The workflow** (`stage-runner.integration.test.ts`, on a Temporal server): each activity out of attempts after its commit, a cancel at each step, a termination after Complete, and the notice after each failed run.
+- **Waiter generations** (`gate-generations.integration.test.ts`): resumes in a row, a late waiter's timeout, and a resolution whose results are all lost.
+- **Beside a chat turn** (`pipeline-run.integration.test.ts`): a message sent during a stage waits for it and is answered by its settlement wake.

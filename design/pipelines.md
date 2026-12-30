@@ -4,43 +4,36 @@ The user defines multi-stage agentic pipelines **in free text**; Cogmo compiles 
 
 > "On Linear issue → gather context with back-and-forth on Telegram → draft a plan → discuss the plan → implement → open PR → wait for review comments → address them → repeat until merged."
 
-Linear is illustrative — no Linear integration is planned. The design point is a generic trigger surface; concrete trigger sources arrive independently.
+That is where the design is heading; no Linear integration is planned. Built today: compiling, previewing and activating a definition, and running it from chat through `agentic` and `gate` stages. Not built: loops, `wait` stages, cron and event triggers, admission, budgets, and coding delegation as a stage.
 
-## Purpose `[proposed]`
-
-Coding delegation ([coding-delegation.md](coding-delegation.md)) is one hardcoded pipeline: trigger = chat command, stages = plan → approval gate → execute → verify → PR. This doc generalizes that shape so the user can author their own variants — different gates, different stages, different triggers — without Cogmo code changes.
-
-In scope: the pipeline definition model, NL→definition compilation, the execution/durability model, gates, loops, safety. Out of scope: any specific trigger integration (Linear, GitHub webhooks) — each is its own follow-up with this doc defining the slot it plugs into.
+Coding delegation ([coding-delegation.md](coding-delegation.md)) is one hardcoded pipeline: a chat command, then plan → approval gate → execute → verify → PR. This page generalizes that shape so the user can author variants without a code change. A specific trigger source (GitHub webhooks, Linear) is its own follow-up.
 
 ## Research Base `[research]`
 
-Surveyed June 2026: GitHub Agentic Workflows (gh-aw, public preview), Claude Code skills/subagents/hooks/workflows, Devin playbooks, Factory.ai droids, OpenHands microagents, Copilot coding agent, n8n AI builder, Zapier Agents, Lindy/Gumloop, Inngest workflow-kit/AgentKit, LangGraph, Temporal, Restate, DBOS, 12-factor-agents, StateFlow/AlphaCodium. Key findings the design below rests on:
+A survey of June 2026 (GitHub Agentic Workflows, Devin, Copilot, n8n, Temporal and others). What the design rests on:
 
-| Finding | Evidence |
+| Finding | Source |
 |-|-|
-| Nobody ships a first-class user-defined pipeline (declared stages + typed human checkpoints). Devin playbooks and Copilot custom agents come closest but stay prompt-level — ordered NL steps with no enforced gates. | Devin playbook docs; Copilot coding-agent docs |
-| **Compile the envelope, interpret the prose.** gh-aw freezes triggers/permissions/tools/guardrails into a compiled artifact; the NL body is loaded at runtime. Same split as 12-factor-agents F8 ("own your control flow"). | gh-aw compilation-process docs; GitHub Next retrospective |
-| **Never let the LLM emit raw pipeline JSON.** n8n's builder LLM can only call schema-validated mutation tools — "hallucinations fail at the tool boundary." | n8n AI Workflow Builder (third-party code analysis) |
-| **Deterministic outer loop, LLM quarantined inside steps.** The LLM may choose among predeclared transitions but never owns the loop's lifecycle. Near-unanimous: Anthropic, OpenAI, Temporal, Inngest, Cognition, 12-factor-agents. | "Building Effective Agents"; Temporal "deterministic but not predetermined" |
-| **Visual builders are losing.** OpenAI Agent Builder shutting down (Nov 2026), LangGraph Builder archived, Copilot Workspace sunset. Text preview + conversational refinement is the converged UX. | OpenAI deprecations page |
-| **The draft PR is the durable checkpoint** for review loops — comments re-trigger an agent session on the same branch with retained context. Universal across Devin Autofix, Copilot, Factory. | Devin "closing the agent loop"; Copilot docs |
-| **One linear agent per PR thread, full context.** Don't decompose into parallel sub-agents that summarize at each other — "actions carry implicit decisions." | Cognition "Don't Build Multi-Agents" |
-| **Bound every human wait** with a timeout + default action (remind/proceed/abort). No vendor documents an unbounded wait. | Temporal HITL tutorial (5-day auto-reject); Inngest `timeout: '7d'` examples |
-| Long-lived single durable functions pin in-flight runs to old code. Temporal shipped pinned worker versioning + upgrade-on-continue-as-new (Mar 2026) specifically for "AI agent workflows with extended waits." Inngest's versioning is fail-soft (step-ID memoization, warnings not errors) — safe for short runs, silent-drift hazard across week-long waits. | Temporal changelog; Inngest versioning docs; Restate immutability critique |
-| Inngest self-hosted limits: 1000 steps/run default (raisable to 10k), 32 MB run state, 4 MB step output, ~1-year wait ceiling. Sleeping/waiting runs cost nothing. The 7-day free-tier wait cap is Cloud billing, not an engine constant. | Inngest usage-limits docs; `pkg/consts/consts.go` |
-| gh-aw retrospective: the hard problem was "operational trust, not technical feasibility" — declarative, reviewable, versioned guardrails; no hidden prompts. | GitHub Next retrospective |
+| Compile the envelope, interpret the prose: triggers, permissions and guardrails are frozen in a compiled artifact, the text is read at run time | [gh-aw](https://github.github.com/gh-aw/), [12-factor agents](https://github.com/humanlayer/12-factor-agents) |
+| A model never emits the pipeline's JSON unchecked; it goes through a validated boundary that rejects what it invents | n8n's workflow builder |
+| The outer loop is code. The model may choose among declared transitions and never owns the loop | [Building Effective Agents](https://www.anthropic.com/engineering/building-effective-agents), Temporal |
+| Text preview with conversational changes beats a visual builder; several of those were shut down | OpenAI, LangGraph, Copilot Workspace |
+| The PR is the durable checkpoint of a review loop, with the agent's context kept | Devin, Copilot |
+| One agent per thread with the full context, not parallel agents summarizing to each other | [Cognition](https://cognition.ai/blog/dont-build-multi-agents) |
+| Every human wait is bounded, with a default action | Temporal's human-in-the-loop tutorial, which rejects after 5 days |
+| A long-lived function pins its open runs to old code | Temporal, [Restate](https://www.restate.dev/blog/solving-durable-executions-immutability-problem) |
 
-Full source list at the bottom.
-
-## Core Decision: Compile the Envelope, Interpret the Prose `[proposed]`
+## Core Decision: Compile the Envelope, Interpret the Prose `[confirmed]`, except where marked
 
 The user's free text is compiled **once, at definition time**, by an LLM with a typed contract (Zod in/out, retry + feedback injection — the existing pattern from [architecture-rules](../.agents/rules/architecture-rules.md)) into a `PipelineDefinition`. Two layers with different determinism:
 
-- **Envelope (compiled, frozen per version):** trigger, stage sequence, gate placement, loop bounds, per-stage tool allowlists, budgets. Deterministic, reviewable, enforced by code.
+- **Envelope (compiled, frozen per version):** trigger, stage sequence, gate placement, loop bounds, per-stage tool allowlists; budgets are `[proposed]`. Deterministic, reviewable, enforced by code.
 - **Stage instructions (prose, interpreted per run):** each stage's `instructions` field carries the user's own words, handed to the agent loop at execution time. This preserves gh-aw's "productive ambiguity" — the user writes *what*, the agent decides *how*, the envelope decides *whether/when/with-what*.
 
 ```typescript
-// All schemas are Zod; the compiler LLM produces this via structured output.
+// Zod in src/agent/pipeline/types.ts. Caps: 20 stages, 10 reminders, 50 loop iterations;
+// in pipelines-service.ts, 8,000 characters of source and 500 stored versions a user, inactive ones included.
+// `event`, `wait` and `loop` parse but don't run yet.
 interface PipelineDefinition {
   name: string;                       // user-facing handle
   trigger: Trigger;
@@ -49,17 +42,17 @@ interface PipelineDefinition {
 
 type Trigger =
   | { kind: "event"; source: string; filter?: string }   // source = inbound event name, e.g. "github/pr.review_submitted"
-  | { kind: "cron"; schedule: string; timezone: string } // dispatched by the scheduled_tasks ticker
+  | { kind: "cron"; schedule: string; timezone: string } // [proposed] fired by the scheduled_tasks ticker
   | { kind: "command"; phrase: string };                 // chat-invoked, e.g. "run the release pipeline"
 
 interface Stage {
   id: string;                         // stable slug — run state and resume keys hang off it
   kind: "agentic" | "gate" | "wait";
-  instructions?: string;              // the user's prose, interpreted at run time. Required for agentic/gate (validation pass enforces); optional annotation on wait stages, which have nothing to interpret.
+  instructions?: string;              // the user's prose, interpreted at run time. Required for agentic and gate.
   tools?: string[];                   // allowlist globs resolved against the tool registry (envelope, not prose)
   output?: StageOutput;               // typed handoff to later stages
   gate?: {                            // kind: "gate" — human checkpoint on Telegram
-    timeout: string;                  // ms-style duration, grammar ^\d+(\.\d+)?(m|h|d|w)$ — Zod-enforced. `parseDurationMs` turns it into whole milliseconds with a tiny unit-multiplier table (no `ms` dep); the gate waiter sleeps `timeoutMs`. No months/years: excludes the M-ambiguity, and a park is capped at ~1 year anyway (below).
+    timeout: string;                  // ms-style duration, ^\d+(\.\d+)?(m|h|d|w)$: easier to read in a preview than ISO 8601. No months or years: "M" is ambiguous, and a park is capped at about a year (below).
     onTimeout: TimeoutAction;
   };
   wait?: {                            // kind: "wait" — external event, e.g. PR review submitted
@@ -87,7 +80,7 @@ type TimeoutAction =
 
 // Built-in artifact kinds are the shapes the orchestrator can act on deterministically
 // (safe-outputs). "json" carries a compiler-emitted JSON Schema validated structurally at
-// run time — user-shaped handoffs need no Cogmo code change, keeping the Purpose promise.
+// run time — user-shaped handoffs need no Cogmo code change.
 type StageOutput =
   | { kind: "plan" }
   | { kind: "pr_metadata" }
@@ -97,7 +90,7 @@ type StageOutput =
 
 Compiler hardening (n8n's lesson): the LLM never emits the definition as freeform JSON to be trusted — it goes through Zod structured output with retry + feedback, then a deterministic validation pass (stage ids unique, `loop.backTo` references an earlier stage, loop scopes neither nest nor cross — back-edge ranges are disjoint, `instructions` present on `agentic`/`gate` stages, tool globs resolve, trigger source exists, every gate/wait has a timeout with a terminating action). Validation failures feed back into the retry loop; persistent failure surfaces to the user as "I couldn't compile this — here's what's ambiguous."
 
-## Definition Lifecycle `[proposed]`
+## Definition Lifecycle `[confirmed]`
 
 1. **Author.** User describes the pipeline in free text on any channel (or edits an existing definition's source text).
 2. **Compile.** Typed LLM contract produces a candidate `PipelineDefinition`.
@@ -105,10 +98,10 @@ Compiler hardening (n8n's lesson): the LLM never emits the definition as freefor
    > Trigger: you say "start the issue pipeline".
    > 1. Gather context — read the issue and the code around it.
    > 2. Draft a plan → **gate: your approval, 3d timeout, reminds ×3 then aborts**.
-   > 3. Implement (coding delegation) → open PR.
-   > 4. Wait for review comments (14d timeout) → address them → back to 4, max 5 rounds.
-4. **Confirm.** Explicit user approval activates the definition. The preview *is* the contract — no hidden prompts (gh-aw's trust lesson).
-5. **Version.** `pipeline_definitions` rows are immutable in every column except `active` (fits the prefer-immutable-rows rule — `active` is a status transition, like `coding_tasks.status`). Activation flips the old version off and the new one on in a single tx, deactivate-then-activate so the partial unique index holds throughout. The original free text is stored alongside the compiled JSON as the editable source. Editing recompiles into a new version; **in-flight runs keep the version they started with** (Temporal's stance — the only safe choice given week-long waits). New runs use the latest active version.
+   > 3. Implement (coding delegation) → open PR. `[proposed]`
+   > 4. Wait for review comments (14d timeout) → address them → back to 4, max 5 rounds. `[proposed]`: a `wait` stage doesn't compile yet.
+4. **Confirm.** Explicit user approval activates the definition. The preview *is* the contract — no hidden prompts: gh-aw found that the hard part was trust in what runs, not feasibility.
+5. **Version.** `pipeline_definitions` rows are immutable in every column except `active` (fits the prefer-immutable-rows rule — `active` is a status transition, like `coding_tasks.status`). Activation flips the old version off and the new one on in a single tx, deactivate-then-activate so the partial unique index holds throughout. The original free text is stored alongside the compiled JSON as the editable source. Editing recompiles into a new version; **in-flight runs keep the version they started with** (the only safe choice given week-long waits). New runs use the latest active version.
 
 ## Execution Model `[confirmed]`
 
@@ -126,18 +119,18 @@ Shape:
 - `pipeline_runs` row is the source of truth: definition version FK, current stage, per-stage typed outputs, loop counters, status.
 - A generic `pipeline-stage-runner` function is triggered by `pipeline/stage.due { runId, stageIndex, iteration, conversationId }`, `stageIndex` being the stage's position in the pinned definition, on the lane of the run's conversation. Its workflow loads the run by id, runs the stage as a turn, then finishes it in one activity, whose transaction persists the typed output with the transition and records the next stage's `pipeline/stage.due` owed ([stage-workflow.md](stage-workflow.md)). The last stage completes the run, and a notice follows.
 - **Gates park in the DB.** A `gate` stage sets `status = 'waiting_gate'` and records `pipeline/gate.pending` owed in the same transaction, keyed on the gate key `<runId>:<stageIndex>:<iteration>` and the waiter's number, 0 at the park. The event carries ids, indexes and the timeout policy: no pipeline name, stage slug or notice text enters an event, an activity's arguments or a workflow id ([stage-workflow.md → Ids and events](stage-workflow.md#ids-and-events)). Three Temporal functions take it from there (`agent/pipeline/gate-functions.ts`, `transport/pipeline-gate-prompt.ts`).
-  - `pipeline-gate-prompt` runs for waiter 0 alone. It reads the gate's names and instructions from the run's pinned definition while the run is parked there, and posts the Approve / Cancel keyboard as a `post_pipeline_gate` channel action on every active session of the run's conversation ([transport/adapters.md](transport/adapters.md) → Channel actions), tried once. Its buttons (`pipe2:`) carry the run id and an 8-hex token of the gate key, so a leftover button from an earlier gate is refused. A `pipe:` button, posted before the move to Temporal, carries a token over the stage's slug in place of its index, and settles the same gate.
-  - `pipeline-gate-waiter` is one-shot, run id `pipeline-gate-waiter:<gateKey>:w<waiter>`. It sleeps once before each reminder and once more, then emits `pipeline/gate.resolved` keyed `<pending id>:pipeline-gate-waiter:emit-timeout-resolution`. Before each reminder and before the emit it reads whether the run is still parked on its gate at its waiter number, and ends as `left_gate` when it isn't; `gate.settled` cancelling it is the fast path. A check that fails after its attempts skips that reminder and lets the timeout through, which the resolver applies only from the run's current waiter. It is the only gate function in flight across a deploy, like coding plan approval, which parks at `awaiting_approval` and resumes in a separate function.
+  - `pipeline-gate-prompt` runs for waiter 0 alone. It reads the gate's names and instructions from the run's pinned definition while the run is parked there, and posts the Approve / Cancel keyboard as a `post_pipeline_gate` channel action on every active session of the run's conversation ([transport/adapters.md](transport/adapters.md) → Channel actions), tried once. Its buttons (`pipe2:`) carry the run id and an 8-hex token of the gate key, so a leftover button from an earlier gate is refused. An older `pipe:` button, its token over the stage's slug, still settles the same gate.
+  - `pipeline-gate-waiter` is one-shot, run id `pipeline-gate-waiter:<gateKey>:w<waiter>`. It sleeps once before each reminder and once more, then emits `pipeline/gate.resolved` keyed `<pending id>:pipeline-gate-waiter:emit-timeout-resolution`. Before each reminder and before the emit it reads whether the run is still parked on its gate at its waiter number, and ends as `left_gate` when it isn't; `gate.settled` cancelling it is the fast path. A check that fails after its attempts skips that reminder and lets the timeout through, which the resolver applies only from the run's current waiter. It is the one gate function in flight for days, so across deploys.
   - `pipeline-gate-resolver` runs on the run's lane, one resolution at a time per run. A tap emits the same event as the timeout, keyed on the gate and the decision (`buildPipelineGateTapEvent`), so a tap and a timeout, or the two buttons, are different events. One activity applies it: the locked flip out of `waiting_gate` records `gate_resolution`, the gate key and the resolver's workflow id. One resolution wins and the others read `stale`, as does a timeout from a waiter another has replaced. A stale outcome whose claim is its own is a post-commit retry, which re-sends the notice while the run hasn't moved; otherwise it stays silent, except that a losing tap whose decision did not stand is told. The claim records `pipeline/gate.settled` for the waiter it found, and an advance the next stage's `pipeline/stage.due`, both owed in the same transaction ([owed-events.md](owed-events.md)). If the resolve activity fails after its three attempts, `inspectFailedResolution` (two attempts) checks the park and fails a timed-out run in one transaction. Still parked: a tap is told the checkpoint resolves on its timeout, and a timeout fails the run. Moved on, or parked at another waiter: it sends the notice the stale path would (`gate-resolver.ts`).
   - `cogmo pipeline resume <run-id>` moves a parked run to its next waiter, owing that waiter's `pipeline/gate.pending` in the same transaction. The new waiter runs the gate's full timeout and reminders, and no second keyboard is posted. A run that has moved to another gate or waiter since the command read it is reported and left alone. A `running` run gets its stage's `pipeline/stage.due` again under the resume's id, unless a turn holds the stage, which is refused as `turn_held`; any other run is refused as `not_resumable` ([stage-workflow.md](stage-workflow.md#cogmo-pipeline-resume-run-id)).
-- Every gate is **bounded**: timeout + declared default action, slept out by `pipeline-gate-waiter`. The cutover to Temporal re-arms the waiter of every run parked before it with the gate's full timeout and reminders, as the waiter after the one it reads: 1 on its first pass, one more on each repeat or later [handover](temporal-rebuild.md#the-steps). The keyboard isn't posted again ([orchestration-temporal.md](orchestration-temporal.md) → Cutover).
-- **Waits and admission `[proposed]`** (slice 3). Multi-day `wait` stages park in the DB with a `wait_key` correlation column, resumed when the matching inbound event arrives. Their `wait_deadline` fires via the existing 1-minute ticker (same `FOR UPDATE SKIP LOCKED` scan as `scheduled_tasks`). One run at a time per definition by default (`max_concurrent_runs = 1`), in the admission-control spirit of [coding-delegation.md](coding-delegation.md) → Admission & Rate Limiting.
+- Every gate is **bounded**: timeout + declared default action, slept out by `pipeline-gate-waiter`. A [Temporal rebuild](temporal-rebuild.md#the-steps) moves every parked run to its next waiter, with the gate's full timeout and reminders and no new keyboard.
+- **Waits and admission `[proposed]`.** Multi-day `wait` stages park in the DB with a `wait_key` correlation column, resumed when the matching inbound event arrives. Their `wait_deadline` fires via the existing 1-minute ticker (same `FOR UPDATE SKIP LOCKED` scan as `scheduled_tasks`). One run at a time per definition by default (`max_concurrent_runs = 1`), in the admission-control spirit of [coding-delegation.md](coding-delegation.md) → Admission & Rate Limiting.
 
 ### Stage kinds
 
 | Kind | Executes as | Notes |
 |-|-|-|
-| `agentic` | Agent-loop turn with the stage's `instructions`, tool allowlist, and prior-stage outputs in context. Coding delegation as a stage is slice 4 `[proposed]` | A declared `json` output comes from a tools-free prompted call validated with Ajv |
+| `agentic` | Agent-loop turn with the stage's `instructions`, tool allowlist, and prior-stage outputs in context. `[proposed]` Coding delegation as a stage | A declared `json` output comes from a tools-free prompted call validated with Ajv |
 | `gate` | A message with an inline keyboard (Approve / Cancel) on the run's conversation, on each channel whose adapter performs `post_pipeline_gate` (Telegram) | A tap emits `pipeline/gate.resolved`; the resolver then owes `pipeline/stage.due`. Revise — re-running the prior stage with the user's feedback — is itself a back-edge, so it arrives with loop execution |
 | `wait` `[proposed]` | DB-parked wait on an external event | e.g. `github/pr.review_submitted` filtered to the run's PR |
 
@@ -174,7 +167,7 @@ start_pipeline ──► running ──advance──► running ─ … ──co
 | Park at gate (`parkAtGate`) | `running` → `waiting_gate` | `running` in phase `none` at the delivery's `(stage_index, iteration)` | `status`, phase `gate` with waiter 0 |
 | Next waiter (`nextGateWaiter`): `cogmo pipeline resume`, or a handover's re-arm | `waiting_gate` → `waiting_gate` | `waiting_gate` at the `(stage_index, iteration)` and waiter the caller read before the transaction; another gate reads `gate_moved`, another waiter `superseded` | waiter + 1; the owed `pipeline/gate.pending` for it |
 | Gate claimed (`claimGate`) | `waiting_gate` → `running` | `waiting_gate` at the gate key; a timeout only from the run's waiter | one UPDATE: `running`, `gate_resolution = { gateKey, resolverRunId }`, phase `none`; the owed `pipeline/gate.settled`; the same transaction then advances, completes or cancels. A tap and a timeout are both this transition, differing in the decision |
-| Cancel (`cancelRunIfActive`) | any non-terminal → `cancelled` | not terminal; the caller has read the run in the same transaction | `failure_reason ∈ {cancelled_by_user, gate_timeout}`, `failure_detail` null, backfilled rows included (their text named only the gate, which the cursor holds); the cursor stays. Called only from a gate claim — a run mid-stage has no cancel surface (todo.md) |
+| Cancel (`cancelRunIfActive`) | any non-terminal → `cancelled` | not terminal; the caller has read the run in the same transaction | `failure_reason ∈ {cancelled_by_user, gate_timeout}`, `failure_detail` null; the cursor stays. Called only from a gate claim — a run mid-stage has no cancel surface (todo.md) |
 | Open the stage's turn (`openStageTurn`) | `running` in phase `none` → phase `turn` | at the cursor, on an agentic stage, the conversation's turn slot free | the prompt's inbound, the turn, and the checkpoint naming it |
 | End with the stage's turn (`endStageTurn`) | `running` in phase `turn` → phase `ended`, or `failed` | the checkpoint names the completed turn; in the turn's Complete, after its own writes | phase `ended` on a reply; else `turn_degraded` with the degrade reason or `turn_truncated`, and the phase stays `turn` |
 | Restart the stage (`restartStage`), in a handover's re-arm ([stage-workflow.md → States](stage-workflow.md#states)) | `running` in phase `turn` → phase `none` | the handover's row still `rearming`; the checkpoint names a held turn | the turn `failed` `abandoned`, with Fail's writes on its rows and the settlement wake it owes; phase `none` with no checkpoint; the owed `pipeline/stage.due` under the handover's id. The cursor and `stage_outputs` stay |
@@ -182,7 +175,7 @@ start_pipeline ──► running ──advance──► running ─ … ──co
 | Fail outside the turn (`failStageRun`) | `running` in phase `none` or `ended` → `failed` | at the cursor; a held turn's run is its Fail's to end, and a `spent` job, whose own turn is terminal and isn't the checkpoint's, leaves the run ([stage-workflow.md → Run ownership](stage-workflow.md#run-ownership)) | `failure_reason`, a closed kind as detail; the cursor and the phase stay |
 | Fail with the stage's turn (`failStageTurn`) | `running` in phase `turn` → `failed` | the checkpoint names the failed turn; in the turn's Fail, after its own writes, so both fail or neither does | `stage_error`, the turn's `failure_kind` as detail; the cursor and the phase stay |
 | Fail from a gate check (`failRun`) | any non-terminal → `failed` | not terminal; `inspectFailedResolution` has read the park, at the failed timeout's waiter, in the same transaction | as above |
-| Loop iteration (slice 3) | `running` → `running` | `iteration < maxIterations` | `current_stage = backTo`, `iteration + 1`; the advance guard then keys on `(stage, iteration)` |
+| Loop iteration `[proposed]` | `running` → `running` | `iteration < maxIterations` | `current_stage = backTo`, `iteration + 1`; the advance guard then keys on `(stage, iteration)` |
 
 `failure_reason` is set by the terminal flip and null in every other status; `failure_detail` is optional free text (the schema's column comment below lists what it carries). Two columns rather than one JSONB blob: the reason is a `pgEnum`, so it is queryable and the CHECK can pin it to its status, and the detail has one shape for every reason.
 
@@ -206,24 +199,24 @@ A stage's crash points are [stage-workflow.md → Failure modes](stage-workflow.
 | A `stage.due` replay after `failed` / `cancelled` | the terminal row, cursor unchanged | `loadStageRun` reads `stale` (status is not `running`); a delivery loaded before the flip meets the `running` guard of the open or the finish |
 | The user leaves the asking chat while `start_pipeline` runs | the user's session active | [sessions.md → Failure modes](transport/sessions.md#failure-modes) |
 | Two `start_pipeline` attempts share a key | one row | the keyed insert returns it to the second; a conflict with a row committed after the loser's snapshot is a `40001` the transactor retries, rolling back the loser's conversation and session swaps, and the retry finds the run by key before creating anything |
-| A deploy while a run is in flight | a waiter asleep, or a stage mid-turn | both workflows replay on the new build, whose changes sit behind `patched()` ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)). A migration runs in one transaction before the new build serves: a failure rolls it back and the next boot retries, and a parked row already holding its own gate's claim would fail the file on every boot. No store path produces one |
+| A deploy while a run is in flight | a waiter asleep, or a stage mid-turn | both workflows replay on the new build, whose changes sit behind `patched()` ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)). |
 
 ### Loops `[proposed]`
 
-The back-edge is code-owned: the runner checks `iteration < maxIterations` and emits `pipeline/stage.due` for `backTo`. Loop scopes are flat — the validation pass rejects nested or crossing back-edges — so the single `iteration` counter on the run suffices; it resets to 0 when the run advances past the loop's back-edge stage (exits the scope). The `until` condition is evaluated by an LLM step (structured `{ done: boolean, reason: string }`), but the LLM cannot raise `maxIterations` — exhausting the cap surfaces to the user as a gate ("5 review rounds done, threads still open — continue?"). Temporal's "deterministic but not predetermined."
+The back-edge is code-owned: the runner checks `iteration < maxIterations` and emits `pipeline/stage.due` for `backTo`. Loop scopes are flat — the validation pass rejects nested or crossing back-edges — so the single `iteration` counter on the run suffices; it resets to 0 when the run advances past the loop's back-edge stage (exits the scope). The `until` condition is evaluated by an LLM step (structured `{ done: boolean, reason: string }`), but the LLM cannot raise `maxIterations` — exhausting the cap surfaces to the user as a gate ("5 review rounds done, threads still open — continue?").
 
 ### Context handoff
 
-Typed `output` artifacts flow forward (Anthropic's delegation guidance: objective, format, boundaries), **and** the full prior-stage transcripts stay retrievable — each run owns a conversation, stages append to it, so later stages can read everything (Cognition: don't summarize away decisions; actions carry implicit decisions). Within a loop, `stage_outputs` keeps only the latest iteration's artifact per stage (latest-wins, intentional) — earlier iterations' reasoning survives in the run conversation, which is where decision history belongs. For review loops specifically `[proposed]`: same branch, same coding session resumed via `--resume <sid>` — the PR is the durable checkpoint.
+Typed `output` artifacts flow forward, **and** the full prior-stage transcripts stay retrievable — each run owns a conversation, stages append to it, so later stages can read everything and no decision is summarized away. Within a loop, `stage_outputs` keeps only the latest iteration's artifact per stage (latest-wins, intentional) — earlier iterations' reasoning survives in the run conversation, which is where decision history belongs. For review loops specifically `[proposed]`: same branch, same coding session resumed via `--resume <sid>` — the PR is the durable checkpoint.
 
 ## Safety `[proposed]`
 
 - **Per-stage tool allowlists** `[confirmed]` compile into the envelope. `restrictToStage` (`stage-tools.ts`) filters the profile's composed `ToolRegistry` by the stage's globs, so a stage can only narrow what the profile allows. The compiler sets an allowlist only when the user's words imply a restriction, so a stage without one gets every tool of the profile that a pipeline turn may call. `[proposed]` A "gather context" stage gets read tools only. The pipeline tools (`define_pipeline` / `activate_pipeline` / `list_pipelines` / `start_pipeline`) are always removed, and a stage's `Service` carries no `pipelines` namespace. A run must not define, activate or start pipelines; that path always goes through the user-facing preview/confirm gate.
 - **Turn authority** `[confirmed]`. A stage turn has `pipeline` authority, which dispatch enforces whatever the allowlist names; the allowlist only narrows it ([agents.md → Turn Authority](agents.md#turn-authority-confirmed)). A new definition whose allowlist names a tool a stage would be refused fails validation.
-- **The coding stage's grant** `[proposed]`. Slice 4's coding stage needs `delegate_coding`, through a third `ToolSpec.requires` value admitting a stage whose allowlist names the tool exactly (no glob), so the preview shows the grant the user confirms. The confirmation is recorded on the definition version: a version activated before the grant existed holds none, even if its allowlist names the tool. The grant puts the stage's allowlist, from the run's pinned definition version, into the `pipeline` `TurnAuthority`, since `authorize(authority, spec)` has no other input for it.
-- **Writes as safe-outputs** (gh-aw's flagship pattern, already Cogmo's shape): `[proposed]` agentic stages never hold "open PR" / "push" capabilities — they produce artifacts; the orchestrator executes the side effects deterministically, exactly as coding delegation's CLI is told "do NOT open a PR." Today only tools that need a user's turn, such as `delegate_coding`, are refused: an MCP tool, a skill or a sub-agent that pushes or opens a PR is callable from a stage unless the stage's allowlist leaves it out.
-- **Risk-rate tools** (read-only / reversible / irreversible — OpenAI's guide). Irreversible tools in a stage allowlist force an implicit gate before that stage unless the user explicitly waived it in the definition (and the preview says so).
-- **Budgets**: per-run token/wall-time caps and per-definition daily run quotas, enforced like coding delegation's admission checks. A runaway pipeline pauses with backoff, never silently retries forever.
+- **The coding stage's grant** `[proposed]`. A coding stage needs `delegate_coding`, through a third `ToolSpec.requires` value admitting a stage whose allowlist names the tool exactly (no glob), so the preview shows the grant the user confirms. The confirmation is recorded on the definition version: a version activated before the grant existed holds none, even if its allowlist names the tool. The grant puts the stage's allowlist, from the run's pinned definition version, into the `pipeline` `TurnAuthority`, since `authorize(authority, spec)` has no other input for it.
+- **Writes as safe outputs:** `[proposed]` agentic stages never hold "open PR" / "push" capabilities — they produce artifacts; the orchestrator executes the side effects deterministically, exactly as coding delegation's CLI is told "do NOT open a PR." Today only tools that need a user's turn, such as `delegate_coding`, are refused: an MCP tool, a skill or a sub-agent that pushes or opens a PR is callable from a stage unless the stage's allowlist leaves it out.
+- **Risk-rated tools** `[proposed]` (read-only, reversible, irreversible). Irreversible tools in a stage allowlist force an implicit gate before that stage unless the user explicitly waived it in the definition (and the preview says so).
+- **Budgets** `[proposed]`: per-run token/wall-time caps and per-definition daily run quotas, enforced like coding delegation's admission checks. A runaway pipeline pauses with backoff, never silently retries forever.
 
 ## Triggers `[proposed]`
 
@@ -231,14 +224,14 @@ One generic surface; sources arrive independently:
 
 | Kind | Mechanism | Status |
 |-|-|-|
-| `command` | `start_pipeline` agent tool — the model routes the user's request, by phrase or paraphrase, to it; `trigger.phrase` is prose the model matches, not a literal matcher | Shipped (slice 2) |
-| `cron` | A `scheduled_tasks` row owned by the definition; the fire handler emits `pipeline/run.requested` instead of a synthetic turn | Rides existing ticker |
-| `event` | Inbound external events normalized onto the event bus as `<source>/<entity>.<action>` | Per-source follow-ups |
+| `command` | `start_pipeline` agent tool — the model routes the user's request, by phrase or paraphrase, to it; `trigger.phrase` is prose the model matches, not a literal matcher | Built |
+| `cron` | A `scheduled_tasks` row owned by the definition; the fire handler emits `pipeline/run.requested` instead of a synthetic turn | `[proposed]` |
+| `event` | Inbound external events normalized onto the event bus as `<source>/<entity>.<action>` | `[proposed]`, one source at a time |
 
 External event sources are deliberately out of scope here; parked findings for when they're wanted `[research]`:
 
-- **GitHub PR review events** (the "wait for review" stage): webhook through a named Cloudflare Tunnel (production-grade, free, needs a domain) with signature check (`X-Hub-Signature-256`, constant-time compare), **plus** an ETag reconciliation poller — GitHub does not retry failed deliveries. Pure polling is also viable at personal scale: conditional requests returning 304 are rate-limit-free; 5k req/hr budget dwarfs a handful of open PRs at 60s cadence. Avoid the Events API (30s–6h latency). Relevant webhook events: `pull_request_review` (submitted), `pull_request_review_comment`, `issue_comment` (PR conversation), `pull_request` (`synchronize`, `closed` + `merged: true`).
-- **Linear**: personal API key + UI-created webhook (workspace admin) covers issue/comment triggers — no OAuth app needed. The Agents API (sessions, activities, @-mention UX) requires an `actor=app` OAuth installation; only worth it if Cogmo should appear as a delegable agent inside Linear.
+- **GitHub PR review events** (the "wait for review" stage): webhook through a named Cloudflare Tunnel (production-grade, free, needs a domain) with signature check (`X-Hub-Signature-256`, constant-time compare), **plus** an ETag reconciliation poller — GitHub does not retry failed deliveries. Pure polling is also viable at personal scale: conditional requests returning 304 are rate-limit-free; 5k req/hr budget dwarfs a handful of open PRs at 60s cadence. Avoid the Events API (30s–6h latency). Relevant webhook events: `pull_request_review` (submitted), `pull_request_review_comment`, `issue_comment` (PR conversation), `pull_request` (`synchronize`, `closed` + `merged: true`). ([Webhooks](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks), [REST](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api).)
+- **Linear**: personal API key + UI-created webhook (workspace admin) covers issue/comment triggers — no OAuth app needed. The Agents API (sessions, activities, @-mention UX) requires an `actor=app` OAuth installation; only worth it if Cogmo should appear as a delegable agent inside Linear. ([Webhooks](https://linear.app/developers/webhooks), [agents](https://linear.app/developers/agents).)
 
 ## Data Model `[confirmed]`
 
@@ -246,7 +239,7 @@ External event sources are deliberately out of scope here; parked findings for w
 CREATE TYPE pipeline_run_status AS ENUM (
   'queued', 'running', 'waiting_gate', 'waiting_event', 'completed', 'failed', 'cancelled'
 );
--- 'queued' (admission control) and 'waiting_event' (wait stages) are declared for slice 3 and unused.
+-- 'queued' (admission control) and 'waiting_event' (wait stages) are declared and unused.
 
 CREATE TYPE pipeline_run_failure_reason AS ENUM (
   'stage_error', 'unknown_stage', 'unsupported_stage', 'turn_degraded', 'turn_truncated',
@@ -275,7 +268,7 @@ pipeline_runs (
   iteration          INT NOT NULL,              -- loop counter for current_stage's loop scope; 0 until loops land
   stage_outputs      JSONB NOT NULL,            -- StageOutputsSchema: stageId → typed artifact; latest loop iteration wins (see Context handoff)
   failure_reason     pipeline_run_failure_reason,  -- why the run ended (Run lifecycle); set with the flip to failed / cancelled, null otherwise
-  failure_detail     TEXT,                      -- optional free text: an error class, a degrade reason, schema errors, or the message a backfilled failed row recorded; null on a cancelled run
+  failure_detail     TEXT,                      -- optional free text: an error class, a degrade reason, schema errors, or free text on a failed row from before 2.15.0; null on a cancelled run
   gate_resolution    JSONB,                     -- GateResolutionSchema: { gateKey, resolverRunId } of the resolution that claimed the latest gate; null until one does, kept while the run moves on
   idempotency_key    TEXT UNIQUE,               -- the start_pipeline tool call's key, so a retried call recovers its run; null when opened outside a retrying context
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -288,7 +281,7 @@ pipeline_runs (
 )
 ```
 
-`[proposed]` Wait stages (slice 3) add `wait_key TEXT` (correlation key, with a partial index `WHERE status = 'waiting_event'` for event-resume lookups) and `wait_deadline TIMESTAMPTZ` (the ticker applies `onTimeout` once it passes). A gate's deadline lives in its waiter workflow's `sleep`, so gates need neither column.
+`[proposed]` Wait stages add `wait_key TEXT` (correlation key, with a partial index `WHERE status = 'waiting_event'` for event-resume lookups) and `wait_deadline TIMESTAMPTZ` (the ticker applies `onTimeout` once it passes). A gate's deadline lives in its waiter workflow's `sleep`, so gates need neither column.
 
 No `user_id` on `pipeline_runs`, deliberately. Every run load also fetches the pinned definition (the stages live in its `compiled` blob), and that row carries `user_id`. The run lookups (by id, and by `idempotency_key` on a retried start) are not user-keyed, and the proposed wait-stage lookups and admission quotas aren't either. Denormalize only if a user-keyed hot path materializes.
 
@@ -304,17 +297,13 @@ Owned by the `agent/pipeline/` domain folder (pipelines are agent work items, li
 | Steering rules | Apply per-profile as usual inside `agentic` stages; pipeline definitions are not steering rules (different lifecycle: versioned artifacts vs. accumulated guidance). |
 | Evolution | Stage-1 corrections during pipeline runs graduate into steering rules normally. A later evolution stage could propose pipeline edits — gated like code changes, since a definition is executable configuration. |
 
-## Implementation Plan `[confirmed]`
+## Implementation Plan `[proposed]`
 
-Phased as **progress.md → Phase 8**, four slices mirroring coding delegation's thin-slice precedent: (1) definitions spine — compile → preview → activate, no execution, plus the compile-quality eval set; (2) run engine MVP — command trigger, linear `agentic`/`gate` stages; (3) loops, DB-parked waits, cron triggers, admission control; (4) integration breadth — coding delegation as a stage, first external event source. The only new runtime dependency is `@marcbachmann/cel-js`, deferred to slice 3. Durations use the ms-style grammar above (decision: legibility in previews beat ISO-8601's standardness; the Zod regex removes ms-style's ambiguity, and `parseDurationMs` converts to milliseconds for the waiter's `sleep`).
+What is left, in order (`progress.md`, Phase 8): loops, parked waits, cron triggers and admission control, with `@marcbachmann/cel-js` as the one new runtime dependency; then coding delegation as a stage, and the first external event source. The compile contract has an eval set, `compile-eval.integration.test.ts`.
 
 ## Open Questions
 
 - Compiler model/prompt: how much pipeline-design knowledge (gate placement, loop bounds) does the compile contract encode vs. ask the user about during preview?
-- Revise-at-gate semantics: does "Revise" at a gate re-run the prior stage with feedback (cheap) or allow editing the remaining pipeline mid-run (powerful, but mutates a pinned version)? Slice 2 ships Approve / Cancel only; the question reopens with back-edges.
+- Revise-at-gate semantics: does "Revise" at a gate re-run the prior stage with feedback (cheap) or allow editing the remaining pipeline mid-run (powerful, but mutates a pinned version)? A gate has Approve and Cancel only; the question reopens with back-edges.
 - Where event-source normalization lives (`src/transport/` adapter vs. a new `src/events/` edge) once the first external webhook/poller source lands.
-- Whether a stage should ever be able to ask the user something. An `agentic` stage is one turn, which is what makes termination structural — the turn ends, the stage ends. A stage that converses would end on an explicit tool call instead, and would need a turn budget to stay bounded. A gate placed *before* a stage covers much of the same ground (ask, approve, then run) without giving that up. See todo.md → User-defined pipelines.
-
-## Sources `[research]`
-
-gh-aw: <https://github.github.com/gh-aw/> · <https://githubnext.com/projects/agentic-workflows/> — Anthropic: <https://www.anthropic.com/engineering/building-effective-agents> · <https://www.anthropic.com/engineering/multi-agent-research-system> — OpenAI: <https://cdn.openai.com/business-guides-and-resources/a-practical-guide-to-building-agents.pdf> · <https://developers.openai.com/api/docs/deprecations> — Devin: <https://docs.devin.ai/product-guides/creating-playbooks> · <https://cognition.ai/blog/dont-build-multi-agents> — Copilot: <https://docs.github.com/copilot/concepts/agents/coding-agent/about-coding-agent> — Inngest: <https://www.inngest.com/docs/learn/versioning> · <https://www.inngest.com/docs/usage-limits/inngest> · <https://www.inngest.com/docs/reference/functions/step-wait-for-event> · <https://agentkit.inngest.com/advanced-patterns/human-in-the-loop> — Temporal: <https://temporal.io/blog/very-long-running-workflows> · <https://docs.temporal.io/production-deployment/worker-deployments/worker-versioning> — Restate: <https://www.restate.dev/blog/solving-durable-executions-immutability-problem> — 12-factor agents: <https://github.com/humanlayer/12-factor-agents> — n8n: <https://docs.n8n.io/advanced-ai/ai-workflow-builder/> — StateFlow: <https://arxiv.org/html/2403.11322v1> — Linear: <https://linear.app/developers/webhooks> · <https://linear.app/developers/agents> — GitHub webhooks: <https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks> · <https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api>
+- Whether a stage should ever be able to ask the user something. An `agentic` stage is one turn, which is what makes termination structural — the turn ends, the stage ends. A stage that converses would end on an explicit tool call instead, and would need a turn budget to stay bounded. A gate placed *before* a stage covers much of the same ground (ask, approve, then run) without giving that up. It is in `todo.md`.
