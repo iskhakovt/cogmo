@@ -864,7 +864,12 @@ describe("runObserver memories by turn", () => {
       runId: "run-1",
     });
 
-    expect(result).toMatchObject({ memories: { extracted: 0, skippedForUnseenRules: 2 } });
+    // Held turns wait for a rule to change: they are no call, nothing left and no follow-up.
+    expect(result).toMatchObject({
+      memories: { extracted: 0, skippedForUnseenRules: 2 },
+      turns: { memories: { remaining: 0, modelCalls: 0 } },
+      followUp: "none",
+    });
     expect(deps.agentStore.transitionPendingTurn).toHaveBeenCalledTimes(2);
     expect(deps.agentStore.transitionPendingTurn).toHaveBeenCalledWith(expect.anything(), {
       id: "mem-2",

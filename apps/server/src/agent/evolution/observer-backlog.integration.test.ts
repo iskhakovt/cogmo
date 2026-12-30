@@ -14,15 +14,24 @@ import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
+import { ProviderConfigError } from "../../llm/resolver.js";
 import type { ChatParams, LlmResponse } from "../../llm/types.js";
 import type { RetainBatchItem } from "../../memory/provider.js";
-import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
-import { type FlowHarness, startFlowHarness, until, wait } from "../../temporal/test/harness.js";
+import type { EmittedEvent } from "../../temporal/flow/activities.js";
+import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
+import {
+  type FlowHarness,
+  recordHistory,
+  startFlowHarness,
+  until,
+  wait,
+} from "../../temporal/test/harness.js";
 import { expectOk } from "../../test/assertions.js";
 import { mockProvider, mockTransportStore } from "../../test/factories.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { evolutionEvents, messages, turnObservations } from "../store/schema.js";
+import { evolutionEvents, messages, profiles, turnObservations } from "../store/schema.js";
+import { backlogEvent } from "./observation/follow-up.js";
 import { createObserverActivities, observerFunctions } from "./observer-function.js";
 
 const store = new DrizzleAgentStore();
@@ -30,6 +39,9 @@ const store = new DrizzleAgentStore();
 let sql: ReturnType<typeof postgres>;
 let runInTx: Transactor;
 let flow: FlowHarness;
+
+/** Whether a fire's model resolves; one that doesn't fails the fire as a whole. */
+let configured: boolean;
 
 /** Which turns' memory extraction answers a 529, by the number they state. */
 let unavailable: (turn: number) => boolean;
@@ -83,10 +95,10 @@ beforeAll(async () => {
         runInTx,
         agentStore: store,
         transportStore: mockTransportStore(),
-        resolveProvider: async () => ({
-          provider,
-          limits: { contextWindow: null, maxOutputTokens: null },
-        }),
+        resolveProvider: async () => {
+          if (!configured) throw new ProviderConfigError("no route for m");
+          return { provider, limits: { contextWindow: null, maxOutputTokens: null } };
+        },
         memory: { retainBatch },
         timezone: "Europe/London",
       }),
@@ -101,6 +113,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   unavailable = () => false;
+  configured = true;
 });
 
 interface Seeded {
@@ -152,11 +165,15 @@ async function seedTurns(seeded: Seeded, from: number, to: number): Promise<void
   }
 }
 
-async function idle(conversationId: string, id: string): Promise<void> {
-  const emitted = await flow.dispatcher.emit([
-    { name: "conversation/idle", id, data: { conversationId } },
-  ]);
-  expect(emitted.isOk()).toBe(true);
+async function emit(event: EmittedEvent): Promise<void> {
+  expect((await flow.dispatcher.emit([event])).isOk()).toBe(true);
+}
+
+/** One idle fire under a fresh event id with `marks`; its workflow's id. */
+async function idle(conversationId: string, ...marks: ReadonlyArray<string>): Promise<string> {
+  const id = ["idle", ...marks, randomUUID()].join("-");
+  await emit({ name: "conversation/idle", id, data: { conversationId } });
+  return flowWorkflowId("observer", id);
 }
 
 /** The conversation's turns read for `phase`. */
@@ -174,6 +191,13 @@ async function applied(conversationId: string, phase: "corrections" | "memories"
       ),
   );
   return row?.n ?? 0;
+}
+
+async function read({ conversationId }: Seeded) {
+  return {
+    corrections: await applied(conversationId, "corrections"),
+    memories: await applied(conversationId, "memories"),
+  };
 }
 
 /** The fires' audit rows, oldest first. */
@@ -218,13 +242,109 @@ describe("a conversation with more unread turns than one fire takes", () => {
     const seeded = await seedConversation();
     await seedTurns(seeded, 1, 35);
 
-    await idle(seeded.conversationId, `idle-${randomUUID()}`);
+    const first = await idle(seeded.conversationId);
     await settled(seeded.conversationId);
 
-    expect({
-      corrections: await applied(seeded.conversationId, "corrections"),
-      memories: await applied(seeded.conversationId, "memories"),
-    }).toEqual({ corrections: 35, memories: 35 });
+    expect(await read(seeded)).toEqual({ corrections: 35, memories: 35 });
     expect(retainedBoxes(1, 35)).toEqual(range(1, 35));
+    expect(
+      (await fires(seeded.conversationId)).map((f) => ({
+        triggeredBy: f.triggeredBy,
+        left: f.payload.turns?.memories.remaining,
+        followUp: f.payload.followUp,
+      })),
+    ).toEqual([
+      { triggeredBy: "idle", left: 25, followUp: "immediate" },
+      { triggeredBy: "follow_up", left: 15, followUp: "immediate" },
+      { triggeredBy: "follow_up", left: 5, followUp: "immediate" },
+      { triggeredBy: "follow_up", left: 0, followUp: "none" },
+    ]);
+    // A follow-up that sends the next one.
+    await recordHistory(
+      flow,
+      "observer-backlog",
+      flowWorkflowId("observer-backlog", `observer-follow-up:${first}`),
+      null,
+    );
+  });
+
+  it("reads a turn that arrives during the chain after the ones before it, once", {
+    timeout: 90_000,
+  }, async () => {
+    const seeded = await seedConversation();
+    await seedTurns(seeded, 101, 125);
+
+    await idle(seeded.conversationId);
+    await until(async () => (await fires(seeded.conversationId)).length > 0, 30_000);
+    await seedTurns(seeded, 126, 127);
+    await idle(seeded.conversationId);
+    await settled(seeded.conversationId);
+
+    expect(await read(seeded)).toEqual({ corrections: 27, memories: 27 });
+    expect(retainedBoxes(101, 127)).toEqual(range(101, 127));
+  });
+
+  it("goes on after a provider outage in the middle of the chain", {
+    timeout: 90_000,
+  }, async () => {
+    const seeded = await seedConversation();
+    await seedTurns(seeded, 201, 225);
+    unavailable = (turn) => turn >= 213;
+
+    const first = await idle(seeded.conversationId, "fast-timers", "fast-retry");
+    await until(
+      async () =>
+        (await fires(seeded.conversationId)).some((f) => f.payload.followUp === "delayed"),
+      60_000,
+    );
+    expect(await applied(seeded.conversationId, "memories")).toBe(12);
+    unavailable = () => false;
+    await settled(seeded.conversationId);
+
+    expect(await read(seeded)).toEqual({ corrections: 25, memories: 25 });
+    expect(retainedBoxes(201, 225)).toEqual(range(201, 225));
+    const second = flowWorkflowId("observer-backlog", `observer-follow-up:${first}`);
+    await recordHistory(
+      flow,
+      "observer-backlog-delay",
+      flowWorkflowId("observer-backlog-delay", `observer-follow-up-delay:${second}`),
+      null,
+    );
+  });
+
+  it("tries again after a fire that failed as a whole", { timeout: 60_000 }, async () => {
+    const seeded = await seedConversation();
+    await seedTurns(seeded, 301, 303);
+    configured = false;
+
+    const failed = await idle(seeded.conversationId, "fast-timers");
+    await expect(flow.temporal.client.workflow.getHandle(failed).result()).rejects.toThrow();
+    configured = true;
+    await settled(seeded.conversationId);
+
+    expect(await read(seeded)).toEqual({ corrections: 3, memories: 3 });
+    await recordHistory(flow, "observer-failed", failed, null);
+  });
+
+  it("reads nothing once the profile is private, though a follow-up was queued before", {
+    timeout: 60_000,
+  }, async () => {
+    const seeded = await seedConversation();
+    await seedTurns(seeded, 401, 403);
+    await runInTx((tx) =>
+      tx.update(profiles).set({ private: true }).where(eq(profiles.id, seeded.profileId)),
+    );
+
+    const runId = randomUUID();
+    const event = backlogEvent({ conversationId: seeded.conversationId, chain: 1, runId });
+    await emit(event);
+    const run = flow.temporal.client.workflow.getHandle(
+      flowWorkflowId("observer-backlog", event.id),
+    );
+
+    await until(async () => (await run.describe().catch(() => null)) !== null, 30_000);
+    expect(await run.result()).toEqual({ status: "skipped", reason: "private_profile" });
+    expect(await read(seeded)).toEqual({ corrections: 0, memories: 0 });
+    expect(retainedBoxes(401, 403)).toEqual([]);
   });
 });
