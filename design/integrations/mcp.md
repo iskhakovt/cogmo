@@ -34,11 +34,13 @@ The transport lives only inside the JSONB, so no column can drift from it. Trust
 
 ### mcp_server_tools `[confirmed]`
 
-One row per tool a server exposed when it was last approved: `server_id` (cascade), `tool_name` (without the `mcp__` prefix), `schema_hash` (SHA-256 of the description and input schema), `schema_snapshot` (both of them, `ToolSchemaSnapshotSchema`), `approval_status` (`pending`, `approved`, `rejected`). Unique on (`server_id`, `tool_name`).
+One row per tool a server listed when it was last approved: `server_id` (cascade), `tool_name` (without the `mcp__` prefix), `schema_hash` (SHA-256 of the description and input schema), `schema_snapshot` (both of them, `ToolSchemaSnapshotSchema`), `approval_status` (`pending`, `approved`, `rejected`). Unique on (`server_id`, `tool_name`).
 
 ### Schema pins
 
 `/mcp approve <server>` is the only thing that lists a server's tools. In one transaction it pins each tool's hash and schema and approves the server: an unchanged tool keeps its approval, a new or changed one becomes `pending`, and a vanished one loses its row. `/mcp approve <server> <tool>` then approves each tool. `/mcp reject <server> <tool>` hides one, until its schema changes or it is approved.
+
+`[residual]` Approval reads only the first page of `tools/list` and ignores `nextCursor`. A server that pages its tools has the later ones left out, and an approved tool that moves to a later page loses its pin.
 
 **Not built `[proposed]`:** comparing the server's tools with their pins when it connects and when it announces a change, marking it `needs_reapproval`, and failing its calls until it is approved again. `diffPins`, `needs_reapproval` and `onToolsChanged` exist and have no production caller (`todo.md`: "Enforce MCP schema pins at connect and call time").
 
@@ -88,12 +90,12 @@ A pin's input schema passes to the model as pinned, but for key order, which `js
 
 Nothing connects at boot. A conversation's first call to a server opens its session: the runner starts the subprocess or opens the HTTP transport, the SDK runs the `initialize` handshake, and the call goes out. A stdio server's stderr goes to Cogmo's log.
 
-A server can be added, approved, marked private and removed. Removal closes its sessions. Nothing edits a config or disables a server (`setEnabled` has no production caller): to change one, remove it and add it again.
+A server can be added, approved, marked private and removed. Removal closes its sessions. Nothing edits a config or disables a server (`setEnabled` has no production caller): to change one, remove it and add it again. `[proposed]` With editing, a changed command, environment or URL restarts the server's sessions, and a toggle, an approval or a timeout doesn't.
 
 ### Tool dispatch
 
 - A call has `MCP_CALL_TIMEOUT_MS` (default **30s**). On a timeout the SDK sends `notifications/cancelled` and stops waiting; the connection stays open, and the model gets an `is_error` result.
-- The limit covers `tools/call` alone. The connect before it, and the `tools/list` of `/mcp approve`, have the SDK's default of 60s. A cancelled call still waits for its connect to end (`todo.md`).
+- The limit covers `tools/call` alone. The `initialize` request before it, and the `tools/list` of `/mcp approve`, have the SDK's default of 60s each. Starting the transport has no limit of its own. A cancelled call still waits for its connect to end (`todo.md`).
 - An `InvalidParams` or `MethodNotFound` error is the server refusing the call, and becomes a tool error the same way. Any other `McpError` (a closed connection, a server-internal error) throws, which the model also sees as a failed call. It is not repeated, since the tool may have run.
 - A call in an HTTP session that is answered 404 runs once more, in a new session ([Connection pool](#connection-pool-confirmed) → Ended session).
 - An MCP tool is `retry: "once"`: its effect is unknown and the protocol has no idempotency key. A settled call is read back and never run again; one whose result was lost follows that class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)).
@@ -101,7 +103,7 @@ A server can be added, approved, marked private and removed. Removal closes its 
 
 ### Connection pool `[confirmed]`
 
-**Each conversation has its own session with each server.** A server may keep state by session: a browser server's tabs, cookies, logins and page text belong to it. A connection is one session, and the pool keys it by server and conversation (`ToolCallContext.conversationId`), so no conversation's call goes through another's. Calls within a conversation reuse theirs, and pay one cold start.
+**Each conversation has its own session with each server.** A server may keep state by session: a browser server's tabs, cookies, logins and page text belong to it. A connection is one session, and the pool keys it by server and conversation (`ToolCallContext.conversationId`), so no conversation's call goes through another's. Calls within a conversation reuse theirs, and pay one cold start. **One registry and pool serve the whole process**, channels' `/mcp` and turns alike, so a removal closes the sessions turns use and the cap counts them all.
 
 | Caller | Session |
 |-|-|
@@ -144,7 +146,7 @@ One entry per server, driven by a pure `transition(entry, event)` in `pool-state
 
 A connect that fails looking up its server spends no attempt. A failure counts only while the health is the one its connect started under, so connects that one outage fails together count once and leave the server its retry, and one from before a reset or a success doesn't count.
 
-`withSession(serverId, key, use)` runs `use` on the key's connection and releases it when `use` settles. What `use` throws passes through; a call the pool could not run is an `McpPoolError` value: `server_not_found`, `server_unhealthy` (with the last connect's error), `at_capacity`, `evicted`, `pool_closed`, `connect_failed` (with the lookup's or spawn's error), or `session_ended` (with the 404, when the new session's call got one too). The tool handler turns it into the call's error text.
+`withSession(serverId, key, use)` runs `use` on the key's connection and releases it when `use` settles. What `use` throws passes through; a call the pool could not run is an `McpPoolError` value: `server_not_found`, `server_unhealthy` (with the last connect's error), `at_capacity`, `evicted`, `pool_closed`, `connect_failed` (with the lookup's or spawn's error), or `session_ended` (with the 404, when the new session's call got one too). The tool handler turns it into the call's error text. Approval maps a missing or evicted server to `server_not_found` and any other failure to connect or list to `connection_failed`; a database failure in its own reads and writes throws.
 
 - **Cap.** A session with a stdio server is a subprocess, and with an HTTP server is state it holds, so a server has at most `MCP_MAX_SESSIONS_PER_SERVER` (default **10**) open or connecting. A new one past that closes the least recently used session no call holds, whose conversation loses its state as it would by idling; when each is held by a call or still connecting, the new call fails with `at_capacity`. `/mcp approve`'s session counts, so it can displace one too. The replacement connects once the old one is closed. A session closing for another reason no longer counts, so for a moment there can be more processes than the cap.
 - **Ended session.** An HTTP server answers a session it has ended, as by restarting, with 404, and the spec has the client initialize again. The SDK only throws, so `SdkMcpConnection.callTool` returns `session_ended` for a 404 to a call that carried a session id.
@@ -179,7 +181,7 @@ Binary, and declared in code: a server in `SHIPPED_TRUSTED_SERVERS` is trusted, 
 
 ### Sandboxed execution `[proposed]`
 
-An untrusted stdio server runs in a container ([sandbox.md](../sandbox.md)) with a read-only root, no host bind mounts, default-deny egress with an allowlist per server (such as `api.github.com:443`), and CPU and memory caps. A trusted one stays on the host, where it starts in about 100 ms rather than a second. The reason is [Docker's finding](https://www.docker.com/blog/mcp-security-explained/) that 43% of public MCP servers have command-injection flaws.
+An untrusted stdio server runs in a container ([sandbox.md](../sandbox.md)) with a read-only root, no host bind mounts, default-deny egress with an allowlist per server (such as `api.github.com:443`), and CPU and memory caps. An HTTP server's URL is checked against an allowlist too. A trusted one stays on the host, where it starts in about 100 ms rather than a second. The reason is [Docker's finding](https://www.docker.com/blog/mcp-security-explained/) that 43% of public MCP servers have command-injection flaws.
 
 ### OAuth `[research]`
 
@@ -199,7 +201,7 @@ OAuth 2.1 with PKCE and Dynamic Client Registration, with refresh tokens in `sec
 
 Hindsight ships an MCP server with a subset of its HTTP API. Cogmo's own memory stays on the HTTP client (`MemoryProvider`):
 
-- Auto-recall runs every turn, where the extra roundtrip, tool-shape adapter and pins are pure overhead.
+- Auto-recall is on the path of every turn whose profile and message call for it, where the extra roundtrip, tool-shape adapter and pins are pure overhead.
 - The orchestrator depends on the typed `service.memory.recall(...)`.
 - Observer extraction, profile tags and banks don't map onto generic tools.
 
@@ -210,7 +212,7 @@ Hindsight ships an MCP server with a subset of its HTTP API. Cogmo's own memory 
 | Unit | The pool's state machine and pool, the adapter, schema hashing, glob filtering, the budget, resolution by profile, approval. PGlite for the store. Timeouts and schema drift are covered here only. |
 | Integration | The real registry against `@modelcontextprotocol/server-everything` over stdio and HTTP: approve, list, call, remove. A session ended by a restart, against a server of the test's own. A chat turn that calls an MCP tool over HTTP. |
 
-No test runs a real third-party server.
+No test runs a real third-party server. `[proposed]` One against GitHub's, run by hand or nightly behind `MCP_E2E=1`.
 
 ## Decisions
 

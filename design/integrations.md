@@ -29,7 +29,7 @@ Hindsight stays on the native HTTP client (`MemoryProvider`) — see [integratio
 
 ## Skill Library
 
-Built as Python, one directory per skill: [skills.md](skills.md). For loading a skill in tiers, see [evolution.md](evolution.md) → Stage 2. Two ideas from the research are still open:
+Built as Python, one directory per skill: [skills.md](skills.md). For loading a skill in tiers, see Stage 2 of [evolution.md](evolution.md). Two ideas from the research are still open:
 
 - `[research]` **Many skills.** A model picks skills less well past about 50–100. Then the list needs a hierarchy: categories, or retrieval by an embedding of each description, as Voyager does.
 - `[research]` **Runtime tool registration over MCP** (`notifications/tools/list_changed`): a server announces a new tool and the agent finds it on its next `tools/list`. Cogmo's skills reach the agent without it.
@@ -82,7 +82,7 @@ Plugins (and profiles that use them) operate at different trust levels. The trus
 | **Third-party sandboxed** | Untrusted/new plugins | No memory access | Minimal capabilities (e.g., no network, no filesystem) |
 
 Trust tier is enforced at two layers:
-1. **Memory (built for the first two tiers; no setting yet means "no memory access"):** tag-based filtering via `trust:*` tags in Hindsight (see `memory.md` → Memory Access Control)
+1. **Memory (partly built):** a profile's `memory_scope` can limit recall to `trust:any` memories, by tag in Hindsight (see `memory.md` → Memory Access Control). A null scope limits nothing, no scope means "no memory access", and nothing sets one from a plugin's tier
 2. **Capabilities (not built):** the WASM bridge exposes different `Service` based on trust tier — a sandboxed plugin simply doesn't have memory or network capabilities available
 
 ### Plugin tool validation
@@ -99,6 +99,6 @@ JSON Schema is the universal contract format. Zod is a convenience, not a requir
 
 ### Order
 
-In-process tools (`ToolSpec` over `Service`) and the MCP client are built. WASM with a capability bus is to be evaluated for an open plugin ecosystem, beside MCP: MCP for integrations that need full OS access, WASM for sandboxed community plugins. `Service` would become the functions a WASM plugin imports from the host, which is why in-process tools reach external systems only through it.
+In-process tools (`ToolSpec` over `Service`) and the MCP client are built. WASM with a capability bus is to be evaluated for an open plugin ecosystem, beside MCP: MCP for integrations that need full OS access, WASM for sandboxed community plugins. `Service` would become the functions a WASM plugin imports from the host, the contract in-process tools are written against. The web, image and sub-agent tools don't fit it yet: they reach external systems directly or through injected dependencies.
 
 These cover tools a model calls. Work that cogmo's own state machines drive — a coding task's execution, later a channel — is to go to out-of-process connectors over gRPC: [connectors.md](connectors.md), whose contract and server are built.
