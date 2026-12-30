@@ -8,7 +8,7 @@ import type { RegisterResult } from "./register-result.js";
 const log = logger.child({ component: "skills.announce-outcome" });
 
 /**
- * Tell the user how a register ended (design/skills.md → Notifications and
+ * Tell the user how a register ended (design/skills-deploy.md → Notifications and
  * undo): emit `skills/deploy/outcome` for the deploy's conversation, where
  * `skill-deploy-outcome` posts the deploy with its facts and buttons. A
  * `no_op` and an `auto` deploy announce nothing, and neither does a

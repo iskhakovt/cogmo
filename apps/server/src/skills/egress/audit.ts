@@ -17,7 +17,7 @@ export type EgressCompletion = { responseBytes: number } & (
 );
 
 /**
- * The record of what the proxy did (design/skills.md → Egress proxy → Audit).
+ * The record of what the proxy did (design/skills-egress.md → Egress proxy → Audit).
  * `begin` commits before anything is forwarded, and a failure to write it
  * refuses the request.
  */

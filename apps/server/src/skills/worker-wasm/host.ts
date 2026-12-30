@@ -34,7 +34,7 @@ import { createIpcTransport, type IpcChannel } from "./transport.js";
 import type { WasmPackages, WasmProbe, WasmProbeError, WasmSchemaImporter } from "./wasm.js";
 
 /**
- * The wasm host (design/skills.md → Wasm-tier boundary). Each task runs in a
+ * The wasm host (design/skills-runtime.md → Wasm-tier boundary). Each task runs in a
  * child process forked under the permission model with an empty environment;
  * its main thread relays IPC to a Pyodide worker thread capped in memory,
  * with minimal `jsglobals` and no network APIs. The child leads its own
@@ -517,7 +517,7 @@ function describeReason(reason: unknown): string {
 }
 
 /**
- * The child's launch flags (design/skills.md → layer 1). `--permission` with
+ * The child's launch flags (design/skills-runtime.md → Wasm-tier boundary, layer 1). `--permission` with
  * read grants for `grants` and nothing else: no writes, no child processes,
  * no network, no addons; `--allow-worker` for the Pyodide thread; and no JS
  * built from strings, which closes the `Function` constructor every JS proxy

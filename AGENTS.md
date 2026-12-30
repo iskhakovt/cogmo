@@ -57,7 +57,7 @@ Read `design/` for the full picture. Key docs:
 | [skills-deploy.md](design/skills-deploy.md) | Register, its gates and tests, risk tiers, the deploy lifecycle, the skills repo toolchain |
 | [skills-authoring.md](design/skills-authoring.md) | Skill authoring that is still to build — edits, verify and review stages, tiers without a human |
 | [skill-drafts.md](design/skill-drafts.md) | Drafting a new skill from chat — spec card, one coding task per tap, approval; the draft's state machine, workflow and build order |
-| [coding-delegation.md](design/coding-delegation.md) | Claude Code / Codex CLI subprocess delegation, worktree + draft-PR flow, autonomy gates |
+| [coding-delegation.md](design/coding-delegation.md) | Claude Code / Codex CLI subprocess delegation, worktree + PR flow, autonomy gates |
 | [pipelines.md](design/pipelines.md) | User-defined pipelines — free text compiled to typed stage definitions, DB-backed runs, gates, bounded loops |
 | [agent-resilience.md](design/agent-resilience.md) | Failure taxonomy, in-loop repair, degraded reply, stuck-loop detection |
 | [setup.md](design/setup.md) | Guided setup wizard UX contract — interactive flow, re-runnable behavior, non-interactive mode |
@@ -106,7 +106,7 @@ Other tracking docs:
 
 ## Module Structure
 
-**Workspace layout.** The repo is a pnpm workspace. The backend is the `cogmo` package at **`apps/server/`** — every `src/...` path in this file, `.agents/rules/`, and `design/` is relative to it (the package's internal layout is unchanged by the workspace split). The other members are `apps/web/` (the web UI SPA) and `packages/contracts/` (shared by both apps — Transport DTOs/enums + the oRPC `webContract`; ships TS source, no build). The repo root holds workspace config (`pnpm-workspace.yaml`, root `package.json`, `biome.json`), the docs (`design/`, `todo.md`, `progress.md`, `changelog.d/`), and tooling. Root `pnpm lint` and `pnpm typecheck` cover the whole workspace; `pnpm test` and `pnpm build` proxy to `--filter cogmo`. See [design/web-ui.md](design/web-ui.md).
+**Workspace layout.** The repo is a pnpm workspace. The backend is the `cogmo` package at **`apps/server/`** — every `src/...` path in this file, `.agents/rules/`, and `design/` is relative to it (the package's internal layout is unchanged by the workspace split). The other members are `apps/web/` (the web UI SPA), `packages/contracts/` (shared by both apps — Transport DTOs/enums + the oRPC `webContract`; ships TS source, no build) and `packages/connector-proto/` (the connector contract's `.proto` files and the code generated from them). The repo root holds workspace config (`pnpm-workspace.yaml`, root `package.json`, `biome.json`), the docs (`design/`, `todo.md`, `progress.md`, `changelog.d/`), and tooling. Root `pnpm lint` and `pnpm typecheck` cover the whole workspace; `pnpm test` and `pnpm build` proxy to `--filter cogmo`. See [design/web-ui.md](design/web-ui.md).
 
 | Module | Responsibility | Rule |
 |-|-|-|

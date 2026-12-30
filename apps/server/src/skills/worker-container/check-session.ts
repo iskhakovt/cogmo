@@ -24,11 +24,11 @@ export interface SandboxCpythonChecksOptions extends SkillsSessionHost {
 
 /**
  * Register's {@link CpythonChecks} over sessions of the skills image
- * (design/skills.md → Register-time CPython checks → Which session). With
+ * (design/skills-deploy.md → Register-time CPython checks → Which session). With
  * dependencies, a populate session installs the lockfile's venv on the shared
  * volume first, and the check session mounts it read-only. The check session
  * has no network. Behind the egress proxy no session has one: each has its
- * egress socket, and the install alone a credential (design/skills.md →
+ * egress socket, and the install alone a credential (design/skills-egress.md →
  * Egress proxy). Each session is deleted whatever the outcome, and none
  * outlives the register's signal. Every session's bounds are Cogmo's, never
  * the skill's.

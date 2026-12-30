@@ -14,7 +14,7 @@ export interface StartedRegisterSession {
 
 /**
  * Open a register's session, at `register_install`, for the tip whose checks
- * are about to start one (design/skills.md → Egress proxy → Draftless register
+ * are about to start one (design/skills-egress.md → Egress proxy → Register
  * phases). Errs with why the proxy could not serve it, writing nothing.
  */
 export async function startRegisterSession(

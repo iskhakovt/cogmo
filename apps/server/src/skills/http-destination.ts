@@ -3,7 +3,7 @@ import { err, ok, type Result } from "neverthrow";
 /**
  * Where `ctx.http` may send a request: the URL checks the handler makes at
  * run time and the register-time Effects gate makes on a literal URL, one
- * implementation for both (design/skills.md → Register-time gates).
+ * implementation for both (design/skills-deploy.md → Register-time gates).
  */
 
 /** Why a URL is not one `ctx.http` sends. */

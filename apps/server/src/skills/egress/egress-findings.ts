@@ -33,7 +33,7 @@ type CodeFinding = Extract<EgressFinding, { line: number }>;
 /**
  * What in a skill would stop working with the egress proxy as its one way
  * out, as far as its manifest and body show, without running either
- * (design/skills.md → Egress proxy → Checking the live skills). Throws when
+ * (design/skills-egress.md → Egress proxy → One path). Throws when
  * the grammar cannot load or returns no tree, as the classifier treats both.
  */
 export async function readEgressFindings({

@@ -3,7 +3,7 @@
 A session with no network reaches the egress proxy through the Unix socket
 mounted at `EGRESS_SOCKET`; HTTP clients want a TCP port. The bridge listens
 on `EGRESS_BRIDGE_PORT` and pipes each connection to the socket. It parses
-nothing and logs no bytes. See design/skills.md -> "Session socket".
+nothing and logs no bytes. See design/skills-egress.md -> "Session socket".
 
 In a worker the supervisor forks it (`run_forked`) and drives it over a
 socketpair: the bridge writes `READY` once it listens. After each task the

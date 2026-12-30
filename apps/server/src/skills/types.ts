@@ -172,7 +172,7 @@ const PEP440_VERSION =
 /**
  * Direct Python dep declared in `SKILL.md`. Strict `name==version` only. The
  * regex rejects ranges (`>=`, `<`), extras (`pkg[foo]`), URL/git specifiers,
- * and bare names — see `design/skills.md` → Dependencies for the rationale.
+ * and bare names — see `design/skills-runtime.md` → Dependencies for the rationale.
  * Transitive resolution lives in the generated `requirements.lock`.
  *
  * Name segment matches the PEP 508 distribution-name grammar (letter/digit at
@@ -311,7 +311,7 @@ function readLegacyCapabilities(value: unknown): unknown {
 
 /**
  * A suppression a passing `skill.py` carries, as register's CPython checks
- * read it (design/skills.md → Register-time CPython checks → Suppressions):
+ * read it (design/skills-deploy.md → Register-time CPython checks → Suppressions):
  * the tool, one rule the comment names, and the comment's 1-based line.
  */
 export const SkillSuppressionSchema = z.object({
@@ -323,7 +323,7 @@ export type SkillSuppression = z.infer<typeof SkillSuppressionSchema>;
 
 /**
  * Why a deploy's tests did not run: register's reasons, in the order it
- * decides them (design/skills.md → Register-time tests → Which registers run
+ * decides them (design/skills-deploy.md → Register-time tests → Which registers run
  * the suite), then a rollback's. Nothing writes `wasm_tier_held` or
  * `no_offline_session`; they stay so stored rows still parse.
  */
@@ -366,8 +366,8 @@ export const ClassifierLogSchema = z.object({
   declared_dependencies: z.array(RecordedDependencySchema).default([]),
   validation_errors: z.array(z.string()),
   /**
-   * Every reason that applies to the tier (design/skills.md → Risk tiers
-   * without a human → Reasons). Empty on rows written before the classifier
+   * Every reason that applies to the tier (design/skills-deploy.md →
+   * Reasons). Empty on rows written before the classifier
    * recorded them. Legacy names are read through `LEGACY_RISK_REASONS`.
    */
   reasons: z.array(z.preprocess(readLegacyReason, z.enum(SKILL_RISK_REASONS))).default([]),
@@ -384,7 +384,7 @@ export const ClassifierLogSchema = z.object({
   capabilities: z.preprocess(readLegacyCapabilities, ClassifierLogCapabilitiesSchema).optional(),
   /**
    * The release version of the toolchain register's CPython checks ran, as
-   * the skills image baked it (design/skills.md → Register-time CPython
+   * the skills image baked it (design/skills-deploy.md → Register-time CPython
    * checks); null where none ran: no sandbox backend configured, a rollback,
    * and rows written before the checks.
    */
@@ -395,7 +395,7 @@ export const ClassifierLogSchema = z.object({
    */
   suppressions: z.array(SkillSuppressionSchema).default([]),
   /**
-   * Whether register ran the skill's tests (design/skills.md → Register-time
+   * Whether register ran the skill's tests (design/skills-deploy.md → Register-time
    * tests → The record); a rollback records `not_run: rollback`. Null, not
    * recorded, on rows written before the tests.
    */

@@ -302,7 +302,7 @@ export async function prepareRegister(
   const testBody = await readOptionalSkillFile(repo, name, sha, SKILL_TEST_FILE);
   // The register-time gates, wasm-lint among them, then the classifier: no
   // body reaches the lockfile compile's sandbox session, or deploys, unless
-  // the AST path read it (design/skills.md → Register-time gates).
+  // the AST path read it (design/skills-deploy.md → Register-time gates).
   const checked = await checkRegisterBody(
     { runGates: runSkillGates, classify: classifyWithAst },
     { name, gitSha: sha, manifest, body, testBody },
@@ -381,7 +381,7 @@ async function checkInSessions(
   }
 
   // Before the schema import, which mounts the venv the checks' install
-  // session populated (design/skills.md → Register-time CPython checks).
+  // session populated (design/skills-deploy.md → Register-time CPython checks).
   const cpython = await checkRegisterCpython(
     deps.cpythonChecks,
     { name, gitSha: sha, manifest, body, testBody, lockfile },
@@ -432,7 +432,7 @@ async function checkInSessions(
 
 /**
  * The Size gate's findings for `skill.py` and `test_skill.py` too large to
- * read, from their blobs' sizes (design/skills.md → Register-time gates).
+ * read, from their blobs' sizes (design/skills-deploy.md → Register-time gates).
  */
 async function unreadSizeFindings(
   repo: SkillsRepo,

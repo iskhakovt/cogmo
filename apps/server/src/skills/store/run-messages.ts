@@ -29,7 +29,7 @@ export type SkillRunMessageTransition =
   | { kind: "stale"; row: SkillRunMessageRow }
   | { kind: "not_found" };
 
-/** The message of each scheduled run that had a result (design/skills.md → Scheduled results). */
+/** The message of each scheduled run that had a result (design/skills-runs.md → Scheduled results). */
 export interface SkillRunMessageStore {
   findByRun(tx: Transaction, runId: string): Promise<SkillRunMessageRow | undefined>;
   /**

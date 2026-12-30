@@ -11,7 +11,7 @@
 # Built with uv: builder syncs the locked deps + builds the
 # `cogmo_skills_runtime` package into a venv; runtime stage copies the
 # venv AND the uv binary itself — register-time lockfile compile and
-# first-invoke venv populate (see `design/skills.md` → Dependencies)
+# first-invoke venv populate (see `design/skills-runtime.md` → Dependencies)
 # both shell out to `uv` inside this image, so the runtime resolver
 # matches the builder resolver byte-for-byte. The `tools` and `toolchain`
 # stages build what register's CPython checks run: the skills repo
@@ -71,7 +71,7 @@ COPY contract /app/contract/
 ENV PATH="/app/.venv/bin:${PATH}" HOME=/tmp PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000
 
-# The tools register's CPython checks run (design/skills.md → Register-time
+# The tools register's CPython checks run (design/skills-deploy.md → Register-time
 # CPython checks): the skills repo toolchain's whole dev group, from the lock
 # the repo commits, so it cannot drift from what `.cogmo/verify` runs. The
 # builder's UV_NO_DEV=1 would drop the group; `--locked` fails a stale lock.

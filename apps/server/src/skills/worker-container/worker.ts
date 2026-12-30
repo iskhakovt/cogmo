@@ -380,7 +380,7 @@ export class ContainerSkillWorker {
       expiresAt: opts.expiresAt,
       ...taskIsolation(resourceLimits.memory_bytes),
       // Behind the egress proxy, loopback and the session's socket are all
-      // there is (design/skills.md → Egress proxy → One path). Without the
+      // there is (design/skills-egress.md → Egress proxy → One path). Without the
       // proxy, the skill's own clients need a network.
       ...(wayOut === undefined
         ? { network: "bridge" }

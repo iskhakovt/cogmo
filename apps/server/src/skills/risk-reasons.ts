@@ -1,6 +1,6 @@
 /**
- * Why a deploy got its risk tier (design/skills.md → Risk tiers without a
- * human → Reasons): the one list for `classifier_log.reasons`, the deploy
+ * Why a deploy got its risk tier (design/skills-deploy.md →
+ * Reasons): the one list for `classifier_log.reasons`, the deploy
  * notifications that show them and the `blocked` rejection. A deploy records
  * every reason that applies, not only the one that decided its tier.
  */

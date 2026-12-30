@@ -4,7 +4,7 @@ import { EGRESS_REASON_HEADER } from "./reasons.js";
 /** Never resolves (RFC 6761), and the proxy answers before it would try. */
 const PROBE_URL = "http://probe.invalid/";
 
-/** Past this, the proxy counts as down (design/skills.md → Egress proxy → Credential lifecycle). */
+/** Past this, the proxy counts as down (design/skills-egress.md → Egress proxy → Per-run identity). */
 export const EGRESS_PROBE_TIMEOUT_MS = 2_000;
 
 /**

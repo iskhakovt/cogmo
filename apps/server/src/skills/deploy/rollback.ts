@@ -35,7 +35,7 @@ import { frontmatterSchemas } from "./schemas.js";
  * source, then commit its files to `skills/<name>/` on top of `main` (the
  * restoring commit) and put that commit live in one transaction, so `main`
  * only fast-forwards and no other skill's files move
- * (design/skills.md → Deploy lifecycle). `expectedLiveSha`, when not null,
+ * (design/skills-deploy.md → Deploy lifecycle). `expectedLiveSha`, when not null,
  * must still be the skill's live sha, else `live_version_moved`; checked
  * here and again inside the transaction.
  */

@@ -4,7 +4,7 @@ import type { ImportedSchemas, SchemaImportError } from "../schema-import.js";
 
 /**
  * What a wasm child installs before it signals `ready`
- * (design/skills.md → Wasm-tier boundary, layer 4): the skill's
+ * (design/skills-runtime.md → Wasm-tier boundary, layer 4): the skill's
  * `requirements.lock`, plus Pyodide's pydantic when the body imports it. The
  * host resolves and fetches them; the child never reaches the network.
  */
