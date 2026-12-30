@@ -69,7 +69,7 @@ INGESTION (scheduled, planned)               RETRIEVAL (interactive)
 | Tier | Contents | Storage |
 |-|-|-|
 | Private | Per-agent conversation context, scratchpad | Session-scoped rows in PostgreSQL |
-| Shared | Facts, preferences, decisions, people, events | Hindsight (PostgreSQL + pgvector). Which facts an agent reads and writes follows its profile's scope and class, and a private profile writes none; each memory's tags and metadata (`source`, `skill`) record its provenance |
+| Shared | Facts, preferences, decisions, people, events | Hindsight (PostgreSQL + pgvector). A profile's scope and class filter what it recalls; any profile but a private one writes, and each memory's tags and metadata (`source`, `skill`) record its provenance |
 
 ## Multi-Agent Memory Consistency `[confirmed]`
 

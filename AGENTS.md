@@ -52,7 +52,7 @@ Read `design/` for the full picture. Key docs:
 | [sandbox.md](design/sandbox.md) | Container sandbox — runc on a rootless Docker daemon, Docker API proxy, lineage tracking, reaper |
 | [skills.md](design/skills.md) | Skill execution — Python, two-tier runtime (Pyodide WASM + container), warm pool, git-backed library |
 | [skill-drafts.md](design/skill-drafts.md) | Drafting a new skill from chat — spec card, one coding task per tap, approval; the draft's state machine, workflow and build order |
-| [coding-delegation.md](design/coding-delegation.md) | Claude Code / Codex CLI subprocess delegation, worktree + draft-PR flow, autonomy gates |
+| [coding-delegation.md](design/coding-delegation.md) | Claude Code / Codex CLI subprocess delegation, worktree + PR flow, autonomy gates |
 | [pipelines.md](design/pipelines.md) | User-defined pipelines — free text compiled to typed stage definitions, DB-backed runs, gates, bounded loops |
 | [agent-resilience.md](design/agent-resilience.md) | Failure taxonomy, in-loop repair, degraded reply, stuck-loop detection |
 | [setup.md](design/setup.md) | Guided setup wizard UX contract — interactive flow, re-runnable behavior, non-interactive mode |

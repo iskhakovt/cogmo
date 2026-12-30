@@ -121,14 +121,14 @@ The agent extends its own capabilities — authors small Python programs ("skill
 - [x] Risk classifier — an AST walk over `skill.py` against the manifest's declared effects. A UX gate, not a security boundary: the container and the per-secret allowlists are
 - [x] `register` — checks a branch, then moves `main` to it at once, or on approval where the risk tier asks for one
 - [x] `approveDeploy`, `denyDeploy`, `rollback`
-  - [x] Deploy outcome notifications on active Telegram chats, with Disable or Approve / Deny; `auto` is capped at `notify` until `reviewPanel`
+  - [x] Deploy outcome notifications on active Telegram chats, with Disable or Approve / Deny (the CLI only, when the disclosure doesn't fit a message); `auto` is capped at `notify` until `reviewPanel`
 - [x] `register_skill` agent tool
 - [x] `cogmo skills` CLI
 - [x] `/disable`, `/enable` and `/skills` channel commands
 
 ### P3.4 — Invocation
 
-- [x] Dynamic tool registration — each turn offers the live skills
+- [x] Dynamic tool registration — each turn offers the live skills its profile allows
   - [ ] Progressive disclosure: swap the full SKILL.md body into the tool description on selection (today the description is the manifest's one-line `description` field only)
 - [x] Output validation against the skill's schema
 - [x] Cron scheduling — `skill-cron-ticker` and `skill-cron-fire`
@@ -183,7 +183,7 @@ The agent improves its own prompts.
 
 ## Phase 6: Autonomous Coding + Sandbox
 
-Cogmo delegates heavy coding tasks (and evolution-driven code changes) to `claude -p` running in isolated containers; `codex exec` is planned. Design: [sandbox.md](design/sandbox.md), [coding-delegation.md](design/coding-delegation.md).
+Cogmo delegates heavy coding tasks (and, planned, evolution-driven code changes) to `claude -p` running in isolated containers; `codex exec` is planned. Design: [sandbox.md](design/sandbox.md), [coding-delegation.md](design/coding-delegation.md).
 
 ### P1 — core loop
 
@@ -191,7 +191,7 @@ Cogmo delegates heavy coding tasks (and evolution-driven code changes) to `claud
 - [x] Claude backend, plan mode — `delegate_coding`, the `cogmo-devbase` image, Container E2E in CI
 - [x] Plan approval and execute — Telegram gate, revise, one progress message edited in place
 - [x] Docker API proxy and reaper — containers a task creates go through a policy-checking socket proxy, share the task's cgroup parent and are reaped every minute. The CLI runs without per-tool prompts: the sandbox is the boundary
-- [x] Verify, push and draft PR — signed commits, HTTPS push through an askpass helper, GitHub identities, `/repo add`
+- [x] Verify, push and PR — signed commits, HTTPS push through an askpass helper, GitHub identities, `/repo add`
 
 ### P2 — breadth + hardening
 
