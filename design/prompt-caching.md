@@ -104,7 +104,7 @@ Delivery channels: telegram
 
 ### Deduplication
 
-Auto-recall returns up to ~2,000 tokens a turn. A turn keeps only memories whose content isn't in a turn context that survives this turn's compaction. Compaction therefore runs first, counting a provisional block with every recalled memory, every candidate announcement and the block's other lines, an upper bound on the stored one (a stage turn's leaves out its delivery channels, a few tokens). Deduplicating before compaction would drop a memory an earlier turn showed, then lose it when a summary removes that turn. A memory can be recalled again once a summary moves the window past it.
+Auto-recall returns up to ~2,000 tokens a turn. A turn keeps only memories whose content isn't in a turn context that survives this turn's compaction. A stored context survives if its exact rendered text still leads a message of the compacted view; announcement tracking reads the same test, so compaction must never rewrite a message's leading context block. Compaction therefore runs first, counting a provisional block with every recalled memory, every candidate announcement and the block's other lines, an upper bound on the stored one (a stage turn's leaves out its delivery channels, a few tokens). Deduplicating before compaction would drop a memory an earlier turn showed, then lose it when a summary removes that turn. A memory can be recalled again once a summary moves the window past it.
 
 ### Data model
 
@@ -139,7 +139,7 @@ Trailing memories need no `turn_contexts` and no deduplication, never accumulate
 
 - **Preserved thinking.** Removing or moving last turn's block edits the history its thinking was bound to: a 400 where the check is enforced, or every later thinking block dropped.
 - **Automatic caching.** With a trailing block the automatic breakpoint lands on the memory block, a write that is never read back, so every adapter would have to place its marker by hand.
-- **Provenance.** Any past request can be rebuilt.
+- **Provenance.** What a past turn was shown stays on record.
 
 **A later path to both** `[research]`: a turn-scoped system message (`clear_at: "next_user_message"`, beta `mid-conversation-system-clear-at-2026-08-21`) renders for one turn and stays in the transcript cleared. It isn't available on Sonnet 5, can't carry `cache_control`, and gives recalled text operator authority.
 
@@ -175,7 +175,7 @@ An edit that changes the shape of `# User` opens an epoch instead of being annou
 
 **In the turn's preparation**, `loadSystemPrompt` renders the prompt and its digest and loads the latest snapshot, the channels and the changed blocks in one read. Compaction counts against the prompt the turn sends if the epoch continues, else against the one it would open. When compaction itself opens the epoch, the count is still an upper bound: the new prompt differs only in the changed blocks, whose content the provisional turn context already carries. Residual: a core-memory write that commits between that read and the re-render isn't counted. Then a turn that doesn't continue the epoch runs `openSystemPromptEpoch`, which renders again and stores the snapshot in one transaction, keyed on `(conversation_id, opened_by)`, so a retry returns the stored row.
 
-**Announcement tracking** compares a block's `updated_at` with the snapshot's `created_at` and with the versions that turn contexts the request still shows have announced. Residual: a write from another conversation whose transaction starts before an opening turn's render and commits after its read goes unannounced until the next epoch, even if the block is rewritten with the same content, which leaves `updated_at` alone.
+**Announcement tracking.** A block is announced when its `updated_at` is at or after the snapshot's `created_at`, and no turn context the request still shows announced that version or a later one. Both comparisons are inclusive, so a tie announces, and a version written while the announcing turn ran is announced again. Residual: a write from another conversation whose transaction starts before an opening turn's render and commits after its read goes unannounced until the next epoch, even if the block is rewritten with the same content, which leaves `updated_at` alone.
 
 ```
 system_prompt_snapshots
@@ -195,7 +195,7 @@ Rows are immutable. The current epoch is the snapshot opened latest in the trans
 
 ## One Prefix per Conversation `[proposed]`
 
-`start_pipeline` routes the user's channel sessions onto the run's conversation, so chat turns and stage turns alternate in one transcript. A stage turn narrows `tools` to its allowlist (`restrictToStage`) and renders its own `# Tools`, so every switch rewrites position 0: a full miss each time. The chat turn after a stage opens a `configuration` epoch and strips earlier thinking. A stage turn strips none unless its attachment cutoff advances, so where preserved thinking is enforced, a stage turn that replays thinking bound to another prefix gets a 400.
+`start_pipeline` routes the user's channel sessions onto the run's conversation, so chat turns and stage turns alternate in one transcript. A stage turn narrows `tools` to its allowlist (`restrictToStage`) and renders its own `# Tools`, so every switch rewrites position 0: a full miss each time. A chat turn after a stage opens a `configuration` epoch and strips earlier thinking (or `first_turn`, when it is the conversation's first chat turn). A stage turn strips none unless its attachment cutoff advances, so where preserved thinking is enforced, a stage turn that replays thinking bound to another prefix gets a 400.
 
 The change: stage turns send the conversation's snapshot and the same frozen tool definitions as chat turns, on chat's `"long"` retention. The allowlist moves into the stage prompt and is enforced at dispatch: a call outside it gets an `is_error` result naming the stage's tools, without running. Changing `tool_choice` isn't an alternative, since it invalidates the messages cache. Anthropic's mid-conversation tool changes (`tool_addition` / `tool_removal`, beta `inline-tools-2026-09-15`) don't exist on Sonnet 5; dispatch enforcement is the portable path. Where they exist, a stage turn could withdraw its disallowed tools too, and OpenAI routes could send `allowed_tools`.
 
@@ -244,9 +244,9 @@ A fork also carries a Strategy 1 edit intent: the degraded reply the turn's ([To
 **Source (d): attachments.** Every later turn sees the image itself, so every request re-sends each attachment's bytes until a summary or the cutoff replaces it. Arrival makes each one fit every route's per-image limits; the request-level limits, bytes and image count, need a cutoff. A photo fills the byte budget after a few dozen, long before a 1M window's summary trigger.
 
 - **Budget.** Each adapter declares `AttachmentLimits` for a context window: Anthropic's API 32 MB and 100 images (600 from a 1M window); the OpenAI-compatible adapter 20 MB and 100, since OpenRouter can route to Bedrock and Gemini, which cap a request at 20 MB; an Anthropic-compatible third-party endpoint the same. A fallback wrapper declares the minimum across its candidates. The budget is the byte limit less 8 MB for text, plus the image count. The turn's inputs freeze the limits with the model's.
-- **Cutoff.** Attachments in rows up to and including the cutoff render as placeholders naming the file. It is fixed before compaction, so no count sends a view over the cap. It is the epoch's while the view fits the budget; otherwise it advances, oldest first, until the view is within half the budget, and the turn opens an `attachments` epoch. The low-water mark keeps an image-heavy conversation from opening an epoch on every image turn. The turn's own attachments are never cut; [arrival caps them](transport/attachments.md#where-it-runs-confirmed).
+- **Cutoff.** Attachments in rows up to and including the cutoff render as placeholders naming the file. It is fixed before compaction, so counts run on the cut view. That doesn't guarantee a fit: the turn's own row is never cut, and a view no cut fits is sent and counted as it is, with a warning ([context-management.md](context-management.md)). It is the epoch's while the view fits the budget; otherwise it advances, oldest first, until the view is within half the budget, and the turn opens an `attachments` epoch. The low-water mark keeps an image-heavy conversation from opening an epoch on every image turn. The turn's own attachments are never cut; [arrival caps them](transport/attachments.md#where-it-runs-confirmed).
 - **Carrying it.** Every snapshot stores the cutoff (`attachment_cutoff`), carrying the previous epoch's over when this turn doesn't advance it.
-- **Stage turns** fix their own cutoff from their view by the same rule, starting from none and storing nothing. One whose cutoff advances strips the thinking before its row.
+- **Stage turns** fix their own cutoff from their view by the same rule, starting from none. It is stored in the turn's `turn_inputs` pins, from which every rebuild renders, and no snapshot carries it. One whose cutoff advances strips the thinking before its row.
 
 Anthropic's Files API would take the bytes out of the request; it is `[research]` and Anthropic-only.
 
@@ -321,9 +321,9 @@ Only a matching head whose digest diverges is unexplained, and only that is coun
 | In a turn | Send the request, store the head as `diverged`, and count `site: "iteration"` (`"stage"` for a stage turn) once per turn, after the commit | Throw |
 | Server-reported (`thinking_dropped` or `thinking_mismatch_allowed`, for a prefix or organization binding) | Count `cogmo.prompt.server_mismatches{type, reason, site}` and store the head as `diverged` | `prefix_mismatch_behavior: "error"` makes it a 400 |
 
-A `model_binding_mismatch` follows a model switch: it is counted and changes nothing. A fork's entries are counted with `site: "fork"` (`stage` for a stage turn's) and change no head, since no later request replays it. A stage turn writes heads and runs the in-turn check, but skips the across-turn one. A degraded reply takes the last loop request's head, extended by the rows after it.
+A `model_binding_mismatch` follows a model switch: it is counted and changes nothing. A fork's entries are counted with `site: "fork"` (`stage` for a stage turn's) and change no head, since no later request replays it. A stage turn writes heads and runs the in-turn check, but skips the across-turn one. **Which head a row takes:** that of the last request no longer than the row's position, extended by every message up to the row. A degraded reply can leave out a trailing continuation prompt its last request ended in, so taking simply the last request's head would report a false violation.
 
-What the counters miss or repeat: an attempt that dies between the turn's commit and the in-turn count loses the count, while the rows keep their `diverged` heads; one that dies before its iteration's outcome is stored has its server mismatches counted again; and a turn that fails writes no head and counts nothing.
+What the counters miss or repeat: a reply degraded after its stream stores no response, so a mismatch the server reported on it is counted but marks no head; an attempt that dies between the turn's commit and the in-turn count loses the count, while the rows keep their `diverged` heads; one that dies before its iteration's outcome is stored has its server mismatches counted again; and a turn that fails writes no head and counts nothing.
 
 ### Server-side controls `[confirmed]`
 
@@ -390,9 +390,9 @@ A new row takes, in order: an explicit dialect (`--cache-dialect`, `COGMO_LLM_CA
 - **Three of four breakpoints.** Tools, system, and the automatic tail. The first two survive a system-level and a messages-level miss respectively.
 - **Automatic over an explicit tail marker.** The server places it on the last cacheable block and walks back past ineligible ones. There is no fallback for an endpoint without automatic caching ([Open questions](#open-questions)).
 - **TTL ordering.** A 1-hour tail after a 5-minute marker is a 400, so all three take the intent's TTL.
-- **Lookback.** An iteration appends 3–4 positions and a turn boundary 5–8, inside the 20-position window. A turn shape that appends more than 20 in one request would need the fourth slot.
+- **Lookback.** An iteration appends 3–4 positions and a turn boundary 5–8, inside the 20-position window. A batch of ten images passes it, since each brings a label and an image block, so that turn's first request misses the conversation's earlier tail and rewrites it. The unused fourth slot could cover it.
 - **`countTokens`** sends no top-level `cache_control`, but carries the request's `context_management`, `thinking` and betas, since the endpoint clears and checks as a message does.
-- **Structured output.** Changing `output_config.format` invalidates the cache, so each callsite sends a fixed schema. One the grammar can't express goes as a synthetic tool with its own 5-minute marker ([providers.md](providers.md) → Structured output).
+- **Structured output.** Changing `output_config.format` invalidates the cache, so a callsite's schema should change only with configuration. Memory extraction's lists the user's custom compartments, so adding one invalidates it. One the grammar can't express goes as a synthetic tool with its own 5-minute marker ([providers.md](providers.md) → Structured output).
 - **Thinking and effort** are pinned per route, never varied per request ([providers.md → Effort](providers.md#effort-confirmed)): changing either can invalidate the messages cache, and on some models the tools and system caches too. The prefix check ignores effort.
 
 ## Retention `[confirmed]`
@@ -438,7 +438,7 @@ from turns where gap is not null;
 - The Anthropic adapter sums its three fields; OpenAI-compatible adapters report the total already.
 - `messages.input_tokens` is what the turn billed, summed over its iterations. `shouldSkipCounting` reads it and adds the new user text and the provisional turn context. The sum overstates the next turn's starting size, which errs toward counting.
 - `cogmo.llm.tokens` records `type: "input"` as the uncached remainder, so its four types stay disjoint and sum to billable categories. The `gen_ai.usage.input_tokens` span attribute is the total.
-- Each iteration's usage, cache fields included, is stored in its `turn_iterations` outcome. No log line carries the turn's total.
+- Each iteration's usage, cache fields included, is stored in its `turn_iterations` outcome, except one degraded after its stream, which stores none and is missing from the turn's total. No log line carries the turn's total.
 
 ## Interactions `[confirmed]`
 
