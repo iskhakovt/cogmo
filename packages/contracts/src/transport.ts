@@ -15,6 +15,7 @@ import type {
 import type {
   AutoRecallMode,
   CodingAutoapproveMode,
+  FollowUpKind,
   McpServerApprovalStatus,
   McpTransportKind,
   PipelineRunStatus,
@@ -227,4 +228,10 @@ export type TriggerReflectionOutcome =
       skippedForUnseenRules: number;
       /** Staged rows left pending for a first-party fire. */
       deferredToFirstParty: number;
+      /** Turns this fire left to read; null when they couldn't be listed. */
+      turnsLeft: number | null;
+      /** What reads them next. */
+      followUp: FollowUpKind;
+      /** False when that follow-up couldn't be sent, so nothing reads them until the next idle fire. */
+      followUpSent: boolean;
     };

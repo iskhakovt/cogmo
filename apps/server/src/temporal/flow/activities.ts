@@ -15,7 +15,7 @@ import type { DispatchError, Dispatcher } from "./dispatcher.js";
 import type { FlowEvent, FunctionFailedData, LaneAlarm } from "./types.js";
 
 /** A domain event a workflow emits: keyed, since every workflow id it reaches derives from its id. */
-type EmittedEvent = DefinedEvent & { id: string };
+export type EmittedEvent = DefinedEvent & { id: string };
 
 export interface FlowActivities {
   /** Publish through the publisher, as any module does. */

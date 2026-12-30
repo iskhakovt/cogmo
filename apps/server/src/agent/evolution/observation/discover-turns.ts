@@ -8,6 +8,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../../db/index.js";
 import type { AgentStore, NewTurnObservation, OpenTurn } from "../../store/index.js";
 import type { ObservationPhaseValue, TurnKindValue } from "../../store/schema.js";
+import { budgetWindowStart, dailyBudget } from "./daily-budget.js";
 
 export interface DiscoverTurnsDeps {
   runInTx: Transactor;
@@ -18,6 +19,7 @@ export interface DiscoverTurnsDeps {
     | "listUndiscoveredTurns"
     | "insertTurnObservations"
     | "listOpenTurns"
+    | "listFireCalls"
   >;
 }
 
@@ -29,6 +31,11 @@ export interface TurnPlan {
   remaining: number;
   /** Turns discovery skipped as `not_user_speech` this fire. */
   notUserSpeech: number;
+  /**
+   * Set when the user's daily budget is spent and turns wait: the seconds
+   * until it admits calls again. The plan is then empty.
+   */
+  budgetResumesInSeconds?: number;
 }
 
 /**
@@ -36,6 +43,9 @@ export interface TurnPlan {
  * Idempotent: a re-run finds the rows and plans from them, and a concurrent
  * discovery's insert after this snapshot raises `40001`, which the transactor
  * retries onto the rows it wrote.
+ *
+ * A user's fires share a daily budget of model calls, read here once per
+ * phase: a fire under it may pass it by what its plan holds.
  *
  * A private profile's conversation has nothing to observe, whichever profile
  * it was under when the fire started.
@@ -56,10 +66,29 @@ export async function discoverTurns(
     }));
     await deps.store.insertTurnObservations(tx, { conversationId, phase, turns });
     const open = await deps.store.listOpenTurns(tx, { conversationId, phase });
+    const notUserSpeech = turns.filter((t) => t.disposition.status === "skipped").length;
+    if (conversation !== undefined && open.length > 0) {
+      const now = new Date();
+      const { resumesInSeconds } = dailyBudget(
+        await deps.store.listFireCalls(tx, {
+          userId: conversation.userId,
+          since: budgetWindowStart(now),
+        }),
+        now,
+      );
+      if (resumesInSeconds !== null) {
+        return {
+          turns: [],
+          remaining: open.length,
+          notUserSpeech,
+          budgetResumesInSeconds: resumesInSeconds,
+        };
+      }
+    }
     return {
       turns: open.slice(0, args.limit),
       remaining: Math.max(0, open.length - args.limit),
-      notUserSpeech: turns.filter((t) => t.disposition.status === "skipped").length,
+      notUserSpeech,
     };
   });
 }

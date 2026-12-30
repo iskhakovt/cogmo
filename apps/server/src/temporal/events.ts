@@ -55,6 +55,30 @@ export const conversationIdle = eventType("conversation/idle", {
 });
 
 /**
+ * Turns of the conversation wait for the Observer beyond the last fire's cap
+ * (design/observation.md → Follow-ups). `chain` counts the follow-ups since
+ * the idle fire, `/reflect` or catch-up that started them.
+ */
+export const observerBacklog = eventType("observer/backlog", {
+  schema: z.object({
+    conversationId: z.string(),
+    chain: z.number().int().nonnegative(),
+  }),
+});
+
+/**
+ * An `observer/backlog` to send in `delaySeconds`, which `observer-backlog-delay`
+ * sleeps out. `runId` names what asked for it: an Observer run, or one
+ * conversation of a catch-up.
+ */
+export const observerBacklogDelayed = eventType("observer/backlog-delayed", {
+  schema: observerBacklog.schema.extend({
+    runId: z.string(),
+    delaySeconds: z.number().int().nonnegative(),
+  }),
+});
+
+/**
  * A streak's first failure armed a cooldown (design/turn-batching.md → After
  * a failure): recorded with the arming write that sets `consecutiveFailures`
  * to 1, and `cooldown-lapse-wake` runs once per arming write on it. `writeKey`

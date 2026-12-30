@@ -84,7 +84,15 @@ describe("walkTurns", () => {
 
       expect(ids).toEqual(["discover", "observe:obs-1", "observe:obs-2"]);
       expect(observe.mock.calls.map(([t]) => t.observationId)).toEqual(["obs-1", "obs-2"]);
-      expect(walked).toEqual({ plan, outcomes: [APPLIED, APPLIED], failed: false, remaining: 0 });
+      expect(walked).toEqual({
+        plan,
+        outcomes: [APPLIED, APPLIED],
+        failed: false,
+        remaining: 0,
+        progressed: true,
+        stalled: false,
+        modelCalls: 2,
+      });
     },
   );
 
@@ -190,7 +198,15 @@ describe("walkTurns", () => {
       failing: new Map([["discover", "internal"]]),
     });
 
-    expect(await walk()).toEqual({ plan: null, outcomes: [], failed: true, remaining: 0 });
+    expect(await walk()).toEqual({
+      plan: null,
+      outcomes: [],
+      failed: true,
+      remaining: 0,
+      progressed: false,
+      stalled: false,
+      modelCalls: 0,
+    });
     expect(observe).not.toHaveBeenCalled();
   });
 
@@ -219,6 +235,70 @@ describe("walkTurns", () => {
     });
     vi.mocked(counted.store.recordTurnAttempt).mockRejectedValueOnce(bug);
     await expect(counted.walk()).rejects.toBe(bug);
+  });
+
+  it.each<{
+    outcome: MemoryTurnOutcome;
+    progressed: boolean;
+    stalled: boolean;
+    modelCalls: number;
+  }>([
+    { outcome: APPLIED, progressed: true, stalled: false, modelCalls: 1 },
+    { outcome: { kind: "held" }, progressed: true, stalled: false, modelCalls: 0 },
+    {
+      outcome: { kind: "held", extracted: true },
+      progressed: true,
+      stalled: false,
+      modelCalls: 1,
+    },
+    {
+      outcome: { kind: "done", status: "applied" },
+      progressed: true,
+      stalled: false,
+      modelCalls: 1,
+    },
+    {
+      outcome: { kind: "skipped", reason: "empty" },
+      progressed: true,
+      stalled: false,
+      modelCalls: 0,
+    },
+    {
+      outcome: { kind: "failed", attempts: 3, failure: "parse" },
+      progressed: true,
+      stalled: false,
+      modelCalls: 1,
+    },
+    {
+      outcome: { kind: "retryLater", attempts: 1, failure: "parse" },
+      progressed: false,
+      stalled: true,
+      modelCalls: 1,
+    },
+    {
+      outcome: { kind: "taken", status: "extracted" },
+      progressed: false,
+      stalled: true,
+      modelCalls: 1,
+    },
+  ])("reads a lone $outcome.kind turn as progress, a stall and calls", async (row) => {
+    const { outcome, ...rest } = row;
+    const { walk } = setup({ plan: { turns: [turn("obs-1")], remaining: 1 }, outcomes: [outcome] });
+
+    expect(await walk()).toMatchObject(rest);
+  });
+
+  it("counts a failed step's call, and none for a turn already extracted", async () => {
+    const failing = new Map<string, StepFailureKind>([["observe:obs-2", "extraction_unavailable"]]);
+    const { walk } = setup({
+      plan: {
+        turns: [turn("obs-1", { status: "extracted" }), turn("obs-2"), turn("obs-3")],
+        remaining: 0,
+      },
+      failing,
+    });
+
+    expect(await walk()).toMatchObject({ modelCalls: 1, progressed: true, failed: true });
   });
 
   describe("remaining", () => {

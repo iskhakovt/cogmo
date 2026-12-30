@@ -176,6 +176,7 @@ function deps(
     transportStore: mockTransportStore(),
     resolveProvider: mockResolver(provider),
     memory: opts.memory ?? { retainBatch: vi.fn().mockResolvedValue(undefined) },
+    timezone: "Europe/London",
   };
 }
 
@@ -262,9 +263,14 @@ function fire(
   conversationId: string,
   steps: (observerDeps: ObserverDeps) => ObserverSteps,
   observerDeps: ObserverDeps,
-  run: Omit<ObserverRun, "conversationId">,
+  run: Omit<ObserverRun, "conversationId" | "chain">,
 ): ReturnType<typeof runObserver> {
-  return runObserver({ conversationId, ...run }, steps(observerDeps), observerLog);
+  return runObserver(
+    { conversationId, chain: 0, ...run },
+    steps(observerDeps),
+    async () => {},
+    observerLog,
+  );
 }
 
 async function countOf(ruleId: string): Promise<number> {
@@ -408,6 +414,7 @@ describe("two fires at once", () => {
               to: { status: "applied" },
             });
             await store.upsertCorrection(trx, {
+              saidAt: new Date(),
               rule: "Be concise",
               category: "style",
               profileId: null,
