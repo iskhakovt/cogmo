@@ -306,7 +306,7 @@ Not built.
 
 [observation.md](observation.md) says how a fire moves through a conversation. This is what it does with rules.
 
-The Observer runs on the conversation's profile's model, so it shows that model none of the user's instruction rules the profile's turns don't see (`seesUserRules`). It does show learned rules still `learning`, which a turn's prompt leaves out. A third-party profile's extraction lists none of the user's instruction rules. Where one of the user's `memory` rules binds what such a fire would store, it stores nothing rather than risk what the rule forbids: the turn is [held](observation.md#held) and counted (`skippedForUnseenRules`), and its drain takes only rows its own profile staged that no user rule binds, leaving the rest for a first-party fire (`deferredToFirstParty`). The filter runs before the batch limit, so deferred rows never fill a batch.
+The Observer runs on the conversation's profile's model, so its extraction shows that model none of the user's instruction rules the profile's turns don't see (`seesUserRules`). A first-party fire's drain does classify other profiles' rows, each under the rules its own staging profile sees. It does show learned rules still `learning`, which a turn's prompt leaves out. A third-party profile's extraction lists none of the user's instruction rules. Where one of the user's `memory` rules binds what such a fire would store, it stores nothing rather than risk what the rule forbids: the turn is [held](observation.md#held) and counted (`skippedForUnseenRules`), and its drain takes only rows its own profile staged that no user rule binds, leaving the rest for a first-party fire (`deferredToFirstParty`). The filter runs before the batch limit, so deferred rows never fill a batch.
 
 | Case | Behaviour |
 |-|-|
@@ -323,7 +323,7 @@ The Observer runs on the conversation's profile's model, so it shows that model 
 
 ### Prompt Caching
 
-A rule change alters the configuration digest of every conversation whose prompt renders the rule, so the next turn of each opens an epoch and the rule keeps system authority ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed) → Rules open an epoch). That costs about two uncached requests' input per change and conversation. In the turn that sets a rule, the tool result carries it. A reinforcement changes no rendered text and opens none.
+A rule change alters the configuration digest of every conversation whose prompt renders the rule, so the next turn of each opens an epoch and the rule keeps system authority ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed) → Rules open an epoch). That costs about two uncached requests' input per change and conversation. In the turn that sets a rule, the tool result carries it. A reinforcement that only adds to the count changes no rendered text and opens none; one that promotes a rule does.
 
 ### Lifecycle `[confirmed]`
 
