@@ -176,7 +176,7 @@ A profile is **bound** when it doesn't see the user's instruction rules (`admits
 
 ### Illegal transitions
 
-Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses any transition missing from the tables. Every guarded write returns `transitioned` or `stale`. `$seen` is fixed before the write, so a re-run of an attempt whose write committed matches nothing and counts once.
+Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses any transition missing from the tables. Every guarded write of one row returns `transitioned` or `stale`; the two bulk releases return how many rows moved. `$seen` is fixed before the write, so a re-run of an attempt whose write committed matches nothing and counts once.
 
 ## One Fire `[confirmed]`
 
@@ -196,7 +196,7 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 | 3 | `observeCorrectionTurn`, per planned turn | Extraction and apply |
 | 4 | `consolidateCorrectionRules` | Only when the last applied turn saw more than 20 live learned rules |
 | 5 | `discoverMemoryTurns` | Releases held turns, then discovers and plans `pending` and `extracted` ones |
-| 6 | `observeMemoryTurn`, per planned turn | Holds, skips or extracts; then retains, outside any transaction, for at most two minutes |
+| 6 | `observeMemoryTurn`, per planned turn | Holds, skips or extracts; then retains, outside any transaction, waiting at most two minutes. The wait ends and the request goes on, so Hindsight can still accept a retain the fire reported as `retain_unavailable`; the re-send names the same documents |
 | 7 | `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The [drain](memory.md#live-retains-via-staging-confirmed) of at most 100 staged rows. Each step re-reads its rows by id |
 | 8 | `recordObserverEvent` | The [audit row](evolution.md#audit-log--manual-trigger-confirmed), unless nothing was planned or staged and no phase failed (`nothing_new`) |
 
@@ -208,7 +208,7 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 
 ### The walk
 
-`walkTurns` (`observation/walk-turns.ts`) takes a phase's plan in turn order and stops at the first outcome that isn't a clean move, so a later turn is never applied ahead of an earlier one that can still succeed.
+`walkTurns` (`observation/walk-turns.ts`) takes a phase's plan in turn order and stops at the first outcome that isn't a clean move, so a later turn is never applied ahead of an earlier `pending` or `extracted` one. A held turn is the exception: the walk passes it, and it is applied after later ones once its rule releases it.
 
 | Outcome | Then |
 |-|-|
@@ -231,7 +231,7 @@ A turn's row counts only failures the turn caused, so an outage or an expired ke
 | Hindsight refuses or misses a retain (`retain_unavailable`) | — | The same. A 4xx can be account-wide, so it isn't the turn's |
 | The model doesn't resolve (`config`), or the worker died (`worker_lost`) | — | The phase stops; uncounted |
 
-A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resultActivity` converts once; `readStepFailure` reads them back. Error text stays in the worker's log.
+A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resultActivity` converts once; `readStepFailure` reads them back. A counted failure's message is stored in `turn_observations.failure_message`, a provider's or a parser's words included; every other failure's text stays in the worker's log, and none reaches Temporal.
 
 ## Failure Modes `[confirmed]`
 
@@ -243,8 +243,9 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | d | Hindsight acknowledges, then the step fails before `applied` commits | `extracted` | The retry re-sends the same documents. Residual: a rule binding the extracting profile set in between moves the row to `held_extracted` with its facts already retained |
 | e | A counted failure, and a crash after its count commits | `attempts + 1`, or `failed` | The re-run is the next attempt, so a crash can spend one early |
 | f | A failure that isn't the turn's, for as long as its cause lasts | Unchanged | The conversation's walk stalls at that turn. Residual: a request the provider will always reject for a reason the classifier doesn't place (an overflow worded otherwise), or a batch Hindsight always refuses, stalls it for good. [Step 1b](#pauses-and-counted-refusals) decides it |
-| g | A turn that keeps failing outside the extraction | `failed` after 3 fires | It holds the later turns for 3 fires, each up to 2 attempts of 3 provider calls. A memories turn can take a fourth: a step that stored its extraction before failing moved the row past the status the plan read, so that fire counts nothing. A memories row can reach `failed` with its facts retained |
+| g | A turn that keeps failing outside the extraction and its inputs (a provider, compartment or class that can't be loaded reads as `extraction_unavailable`, row f) | `failed` after 3 fires | It holds the later turns for 3 fires, each up to 2 attempts of 3 provider calls. A memories turn can take a fourth: a step that stored its extraction before failing moved the row past the status the plan read, so that fire counts nothing. A memories row can reach `failed` with its facts retained |
 | h | Two fires at once: `/reflect` beside a lane run | Each row moves once | Both may call the model for one turn. The second's guarded write raises `40001`, retries and finds the row moved: `taken`. Residual: one duplicate model call; and a retain beside a run that moves the row to `held_extracted` or `failed` leaves its facts retained |
+| h′ | Between the release of held turns and discovery, which commit separately | Rows released, no plan recorded | The step's retry finds nothing to release and plans the released rows; its count of releases reads 0 |
 | i | A turn's reply commits after discovery's snapshot | Not discovered | The next fire's anti-join finds it |
 | j | More turns than the cap, a failure, or held turns, in a conversation nobody returns to | Unchanged | [Residual](#how-far-a-fire-reads-confirmed) |
 | k | A rule merged or retired between extraction and apply | `applied` | Counted as `unknownRuleReinforcementsSkipped` |
@@ -279,6 +280,8 @@ A conversation under a [private profile](agents.md#private-profiles-confirmed) i
 | Neither | None. The next idle fire resumes. |
 
 **Delay.** An event carries no delivery time, so a function of its own holds the delay, as `cooldown-lapse-wake` does for a cooldown (`src/agent/cooldown-lapse-wake.workflow.ts`). For a delayed follow-up, `request-follow-up` sends `observer/backlog-delayed { conversationId, chain, runId, delaySeconds }` with event id `observer-follow-up-delay:<runId>`. The function `observer-backlog-delay` sleeps `delaySeconds` on a server timer, then sends `observer/backlog` with event id `observer-follow-up:<runId>`, `<runId>` being the Observer run's in both. It takes no lane, so a sleeping follow-up holds up no other fire of the conversation. The delay travels in the event, so a run keeps the one it started with. A run terminated in its sleep sends nothing, and the backlog waits as **Dormant conversations** below says.
+
+**One lane.** A function has one trigger, so a second one runs the same workflow on `observer/backlog`. Both name one lane scope, one run per conversation, so a trigger that arrives mid-run queues behind it. The scope has to be named: it defaults to the function's id, which would give each its own lane.
 
 **Chain budget.** `conversation/idle` and `/reflect` start a chain at 0. A follow-up carries `chain + 1`, and none is sent at `MAX_FOLLOW_UP_CHAIN` (20, about 200 turns per phase). An idle fire starts a new chain, so an active conversation keeps draining.
 
@@ -319,19 +322,19 @@ None of this is built. `todo.md` calls it step 1b. The [Follow-ups](#follow-ups-
 
 ### The turn's own profile and channels
 
-Extraction uses the profile stamped on the turn's rows, for the model, the visible rules and the class tag, and the channel types in its turn context. A `/profile` switch then affects only later turns (row m).
+Extraction uses the profile stamped on the turn's rows, for the model, the visible rules and the class tag, and the channel types in its turn context, falling back to the conversation's active channels only for a turn row with no stored context: an empty set would make a channel's correction global. A `/profile` switch then affects only later turns (row m).
 
 ### Context budget
 
-The turn gets up to half of the extraction model's budget and the context a quarter, filled in this order: the previous turn's reply, its user text, the latest summary, the turn before it. A turn over its share loses tool results first, then tool inputs, replies, and the user's text last. What was cut is stored with the extraction and counted. A model that can't hold the prompt and a minimal turn fails the turn as `context_overflow`; one that can't fit the context sends the turn without it.
+The turn gets up to half of the extraction model's budget and the context a quarter, filled in this order: the previous turn's reply, its user text, the newest summary whose `through_message_id` precedes the turn's first row (not the conversation's latest, which could show the model later exchanges), the turn before it. A turn over its share loses tool results first, then tool inputs, replies, and the user's text last. What was cut is stored with the extraction and counted. A model that can't hold the prompt and a minimal turn fails the turn as `context_overflow`; one that can't fit the context sends the turn without it.
 
 ### Separate steps
 
-Extraction, apply and the counted attempt become steps of their own, and corrections store their extraction as memories do. The CHECK exempts the corrections rows applied before.
+Extraction, apply and the counted attempt become steps of their own, and corrections store their extraction as memories do, with rule labels already resolved to ids: a label is a position among the rules of the moment, so resolving it at apply could name another rule. The CHECK exempts the corrections rows applied before.
 
 ### Superseded and unanswered turns
 
-`superseded` skips a turn whose words a later answered turn re-batched; `unanswered` records a turn that got no reply and reopens if one lands. Both concern history from before the `turns` table, where a batch could be answered twice.
+`superseded` skips a turn whose words a later turn re-batched, when that turn is answered and not itself superseded. Otherwise, with B covering A and C covering B but not A, skipping both would lose A's words; so discovery decides the newest turn first. `unanswered` records a turn that got no reply and reopens if one lands. Both concern history from before the `turns` table, where a batch could be answered twice.
 
 ### Audit and Read Surface
 

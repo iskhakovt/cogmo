@@ -154,7 +154,7 @@ Not built, on purpose: a "noted" pill on the next reply (noise on every fire), u
 
 ## Explicit Instructions `[proposed]`
 
-**Problem.** A standing instruction ("stop using bullet points") is learned twice today. The agent writes it to core memory's `preferences` in the turn, and the Observer makes it a rule only after a second conversation repeats it. Later prompts carry both. A retraction rewrites the block at best, while a live rule stays and contradicts it.
+**Problem.** A standing instruction ("stop using bullet points") is learned twice today. The agent writes it to core memory's `preferences` in the turn, and the Observer makes it a rule only after observing it a second time, in that conversation or another. Later prompts carry both. A retraction rewrites the block at best, while a live rule stays and contradicts it.
 
 **Direction.** Each kind of knowledge has one store, and how it is written follows how certain the evidence is:
 
@@ -206,7 +206,7 @@ A user's instruction beats a channel default, which is only the operator's guess
 | Always | `manual`: operator rules, the only source of `safety` |
 | From your user | `instruction` |
 | Learned from your user | `correction`, `evolution` |
-| Channel defaults | `seed`: what `seedChannelRules` writes |
+| Channel defaults | `seed`: what `seedChannelRules` writes, when the channel has no `seed` row yet (`hasChannelDefaults`), whatever other rules it has |
 
 Within a section, rules order by `profile_id IS NULL`, `channel_type IS NULL`, `priority`, then newest `id`: the narrower of two rules comes first, and on equal scope and priority a later instruction supersedes an earlier one. In Always, `safety` comes first.
 
@@ -306,7 +306,7 @@ Not built.
 
 [observation.md](observation.md) says how a fire moves through a conversation. This is what it does with rules.
 
-The Observer runs on the conversation's profile's model, so it shows that model only the rules the profile's turns see (`seesUserRules`). A third-party profile's extraction lists none of the user's instruction rules. Where one of the user's `memory` rules binds what such a fire would store, it stores nothing rather than risk what the rule forbids: the turn is [held](observation.md#held) and counted (`skippedForUnseenRules`), and its drain takes only rows its own profile staged that no user rule binds, leaving the rest for a first-party fire (`deferredToFirstParty`). The filter runs before the batch limit, so deferred rows never fill a batch.
+The Observer runs on the conversation's profile's model, so it shows that model none of the user's instruction rules the profile's turns don't see (`seesUserRules`). It does show learned rules still `learning`, which a turn's prompt leaves out. A third-party profile's extraction lists none of the user's instruction rules. Where one of the user's `memory` rules binds what such a fire would store, it stores nothing rather than risk what the rule forbids: the turn is [held](observation.md#held) and counted (`skippedForUnseenRules`), and its drain takes only rows its own profile staged that no user rule binds, leaving the rest for a first-party fire (`deferredToFirstParty`). The filter runs before the batch limit, so deferred rows never fill a batch.
 
 | Case | Behaviour |
 |-|-|
@@ -323,7 +323,7 @@ The Observer runs on the conversation's profile's model, so it shows that model 
 
 ### Prompt Caching
 
-A rule change alters the configuration digest, so the next turn of each of the user's open conversations opens an epoch and the rule keeps system authority ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed) → Rules open an epoch). That costs about two uncached requests' input per change and open conversation. In the turn that sets a rule, the tool result carries it. A reinforcement changes no rendered text and opens none.
+A rule change alters the configuration digest of every conversation whose prompt renders the rule, so the next turn of each opens an epoch and the rule keeps system authority ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed) → Rules open an epoch). That costs about two uncached requests' input per change and conversation. In the turn that sets a rule, the tool result carries it. A reinforcement changes no rendered text and opens none.
 
 ### Lifecycle `[confirmed]`
 

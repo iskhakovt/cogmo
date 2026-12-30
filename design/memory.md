@@ -165,7 +165,7 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 | Command | Does |
 |-|-|
 | `cogmo migrate-memories <bankId>` | Clears the bank and restages every memory for the drain to classify again, so recall misses each one until an idle fire takes it, 100 a fire. **It drops the memory's `profile_class:*` tag, dates and metadata,** so a restricted class's memories come back visible to others |
-| `cogmo backfill profile-class --tag=<a,b>` | Clears the bank and retains every memory again with class tags added, keeping its labels, date and metadata. Its document id and [observation scoping](#observation-scoping-confirmed) are not kept |
+| `cogmo backfill profile-class --tag=<a,b>` | Clears the bank and retains every memory again, adding the class tags to those that carry none, and keeping labels, date and metadata. A memory that already has a class gets no second one, and a bank where all do is left alone. Its document id and [observation scoping](#observation-scoping-confirmed) are not kept |
 
 Both write a backup before they clear anything.
 
