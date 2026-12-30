@@ -1,6 +1,6 @@
 # Operator Facade `[proposed]`
 
-The plan to split `Transport` into the channel contract adapters need and the operator-command surface every edge needs, and to hoist the logic that has accumulated in the facade into use cases. Nothing below is built, except the parts of slice 1 its table names. Sections become `[confirmed]` as their slices land.
+The plan to split `Transport` into the channel contract adapters need and the operator-command surface every edge needs, and to hoist the logic that has accumulated in the facade into use cases. Slice 0 and the parts of slice 1 its table names are built; nothing else below is. Sections become `[confirmed]` as their slices land.
 
 ## Problem
 
@@ -8,10 +8,10 @@ The plan to split `Transport` into the channel contract adapters need and the op
 
 | Fact | Consequence |
 |-|-|
-| Telegram command and callback routes call every namespace but `directReplies`; the web RPC router reads ten of them; the CLI calls none; `agent/` and `skills/` call none. | The facade is the operator-command surface, not transport. The CLI shares `SkillRunner` with the facade for skills, reaches stores directly elsewhere, has operations the facade lacks (sub-agents, listing and settling scheduled fires) and re-implements operations the setup wizard has and the facade lacks (provider, image-provider, model routing), so domain rules such as "extra-body is OpenAI-compatible only" are enforced in `cli/model.ts` and nowhere else. The provider, image-provider and model-routing commands are out of this plan's scope; it gives the CLI the identity and facade it needs to adopt them later. |
+| Telegram command and callback routes call every namespace but `directReplies`; the web RPC router reads ten of them; the CLI calls none; `agent/` and `skills/` call none. | The facade is the operator-command surface, not transport. The CLI shares `SkillRunner` with the facade for skills, reaches stores directly elsewhere, has operations the facade lacks (sub-agents, listing and settling scheduled fires) and has provider, model-routing and image-provider commands the facade lacks. The first two share use cases with the setup wizard; image providers are written twice, and rules such as "extra-body is OpenAI-compatible only" are enforced in `cli/model.ts` and nowhere else. The provider, image-provider and model-routing commands are out of this plan's scope; it gives the CLI the identity and facade it needs to adopt them later. |
 | `profile-classes`, `skillDrafts`, the sessions, `boundary.resolve`, `coding.cancelTask` and `/repair`'s resume delegate to use cases; the rest runs inline against stores, `SkillRunner`, `McpRegistry` or the publisher. `repos.cloneAndAdd` spawns git; the cooldown-clear policy is written three times (`profiles.update`, `conversations.setProfile`, `conversations.repair`); `conversations.summary` computes a token budget from `llm/models`; `pipelines.resolveGate` does the ownership and gate checks and the emit inline. | One concept, many shapes; most is neither reusable by the CLI nor testable without the facade. |
 | `TransportDeps` holds each feature as an optional dependency; six namespaces emit four `*_disabled` codes, and `evolution`, `compaction` and `github_identity` have their own `*_unavailable` codes. | Feature availability is nullable deps, re-derived per call. |
-| About 45 methods resolve `(channelId, platformUserHandle) → userId` themselves, then check ownership, call, and map errors; `repos.*`, `models.list`, `mcp.toolBudget` and `boundary.*` resolve nothing. | The invariant that matters (identity first; cross-user reads collapse to `*_not_found`) is copy-pasted and cannot be audited in one place. It doesn't hold everywhere: coding reads the task before resolving the caller, `conversations.getMessages` answers `access_denied` for another user's conversation, and four namespaces resolve nothing without saying so. |
+| About 45 methods resolve `(channelId, platformUserHandle) → userId` themselves, then check ownership, call, and map errors; `repos.*`, `models.list` and `mcp.toolBudget` resolve nothing, and `boundary.*` takes no caller: `boundary.resolve` resolves the held message's sender. | The invariant that matters (identity first; cross-user reads collapse to `*_not_found`) is copy-pasted and cannot be audited in one place. It doesn't hold everywhere: coding reads the task before resolving the caller, `conversations.getMessages` answers `access_denied` for another user's conversation, and the methods that resolve no caller don't say so. |
 | AGENTS.md describes `transport/` as "how messages arrive and responses are delivered"; `design/transport/adapters.md` says adapters never see user ids, which isn't so. | A reader of the rules cannot find where operator commands belong. |
 
 ## Target shape
@@ -60,7 +60,7 @@ interface Transport {
   senders: { admits(handle: string): Promise<boolean> };
   identify(handle: string, opts?: { expectUserId?: string }): Promise<Result<Principal, { code: "identity_rejected" }>>;
   resolveSession(address: string): Promise<Session | null>;
-  createConversation(address: string, principal: Principal, opts: …): Promise<Result<Session, TransportError>>;
+  createConversation(address: string, principal: Principal, opts: …): Promise<Result<OpenedSession, TransportError>>;
   resumeConversation(address: string, principal: Principal, target: …): Promise<Result<Session, TransportError>>;
   closeSession(sessionId: string): Promise<CloseSessionOutcome>;
   emit(sessionId: string, content: InboundContent, platformTs: Date): Promise<Result<{ inboundMessageId: string }, TransportError>>;
@@ -69,7 +69,7 @@ interface Transport {
   chats: ChatsNamespace;          // per-address default profile
   boundary: BoundaryNamespace;    // per-chat hold
   // Also here: the web chat's conversations.create (by address, opens no session), closeActiveSession,
-  // acceptKeyed, and the Direct channel's own: directStatus, closeDirectSession, directReplies (by session or token).
+  // acceptKeyed, and the Direct channel's own: directStatus, closeDirectSession, directReplies (written by address, polled by token hash).
 }
 type TransportError =
   | { code: "session_not_found"; sessionId }
@@ -106,7 +106,7 @@ type OperatorError =
 ```
 
 - The shared set is derived from the emitters, not chosen: `profile_not_found` is raised by `chats.*` and `getCurrent` on the transport side and by `profiles.*` on the operator side; `alias_taken` and `operation_not_permitted` are raised only by operator-side code.
-- `identity_rejected` leaves the operator side: a `Principal` is the proof. The coding and pipelines ownership checks that return it today return `task_not_found` / `pipeline_run_not_found` instead, the same collapse the other namespaces use; this is a `data.code` change and lands in slice 2 with the Telegram renderers (`keyboard-callbacks.ts`, `profile-dialog.ts`) that print it.
+- `identity_rejected` leaves the operator side: a `Principal` is the proof. The coding and pipelines ownership checks that return it today return `task_not_found` / `pipeline_run_not_found` instead, the same collapse the other namespaces use; this is a `data.code` change and lands in slice 2 with the Telegram renderers (`keyboard-callbacks.ts`, `profile-dialog.ts`) that print it. A tap refused for its identity leaves the gate's buttons in place today, and `pipeline_run_not_found` clears them, so the renderer has to keep telling the two apart or a stranger's tap removes the owner's buttons.
 - `schedule_id_malformed` is replaced by `invalid_id`. `evolution_unavailable`, `compaction_unavailable` become `feature_disabled`; `github_identity_unavailable` stays (it is a runtime condition, not a feature switch).
 - One union, mirrored in `packages/contracts` through the existing parity assert. The Telegram error renderers (`commands/reply.ts`, `repo-dialog.ts`) change in the same PR as the codes.
 
@@ -144,9 +144,9 @@ A namespace method validates its id arguments (`invalid_id`), calls one use case
 ## Design gaps found while planning
 
 1. **The CLI has no identity model.** It reaches stores directly and calls `getFirstUser` where it needs a user (`cli/subagent.ts`, `cli/mcp.ts`, `cli/profile.ts`, `main.ts`). `SkillDeployOrigin.owner` already names the concept; `ownerPrincipal` makes it the one way the CLI acts, minted in the command dependency loaders in `main.ts` (`loadSkillsDeps` and siblings; `cli/run.ts` only declares the loader type). `getFirstUser` stays for `boot/` and `seed.ts`, which resolve the owner at startup.
-2. **System-level operations have no stated policy** (`models.list`, `repos.*`, `mcp.toolBudget`, `boundary.*` resolve no identity). Uniform principal argument; "system-level, principal ignored" written on each.
+2. **System-level operations have no stated policy** (`models.list`, `repos.*`, `mcp.toolBudget`, `boundary.*` take no caller identity). Uniform principal argument; "system-level, principal ignored" written on each.
 3. **Feature-disabled is derived per call from nullable deps**, under three different code families (`*_disabled`, `*_unavailable`, optional callbacks). One `features` bag, one code.
-4. **A non-UUID id is a crash, not an error**, on the web path: `rpc-contract.ts` accepts `z.string()` for ids and only `scheduling` guards. (Telegram callback regexes already pin a UUID.) One `invalid_id` guard at the operator boundary.
+4. **A non-UUID id is a crash, not an error**, on the web path: `rpc-contract.ts` accepts `z.string()` for ids and only `scheduling` guards. (Telegram callback regexes pin a UUID, except the boundary's, which takes any 36 hex digits and hyphens.) One `invalid_id` guard at the operator boundary.
 5. **Most facade logic is tested only against a mocked store** (the sessions and Direct replies aren't). Hoisted use cases get PGlite tests for ownership and the cross-user `*_not_found` collapse. The `40001` convergence the keyed inbound inserts rely on needs the real driver and stays in the integration tier (`keyed-insert.integration.test.ts` is the shape); it is out of scope here.
 6. **`AdapterModule` is a plugin boundary and it changes.** `AdapterDeps` gains `operator`. The Adapter Interface and Trust Boundary sections of `adapters.md`, the AGENTS.md row and the namespace rule land in the split PR itself, not after.
 7. **The cooldown clear is written three times** (`profiles.update`, `conversations.setProfile`, `conversations.repair`). One use case, `agent/conversation/clear-cooldown.ts`, which clears the column and emits nothing.
