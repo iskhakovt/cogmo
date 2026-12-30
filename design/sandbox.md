@@ -8,7 +8,7 @@ One backend, **Local-Docker**: containers run as siblings on the host's Docker d
 
 - **Isolation** comes from a rootless daemon's user namespace, checked at boot ([Runtime](#runtime-confirmed)).
 - **Consumers depend on `SandboxClient` and `SandboxSession`**, never on the Docker API.
-- **The image is per session:** `cogmo/devbase` for coding, `COGMO_SKILLS_IMAGE` for skills.
+- **The image is per session:** for coding the repo's devcontainer image, else `COGMO_DEVBASE_IMAGE` (the published devbase by default); `COGMO_SKILLS_IMAGE` for skills.
 - **Tools that drive Docker** in a task, such as testcontainers and `docker compose`, create siblings through the proxy, each with a row the task's cascade reaps. Image builds aren't supported ([Builds](#builds-confirmed)).
 
 ## Backend Architecture `[confirmed]`
@@ -21,16 +21,16 @@ One backend, **Local-Docker**: containers run as siblings on the host's Docker d
 |-|-|
 | `healthCheck()` | throws when the daemon is unreachable or misconfigured |
 | `reconcileCrashedInstances(id)` | once at boot ([Crash Recovery](#crash-recovery-confirmed)) |
-| `ensureImagePresent(image)` | pulls a missing image. Callers run it before `create`, so no task pays for a pull inside its own time |
+| `ensureImagePresent(image)` | pulls a missing image. Callers run it before `create`. `[residual]` Some skills paths compute `expiresAt` before that pull, so a slow one eats the margin that keeps the reaper behind the wall clock |
 | `create(spec)` | [Lifecycle](#lifecycle-confirmed) |
-| `resume(state)`, `tryResumeByTaskId(id)` | the task's live root container. One that another process instance started is never returned: it may still run that instance's commands. With none, `resume` throws and `tryResumeByTaskId`, which also skips a stopped one, returns null |
+| `resume(state)`, `tryResumeByTaskId(id)` | a session on a container that exists. One that another process instance started is never returned: it may still run that instance's commands. `resume` checks only that the Docker id exists and its row is this instance's, and throws otherwise. `tryResumeByTaskId` also needs a depth-0 row in `starting` or `running` and a running container, and returns null without one |
 | `deleteByTaskId(id, fence?)` | removes every container of the task and resolves only once none is left. With a fence, every effect runs behind it |
 | `shutdown()` | closes connections and listeners |
 
 | `SessionSpec` | |
 |-|-|
 | `worktree`, `scratch`, `askpass` | host directories to bind: the worktree at `/workspace`, optionally read-only; `scratch` always read-write, and a missing one fails the create; `askpass`, which can hold the PAT, always read-only |
-| `homeVolume` | a named volume at the image's home. Coding keeps the CLI's session there; skills omit it, since nothing may survive a task |
+| `homeVolume` | a named volume at `/home/vscode`. Coding keeps the CLI's session there; skills omit it, since nothing may survive a task |
 | `dependencyCache` | the skills venv volume. Only a session that runs no skill code gets it writable |
 | `env` | the container's environment, never the host's `process.env` |
 | `dockerSocket`, `network` | required, so every caller states them. `"none"` leaves only loopback, though a task with a socket can still create a child on the bridge |
@@ -59,10 +59,10 @@ starting ─started─► running ─stream_ended─► draining ─exit_code─
 any live state ─ deadline · dispose · start_failed · stream_failed ─► settled
 ```
 
-- **Settling never waits on teardown.** A deadline or `dispose()` settles `exited` at once. A teardown that fails is logged, and the next `dispose()` retries it.
+- **Settling never waits on teardown.** A deadline or `dispose()` settles `exited` at once. A teardown that fails is logged, and the next `dispose()` retries it. `dispose()` itself resolves once the teardowns it caused have ended, including a retry asked for while a failing one still ran.
 - **What a teardown stops.** The Engine API has no exec kill, and closing the socket leaves the process running. So each command runs under a `sh` wrapper that records its process group, and teardown signals the group from a second exec, TERM, then KILL at most 2 s later. A teardown gives up after 10 s.
 - **The exit code is fetched before teardown**, which could change it, and again until the daemon has reaped the exec; `no_exit_code` if it hasn't within 2 s.
-- **Deadlines cover the start.** What a start acquires after its settlement is torn down.
+- **Deadlines cover the start.** What a start acquires after its settlement is torn down. Transport events that arrive during the start are held until its outcome.
 - **The first settling event wins.** Later output is dropped.
 
 ### Session state
@@ -89,7 +89,7 @@ A private `dockerd` inside the task container is deferred until something needs 
 
 `runc` on a **rootless Docker daemon**.
 
-**Boot refuses anything else** (`boot/sandbox.ts`, before the instance row): every daemon it runs containers on must list `name=rootless` in `GET /info`. `cogmo serve` checks the daemon its containers run on (`DOCKER_HOST`) and the one the proxy forwards to (`SANDBOX_HOST_DOCKER_SOCKET`), which can differ. A `cogmo skills` command checks the first when it first builds its client.
+**Boot refuses anything else** (`boot/sandbox.ts`, before the instance row): every daemon it runs containers on must list `name=rootless` in `GET /info`. `cogmo serve` checks the daemon its containers run on (`DOCKER_HOST`) and the one the proxy forwards to (`SANDBOX_HOST_DOCKER_SOCKET`). **Both must reach the same daemon, and boot doesn't check that they do:** cleanup, the reaper and cap reconciliation use the first only, so a child on another daemon would keep running after its row is closed. A `cogmo skills` command checks the first when it first builds its client.
 
 - `SANDBOX_ALLOW_ROOTFUL_DAEMON=true` accepts a daemon known to be rootful, with a warning. It doesn't accept one whose mode is unknown: a read that fails, takes over 60 s or has the wrong shape is refused all the same. `SecurityOptions: null` is Docker's empty list and reads as rootful.
 - The proxy reads `/info` by the same rule, and publishes no port on a daemon whose answer breaks it.
@@ -202,8 +202,9 @@ Every rule below is built.
 
 - Ownership is read from the store on every request. Labels are only the mirror.
 - **A ref is resolved through the daemon and rewritten to the full id**, so a rename between the check and the forward can't redirect it. A volume is inspected by name. The default `bridge` network is recognised by its resolved id, not its name, because testcontainers passes the id.
+- **A ref from a request body is checked before it goes into a lookup's path**: one with an empty, `.` or `..` segment is refused, since canonicalising the client's path doesn't cover it. A container ref may first lose one leading slash, a network ref must be well-formed text, and an image ref must also pass the image character check.
 - **An object the task doesn't own gets the daemon's own 404**, as a missing one does: a sibling's, Cogmo's, an ambiguous id prefix.
-- A 404 for a ref that is exactly a live row's id moves that row (`exited`, or `gone`). One for a name or a prefix moves nothing.
+- A 404 moves a live row only for a ref that is exactly its id: a network's or volume's to `gone` in any ownership check, a container's to `exited` only in the check of its `DELETE`. One for a name or a prefix moves nothing.
 - With no anchor yet, or its row gone, a request that needs one is `unavailable`. A volume inspect, `DELETE` or list and a network `DELETE` need none.
 - **Exec ids** are those created through this socket, kept in memory, at most 4096. So a task can't start or resize an exec Cogmo runs in its container, though an inspect lists it.
 
@@ -218,11 +219,11 @@ Every rule below is built.
 
 The count and the admission are one synchronous step, so only a create whose store read raced another's insert can land past the cap, by one. A reconcile's daemon calls are cut at 5 s, and one that doesn't answer counts the object as live.
 
-Most routes cost one store read and one daemon lookup; creates, connects and the network reads a few more. `GET /version` and `GET /info` are read once per process.
+Most routes cost one store read and one daemon lookup; creates, connects and the network reads a few more. The create policy reads the daemon's platform and rootless mode once per process, and again after a failed read; a client's own `GET /version` or `GET /info` is forwarded each time.
 
 #### The forwarded request `[confirmed]`
 
-The proxy never forwards the client's URL. It forwards the canonical path it classified, with refs rewritten to full ids, and the parsed and re-serialised query. A create, exec create, connect or disconnect body goes as the re-serialised value the checks ran on; a pull, `start` and `restart` go with none; any other, such as a `PUT /archive` tar, is streamed as sent.
+The proxy never forwards the client's URL. It forwards the canonical path it classified, with refs rewritten to full ids, and the parsed and re-serialised query. A create, exec create, connect or disconnect body goes as the re-serialised value the checks ran on; a pull, `start`, `restart` and every `DELETE` go with none, the client's being drained; any other, such as a `PUT /archive` tar, is streamed as sent.
 
 - **The path** is decoded once, cleaned at least as strictly as the daemon's router does it (`..`, `.`, empty segments and `\`), and re-encoded, so the daemon routes the path that was checked. Anything outside printable ASCII, a fragment or a bad escape is `malformed`.
 - **API versions** below 1.44 are denied. A request with no prefix gets the daemon's own version, so the floor depends on the daemon's. `[residual]` Nothing checks that the daemon is API 1.44 or later (Docker 25), which the body rules assume.
@@ -242,11 +243,11 @@ The proxy never forwards the client's URL. It forwards the canonical path it cla
 | `expectation_failed` | 417 | an upgrade with `Expect`, on which client and proxy would wait for each other |
 | `unavailable` | 503 | a store read or daemon lookup failed, the task has no live container or is being torn down, or a volume name stayed locked for 5 s. The client may retry |
 | `daemon_failed` | 502 | the daemon's answer was lost, unreadable, late (a create after 60 s, a network's or volume's `DELETE` after 30 s) or too large (16 MiB; a create's 201, 1 MiB) |
-| `record_failed` | 500 | the object was created and its row wasn't; the proxy removes the object |
+| `record_failed` | 500 | the object was created and its row wasn't. The proxy removes it, except a named volume |
 
 #### Route table `[confirmed]`
 
-The first matching row wins. Patterns mirror the daemon's router, where a name may hold `/`.
+The first matching row wins. Patterns mirror the daemon's router, where a name may hold `/`. So deleting a checkpoint needs a deny rule of its own ahead of the container `DELETE`, whose pattern would match it.
 
 | Class | Routes | Rule |
 |-|-|-|
@@ -288,8 +289,8 @@ The proxy builds a new body rather than patching the one it got (`create-policy.
 | `MemoryReservation`, `MemorySwappiness`, `CpuShares`, cpusets | allowed |
 | `Ulimits` | `nofile`, `nproc` |
 | `CapAdd` | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETGID`, `SETUID`, `SYS_CHROOT`, `IPC_LOCK`. Docker's default set less five, which postgres and sshd images need to drop from root, plus what Vault's testcontainer adds. Not `SYS_NICE`: real-time scheduling escapes the CPU quota |
-| `CapDrop` | rebuilt as `ALL`, with the effective set added back; a drop of `ALL` keeps only the adds. A name the daemon doesn't know is denied, since the rebuild would hide it |
-| `SecurityOpt` | always `["no-new-privileges"]`; any other entry is denied |
+| `CapDrop` | rebuilt as `ALL`, with the effective set added back; a drop of `ALL` keeps only the adds. The caller's own drops stay in the list beside `ALL`, so the daemon still validates them. A name the daemon doesn't know is denied, since the rebuild would hide it |
+| `SecurityOpt` | always `["no-new-privileges"]`. The caller may send that, `no-new-privileges:true` or `no-new-privileges=true`; any other entry is denied |
 | `GroupAdd`, `Init`, `ReadonlyRootfs`, `AutoRemove`, `ExtraHosts`, DNS settings, `ConsoleSize` | allowed |
 | `RestartPolicy` | none, or `on-failure` |
 | `IpcMode`, `CgroupnsMode` | private forms, and `shareable` or `none` for IPC |
@@ -316,8 +317,8 @@ Both bodies are rebuilt under the create policy's rules: a field off the allowli
 
 Raw bytes flow only on a stream route, only to that route's protocol (`tcp` for exec start and attach, `websocket` for `/attach/ws`), and only once its checks have passed. The daemon switches exec start and attach whatever `Upgrade` it is sent, so this check is the only one, and a list or a version is denied. An upgrade anywhere else is denied, and one with a chunked body is `malformed`.
 
-- **Every byte the client sends after the upgrade's body is held until the daemon has answered `101`.** The daemon answers a refused exec start and goes on to parse the next request on the connection, so an unheld byte could smuggle a request past the checks. The forward also carries `Connection: close`, which ends the daemon's side on a refusal.
-- A refusal is read whole, up to 16 MiB, relayed with its length, and both connections end, after up to 500 ms of draining so the client sees the answer rather than a reset. A client that stops reading it is dropped after 5 s, and any after 60 s.
+- **Every byte the client sends after the upgrade's body is held until the daemon has answered `101`.** The daemon answers a refused exec start and goes on to parse the next request on the connection, so an unheld byte could smuggle a request past the checks. The forward also carries `Connection: close`, which ends the daemon's side on a refusal. A `101` that Node doesn't recognise as a protocol switch (no `Connection: Upgrade`) releases nothing and gets 502.
+- A refusal is read whole, up to 16 MiB, relayed with its length, and both connections end, after up to 500 ms of draining so the client sees the answer rather than a reset. Once the write of it begins, 5 s without progress drops the client, a timer that input from the client resets, and 60 s ends it in any case. Neither bounds reading a refusal the daemon sends without a length, which lasts until the daemon closes.
 - Sockets are half-open: a client that ends its side after the `101`, as `docker exec -i` does, still reads the output.
 - A streamed answer's status and headers go out before its body: `docker run` waits for a `wait`'s headers before it starts the container.
 - Any other request, a stream without `Upgrade` included, goes through `http.request`, so a request pipelined behind it is classified on its own.
@@ -334,7 +335,7 @@ Raw bytes flow only on a stream route, only to that route's protocol (`tcp` for 
 
 **`start` and `restart`** move the row to `running`, and **`DELETE`** to `exited`, on the daemon's status line, whether or not the body arrives. A failed write is logged and the daemon's answer relayed. A start whose row a reap finished meanwhile has its container killed, and is answered 404.
 
-**Networks and volumes** are admitted, recorded and cut off the same way. A network whose insert failed is removed. **A named volume never is**, since its 201 may name one the task already had. An unnamed one, whose name the client never learned, is discarded once its insert has settled, under its name's lock and only if its labels are this task's. Until then no route shows it, unless a named create of that name returns it first, which keeps it.
+**Networks and volumes** are admitted, recorded and cut off the same way. A network whose insert failed is removed. **A named volume never is**, since its 201 may name one the task already had. An unnamed one, whose name the client never learned, is discarded once its insert has settled, under its name's lock and only if its labels are this task's. Until then no route shows it, unless a named create of that name returns it first, which keeps it. The request keeps its admission until the insert and any discard have settled, even past a cut-off. A name that is busy or a discard that fails leaves the volume to the orphan pass, the TTL or the cascade.
 
 #### Teardown order `[confirmed]`
 
@@ -357,7 +358,7 @@ The supervisor anchors a registration by the socket path it was given, so a slow
 | coding: other verify sessions, teardown's salvage | no |
 | every skills session | no, so a skill can't reach the daemon. Where the egress proxy is on, all but the deps reaper's have `network: "none"` and an [egress socket](skills.md#session-socket) |
 
-`TESTCONTAINERS_RYUK_DISABLED=true` is set in coding sessions: Ryuk needs the socket as a host bind, and the cascade does its job.
+`TESTCONTAINERS_RYUK_DISABLED=true` is set in the sessions that run the repo's own code (plan, execute and verify's suite): Ryuk needs the socket as a host bind, and the cascade does its job.
 
 #### Residuals
 
@@ -400,7 +401,7 @@ The supervisor anchors a registration by the socket path it was given, so a slow
 
 Denied. The proxy could carry BuildKit's gRPC as bytes, but a policy on what a build does (its `FROM` registries, what a `RUN` mounts) means parsing that session. Deferred until a task needs builds.
 
-**Tests** replay recorded requests of the Docker CLI, compose and testcontainers (`src/test/docker-*`, `src/test/testcontainers-*`) against a fake daemon, and each denial asserts that nothing reached it. `supervisor.integration.test.ts` runs children, networks, volumes and capabilities on a real daemon.
+**Tests** replay recorded requests of the Docker CLI, compose and testcontainers (`src/test/docker-*`, `src/test/testcontainers-*`) against a fake daemon, and each denial asserts which lookups and forwards reached it. A create of another task's volume is refused from the daemon's answer, so that one does reach it. `supervisor.integration.test.ts` runs children, networks, volumes and capabilities on a real daemon.
 
 ### Reaper `[confirmed]`
 
@@ -410,7 +411,7 @@ The Temporal cron `sandbox-reaper`, every minute, one attempt, `SKIP` on overlap
 2. **Orphans:** every `cogmo.managed` object on the daemon whose instance isn't open, at once; and one of an open instance with no row, once it is **2 minutes** old. That grace covers the gap between a create and its row. The pass also removes a closed instance's egress socket directory, and leaves alone one with no row in this database.
 3. **Stale rows:** this instance's live rows whose container the daemon no longer lists move to `exited`.
 
-Networks and volumes are reaped by the first two passes, after the containers, so endpoints and mounts are gone first. `[residual]` `ttl_expires_at` is fixed at the create and nothing extends it, so the TTL pass can end a session that is still working. A coding container's is 20 minutes by default (`CODING_TASK_IDLE_TTL_MINUTES`), less than the 30 one CLI session may take. A skills session's is set past its own wall clock.
+Networks and volumes are reaped by the first two passes, after the containers, so endpoints and mounts are gone first. `[residual]` `ttl_expires_at` is fixed at the create and nothing extends it, so the TTL pass can end a session that is still working. A coding container's is 20 minutes by default (`CODING_TASK_IDLE_TTL_MINUTES`), less than the 30 one CLI session may take. A skills session's is set past its own wall clock, less what an image pull took on the paths that compute it first.
 
 **The cascade** (`deleteByTaskId`) isn't on the cron: it reaps every object of a task when the task's run releases it.
 
@@ -434,6 +435,7 @@ An `egressSocket` is listening before step 1 and is removed after the container.
 2. Every row of the task that isn't `reaped`, whichever instance wrote it, children first; then its networks and volumes.
 3. A container the daemon says is already being removed (409) is inspected every 500 ms for up to 20 s. One not confirmed gone keeps its live row and rejects the call.
 4. A container the daemon refuses to remove ends the containers' part. The networks and volumes are reaped all the same, and then the call rejects.
+5. A failed read of the task's network rows or volume rows still lets the other kind be reaped, and then the call rejects. One network or volume that can't be removed is logged and keeps its row for a later pass; the call does not reject for it, so it can resolve with one still there.
 
 The [cutover's re-arm](coding-delegation.md#cutover-re-arm) passes a fence, checked before each effect (`teardown-fence.ts`).
 
@@ -468,11 +470,11 @@ The [cutover's re-arm](coding-delegation.md#cutover-re-arm) passes a fence, chec
 | The process dies between the create and the insert, or mid-`start` | the next boot's reconcile removes it, or the orphan pass once that instance's row is closed |
 | A tick lists a container between its create and its insert | the grace skips it |
 | `start` throws and the removal fails | `[residual]` the row stays `starting` until its TTL |
-| A reap or the stale pass finished the row while `create` was starting the container | `create` removes it and throws. `[residual]` If the daemon refuses, it runs under a terminal row that every pass skips until the instance's row closes. The same holds for a child's `start` |
+| A reap or the stale pass finished the row while `create` was starting the container | `create` removes it and throws. `[residual]` If the daemon refuses, it runs under a terminal row that every pass skips until the instance's row closes. For a child's `start` or `restart`, only a `reaped` row is removed this way, with a 404; one already `running` or `exited` keeps the daemon's success |
 | A reap lands just after `starting → running` | the session is handed back over a removed container, and its first exec fails the task |
 | The daemon refuses a removal, or doesn't answer | the row keeps its status. A pass retries on the next tick; a cascade rejects, and `[residual]` the container stays until its TTL or the task's next cascade |
 | The process dies between a removal and its transition | on a live instance the next tick settles the row. `[residual]` A dead instance's row stays live-looking until the task's next `deleteByTaskId`, and until then a child's counts toward its task's cap. A 409 at reconcile or the orphan pass leaves the same |
-| The daemon's listing fails | in a tick, the containers' orphan pass and the stale pass are skipped, since an empty list would look like "all gone"; the rest runs. At boot, reconcile reaps nothing and leaves the instances open for the next boot |
+| The daemon's listing fails | in a tick, the containers' orphan pass and the stale pass are skipped, since an empty list would look like "all gone"; the rest runs. At boot, a failed container listing reaps nothing and leaves the instances open for the next boot; a failed network or volume listing skips that kind, the instances still close, and the orphan pass takes what is left |
 | **A second live process shares the database** | invariant: **one `cogmo serve` per database**. Reconcile takes every other open instance for a crashed one, so an overlapping serve or `cogmo skills` command loses its containers, and every one it creates afterwards goes at the next tick (`todo.md`) |
 | The task's own container goes while children live | they are reaped with the task, by their shared `root_task_id` and TTL |
 
@@ -502,7 +504,7 @@ For a child's create through the proxy:
 
 Every guard is `status = 'created'`, and a second writer is `stale`.
 
-- **`insertOrSupersedeVolume`** writes through `ON CONFLICT` on the partial index and returns `inserted`, `existing`, `superseded` (the old row reaped and the new inserted in one transaction), `foreign` or `other_instance`; the last two write nothing.
+- **`insertOrSupersedeVolume`** writes through `ON CONFLICT` on the partial index and returns `inserted`, `existing`, `superseded` (the old row reaped and the new inserted in one transaction), `foreign` or `other_instance`; the last two write nothing. The conflict target repeats the index's predicate as a literal (`status = 'created'::volume_status`), or Postgres can't infer the index under a generic plan. The conflict arm holds the row's lock until the commit, so a stale supersede is an invariant violation, and throws.
 - **`reapNetwork`** looks the network up by its exact id first, since a removal by id could hit another network named so.
 - **`reapVolume`** inspects first and removes only a volume whose labels match the row. A mismatch is `superseded`, with nothing removed.
 - **In use** (a network's 403, a volume's 409) leaves the row for the next tick, or after a cascade for the TTL pass.
@@ -520,7 +522,7 @@ A FIFO mutex per volume name, in memory, around every path that reads what a nam
 | every reap of a volume | the row re-read, to the transition |
 
 - A proxy request waits at most 5 s for a name, then answers `unavailable`. The TTL and orphan passes and reconcile try one for 5 s and leave a busy one to a later pass; the cascade waits without a bound.
-- After taking the lock a reaper path reads the row again and inspects the volume again.
+- After taking the lock a reaper path reads the row again and inspects the volume again. **A volume found by listing (`reapListedVolume`) may have been replaced while the pass waited for the lock**, so the pass leaves it alone if it is no longer managed or no longer carries the instance the listing showed, and removes it only if it still qualifies.
 - Every daemon call under the lock is bounded: an inspect 5 s, a `DELETE` or a reaper's call 30 s, a create 60 s. `[residual]` A store call isn't, so one that hangs stalls its names, and no others.
 
 | Crash point or race | What follows, or the residual |
@@ -569,7 +571,7 @@ Per task: CPU-seconds, memory-seconds, disk and network bytes, polled from Docke
 
 #### Hierarchical enforcement via cgroup parent `[confirmed]`
 
-Siblings are separate cgroups, so a task's children don't share its limit. Every container of a task is therefore placed in one systemd slice, `cogmo-task-<uuid>.slice`, which Docker creates and systemd removes when empty.
+Siblings are separate cgroups, so a task's children don't share its limit. Every container of a task is therefore placed in one systemd slice, `cogmo-task-<uuid without dashes>.slice`, which Docker creates and systemd removes when empty.
 
 `[proposed]` **Limits on the slice itself**, which would make the task's budget a hard ceiling with no bookkeeping in the proxy. It needs `Delegate=yes` on Cogmo's unit, or root, which is a regression. The trigger is a task whose children routinely take the whole budget. Hosts without systemd are out of scope.
 
@@ -577,7 +579,7 @@ Siblings are separate cgroups, so a task's children don't share its limit. Every
 
 `[confirmed]` The proxy is a module of `cogmo serve`: no IPC, and a crash of either ends both. A restart cuts off a running coding session, which fails its task.
 
-**An extracted sidecar**, `cogmo sandbox-proxy` in the same image, would hold the daemon socket, so `serve` has no access to it. It is for when a crash in the process first disrupts a live task. State stays in Postgres, and lifecycle calls go over a tRPC router that mirrors the supervisor, on a Unix socket or loopback; across hosts the deployer supplies mTLS. It would have to rebuild its socket map from the live rows at boot, and the volume name lock would have to span both processes.
+**An extracted sidecar**, `cogmo sandbox-proxy` in the same image, would hold the daemon socket, so `serve` has no access to it. It is for when a crash in the process first disrupts a live task. State stays in Postgres, and lifecycle calls go over a tRPC router that mirrors the supervisor, on `SANDBOX_PROXY_LISTEN`: a Unix socket by default, guarded by its file permissions, or TCP on loopback, which trusts every process of the host. Across hosts the deployer supplies mTLS or an authenticating reverse proxy. It would have to rebuild its socket map from the live rows at boot, and the volume name lock would have to span both processes.
 
 ## Daytona Removal
 
