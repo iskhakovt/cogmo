@@ -1,37 +1,37 @@
 # Rebuilding from an Empty Temporal `[confirmed]`
 
-Temporal's databases are not backed up. When they are lost, or when cogmo's database is restored from a backup and Temporal is ahead of it, the operator gives Temporal an empty start and runs `cogmo temporal rebuild`; the next `serve` re-arms the work from Postgres.
+Temporal's databases are not backed up. When they are lost, or when cogmo's database is restored from a backup and Temporal is ahead of it, the operator gives Temporal an empty start and runs `cogmo temporal rebuild`; the next `serve` re-arms the work from Postgres. The operator's steps are in `deploy.md`: [Losing Temporal's databases](../deploy.md#losing-temporals-databases) and [Restoring Cogmo's database](../deploy.md#restoring-cogmos-database).
 
-The rebuild is a second kind of [cutover](orchestration-temporal.md#cutover-proposed): the same table, runner, steps and place in the boot. The owner decided to build it before the major ships (2026-12-22). It assumes the stage on Temporal ([stage-workflow.md → Build order](stage-workflow.md#build-order) item 4). Paths are relative to `apps/server/src/`.
+The [cutover from Inngest](orchestration-temporal.md#cutover-confirmed) is the same mechanism under another kind: the same table, runner, steps and place in the boot. Paths are relative to `apps/server/src/`.
 
-## Decision
+## Decisions
 
-- **One mechanism.** An `orchestration_cutovers` row says "this database's work was handed to this Temporal namespace". The move from Inngest is the first row, each rebuild another.
-- **The identity is a `namespace_id` column on `orchestration_cutovers`**, with no separate table (the owner, 2026-12-22). The server mints the id at registration (`Id: uuid.NewString()`, [`namespace_handler.go`, v1.32.2](https://github.com/temporalio/temporal/blob/v1.32.2/service/frontend/namespace_handler.go)) and `describeNamespace` returns it as `namespaceInfo.id`. A namespace created again under the same name has another id, so the boot tells an empty Temporal from the one it knows.
-- **The command is `cogmo temporal rebuild`** (the owner, 2026-12-22). It records; the next boot re-arms, since the steps need its sandbox, secrets and dispatcher, and nothing admitted.
-- **`serve` refuses a namespace it wasn't handed to** ([Open questions](#open-questions) 1).
-- **A held turn is abandoned, never continued**, a stage's included; its run restarts the stage ([Stages](#stages), open question 2).
-- **Temporal is never restored from a dump**: it keeps the namespace's id, so nothing detects it, and its workflows resume at positions Postgres has passed.
+- **One mechanism.** An `orchestration_cutovers` row says "this database's work was handed to this Temporal namespace". The cutover is the first row, each rebuild another.
+- **A namespace's id tells an empty Temporal from the one the boot knows.** The server mints it at registration and `describeNamespace` returns it, so a namespace created again under the same name has another id.
+- **Temporal is never restored from a dump.** That keeps the id, so nothing detects it, and its workflows resume at positions Postgres has passed. For the same reason a restored cogmo database never keeps its old Temporal. Documentation forbids both; a boot counter kept in both systems could detect the second and isn't built.
+- **The command records, the next boot re-arms**, since the steps need the boot's sandbox, secrets and dispatcher, and nothing admitted.
+- **`serve` refuses a namespace it wasn't handed to.** Rebuilding by itself whenever the namespace is empty would let a mistyped address abandon live turns and fail running tasks, their workflows still open elsewhere.
+- **A held turn is abandoned, never continued.** Continuing it would share its leases, pauses and tool rows with a second execution. A stage's run restarts the stage ([Stages](#stages)) instead of failing.
+- **A message waiting over 24 hours isn't answered**, only warned about: answering everything after an old backup would reply days late.
+- **After a restore, a schedule's latest slot since the backup fires again**, instead of skipping one nobody ran.
 
 ## The unit
 
-One handover, durable id `namespace_id`.
+One handover, durable id `namespace_id`: a row of `orchestration_cutovers` (`agent/store/schema/cutovers.ts`).
 
-| Column | Type | Change |
+| Column | Type | Notes |
 |-|-|-|
-| `kind` | pgEnum `cutover_kind`, NOT NULL | `+ 'temporal_rebuild'` |
-| `status` | pgEnum `cutover_status`, NOT NULL | `+ 'superseded'` |
-| `namespace_id` | text NOT NULL | New |
+| `kind` | pgEnum `cutover_kind`, NOT NULL | `inngest_to_temporal`, `temporal_rebuild` |
+| `status` | pgEnum `cutover_status`, NOT NULL | `rearming`, `done`, `superseded` |
+| `namespace_id` | text NOT NULL | The id the server gave the namespace |
 
 ```sql
 UNIQUE (namespace_id)                                                        -- a namespace is handed to once
 CREATE UNIQUE INDEX uq_orchestration_cutovers_inngest ON orchestration_cutovers (kind)
-  WHERE kind = 'inngest_to_temporal';                                        -- replaces UNIQUE (kind)
+  WHERE kind = 'inngest_to_temporal';                                        -- at most one cutover
 CREATE UNIQUE INDEX uq_orchestration_cutovers_current ON orchestration_cutovers ((true))
   WHERE status IN ('rearming', 'done');                                      -- one current row
 ```
-
-The predicates name no added enum value, so one migration holds everything. No release before 3.0.0 has the table, so `namespace_id` needed no backfill.
 
 ## States
 
@@ -69,22 +69,22 @@ A one-shot command that publishes to Temporal (`withPublisher`) refuses the last
 
 ## The steps
 
-Both kinds run one list, in this order, over rows created before the handover row.
+Both kinds run one list (`agent/cutover/handover-steps.ts`), in this order, over rows created before the handover row. A cutover finds nothing for steps 1, 2, 5, 6 and 10, every gate at waiter 0 and every run in phase `none`.
 
-| # | Step | Re-arm | Cutover from Inngest |
-|-|-|-|-|
-| 1 | **Held chat turns** | `abandonTurn`, as the reconciler does: `failed` `abandoned`, no cooldown | None exist |
-| 2 | **Settlements** `owed` or `redriven` | `inbound/ready` recorded under `turn-settled-<turnId>`, which admits the turn's own and deferred rows; step 1's included. The status stays: Consume takes either | None exist |
-| 3 | **Idle timers** | `response/ready`, `response-ready-<messageId>` | Unchanged |
-| 4 | **Waiting inbounds** | `inbound/arrived` for each conversation's newest, `inbound-arrived-<inboundId>` | Unchanged |
-| 5 | **Cooldown lapses**: one consecutive failure, a waiting row, `lastErroredAt` within the bound | `conversation/cooldown/lapse-armed`, `cooldown-lapse-armed-<writeKey>`, unless `owed_events` holds it. The workflow sleeps the cooldown's length (60 s) and checks the epoch, so it wakes the rows whether the deadline is ahead or past | A cooldown the last release wrote has no `writeKey`: skipped |
-| 6 | **Scheduled fires** still `owed` | `agent/scheduled-task.fire`, `<taskId>:<slot>`; admission skips an expired one | None exist |
-| 7 | **Parked gates** | `gate(w)` → `gate(w + 1)` with its owed `pipeline/gate.pending`, w read from the listing and compared under the row's lock, so a gate that has moved on is left | w is 0 |
-| 8 | **Coding tasks** | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) | Unchanged |
-| 9 | **Running stages** | [Stages](#stages) | Every run is `none` |
-| 10 | **Open skill drafts** | `skills/draft.wake`, `skill-draft-wake-<draftId>-handover-<cutoverId>`. The draft's workflow reads its row and goes on ([skill-drafts.md → The workflow](skill-drafts.md#the-workflow)), after step 8 has settled its task or owed the task's next run | None exist |
+| # | Step | Re-arm |
+|-|-|-|
+| 1 | **Held chat turns** | `abandonTurn`, as the reconciler does: `failed` `abandoned`, no cooldown |
+| 2 | **Settlements** `owed` or `redriven` | `inbound/ready` recorded under `turn-settled-<turnId>`, which admits the turn's own and deferred rows; step 1's included. The status stays: Consume takes either |
+| 3 | **Idle timers** | `response/ready`, `response-ready-<messageId>` |
+| 4 | **Waiting inbounds** | `inbound/arrived` for each conversation's newest, `inbound-arrived-<inboundId>` |
+| 5 | **Cooldown lapses**: one consecutive failure, a waiting row, `lastErroredAt` within the bound | `conversation/cooldown/lapse-armed`, `cooldown-lapse-armed-<writeKey>`, unless `owed_events` holds it. The workflow sleeps the cooldown's length (60 s) and checks the epoch, so it wakes the rows whether the deadline is ahead or past |
+| 6 | **Scheduled fires** still `owed` | `agent/scheduled-task.fire`, `<taskId>:<slot>`; admission skips an expired one |
+| 7 | **Parked gates** | `gate(w)` → `gate(w + 1)` with its owed `pipeline/gate.pending`, w read from the listing and compared under the row's lock, so a gate that has moved on is left |
+| 8 | **Coding tasks** | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) |
+| 9 | **Running stages** | [Stages](#stages) |
+| 10 | **Open skill drafts** | `skills/draft.wake`, `skill-draft-wake-<draftId>-handover-<cutoverId>`. The draft's workflow reads its row and goes on ([skill-drafts.md → The workflow](skill-drafts.md#the-workflow)), after step 8 has settled its task or owed the task's next run |
 
-Steps 1, 2, 5, 6, 7, 9 and 10 record owed events, which the relay publishes after `done`; 3, 4 and part of 8 call the dispatcher. No worker runs until `done`, so only the order of signals to one window matters: idle before inbound, so a newer inbound cancels the timer. After `done` come the relay, the channels, the Schedules' reconcile and the worker, in today's order.
+Steps 1, 2, 5, 6, 7, 9 and 10 record owed events, which the relay publishes after `done`; 3, 4 and part of 8 call the dispatcher. No worker runs until `done`, so only the order of signals to one window matters: idle before inbound, so a newer inbound cancels the timer. After `done` come the relay, the channels, the Schedules' reconcile and the worker.
 
 **The fence.** The bootstrap lock is lost with its connection, and another boot can then finish and start serving while this one runs on. So each transaction a step writes in first reads its handover row `FOR SHARE` and stops the boot unless it is still `rearming`. The move to `done` needs that row, so it waits for a step's transaction in flight; a transaction whose snapshot predates it raises `40001`, retries, and reads `done`. An effect outside any transaction, a dispatcher call or one step of a task's sandbox teardown (a kill, a container, network or volume removal, the askpass release), reads the row just before. Residual: the one effect already past its check when the row moves. It sends one item twice, under its fixed id, or takes one object, or the askpass dir, of a task the other boot is running, which can fail its run.
 
@@ -125,7 +125,7 @@ The run and its finished stages stay, and only the current stage starts again:
 | Lost with Temporal | Recovers through |
 |-|-|
 | Events recorded and not published | The relay |
-| **An `owed` reply delivery** | The reconciler, changed: an unknown owner of a row created before the current handover is lost with its Temporal, so the reply is sent, up to 50 a run, every 5 minutes. A later row's is left, as today. The scan reads only rows younger than the namespace's retention (720 h): an older reply stays in the transcript alone |
+| **An `owed` reply delivery** | The reconciler: an unknown owner of a row created before the current handover is lost with its Temporal, so the reply is sent, up to 50 a run, every 5 minutes. A later row's is left. The scan reads only rows younger than the namespace's retention (720 h): an older reply stays in the transcript alone |
 | Boundary holds; skill runs; Observer fires; Schedules and cron ticks | `boundary-janitor`; `skill-runs-sweeper`; the next idle timer; the Schedules' reconcile at boot, and the tickers' due rows |
 
 ## The command
@@ -134,11 +134,11 @@ The run and its finished stages stay, and only the current stage starts again:
 
 | Finding | Answer | Exit |
 |-|-|-|
-| No `orchestration_cutovers` table, read before any migration, or no row in it | Refused: nothing was handed to Temporal yet. Start `serve`, which does the upgrade ([Upgrading](orchestration-temporal.md#cutover-proposed)) | 1 |
+| No `orchestration_cutovers` table, read before any migration, or no row in it | Refused: nothing was handed to Temporal yet. Start `serve`, which does the upgrade ([Upgrading](../deploy.md#upgrading-to-the-temporal-major)) | 1 |
 | Temporal unreachable, or no such namespace (one just created may take a moment to appear) | The boot check's message | 1 |
 | Another session on this database is a `serve` | Refused: stop it | 1 |
 | The current row names N, `rearming` | `already recorded; start serve` | 0 |
-| The current row names N, `done` | Refused: this namespace holds this database's live work. If the database was restored, or Temporal is not trusted, create the namespace again first ([Procedure](#procedure)) | 1 |
+| The current row names N, `done` | Refused: this namespace holds this database's live work. If the database was restored, or Temporal is not trusted, create the namespace again first | 1 |
 | A `superseded` row names N | Refused: an earlier rebuild left this namespace; create it again | 1 |
 | The server can't count what N holds yet | Refused, with why: run it again | 1 |
 | N holds any workflow or Schedule | Refused, with the counts: another deployment's namespace, or one that has taken work | 1 |
@@ -199,7 +199,7 @@ The counts are taken in the transaction that writes the row, under each step's n
 
 **It needs an empty Temporal first, and nothing more from the mechanism.** The empty start is required: ids derived from rows recur. After a restore the same run reaches `pipeline-stage-due-<runId>-…`, the same task `task-start-<taskId>`, the same schedule `<taskId>:<slot>`, and a Temporal that kept them refuses each for the 720 hours of retention (`REJECT_DUPLICATE`), silently. Its open workflows would write from positions the rows don't have.
 
-The restored database names an older namespace, so `serve` refuses the new one until the rebuild, which re-arms the state as of the backup. The world outside is ahead of it. [The procedure](#procedure) covers access, what had been switched off, repeated runs, approval buttons (which name a run or task, not the message, so a newer one decides on text the user may not have read) and Direct clients (which poll past their own last position). The rest is:
+The restored database names an older namespace, so `serve` refuses the new one until the rebuild, which re-arms the state as of the backup. The world outside is ahead of it. The procedure in `deploy.md` covers access, what had been switched off, repeated runs, approval buttons (which name a run or task, not the message, so a newer one decides on text the user may not have read) and Direct clients (which poll past their own last position). The rest is:
 
 | Ahead | After the rebuild |
 |-|-|
@@ -212,53 +212,14 @@ The restored database names an older namespace, so `serve` refuses the new one u
 
 **Rows older than the bounds.** After an older backup, waiting messages warn on `turns:open`, and a conversation is observed after its next reply. A held turn's message is answered however old, and events still in the backup's `owed_events` are published, their guards deciding.
 
-**A backup from before the major** has no handover: starting `serve` is the [upgrade](orchestration-temporal.md#cutover-proposed) again, on an empty Temporal, with its guards.
-
-## Procedure
-
-The operator's steps are in `deploy.md`: [Losing Temporal's databases](../deploy.md#losing-temporals-databases) and [Restoring Cogmo's database](../deploy.md#restoring-cogmos-database).
+**A 2.x backup** has no handover: starting `serve` is the [upgrade](orchestration-temporal.md#cutover-confirmed) again, on an empty Temporal, with its guards.
 
 ## Tests
 
-| What | Tier |
+| What | Where |
 |-|-|
-| The indexes; the supersede from both states; an insert that conflicts on the namespace leaves the old row current | Unit, PGlite |
-| The boot's four cases; a refusal runs no step, writes no handover and sends nothing. Bounds: the cutover's; a rebuild's 24 hours with messages accepted after the loss | Unit |
-| Each row of the command's table; a refusal writes no handover row; an absent table is answered before any migration. `withPublisher` refuses a namespace not handed to, and publishes when the table is empty | Unit |
-| Held chat turns: `open`, `paused` and with an interrupt request abandoned; settlements `owed` and `redriven` recorded, `consumed` not. Cooldown lapses: the deadline ahead and past, two failures, no waiting row, no `writeKey` | Unit, PGlite |
-| Gates at waiter 0 and 3 move; a second run moves them again and one waiter acts | Unit, PGlite; integration |
-| Stages: each phase; a restart from `open` and `paused` leaves T `failed`, the run `running` `none`, its outputs kept, a deferred chat row's wake owed; a second run writes nothing; a `refused` row is reported and not counted | Unit, PGlite |
-| `openStageTurn`: the handover's id opens a second turn on the same prompt inbound; T's own id reads `spent` at `none`, beside another held turn and at `ended`, and the run stays `running`; at `none` and beside a held turn the workflow ends `stale` | Unit, PGlite; integration |
-| T's job at `ended`, beside the new job: the stage finishes once, from the new turn's reply | Unit, PGlite; integration |
-| `failStageRun` from T's job and from its lane report leaves the run at `none` and `ended`; a resumed job with no turn, and the job whose turn the run names, still fail it | Unit, PGlite |
-| After the restart, T's late Fail, Complete and iteration writes write nothing; the new turn's view holds both prompt rows, and a tool call it repeats has the first's key | Unit, PGlite |
-| **The fence:** each step with the row `done` or `superseded` writes nothing. Two connections: a step's transaction open while the other boot moves to `done`, both orders | Unit; integration on Postgres, since PGlite has one connection |
-| The reconciler's delivery scan: an unknown owner before the handover sent, after it left, past retention left | Unit |
-| A running `serve` on the same database refuses the command, also with an `application_name` in its `DATABASE_URL` | Integration |
-| `removeChannel` over a channel with sessions, deliveries, a boundary hold and pending inbounds; no address of it stays reachable | Unit, PGlite |
-| End to end: a held chat turn, a stage turn mid-loop, a parked gate and an owed fire; a second namespace; `serve`'s boot refuses, the command records, the boot re-arms; each finishes once. Again with a boot killed mid-steps, and a second loss after `done` | Integration, namespaces of its own |
-| The restore: a database copied, work advanced, the copy put back on a new namespace; the recurring stage and fire ids run. Emptiness: a Schedule alone, and a closed workflow alone, each refuse. No planted message text in any history the rebuild starts | Integration |
-
-## Build order
-
-Both are built. Each amends the confirmed docs it changes.
-
-1. **Steps that can run again.** The steps, per-kind bounds and the fence in `agent/cutover/`; the stage restart; `spent`; the comment in `agent/store/turn-observations.ts` that no later turn answers a stage's prompt. Extends PR 4's stage re-arm. Amends:
-   - stage-workflow.md: Units (a second turn can open at a cursor), States (`turn(T)` → `none`, the re-arm's `gate(w)` → `gate(w + 1)`, the diagram), Run ownership (the re-arm's row; `openStageTurn` and `failStageRun` under `spent`, in both tables), Ids and events (the handover's id), The workflow (its outline's `spent` exit), The lane report, Activities (both results), Cutover (a repeat moves a gate again), Failure modes;
-   - turn-workflow.md: States (the restart as a writer of `failed` `abandoned` that leaves the run), Stranded work (settlements, `redriven` included), Cutover and deploys;
-   - owed-events.md: the inventory's emitters of `inbound/ready`, `conversation/cooldown/lapse-armed`, `agent/scheduled-task.fire`, `pipeline/gate.pending` and `pipeline/stage.due`;
-   - turn-batching.md: After a failure, the lapse wake's second emitter; coding-delegation.md: Cutover re-arm, the fence;
-   - orchestration-temporal.md: Cutover, the steps and their repeat.
-2. **The rebuild.** The migration, the boot's check, the one-shot commands' check, `serve`'s connection name, the command, the reconciler's owed deliveries, which read the handover row, the integration tests. After 1. Amends orchestration-temporal.md (Cutover's unit and table), data-model.md's row, turn-workflow.md (Stranded work, the delivery scan), and `deploy.md`. **Must be in the major**: once released, `namespace_id` would need a backfill.
-
-## Open questions
-
-Only 7's command name is hard to change once released.
-
-1. **`serve` on a namespace it wasn't handed to.** (a) Refuse and name the command. (b) Rebuild by itself when it is empty: no operator step, but a mistyped address abandons live turns and fails running tasks, with the real workflows still open elsewhere. *Recommend (a)*.
-2. **Held stage turns.** (a) Continue the turn, sharing its leases, pauses and tool rows with a second execution. (b) Fail the run. (c) Restart the stage. *Recommend (c)*.
-3. **Messages waiting over 24 hours.** (a) Leave them, warned. (b) Answer them all, days late after an old backup. *Recommend (a)*, the cutover's policy.
-4. **Schedules after a restore.** (a) Fire the latest slot since the backup again. (b) `--skip-missed`: no repeats, and a slot nobody ran is lost too. *Recommend (a)*.
-5. **A restored database on a kept Temporal.** (a) Documentation only. (b) A boot counter in both Postgres and the namespace's `data` map, refusing when Temporal's is ahead. *Recommend (a)*.
-6. **Detecting a running `serve`.** (a) The connection name, with its residual. (b) A lock held for `serve`'s lifetime: exact, but a dropped connection can stop a healthy `serve`. *Recommend (a)*.
-7. **Replacing a stored key.** Decided: `cogmo secrets set <name>` ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)).
+| The indexes, the supersede, each boot case, each row of the command's table | `agent/store/cutovers.test.ts`, `agent/cutover/*.test.ts` |
+| Each step over PGlite: what it moves, what it leaves, and that a second run repeats no effect | `agent/cutover/rearm-*.test.ts`, `abandon-held-turns.test.ts` |
+| The fence with two connections, both orders | `agent/cutover/handover-fence.integration.test.ts` |
+| End to end: a held chat turn, a stage mid-loop, a parked gate and an owed fire; a boot killed mid-steps; a second loss after `done`; a database restored onto a new namespace; no planted message text in any history the rebuild starts | `agent/cutover/rebuild.integration.test.ts` |
+| A running `serve` refuses the command; a Schedule alone, and a closed workflow alone, make a namespace not empty | `cli/temporal-rebuild.integration.test.ts` |
