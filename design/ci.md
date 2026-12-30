@@ -38,8 +38,8 @@ Consequences:
 
 | Workflow | Runs on | In the gate | Does |
 |-|-|-|-|
-| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration, Container E2E; E2E on `main` and while a PR carries the `e2e` label |
-| E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
+| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration, Container E2E; E2E on `main`, and on a PR that changes code while it carries the `e2e` label |
+| E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed without running E2E (Target layout item 1) |
 | Container E2E (`container-e2e.yml`) | Called by CI on a push to `main` or a PR that changes code; called by Publish; dispatch | Yes, through CI | On an amd64 and an arm64 runner, the suites that run task containers, against this commit's skills and devbase images or the ones being published, under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) it starts beside the runner's own, with `COGMO_TEST_HOST_ADDRESS` set; a skipped test fails it |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |

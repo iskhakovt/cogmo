@@ -144,9 +144,9 @@ A fixture matches on the model, the turn index, whether the turn carries a tool 
 
 **Fixtures.** `RECORD=1` records the llmock misses into `test/fixtures/recorded/suites/skill-authoring/`: the host loop's two turns on `claude-sonnet-5` and the CLI's sessions on `claude-haiku-4-5-20251001`, thinking off. llmock records only misses, so a re-record deletes the cassette first. Re-record on an agent prompt, model or tool registry change, a coding prompt or CLI flag change, and a `CLAUDE_CODE_VERSION` bump. The skills repo's author loads no `CLAUDE.md`, setting or git status into its prompt, and what it reads by tool is not in the key, so a change to those replays: the CLI repeats the recorded edits on the new tree, and the pre-submit judges the result. A recording that took a fix pass also keys on the suite output its fix prompt quotes, so a toolchain change that alters that output, such as a new Python or ruff, needs a re-record.
 
-**Where it runs.** The suite skips unless `cogmo-devbase:test` and `cogmo-skills:test` are on the daemon, and on a rootless daemon unless `COGMO_TEST_HOST_ADDRESS` is set. The integration job has neither image. Container E2E (`.github/workflows/container-e2e.yml`) runs it, and fails on the skip.
+**Where it runs.** The suite skips unless `ghcr.io/iskhakovt/cogmo-devbase:test` and `ghcr.io/iskhakovt/cogmo-skills:test` are on the daemon, and on a rootless daemon unless `COGMO_TEST_HOST_ADDRESS` is set. The integration job has neither image. Container E2E (`.github/workflows/container-e2e.yml`) runs it, and fails on the skip.
 
-**Cost and cadence.** Replay costs nothing. A record run calls Anthropic only, through llmock: about five host requests and a few dozen CLI requests on Haiku, under $1. It needs `ANTHROPIC_API_KEY` and the images, runs locally, and the operator commits the cassette; the test file's header has the command.
+**Cost and cadence.** Replay costs nothing. A record run calls Anthropic through llmock, and OpenAI only for a request the Hindsight cassette lacks: about five host requests and a few dozen CLI requests on Haiku, under $1. It needs `ANTHROPIC_API_KEY` and the images, runs locally, and the operator commits the cassette; the test file's header has the command.
 
 **Non-goals.**
 
@@ -160,7 +160,7 @@ Concrete test recipes, applied alongside the tier guidance above.
 
 ### JSONB raw-SQL bypass tests
 
-Every JSONB column has a Zod schema enforced at the store boundary on **both** read and write (AGENTS.md → Architecture Rules). Tests must exercise both directions — write-side via `insertX({ malformed })` is the easy half; read-side requires bypassing the writer:
+Every JSONB column has a Zod schema enforced at the store boundary on **both** read and write, except an opaque payload such as `channels.credentials` (AGENTS.md → Architecture Rules). Tests must exercise both directions — write-side via `insertX({ malformed })` is the easy half; read-side requires bypassing the writer:
 
 ```ts
 await db.execute(sql`UPDATE <table> SET <col> = '{"junk":true}'::jsonb WHERE id = ${id}`);
@@ -203,7 +203,7 @@ Reference: `src/sandbox/supervisor.test.ts` "stopTask wipes the askpass dir even
 
 Cross-module contracts that no single module test can verify:
 - Every coding task that enters `failed` owes one `coding/task/failed` event, recorded in the same transaction.
-- A `ctx.*` skill RPC records a `skill_context_calls` audit row with method + target. The audit is best-effort: a failed write is logged and the call goes on, and a dispatch that throws records none.
+- A `ctx.*` skill RPC records a `skill_context_calls` audit row with method + target. That audit is best-effort: a failed write is logged and the call goes on, and a dispatch that throws records none. A `ctx.http` call through the egress proxy is audited in `skill_egress` instead, and isn't sent when its row can't be written.
 
 These belong in **integration tests** that exercise the workflow, the publisher and the audit table together, not in module-isolated unit tests.
 

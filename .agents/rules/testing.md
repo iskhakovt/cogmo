@@ -67,7 +67,7 @@ Hindsight's cassette is one pool for every file, which is safe because its keys 
 
 **When to re-record:** prompt structure changes, new tools in the system prompt, auto-recall on/off, model swap, SDK version bump for fal/etc. The failing test's error surface points at the fixture file that needs refreshing.
 
-**Random values in a request:** a mock finds its recording by content. llmock keys on the request after `requestTransform` normalizes it (`test/llmock-setup.ts`), fal-mock and venice-mock on a hash of the request's fields, openai-voice-mock on the text or the audio's bytes. So pin to a fixed string any random per-test value (a UUID, a `sessionId`) that ends up in a key and that no normalizer strips, or the replay won't match.
+**Random values in a request:** a mock finds its recording by content. llmock keys on the request after `requestTransform` normalizes it (`test/llmock-setup.ts`), fal-mock and venice-mock on a hash of the request's fields (venice-mock's model list on its `type` alone), openai-voice-mock on the text or the audio's bytes. So pin to a fixed string any random per-test value (a UUID, a `sessionId`) that ends up in a key and that no normalizer strips, or the replay won't match.
 
 ## Integration Test Isolation
 
