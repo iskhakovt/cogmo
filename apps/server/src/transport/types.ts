@@ -178,7 +178,7 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     card: SkillDraftCardSchema,
   }),
   /**
-   * Post what a scheduled skill returned (design/skills.md → Scheduled
+   * Post what a scheduled skill returned (design/skills-runs.md → Scheduled
    * results). `text` is from outside: an adapter shows it as plain text.
    */
   z.object({

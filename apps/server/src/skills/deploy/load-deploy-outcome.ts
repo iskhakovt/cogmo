@@ -4,7 +4,7 @@ import type { SkillRiskTier } from "../store/index.js";
 import { type DeployDeps, requireRepo } from "./deploy-deps.js";
 import { type DeployFacts, deployFacts } from "./deploy-facts.js";
 
-/** What a deploy's message shows (design/skills.md → Notifications and undo). */
+/** What a deploy's message shows (design/skills-deploy.md → Notifications and undo). */
 export interface DeployOutcome {
   status: "live" | "pending_approval";
   skillId: string;

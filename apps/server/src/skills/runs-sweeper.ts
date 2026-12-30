@@ -1,7 +1,7 @@
 /**
  * `skill-runs-sweeper`: every 5 minutes, `skillRunsSweeperWorkflow`
  * (`runs-sweeper.workflow.ts`) finishes the skill runs stuck in flight
- * (design/skills.md → Run failures → Stuck runs). A run `started` 15
+ * (design/skills-runs.md → Run failures → Stuck runs). A run `started` 15
  * minutes ago and never dispatched finishes `host_lost`; one `dispatched`
  * past its `deadline_at` finishes `result_lost`, since its body may have
  * acted. Each move is a conditional UPDATE on the row's recovery point, so a

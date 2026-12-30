@@ -10,7 +10,7 @@ import {
 
 /**
  * Where an invocation takes up its run row, from the row's
- * `recovery_point` (design/skills.md → At-most-once invocation).
+ * `recovery_point` (design/skills-runs.md → At-most-once invocation).
  */
 export type RunStart =
   /** A row this attempt inserted at `started`: execute, then finish. */

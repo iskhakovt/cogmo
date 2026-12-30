@@ -2,7 +2,7 @@ import * as R from "remeda";
 
 /**
  * The raw secret values `ctx.secrets.get` gave each run in flight, so the
- * audit can keep them out of a request's path (design/skills.md → Egress
+ * audit can keep them out of a request's path (design/skills-egress.md → Egress
  * proxy → Audit).
  */
 export class IssuedSecrets {

@@ -1,5 +1,5 @@
 /**
- * `skill-run-returned` (design/skills.md → Scheduled results): one run per
+ * `skill-run-returned` (design/skills-runs.md → Scheduled results): one run per
  * scheduled skill run that returned something, which sends the result to its
  * user. The result is read inside the activity, so none of it reaches history.
  */

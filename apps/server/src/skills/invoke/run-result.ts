@@ -36,7 +36,7 @@ export type SkillRunResult =
     };
 
 /**
- * What a run error means for whoever acts on it (design/skills.md → Run
+ * What a run error means for whoever acts on it (design/skills-runs.md → Run
  * failures): a `defect` counts toward auto-disable, `expected` is the
  * skill's own refusal, `pausing` may clear on a later attempt, `lost` may
  * have acted, `legacy` predates the kinds, and `skipped` is a cron fire's

@@ -294,7 +294,7 @@ jobs:
             images/skills/.python-version
             images/skills/toolchain/uv.lock
       - run: uv sync --locked
-      # The skills repo toolchain (design/skills.md → The skills repo
+      # The skills repo toolchain (design/skills-deploy.md → The skills repo
       # toolchain): its lock, and its scripts and its suppression
       # and Imports rules under this project's config, since the
       # toolchain's own excludes `.cogmo/`.

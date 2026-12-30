@@ -1,7 +1,7 @@
 import * as R from "remeda";
 
 /**
- * What the egress proxy answers in place of an upstream (design/skills.md →
+ * What the egress proxy answers in place of an upstream (design/skills-egress.md →
  * Egress proxy → Per request). Every synthesised reply names its reason in
  * `EGRESS_REASON_HEADER`.
  */

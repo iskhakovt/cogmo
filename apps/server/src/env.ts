@@ -373,7 +373,7 @@ export const env = createEnv({
      * per-deployment (`...-staging`, `...-prod`) — otherwise the cache
      * is shared, and each instance's reaper removes venvs only the other
      * uses. See
-     * `design/skills.md` -> Security posture.
+     * `design/skills-runtime.md` -> Security posture.
      */
     COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-venvs"),
     /**
@@ -382,7 +382,7 @@ export const env = createEnv({
      * itself, and container-tier workers have the bridge network. Set, the
      * proxy is the one way out of both.
      * The same for `cogmo serve` and any `cogmo skills` command beside it
-     * (design/skills.md → Egress proxy).
+     * (design/skills-egress.md → Egress proxy).
      */
     COGMO_SKILLS_EGRESS_DIR: EgressDirSchema.optional(),
     /** Host root for git clones registered via `/repo add`. */

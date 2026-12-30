@@ -19,7 +19,7 @@ export interface BoundSecretValuesDeps {
 }
 
 /**
- * The values of `names` for the proxy's process to send (design/skills.md →
+ * The values of `names` for the proxy's process to send (design/skills-egress.md →
  * Egress proxy → Substitution). It holds no secret of its own, so this answers
  * only for a run still admitted, and only with what its manifest binds. A name
  * without a value is left out; null is a run that no longer is.

@@ -54,7 +54,7 @@ export interface DependencyCacheSpec {
   volume: string;
   /**
    * False only for a session that runs no skill code: a populate session, or
-   * the reaper's (design/skills.md → Populate → Populate session).
+   * the reaper's (design/skills-runtime.md → Populate → Populate session).
    */
   readOnly: boolean;
 }

@@ -27,7 +27,7 @@ import type { ClassifierLog, SkillManifest } from "./types.js";
  *     stub tier.
  *
  * Register calls `classifyWithAst` directly and never takes the stub: it
- * deploys no body the AST path did not read (design/skills.md →
+ * deploys no body the AST path did not read (design/skills-deploy.md →
  * Register-time gates).
  */
 

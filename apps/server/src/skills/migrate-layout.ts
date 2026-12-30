@@ -251,7 +251,7 @@ export async function configurableMainSha(repoPath: string): Promise<string | nu
 }
 
 /**
- * Whether `mainSha` is a Cogmo-only `main` (design/skills.md → Verify stage →
+ * Whether `mainSha` is a Cogmo-only `main` (design/skills-deploy.md →
  * Cogmo-only `main`): the bare layout commit the boot makes on an unborn
  * `main`, then only single-parent commits under Cogmo's identity carrying the
  * toolchain trailer and no other Cogmo trailer, with no `skills/` entry in its
