@@ -12,7 +12,7 @@ The [cutover from Inngest](orchestration-temporal.md#cutover-confirmed) is the s
 - **The command records, the next boot re-arms**, since the steps need the boot's sandbox, secrets and dispatcher, and nothing admitted.
 - **`serve` refuses a namespace it wasn't handed to.** Rebuilding by itself whenever the namespace is empty would let a mistyped address abandon live turns and fail running tasks, their workflows still open elsewhere.
 - **A held turn is abandoned, never continued.** Continuing it would share its leases, pauses and tool rows with a second execution. A stage's run restarts the stage ([Stages](#stages)) instead of failing.
-- **A conversation whose newest waiting message is over 24 hours old isn't woken**, only warned about: answering everything after an old backup would reply days late. The bound is on the newest message alone: a wake admits every pending row, older ones included.
+- **A conversation whose newest waiting message is over 24 hours old isn't woken**, only warned about: answering everything after an old backup would reply days late. The bound is on the newest message alone, so older ones in the same conversation are answered with it. It doesn't reach a held turn, whose settlement wake retries its messages whatever their age.
 - **After a restore, a schedule's latest slot since the backup fires again**, instead of skipping one nobody ran.
 
 ## The unit
@@ -219,7 +219,7 @@ The restored database names an older namespace, so `serve` refuses the new one u
 | What | Where |
 |-|-|
 | The indexes, the supersede, each boot case, each row of the command's table | `agent/store/cutovers.test.ts`, `agent/cutover/*.test.ts` |
-| Each step but the skill drafts' over PGlite: what it moves, what it leaves, and that a second run is safe (a gate's waiter takes a new generation on each pass, and the older one is refused) | `agent/cutover/rearm-*.test.ts`, `abandon-held-turns.test.ts` |
+| Each step but the skill drafts' over PGlite: what it moves, what it leaves, and that a second run is safe (a gate's waiter takes a new generation on each pass, and the older one finds itself superseded and exits) | `agent/cutover/rearm-*.test.ts`, `abandon-held-turns.test.ts` |
 | The fence with two connections, both orders | `agent/cutover/handover-fence.integration.test.ts` |
 | End to end: a held chat turn, a stage mid-loop, a parked gate and an owed fire; a boot killed mid-steps; a second loss after `done`; a database restored onto a new namespace; no planted message text in any history the rebuild starts | `agent/cutover/rebuild.integration.test.ts` |
 | A running `serve` refuses the command; a Schedule alone, and a closed workflow alone, make a namespace not empty | `cli/temporal-rebuild.integration.test.ts` |
