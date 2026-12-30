@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { WorkflowFailedError } from "@temporalio/client";
 import { and, eq, sql as sqlFragment } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -176,6 +177,13 @@ async function idle(conversationId: string, ...marks: ReadonlyArray<string>): Pr
   return flowWorkflowId("observer", id);
 }
 
+/** A workflow's outcome, once the dispatcher has started it: its result, or what it failed with. */
+async function outcomeOf(workflowId: string): Promise<unknown> {
+  const run = flow.temporal.client.workflow.getHandle(workflowId);
+  await until(async () => (await run.describe().catch(() => null)) !== null, 30_000);
+  return run.result().catch((error: unknown) => error);
+}
+
 /** The conversation's turns read for `phase`. */
 async function applied(conversationId: string, phase: "corrections" | "memories") {
   const [row] = await runInTx((tx) =>
@@ -318,7 +326,7 @@ describe("a conversation with more unread turns than one fire takes", () => {
     configured = false;
 
     const failed = await idle(seeded.conversationId, "fast-timers");
-    await expect(flow.temporal.client.workflow.getHandle(failed).result()).rejects.toThrow();
+    expect(await outcomeOf(failed)).toBeInstanceOf(WorkflowFailedError);
     configured = true;
     await settled(seeded.conversationId);
 
@@ -338,12 +346,10 @@ describe("a conversation with more unread turns than one fire takes", () => {
     const runId = randomUUID();
     const event = backlogEvent({ conversationId: seeded.conversationId, chain: 1, runId });
     await emit(event);
-    const run = flow.temporal.client.workflow.getHandle(
-      flowWorkflowId("observer-backlog", event.id),
-    );
-
-    await until(async () => (await run.describe().catch(() => null)) !== null, 30_000);
-    expect(await run.result()).toEqual({ status: "skipped", reason: "private_profile" });
+    expect(await outcomeOf(flowWorkflowId("observer-backlog", event.id))).toEqual({
+      status: "skipped",
+      reason: "private_profile",
+    });
     expect(await read(seeded)).toEqual({ corrections: 0, memories: 0 });
     expect(retainedBoxes(401, 403)).toEqual([]);
   });
