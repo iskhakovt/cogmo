@@ -10,7 +10,7 @@ Cogmo hands multi-step coding work to a CLI that runs on the user's own subscrip
 | 4 | The verify run runs the repo's checks in a container without credentials, publishes the tree as one signed commit, pushes it and opens the PR |
 | 5 | The user reviews and merges on GitHub |
 
-Any failure ends the task `failed` with its reason, releases the sandbox and salvages unpushed work ([Worktree teardown](#worktree-teardown-confirmed)).
+Any failure ends the task `failed` with its reason, then tries to release the sandbox and salvage unpushed work ([Worktree teardown](#worktree-teardown-confirmed)).
 
 ## Execution Model `[confirmed]`
 
@@ -295,7 +295,7 @@ The remote is the archive and the tree a disposable checkout, so nothing is comp
 | Tree at the teardown of a failed or cancelled run | What happens |
 |-|-|
 | clean, or holding only what was published | removed, as far as the host can (step 5) |
-| dirty, or with commits no remote-tracking ref holds | what is uncommitted is committed as `wip: <task-id>`, HEAD is pushed to `refs/cogmo-wip/<task-id>`, removed |
+| dirty, or with commits no local remote-tracking ref holds, and its tree isn't the one published | what is uncommitted is committed as `wip: <task-id>`, HEAD is pushed to `refs/cogmo-wip/<task-id>`, removed |
 | dirty, on a repo with no remote yet | kept. `[proposed]` A tar under `~/.cogmo/archives/` for 14 days (`todo.md`) |
 
 - `[residual]` A task that reaches `pr_open` is never torn down, so its clone stays on disk.
@@ -306,7 +306,7 @@ The remote is the archive and the tree a disposable checkout, so nothing is comp
 
 **The host runs no git in the tree.** The sandbox wrote all of it, `.git/config` and `.git/hooks` included, and git run there as the Cogmo user would run its hooks, `core.fsmonitor`, filters and `core.sshCommand`, and hand the PAT to its `credential.helper` or to wherever `insteadOf` points. No set of `-c` flags closes all of these. So the salvage runs in containers, and the host only deletes the tree and reads `.git/HEAD` as a file.
 
-The unit is the task. No row records progress: each teardown reads where it stands from the tree and the remote. Its outcome is logged and returned as a kind; storing it, and sweeping kept trees, is in `todo.md`. `teardownWorktree` (`src/agent/coding/teardown.ts`) runs in a run's exit, once the task's containers are confirmed gone:
+The unit is the task. No row records progress: each teardown reads where it stands from the tree, the published tree's hash and the local remote-tracking refs, without asking the remote. Its outcome is logged and returned as a kind; storing it, and sweeping kept trees, is in `todo.md`. `teardownWorktree` (`src/agent/coding/teardown.ts`) runs in a run's exit, once the task's containers are confirmed gone:
 
 1. Tree absent: `no_worktree`.
 2. Remove the task's containers and the verify scratch directory, so nothing shares the tree with the salvage.
@@ -348,7 +348,7 @@ Resuming means the same state in a fresh shell, never necessarily the same conta
 - `sandbox.tryResumeByTaskId(taskId)` returns the task's live root container if this process started it, else null and the run creates one. The home volume and the tree carry the state across.
 - A container handle can't cross an activity boundary, so each activity looks the container up again. Execute's and verify's run only in the container their run recorded; the plan session replaces one it can't attach to.
 
-`[proposed]` **Follow-ups.** A new `delegate_coding` call always makes a new task; a retry of one, under its idempotency key, returns the task it made. The design for "also add X" is to resume a task that isn't terminal, to ask where its PR is open or was closed unmerged, and to start a new one otherwise. An ambiguous follow-up is asked about, never guessed. A failed or cancelled task defaults to a new one; resuming it is asked for by name, and would cut the clone again from the task branch or its WIP ref and resume the CLI session from the home volume.
+`[proposed]` **Follow-ups.** A new `delegate_coding` call that is admitted always makes a new task; a retry of one, under its idempotency key, returns the task it made. The design for "also add X" is to resume a task that isn't terminal, to ask where its PR is open or was closed unmerged, and to start a new one otherwise. An ambiguous follow-up is asked about, never guessed. A failed or cancelled task defaults to a new one; resuming it is asked for by name, and would cut the clone again from the task branch or its WIP ref and resume the CLI session from the home volume.
 
 `[proposed]` **Evicting** the oldest idle containers under memory or disk pressure.
 
@@ -713,7 +713,7 @@ The fetch and the dry run share register's 300 s deadline. Past it the abandoned
 
 A failed install command, a failed suite or a refusal, with a pass left, moves the task to `pending_fix` and owes `coding/task/presubmit-refused`. `coding-task-execute-fix` claims it, creates a fresh container and starts a **fresh** session with the [fix prompt](#skeleton). Then the usual hand-off, a new verify run, a new dry run. There is no plan gate: the pass works inside the approved plan.
 
-**The bound** is two passes per task (`PRESUBMIT_FIX_PASSES`), shared by all three causes, so at most three execute sessions and suites. `runPresubmit` has three attempts of its own, so an attempt lost before its verdict was recorded repeats the dry run. A refusal also fails the task when an earlier pass stored one for the same tip under the same release: the same tip gets the same verdict, so `runPresubmit` doesn't run it again. A flaky suite is the exception, and the code makes none for it. Failing beats opening the PR, which register would refuse after paying for its sessions again.
+**The bound** is two passes per task (`PRESUBMIT_FIX_PASSES`), shared by all three causes, so at most three execute sessions and suites. `runPresubmit` has three attempts of its own, so an attempt lost before its verdict was recorded can repeat the dry run. A refusal also fails the task when an earlier pass stored one for the same tip under the same release: the same tip gets the same verdict, so `runPresubmit` doesn't run it again. A flaky suite is the exception, and the code makes none for it. Failing beats opening the PR, which register would refuse after paying for its sessions again.
 
 **The sandbox.** Verify releases its container, askpass directory and scratch directory before it hands back, never after: the fix pass's container carries the same task label. The fix pass never resumes a container.
 
@@ -1162,7 +1162,7 @@ A repo must be registered before Cogmo works on it, in Telegram with `/repo add`
 
 ## Base Image `[confirmed]`
 
-`cogmo/devbase` is the image of a task whose repo stores none, which is every repo `/repo add` registers (`COGMO_DEVBASE_IMAGE`; the release's published build by default): Node 26 with pnpm, Python 3.12 with uv, git, gh, ripgrep, fd, jq, curl, and the Claude Code CLI, run by the non-root user `vscode` (uid 1000). It has no Codex, Go or Rust.
+`cogmo/devbase` is the image of a task whose repo stores none, which is every repo `/repo add` registers (`COGMO_DEVBASE_IMAGE`; by default the release's published build, or `latest` outside a release image): Node 26 with pnpm, Python 3.12 with uv, git, gh, ripgrep, fd, jq, curl, and the Claude Code CLI, run by the non-root user `vscode` (uid 1000). It has no Codex, Go or Rust.
 
 - A task can't install system packages: `no-new-privileges` blocks `sudo`. A deployment whose repos need more sets `COGMO_DEVBASE_IMAGE` to an image that has them.
 - The pins (`claude`, npm, pnpm, uv) live in `docker-bake.hcl` alone; the Dockerfile's ARGs have no defaults, and `docker-bake.integration.test.ts` holds the two together.
