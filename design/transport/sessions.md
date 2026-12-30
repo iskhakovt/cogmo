@@ -218,7 +218,7 @@ This is the canonical "where can we reach this user for this profile?" query, us
 
 ## Cleanup
 
-No job deletes closed sessions. Removing a channel, which reconfiguring Telegram in setup does, and a setup reset delete them with the active ones and their inbound rows. A cleanup, if table size ever asks for one, keeps each address's newest row per profile and every row one of those names: [Reachability Lookups](#reachability-lookups) read them, `continues_session_id` references them, and an owed reply names one.
+No job deletes closed sessions. Removing a channel, which reconfiguring Telegram in setup does, and a setup reset of scope `channels` or `all` delete them with the active ones and their inbound rows; the reset spares Direct sessions. A cleanup, if table size ever asks for one, keeps each address's newest row per profile and every row one of those names: [Reachability Lookups](#reachability-lookups) read them, `continues_session_id` references them, and an owed reply names one.
 
 ## Aliases
 

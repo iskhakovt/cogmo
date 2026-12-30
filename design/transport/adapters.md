@@ -2,7 +2,10 @@
 
 The interface between a channel adapter and the transport layer. The first-party adapters (Telegram, Direct, web) use it, and it is meant to be the boundary for third-party plugins.
 
-An adapter does platform IO. It gets a `Transport` scoped to its channel and the narrow deps in `AdapterDeps`, and holds no database store, with one exception: Telegram reads a coding task's row through `codingProgress`. `AdapterDeps` also hands it the whole `AttachmentStore`, which can list, read and delete any attachment, so limiting `Transport` alone doesn't confine a third-party adapter.
+An adapter does platform IO, and reads and writes conversations through a `Transport` scoped to its channel. That alone would not confine a third-party adapter, since `AdapterDeps` hands every adapter more:
+
+- **`attachments`**: the whole `AttachmentStore`, which can list, read and delete any attachment.
+- **`codingProgress`**, where coding is enabled: the writable `CodingStore` and a transaction runner. Only Telegram uses it, to read a task's row.
 
 ## Transport
 

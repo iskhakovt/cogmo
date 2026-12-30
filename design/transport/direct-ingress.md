@@ -35,7 +35,7 @@ stateDiagram-v2
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `active` | `cogmo direct-client add <name>` | `INSERT … ON CONFLICT DO NOTHING` on the active-name index (`where` its predicate), as the connector store's `insert` does, so a repeat never updates an existing row; in the same transaction the client's `direct_reply_cursors` row. A returned row prints the token once; none is `name_taken` and prints nothing. A name of another shape is `invalid_name` |
+| — | `active` | `cogmo direct-client add <name>` | `INSERT … ON CONFLICT DO NOTHING` on the active-name index (`where` its predicate), as the connector store's `insert` does, so a repeat never updates an existing row; in the same transaction the client's `direct_reply_cursors` row. A returned row prints the token once; none is `name_taken`, an error and exit code 1. A name of another shape is `invalid_name` |
 | `active` | `active` | `cogmo direct-client rotate <name>`, `WHERE name = $1 AND status = 'active'` | `token_hash`; the new token printed once; no row is `not_found` |
 | `active` | `revoked` | `cogmo direct-client revoke <name>`, `WHERE name = $1 AND status = 'active'` | `status`, `revoked_at`, and in the same transaction every active session at `<clientId>/…` closed; no row is `not_found` |
 
