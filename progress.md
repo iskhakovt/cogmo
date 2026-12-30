@@ -128,7 +128,7 @@ The agent extends its own capabilities — authors small Python programs ("skill
 
 ### P3.4 — Invocation
 
-- [x] Dynamic tool registration — each turn offers the live skills its profile allows
+- [x] Dynamic tool registration — each turn offers the live skills its profile, and in a pipeline its stage, allows
   - [ ] Progressive disclosure: swap the full SKILL.md body into the tool description on selection (today the description is the manifest's one-line `description` field only)
 - [x] Output validation against the skill's schema
 - [x] Cron scheduling — `skill-cron-ticker` and `skill-cron-fire`
