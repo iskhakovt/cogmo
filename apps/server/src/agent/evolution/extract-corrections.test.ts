@@ -714,6 +714,36 @@ describe("extractTurnCorrections and applyCorrections", () => {
     expect(deps.store.upsertCorrection).not.toHaveBeenCalled();
   });
 
+  it("drops a reinforcement from a turn before the rule's text was withdrawn", async () => {
+    const deps = mockExtractionDeps(
+      {
+        corrections: [
+          {
+            action: "reinforce",
+            matchedExistingRuleId: "R1",
+            rule: "Use emoji, please",
+            category: "style",
+            reasoning: "asked for emoji",
+            evidence: "Use fetch_url",
+          },
+        ],
+      },
+      {
+        getCorrections: vi.fn().mockResolvedValue([ruleRow("again", "Use emoji")]),
+        wasRuleRetiredSince: vi.fn().mockResolvedValue(true),
+      },
+    );
+
+    const result = await extractAndApply(sampleHistory, SCOPE, deps);
+
+    expect(result).toMatchObject({ reinforced: 0, unknownRuleReinforcementsSkipped: 1 });
+    expect(deps.store.wasRuleRetiredSince).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ text: "Use emoji", since: SAID_AT }),
+    );
+    expect(deps.store.upsertCorrection).not.toHaveBeenCalled();
+  });
+
   it("inserts a new correction whose output omits matchedExistingRuleId", async () => {
     // Where decoding isn't constrained to the schema, the model can drop a
     // field whose only legal value is null, and drop it again on the retry.

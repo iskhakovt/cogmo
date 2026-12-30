@@ -11,17 +11,21 @@ const unread = (conversationId: string, turns: number, userId = "user-1") => ({
   userId,
   corrections: turns,
   memories: turns,
+  held: 0,
+  heldExtracted: 0,
 });
 
 function plan(
   conversations: ReadonlyArray<ReturnType<typeof unread>>,
   used: Readonly<Record<string, number>>,
+  overrides: Partial<AgentStore> = {},
 ) {
   const store = mockAgentStore({
     listUnreadTurnCounts: vi.fn().mockResolvedValue(conversations),
     listFireCalls: vi.fn<AgentStore["listFireCalls"]>(async (_tx, { userId }) => [
       { createdAt: NOW, modelCalls: used[userId] ?? 0 },
     ]),
+    ...overrides,
   });
   return planCatchUp({ runInTx: fakeRunInTx, store, clock: () => NOW });
 }
@@ -46,6 +50,30 @@ describe("planCatchUp", () => {
     });
 
     expect(admitted(backlog)).toEqual(["b"]);
+  });
+});
+
+describe("a conversation with only held turns", () => {
+  const HELD = [{ ...unread("a", 0), held: 2 }];
+  const restricted: Partial<AgentStore> = {
+    getProfile: vi.fn<AgentStore["getProfile"]>(async (tx, id) => {
+      const profile = await mockAgentStore().getProfile(tx, id);
+      return profile && { ...profile, memoryScope: { compartments: ["misc"], trust: ["any"] } };
+    }),
+  };
+
+  it("is left out while a rule holds them", async () => {
+    const getMemoryRules = vi
+      .fn()
+      .mockResolvedValue([{ rule: "Don't save my health.", profileId: null, fromUser: true }]);
+
+    expect(await plan(HELD, {}, { ...restricted, getMemoryRules })).toEqual([]);
+  });
+
+  it("is listed once no rule does, since a fire would read them", async () => {
+    expect(await plan(HELD, {}, restricted)).toEqual([
+      { conversationId: "a", corrections: 0, memories: 2, admitted: true },
+    ]);
   });
 });
 

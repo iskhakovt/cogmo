@@ -101,6 +101,10 @@ export interface UnreadTurnCounts {
   userId: string;
   corrections: number;
   memories: number;
+  /** Memories turns in `held`, which a fire reads only once no rule binds its profile. */
+  held: number;
+  /** Memories turns in `held_extracted`, likewise. */
+  heldExtracted: number;
 }
 
 export interface TurnObservationStore {
@@ -135,10 +139,10 @@ export interface TurnObservationStore {
   ): Promise<ReadonlyArray<OpenTurn>>;
 
   /**
-   * Every conversation with turns left to read, the oldest conversation first:
-   * what discovery would find and what it has left `pending` or `extracted`.
-   * Held turns, which only a rule change frees, are left out, and so are the
-   * conversations of a private profile. Reads the whole transcript table, for
+   * Every conversation with turns left to read or held, the oldest conversation
+   * first: what discovery would find, what it has left `pending` or
+   * `extracted`, and the held ones apart. A private profile's conversations
+   * are left out. Reads the whole transcript table, for
    * an operator's command.
    */
   listUnreadTurnCounts(tx: Transaction): Promise<ReadonlyArray<UnreadTurnCounts>>;
@@ -349,6 +353,11 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
     const counts = {
       corrections: sql<number>`count(*) FILTER (WHERE ${unreadCorrections})`.mapWith(Number),
       memories: sql<number>`count(*) FILTER (WHERE ${unreadMemories})`.mapWith(Number),
+      held: sql<number>`count(*) FILTER (WHERE ${eq(memories.status, "held")})`.mapWith(Number),
+      heldExtracted:
+        sql<number>`count(*) FILTER (WHERE ${eq(memories.status, "held_extracted")})`.mapWith(
+          Number,
+        ),
     };
     return tx
       .select({ conversationId: conversations.id, userId: conversations.userId, ...counts })
@@ -374,7 +383,7 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
       )
       .where(eq(profiles.private, false))
       .groupBy(conversations.id)
-      .having(or(gt(counts.corrections, 0), gt(counts.memories, 0)))
+      .having(or(...Object.values(counts).map((n) => gt(n, 0))))
       .orderBy(asc(conversations.id));
   }
 

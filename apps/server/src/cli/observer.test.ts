@@ -7,8 +7,22 @@ import { runCli } from "./run.js";
 const NOW = new Date("2026-05-05T12:00:00Z");
 
 const BACKLOG = [
-  { conversationId: "conv-1", userId: "user-1", corrections: 200, memories: 210 },
-  { conversationId: "conv-2", userId: "user-1", corrections: 0, memories: 2 },
+  {
+    conversationId: "conv-1",
+    userId: "user-1",
+    corrections: 200,
+    memories: 210,
+    held: 0,
+    heldExtracted: 0,
+  },
+  {
+    conversationId: "conv-2",
+    userId: "user-1",
+    corrections: 0,
+    memories: 2,
+    held: 0,
+    heldExtracted: 0,
+  },
 ];
 
 async function run(

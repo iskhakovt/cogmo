@@ -15,6 +15,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { DrizzleProfileStore } from "./profiles.js";
 import {
+  messages,
   type SteeringRuleSourceValue,
   type SteeringRuleStatusValue,
   steeringRules,
@@ -1079,12 +1080,26 @@ describe("the Observer's rule reads", () => {
     }
 
     /** A turn's `corrections` observation row, in `conversationId` or a conversation of its own. */
-    async function turn(conversationId?: string): Promise<string> {
+    async function turn(inConversation?: string, saidAt = new Date()): Promise<string> {
+      const conversationId = inConversation ?? (await conversation());
+      const turnCursor = randomUUID();
+      const conv = await tx((trx) => conversationStore.getConversation(trx, conversationId));
+      await db.insert(messages).values({
+        conversationId,
+        role: "user",
+        content: "said",
+        profileId: expectDefined(conv, "conversation").profileId,
+        model: "m",
+        lastInboundMessageId: turnCursor,
+        firstInboundMessageId: null,
+        outputTokens: -1,
+        createdAt: saidAt,
+      });
       const [observation] = await db
         .insert(turnObservations)
         .values({
-          conversationId: conversationId ?? (await conversation()),
-          turnCursor: randomUUID(),
+          conversationId,
+          turnCursor,
           turnKind: "chat",
           phase: "corrections",
           status: "applied",
@@ -1136,7 +1151,7 @@ describe("the Observer's rule reads", () => {
     it("isn't undone by an older turn's reinforcement read after it", async () => {
       const id = await row({ rule: "Learning", source: "correction", status: "learning" });
       const contradictedAt = new Date(Date.now() + 60_000);
-      await contradict(id, await turn(), contradictedAt);
+      await contradict(id, await turn(undefined, contradictedAt), contradictedAt);
       const reinforce = (saidAt: Date) =>
         tx((trx) =>
           store.upsertCorrection(trx, {
@@ -1150,7 +1165,9 @@ describe("the Observer's rule reads", () => {
 
       expect(await reinforce(new Date())).toEqual({ kind: "stale" });
       expect(await countOf(id)).toBe(0);
-      expect((await reinforce(new Date(contradictedAt.getTime() + 1000))).kind).toBe("reinforced");
+      // Two turns since the contradiction graduate it, the later one read first.
+      expect((await reinforce(new Date(contradictedAt.getTime() + 2000))).kind).toBe("reinforced");
+      expect((await reinforce(new Date(contradictedAt.getTime() + 1000))).kind).toBe("promoted");
     });
 
     it("reports the same reset to a retry from the turn, writing nothing more", async () => {
@@ -1855,7 +1872,8 @@ describe("DrizzleSteeringRuleStore", () => {
       expect(rows[0]).toEqual({ observationCount: 2, status: "live" });
     });
 
-    it("upsertCorrection does not re-promote an already live rule", async () => {
+    it("upsertCorrection does not re-promote an already live rule, and dates it by the turn", async () => {
+      const saidAt = new Date(Date.now() + 60_000);
       const { steeringRules } = await import("./schema.js");
       const [inserted] = await db
         .insert(steeringRules)
@@ -1872,7 +1890,7 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
-            saidAt: new Date(),
+            saidAt,
             rule: "Already active",
             category: "domain",
             profileId: null,
@@ -1884,11 +1902,14 @@ describe("DrizzleSteeringRuleStore", () => {
       expect(result.kind).toBe("reinforced");
 
       const rows = await db
-        .select({ observationCount: steeringRules.observationCount })
+        .select({
+          observationCount: steeringRules.observationCount,
+          statedAt: steeringRules.statedAt,
+        })
         .from(steeringRules)
         .where(eq(steeringRules.id, inserted!.id));
 
-      expect(rows[0]!.observationCount).toBe(6);
+      expect(rows).toEqual([{ observationCount: 6, statedAt: saidAt }]);
     });
 
     it("countLiveLearnedRules counts global + profile-specific", async () => {

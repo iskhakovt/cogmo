@@ -46,7 +46,7 @@ export interface WalkedPhase<P, O> {
   progressed: boolean;
   /** Whether the walk stopped at a turn to try again later: a counted failure, or another run's. */
   stalled: boolean;
-  /** Turns whose extraction was called for. A step's own retries and repairs are not counted. */
+  /** Turns that may have cost a model call. A step's own retries and repairs are not counted. */
   modelCalls: number;
 }
 
@@ -105,7 +105,7 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
       break;
     }
     outcomes.push(observed.value);
-    if (turn.status === "pending" && callsModel(observed.value.kind)) modelCalls++;
+    if (turn.status === "pending" && callsModel(observed.value)) modelCalls++;
     if (!continuesPhase(observed.value.kind)) break;
   }
   const finished = R.sumBy(outcomes, (o) => (finishesTurn(o.kind) ? 1 : 0));
@@ -121,13 +121,14 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
 }
 
 /**
- * Whether a `pending` turn's step that ended so called the model, as far as its
- * outcome tells: a turn held or skipped is settled before the call.
+ * Whether a turn planned as `pending` may have cost a model call. `done`
+ * counts: an attempt that applied the turn and lost its result reads so.
  */
-function callsModel(kind: OutcomeKind): boolean {
-  return match(kind)
-    .with("applied", "taken", "retryLater", "failed", () => true)
-    .with("held", "skipped", "done", () => false)
+function callsModel(outcome: { kind: OutcomeKind; extracted?: true }): boolean {
+  return match(outcome.kind)
+    .with("applied", "done", "taken", "retryLater", "failed", () => true)
+    .with("held", () => outcome.extracted === true)
+    .with("skipped", () => false)
     .exhaustive();
 }
 

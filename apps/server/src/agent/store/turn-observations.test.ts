@@ -234,7 +234,14 @@ describe("DrizzleTurnObservationStore", () => {
       await hold(held);
 
       expect(await counts()).toEqual([
-        { conversationId: conv.conversationId, userId: conv.userId, corrections: 4, memories: 3 },
+        {
+          conversationId: conv.conversationId,
+          userId: conv.userId,
+          corrections: 4,
+          memories: 3,
+          held: 1,
+          heldExtracted: 0,
+        },
       ]);
     });
 

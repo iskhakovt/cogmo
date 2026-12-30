@@ -129,6 +129,29 @@ describe("evolution namespace", () => {
     expect(res._unsafeUnwrap()).toEqual({ status: "skipped", reason: "drained_zero" });
   });
 
+  it.each([
+    [{ remaining: 4 }, { remaining: 6 }, 6],
+    [{ remaining: null }, { remaining: 0 }, null],
+  ])("triggerReflection: %o and %o leave %s turns", async (corrections, memories, left) => {
+    const trigger = vi.fn().mockResolvedValue({
+      status: "processed",
+      eventId: "evt-99",
+      corrections: {},
+      memories: {},
+      drained: {},
+      turns: { corrections, memories },
+      followUp: "delayed",
+    });
+    const { evolution } = buildEvolutionTransport({
+      identity: { userId: "user-1" },
+      session: { conversationId: "c1" },
+      conv: { id: "c1", userId: "user-1" },
+      triggerReflection: trigger,
+    });
+    const res = await evolution.triggerReflection("h", "addr");
+    expect(res._unsafeUnwrap()).toMatchObject({ turnsLeft: left });
+  });
+
   it("triggerReflection: processed → emits eventId + counts", async () => {
     const trigger = vi.fn().mockResolvedValue({
       status: "processed",

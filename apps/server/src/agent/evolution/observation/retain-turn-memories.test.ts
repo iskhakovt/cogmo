@@ -194,7 +194,7 @@ describe("retainTurnMemories", () => {
       fire: FIRE,
     });
 
-    expect(await run()).toEqual({ kind: "held" });
+    expect(await run()).toEqual({ kind: "held", extracted: true });
     expect(store.getMemoryRules).toHaveBeenCalledWith(FAKE_TX, {
       profileIds: ["profile-third-party"],
       userId: "user-1",

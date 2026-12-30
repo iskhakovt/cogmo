@@ -70,7 +70,12 @@ export async function retainTurnMemories(
     .returnType<Promise<Result<MemoryTurnOutcome, RetainUnavailable>>>()
     .with({ kind: "moved" }, async ({ status }) => ok({ kind: "taken", status }))
     .with({ kind: "hold" }, async () =>
-      ok(await moveExtracted(deps, observationId, "held_extracted", () => ({ kind: "held" }))),
+      ok(
+        await moveExtracted(deps, observationId, "held_extracted", () => ({
+          kind: "held",
+          extracted: true,
+        })),
+      ),
     )
     .with({ kind: "retain" }, ({ extraction, saidAt }) => retain(deps, args, extraction, saidAt))
     .exhaustive();

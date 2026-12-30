@@ -94,11 +94,12 @@ export type FireTurns = z.infer<typeof FireTurnsSchema>;
 
 /**
  * The turns a fire left to read: each is read once per phase, so the phase
- * that is further behind. Null when neither could list them.
+ * that is further behind. Null when either couldn't list them.
  */
 export function turnsLeft(turns: FireTurns): number | null {
-  const known = [turns.corrections.remaining, turns.memories.remaining].filter((n) => n !== null);
-  return known.length === 0 ? null : Math.max(...known);
+  const { corrections, memories } = turns;
+  if (corrections.remaining === null || memories.remaining === null) return null;
+  return Math.max(corrections.remaining, memories.remaining);
 }
 
 export const EvolutionEventPayloadSchema = z.object({

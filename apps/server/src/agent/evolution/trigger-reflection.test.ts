@@ -34,8 +34,8 @@ describe("triggerReflection", () => {
     expect(agentStore.recordEvolutionEvent).not.toHaveBeenCalled();
   });
 
-  it("hands the turns past its cap to a follow-up", async () => {
-    const publisher = mock<EventPublisher>();
+  /** `/reflect` over five corrections turns, two past its cap. */
+  function reflectOnBacklog(publisher: EventPublisher) {
     const agentStore = mockAgentStore({
       listOpenTurns: vi.fn(async (_tx, { phase }) =>
         phase === "corrections"
@@ -52,8 +52,7 @@ describe("triggerReflection", () => {
       getTurnObservation: vi.fn().mockResolvedValue({ status: "applied", attempts: 0 }),
       getPendingMemories: vi.fn().mockResolvedValue([]),
     });
-
-    const result = await triggerReflection(CONV_ID, {
+    return triggerReflection(CONV_ID, {
       runInTx: fakeRunInTx,
       agentStore,
       transportStore: mockTransportStore(),
@@ -62,6 +61,12 @@ describe("triggerReflection", () => {
       timezone: "Europe/London",
       publisher,
     });
+  }
+
+  it("hands the turns past its cap to a follow-up", async () => {
+    const publisher = mock<EventPublisher>();
+
+    const result = await reflectOnBacklog(publisher);
 
     expect(result).toMatchObject({
       status: "processed",
@@ -74,6 +79,13 @@ describe("triggerReflection", () => {
         data: { conversationId: CONV_ID, chain: 1 },
       }),
     );
+  });
+
+  it("shows the user a follow-up that can't be sent", async () => {
+    const publisher = mock<EventPublisher>();
+    publisher.send.mockRejectedValue(new Error("temporal unreachable"));
+
+    await expect(reflectOnBacklog(publisher)).rejects.toThrow("temporal unreachable");
   });
 
   it("answers nothing_new, writing no row, when no turn is left to observe and nothing is staged", async () => {

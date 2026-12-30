@@ -263,18 +263,22 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
   };
 }
 
+/** The database as it is: `loadCore` would migrate it, and the listing changes nothing. */
 async function loadObserverDeps(): Promise<ObserverCliDeps> {
-  const { runInTx, agentStore } = await loadCore();
+  const { db, transactor } = await import("./db/index.js");
+  const { DrizzleAgentStore } = await import("./agent/store/index.js");
+  const runInTx = transactor(db);
+  const store = new DrizzleAgentStore();
   return {
     runInTx,
-    store: agentStore,
+    store,
     clock: () => new Date(),
     requestId: randomUUID(),
     // `--send` alone publishes, so Temporal loads here.
     publish: async (events) => {
       const { withPublisher } = await import("./boot/temporal.js");
       const { temporalFunctions } = await import("./boot/runtime.js");
-      await withPublisher({ runInTx, store: agentStore }, temporalFunctions(), (publisher) =>
+      await withPublisher({ runInTx, store }, temporalFunctions(), (publisher) =>
         publisher.send(events),
       );
     },

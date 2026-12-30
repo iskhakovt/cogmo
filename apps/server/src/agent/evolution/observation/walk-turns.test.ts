@@ -246,6 +246,18 @@ describe("walkTurns", () => {
     { outcome: APPLIED, progressed: true, stalled: false, modelCalls: 1 },
     { outcome: { kind: "held" }, progressed: true, stalled: false, modelCalls: 0 },
     {
+      outcome: { kind: "held", extracted: true },
+      progressed: true,
+      stalled: false,
+      modelCalls: 1,
+    },
+    {
+      outcome: { kind: "done", status: "applied" },
+      progressed: true,
+      stalled: false,
+      modelCalls: 1,
+    },
+    {
       outcome: { kind: "skipped", reason: "empty" },
       progressed: true,
       stalled: false,

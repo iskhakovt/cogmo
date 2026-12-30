@@ -4,6 +4,7 @@ import {
   count,
   desc,
   eq,
+  exists,
   gt,
   inArray,
   isNotNull,
@@ -29,11 +30,13 @@ import { inSavepoint, type RuleGroupChanged } from "./errors.js";
 import {
   INSTRUCTION_RULE_KEY,
   LIVE_INSTRUCTION_RULE,
+  messages,
   normalizedRuleText,
   type SteeringRuleRetireReason,
   type SteeringRuleSourceValue,
   type SteeringRuleStatusValue,
   steeringRules,
+  turnObservations,
 } from "./schema.js";
 
 /**
@@ -324,6 +327,31 @@ function restatedAt(saidAt: Date): SQL {
   return sql`GREATEST(${steeringRules.statedAt}, ${saidAt.toISOString()}::timestamptz)`;
 }
 
+/**
+ * Whether the turn that contradicted the rule had begun by `at`. `stated_at`
+ * can't tell: a reinforcement read since may have moved it on.
+ */
+function contradictedBy(tx: Transaction, at: Date): SQL {
+  return exists(
+    tx
+      .select({ id: turnObservations.id })
+      .from(turnObservations)
+      .innerJoin(
+        messages,
+        and(
+          eq(messages.conversationId, turnObservations.conversationId),
+          eq(messages.lastInboundMessageId, turnObservations.turnCursor),
+        ),
+      )
+      .where(
+        and(
+          eq(turnObservations.id, steeringRules.contradictedInTurnId),
+          lte(messages.createdAt, at),
+        ),
+      ),
+  );
+}
+
 /** No contradiction record, for a retirement that isn't one. */
 const NO_CONTRADICTION_MARKER = { contradictedInTurnId: null } as const;
 
@@ -402,7 +430,8 @@ export interface SteeringRuleStore {
   /**
    * Whether a rule with this text (normalized), in exactly this channel scope
    * and visible to the profile and user, was retired by something said after
-   * `since`: a correction older than the withdrawal doesn't bring it back.
+   * `since`: a correction older than the withdrawal neither brings it back nor
+   * counts toward a rule learned again since.
    */
   wasRuleRetiredSince(
     tx: Transaction,
@@ -763,16 +792,13 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
           observationCount: sql`${steeringRules.observationCount} + 1`,
           status: sql`CASE WHEN ${graduates} THEN 'live' ELSE ${steeringRules.status} END`,
           contradictedInTurnId: sql`CASE WHEN ${graduates} THEN NULL ELSE ${steeringRules.contradictedInTurnId} END`,
-          statedAt: sql`CASE WHEN ${steeringRules.status} = 'learning' THEN ${restatedAt(params.saidAt)} ELSE ${steeringRules.statedAt} END`,
+          statedAt: restatedAt(params.saidAt),
         })
         .where(
           and(
             eq(steeringRules.id, params.existingRuleId),
             inArray(steeringRules.status, OBSERVER_STATUSES),
-            or(
-              isNull(steeringRules.contradictedInTurnId),
-              lte(steeringRules.statedAt, params.saidAt),
-            ),
+            or(isNull(steeringRules.contradictedInTurnId), contradictedBy(tx, params.saidAt)),
           ),
         )
         .returning({

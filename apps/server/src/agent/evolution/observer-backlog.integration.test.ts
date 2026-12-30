@@ -9,6 +9,7 @@
 
 import { randomUUID } from "node:crypto";
 import { WorkflowFailedError } from "@temporalio/client";
+import { CancelledFailure } from "@temporalio/common";
 import { and, eq, sql as sqlFragment } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -31,7 +32,7 @@ import { mockProvider, mockTransportStore } from "../../test/factories.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { evolutionEvents, messages, profiles, turnObservations } from "../store/schema.js";
-import { backlogEvent } from "./observation/follow-up.js";
+import { backlogEvent, delayedBacklogEvent } from "./observation/follow-up.js";
 import { createObserverActivities, observerFunctions } from "./observer-function.js";
 
 const store = new DrizzleAgentStore();
@@ -43,6 +44,9 @@ let flow: FlowHarness;
 /** Whether a fire's model resolves; one that doesn't fails the fire as a whole. */
 let configured: boolean;
 
+/** What a model call waits for before it answers. */
+let hold: () => Promise<void>;
+
 /** Which turns' memory extraction answers a 529, by the number they state. */
 let unavailable: (turn: number) => boolean;
 
@@ -51,6 +55,7 @@ const TURN_NUMBER = /The code of box (\d+) is/;
 /** Answers a memory prompt with the one fact its turn states, and any other with nothing. */
 const provider = mockProvider({
   chat: vi.fn(async (params: ChatParams): Promise<LlmResponse> => {
+    await hold();
     const message = params.messages.flatMap((m) =>
       typeof m.content === "string" ? [m.content] : [],
     )[0];
@@ -114,6 +119,7 @@ afterAll(async () => {
 beforeEach(() => {
   unavailable = () => false;
   configured = true;
+  hold = async () => {};
 });
 
 interface Seeded {
@@ -331,18 +337,55 @@ describe("a conversation with more unread turns than one fire takes", () => {
   }, async () => {
     const seeded = await seedConversation();
     await seedTurns(seeded, 401, 403);
+    const runId = randomUUID();
+    const queued = { conversationId: seeded.conversationId, chain: 1, runId };
+    const delayed = delayedBacklogEvent({ ...queued, delaySeconds: 3 });
+    await emit(delayed);
+    const timer = flow.temporal.client.workflow.getHandle(
+      flowWorkflowId("observer-backlog-delay", delayed.id),
+    );
+    await until(
+      async () => (await timer.describe().catch(() => null))?.status.name === "RUNNING",
+      30_000,
+    );
     await runInTx((tx) =>
       tx.update(profiles).set({ private: true }).where(eq(profiles.id, seeded.profileId)),
     );
 
-    const runId = randomUUID();
-    const event = backlogEvent({ conversationId: seeded.conversationId, chain: 1, runId });
-    await emit(event);
+    const event = backlogEvent(queued);
     expect(await outcomeOf(flowWorkflowId("observer-backlog", event.id))).toEqual({
       status: "skipped",
       reason: "private_profile",
     });
     expect(await read(seeded)).toEqual({ corrections: 0, memories: 0 });
     expect(retainedBoxes(401, 403)).toEqual([]);
+  });
+
+  it("asks for no follow-up when its fire is cancelled", { timeout: 60_000 }, async () => {
+    const seeded = await seedConversation();
+    await seedTurns(seeded, 501, 503);
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    hold = async () => {
+      reading.resolve();
+      await release.promise;
+    };
+
+    const fire = await idle(seeded.conversationId);
+    await reading.promise;
+    await flow.temporal.client.workflow.getHandle(fire).cancel();
+    const outcome = await outcomeOf(fire);
+    release.resolve();
+
+    expect(outcome).toBeInstanceOf(WorkflowFailedError);
+    expect(outcome instanceof WorkflowFailedError && outcome.cause).toBeInstanceOf(
+      CancelledFailure,
+    );
+    const { events } = await flow.temporal.client.workflow.getHandle(fire).fetchHistory();
+    const scheduled = events?.map(
+      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name,
+    );
+    expect(scheduled).toContain("observeCorrectionTurn");
+    expect(scheduled).not.toContain("emit");
   });
 });

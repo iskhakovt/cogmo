@@ -22,10 +22,10 @@
  * A fire takes a bounded number of turns per phase and, with turns left, asks
  * for a follow-up fire (design/observation.md → Follow-ups).
  *
- * Each step is an `ObserverCalls` call: an activity of `observerWorkflow`
- * on `conversation/idle` or `observer/backlog`, or a direct call under
- * `/reflect`. Calls take and
- * return ids, counts and verdicts, never message text or memory content.
+ * Each step is an `ObserverCalls` call: an activity of `observerWorkflow` on
+ * `conversation/idle` or `observer/backlog`, or a direct call under `/reflect`.
+ * Calls take and return ids, counts and verdicts, never message text or memory
+ * content.
  * The phases are independent: a step that fails after its retries costs its
  * own phase, which reports an empty result (a turn phase: the turns it
  * finished before the failure), and the rest of the fire still runs and

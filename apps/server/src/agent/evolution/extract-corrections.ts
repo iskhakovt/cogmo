@@ -60,7 +60,7 @@ export interface ExtractionResult {
   outOfScopeReinforcementsSkipped: number;
   /** Contradictions of a rule still learning on a channel the conversation isn't on: logged, not applied. */
   outOfScopeContradictionsSkipped: number;
-  /** Reinforcements naming no listed rule, one retired or merged since the list was read, or one contradicted after the turn. */
+  /** Reinforcements naming no listed rule, one retired or merged since the list was read, or one contradicted or withdrawn after the turn. */
   unknownRuleReinforcementsSkipped: number;
   consolidationNeeded: boolean;
 }
@@ -324,23 +324,9 @@ export async function applyCorrections(
         );
         continue;
       }
-      const withdrawn = await store.wasRuleRetiredSince(tx, {
-        text: correction.rule,
-        channelType,
-        since: args.saidAt,
-        profileId: scope.profileId,
-        userId: scope.userId,
-      });
-      if (withdrawn) {
-        logger.info(
-          { rule: correction.rule, channelType, reasoning: correction.reasoning },
-          "extraction: new correction repeats a rule withdrawn after its turn — dropped",
-        );
-        continue;
-      }
     }
 
-    let existingRuleId: string | null = null;
+    let existingRule: LabelledRule | null = null;
     if (correction.action === "reinforce") {
       const matchedRule = rulesByLabel.get(correction.matchedExistingRuleId);
       if (matchedRule === undefined) {
@@ -368,12 +354,31 @@ export async function applyCorrections(
         );
         continue;
       }
-      existingRuleId = matchedRule.id;
+      existingRule = matchedRule;
+    }
+
+    const target =
+      existingRule === null
+        ? { text: correction.rule, channelType }
+        : { text: existingRule.rule, channelType: existingRule.channelType };
+    const withdrawn = await store.wasRuleRetiredSince(tx, {
+      ...target,
+      since: args.saidAt,
+      profileId: scope.profileId,
+      userId: scope.userId,
+    });
+    if (withdrawn) {
+      if (existingRule !== null) unknownRuleReinforcementsSkipped++;
+      logger.info(
+        { rule: target.text, channelType: target.channelType, reasoning: correction.reasoning },
+        "extraction: correction rests on a turn before its rule was withdrawn — dropped",
+      );
+      continue;
     }
 
     const result = await applyCorrection(tx, correction, {
       channelType,
-      existingRuleId,
+      existingRuleId: existingRule?.id ?? null,
       saidAt: args.saidAt,
       store,
     });
@@ -384,7 +389,7 @@ export async function applyCorrections(
     match(result)
       .with({ kind: "stale" }, () => {
         logger.warn(
-          { rule: correction.rule, matchedId: existingRuleId },
+          { rule: correction.rule, matchedId: existingRule?.id },
           "extraction: reinforce targets a rule retired or merged since it was listed, or contradicted after the turn — skipping",
         );
         unknownRuleReinforcementsSkipped++;

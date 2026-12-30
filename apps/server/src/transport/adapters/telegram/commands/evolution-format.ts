@@ -5,7 +5,7 @@ import {
   type FollowUpKind,
   type ObserverPhase,
   turnsLeft,
-} from "../../../../agent/evolution/index.js";
+} from "../../../../agent/evolution/event-schema.js";
 import type { EvolutionEventEntry } from "../../../transport.js";
 
 /**

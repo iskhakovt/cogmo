@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 describe("migration 0144", { timeout: 30_000 }, () => {
-  it("dates a rule by its retirement, else its contradiction, else its creation", async () => {
+  it("dates a rule by the turn that contradicted it, else its retirement, else its creation", async () => {
     await db.execute(sql`
       WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id),
       p AS (
@@ -44,7 +44,15 @@ describe("migration 0144", { timeout: 30_000 }, () => {
         INSERT INTO turn_observations
           (conversation_id, turn_cursor, turn_kind, phase, status, attempts, updated_at)
         SELECT c.id, uuidv7(), 'chat', 'corrections', 'applied', 0, '2026-02-02T00:00:00Z' FROM c
-        RETURNING id
+        RETURNING id, conversation_id, turn_cursor
+      ),
+      m AS (
+        INSERT INTO messages
+          (conversation_id, role, content, profile_id, model, last_inbound_message_id,
+           output_tokens, created_at)
+        SELECT o.conversation_id, 'user', '"no"', p.id, 'm', o.turn_cursor, -1,
+          '2026-01-15T00:00:00Z'
+        FROM o, p
       )
       INSERT INTO steering_rules
         (rule, category, status, source, priority, observation_count, created_at,
@@ -53,11 +61,13 @@ describe("migration 0144", { timeout: 30_000 }, () => {
         '2026-01-01T00:00:00Z',
         CASE WHEN r.contradicted THEN o.id END,
         CASE WHEN r.status = 'retired' THEN '2026-03-03T00:00:00Z'::timestamptz END,
-        CASE WHEN r.status = 'retired' THEN 'contradicted'::steering_rule_retired_reason END
+        CASE WHEN r.contradicted AND r.status = 'retired' THEN 'contradicted'::steering_rule_retired_reason
+          WHEN r.status = 'retired' THEN 'removed_by_user'::steering_rule_retired_reason END
       FROM o, (VALUES
         ('plain', 'live', false),
         ('contradicted', 'learning', true),
-        ('retired', 'retired', true)
+        ('contradicted twice', 'retired', true),
+        ('removed', 'retired', false)
       ) AS r (rule, status, contradicted)`);
 
     await applyFirstMigrations(client, BEFORE + 1);
@@ -67,8 +77,9 @@ describe("migration 0144", { timeout: 30_000 }, () => {
       .from(steeringRules);
     expect(Object.fromEntries(rows.map((r) => [r.rule, r.statedAt.toISOString()]))).toEqual({
       plain: "2026-01-01T00:00:00.000Z",
-      contradicted: "2026-02-02T00:00:00.000Z",
-      retired: "2026-03-03T00:00:00.000Z",
+      contradicted: "2026-01-15T00:00:00.000Z",
+      "contradicted twice": "2026-01-15T00:00:00.000Z",
+      removed: "2026-03-03T00:00:00.000Z",
     });
   });
 });
