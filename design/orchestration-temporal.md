@@ -327,14 +327,14 @@ Use cases keep returning `Result`. It converts once, in the wrapper that registe
 | A failure that retrying the activity can't fix: a provider's 4xx, missing config | `ApplicationFailure.create({ type, nonRetryable: true, details })`, the type being the error union's `kind`. `details` holds the error itself: kinds, ids, counts and statuses. |
 | A bug | A plain throw, with no kind. It retries to `maximumAttempts`; the workflow reads the untyped failure as `internal`. |
 
-**A failure an activity throws carries no text of its own.** History records a failure's message, stack and cause chain, and those can carry content: a failed statement's message lists its bound parameters. An activity interceptor on the worker (`scrubActivityFailures`, `src/temporal/scrub-failures.ts`) logs each throw's class, codes and stack frames, with the workflow, run and activity ids and none of the error's text (`loggableError`), at warn or above. What it rethrows holds:
+**A failure an activity throws carries no text of its own.** History records a failure's message, stack and cause chain, and those can carry content: a failed statement's message lists its bound parameters. An activity interceptor on the worker (`scrubActivityFailures`, `src/temporal/scrub-failures.ts`) logs the class, codes and stack frames of each throw but an asynchronous completion (`CompleteAsyncError`), with the workflow, run and activity ids and none of the error's text (`loggableError`), at warn or above. What it rethrows holds:
 
 | Thrown | Rethrown |
 |-|-|
 | An `ApplicationFailure` | Its type (also as the message), retry flags and details. These pass unchanged, so they must be content-free: kinds, ids, counts and statuses |
 | Anything untyped | Its class name as the type and a generic message, retryable |
 | After the activity's cancellation fired: a `CancelledFailure`, or an abort error (the SDK's `isAbortError`) | A `CancelledFailure` or an `AbortError` with a generic message, so the worker reports the cancellation, pause or reset it would have |
-| After it fired, anything else | As untyped. A model call or a statement cut off by the abort throws as itself, so the Observer's heartbeating steps turn such a throw into a `CancelledFailure` themselves (`heartbeatingStep`) |
+| After it fired, anything else | As the first two rows, not as a cancellation. A model call or a statement cut off by the abort throws untyped, so the Observer's heartbeating steps turn such a throw into a `CancelledFailure` themselves (`heartbeatingStep`) |
 
 - **Outside the interceptor:** an argument that fails to decode before the activity runs, or a result that fails to encode after it returns. The SDK's failure quotes only the malformed value.
 - **A contract error's schema issues** can quote the data they reject, so they reach neither history nor the log. A refresh's text is logged where the activity returns it.
@@ -403,11 +403,11 @@ stateDiagram-v2
 | | Under the bootstrap lock | What it does |
 |-|-|-|
 | 1 | Yes (`boot/locked-bootstrap.ts`) | The guards, then the migrations, then the skills repo's layout and toolchain commits to its `main` |
-| 2 | No | Object storage, Hindsight and Temporal are checked |
-| 3 | Yes (`bootstrapRuntime`, `agent/cutover/run-cutover.ts`) | The row is read, or inserted when the table is empty (`INSERT … ON CONFLICT DO NOTHING`, then a read); the [steps](temporal-rebuild.md#the-steps) run on the Temporal client alone; the row moves to `done` |
+| 2 | No | Object storage, Hindsight and Temporal are checked, then that the current row names this namespace |
+| 3 | Yes (`bootstrapRuntime`, `agent/cutover/run-cutover.ts`) | The row is read, or inserted when the table is empty (`INSERT … ON CONFLICT DO NOTHING`, then a read); the [steps](temporal-rebuild.md#the-steps) run, dispatching through the Temporal client alone, with no worker; the row moves to `done` |
 | 4 | No | The owed-event relay, the channels, the Schedules' reconcile, the worker, the web UI and the connector servers start |
 
-- **Nothing is admitted before `done`**, so the re-arm races no new work. The lock (`db/bootstrap-lock.ts`) is a session advisory lock: a concurrent boot waits on it, then reads `done`. If the lock's connection dies mid-run, [the fence](temporal-rebuild.md#the-steps) stops this boot.
+- **Nothing is admitted before `done`**, so the re-arm races no new work. The lock (`db/bootstrap-lock.ts`) is a session advisory lock: a concurrent boot waits on it, then reads `done`. If the lock's connection dies mid-run, [the fence](temporal-rebuild.md#the-steps) stops this boot once another has finished; otherwise its steps run on and it fails at the unlock.
 - **The guards refuse work only 2.x can finish**, before anything is written, so 2.x starts again on the same data with no restore. They pass on a database 3.x has already migrated.
 
   | Guard | Refuses while |
@@ -415,7 +415,8 @@ stateDiagram-v2
   | `checkNoUnfinishedGitRemoteTasks` | A non-terminal `coding_tasks` row has a `git-remote` assignment, from the removed Daytona backend ([sandbox.md](sandbox.md#operator-upgrade-confirmed) → Operator upgrade) |
   | `checkPipelineRunStages` | A non-terminal `pipeline_runs` row has a definition or outputs that don't parse, or a `current_stage` its definition lacks, or is `waiting_gate` where the re-arm can start no waiter ([stage-workflow.md → Cutover](stage-workflow.md#cutover)) |
 
-- **What needs the restore.** Settings and the sandbox daemon are checked before step 1. A failure in step 2 leaves a migrated database, and maybe a changed skills repo, with no cutover row. That is why the database and the skills repo are backed up and restored together.
+- **The remedy for a refused pipeline run is on 2.x** ([deploy.md → Pipeline runs the major can't carry over](../deploy.md#pipeline-runs-the-major-cant-carry-over)). Waiting is not one: a gate's timeout that proceeds marks such a run `completed` with its stage never run, and a `running` one fails `unknown_stage` at its next `pipeline/stage.due`.
+- **What needs the restore.** The settings' schema, the sandbox daemon and the guards are checked before anything is written. Any later failure, a missing `COGMO_MASTER_KEY` or an unreachable Temporal among them, may leave a migrated database and a changed skills repo with no cutover row. That is why the database and the skills repo are backed up and restored together.
 
 ### Bounds
 
@@ -424,20 +425,20 @@ A re-arm reads only rows created before the cutover row. Inbounds and replies ar
 | Item | Re-armed when |
 |-|-|
 | A waiting inbound, each conversation's newest | Received within an hour before the stop, and within 24 hours before the cutover row |
-| An idle timer | The conversation's newest reply is younger than the idle timeout at the stop, and within the same 24 hours |
+| An idle timer | The conversation's newest chat reply is younger than the idle timeout at the stop, and within the same 24 hours |
 
-The stop's proxy is the newest `inbound_messages` or `messages` `created_at` before the row, since nothing writes either while cogmo is down. The bounds are exclusive. A re-armed idle timer fires a full idle timeout after the worker starts.
+The stop's proxy is the newest `inbound_messages` or `messages` `created_at` before the row, since nothing writes either while cogmo is down. The bounds are exclusive. A re-armed idle timer fires a full idle timeout after the worker starts. The idle bound is a cutoff, not proof that a timer fired: one that had fired fires again, and costs an Observer run that finds nothing new.
 
 ### What is re-armed
 
-The steps are [temporal-rebuild.md's](temporal-rebuild.md#the-steps), run once each under ids that make a repeat land on the same work. This is what each covers at the move from Inngest:
+The steps are [temporal-rebuild.md's](temporal-rebuild.md#the-steps), each under ids that make a repeat land on the same work, but for a gate, which moves to one more waiter. This is what each covers at the move from Inngest:
 
 | Pending in Inngest | Truth in Postgres | Re-arm |
 |-|-|-|
 | A debounce window; a queued or running turn | Waiting inbound rows, in a cooldown or not | `inbound/arrived` for each conversation's newest |
-| An idle timer | The conversation's newest reply | `response/ready` for it |
+| An idle timer | The conversation's newest chat reply | `response/ready` for it |
 | A gate waiter | Runs in `waiting_gate` | A new waiter with the gate's full timeout and reminders; no second keyboard |
-| A coding task's trigger, a plan's approval or its keyboard | Tasks in `queued`, `awaiting_approval`, `pending_verify`, `pending_fix` | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)). With no coding sandbox configured they fail `cutover_abandoned` |
+| A coding task's trigger, a plan's approval or its keyboard | Tasks in `queued`, `awaiting_approval`, `pending_verify`, `pending_fix` | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)). With no coding sandbox configured they fail `cutover_abandoned`, but for a `user` plan still waiting for its approval |
 | A running coding orchestrator | Tasks in `planning`, `executing`, `verifying`, `pushed` | Failed `cutover_abandoned`, a `pushed` task's open PR attached first |
 | A stage run or its trigger | Runs in `running` | `pipeline/stage.due` under the handover's id: the stage runs again |
 | A boundary waiter; a skill run | `boundary_pending`, `skill_runs` | Nothing: `boundary-janitor` and `skill-runs-sweeper` find them |
@@ -450,7 +451,7 @@ The steps are [temporal-rebuild.md's](temporal-rebuild.md#the-steps), run once e
 |-|-|
 | A reply persisted and not yet delivered | Its delivery; the transcript holds it |
 | A turn that had streamed and not persisted its reply | Answered again: the user sees the partial stream, then a full reply |
-| A pipeline stage | Runs again, its model calls billed again and its tool effects repeated where no key dedups them. Inngest's run listing for `pipeline-stage-runner` shows one in flight, as a reading and not a certificate |
+| A pipeline stage | Runs again, its model calls billed again and its tool effects repeated where no key dedups them. Inngest's run listing (`/v2/runs`) for `pipeline-stage-runner`, read just before cogmo is stopped, shows one in flight, as a reading and not a certificate |
 | A gate's prompt not yet posted | The keyboard; the new waiter's reminders and timeout apply |
 | A tap on a gate | The tap: the user taps again, or the timeout applies |
 | A parked gate's elapsed wait | Its deadline and reminders start again |
@@ -459,6 +460,7 @@ The steps are [temporal-rebuild.md's](temporal-rebuild.md#the-steps), run once e
 | Cron ticks during the stop | Late, not lost |
 | A skill deploy outcome, coding failure notice, skill auto-registration or other coding leaf event | Not repeated; the row says what happened. Run branches are the operator's to delete |
 | An Observer run | Its turns wait for the conversation's next fire |
+| A failed run's `conversation/errored` | The cooldown it would have set |
 | A coding task failed `cutover_abandoned` | Its run's work: the worktree and branch stay on the host, and a PR whose lookup failed stays untracked |
 | An inbound outside the bounds | Answered at the conversation's next arrival |
 | An idle timer outside the bounds | One Observer fire, until the conversation's next reply |

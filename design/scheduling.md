@@ -55,7 +55,7 @@ scheduled_tasks (
 );
 ```
 
-- **The ticker**, `scheduled-task-ticker` (`agent/scheduling/ticker.ts`), is one cron function per deployment: every minute, overlap `SKIP`. Its one activity, `advanceDueScheduledTasks`, has one attempt. It locks the due rows (`FOR UPDATE SKIP LOCKED`, at most 100) and, in one transaction, writes the fire of each one's slot, advances the row and owes its `agent/scheduled-task.fire`. It then wakes the relay, and sweeps old fires in a second transaction.
+- **The ticker**, `scheduled-task-ticker` (`agent/scheduling/ticker.ts`), is one cron function per deployment: every minute, overlap `SKIP`. Its one activity, `advanceDueScheduledTasks`, has one attempt. It locks the due rows (`FOR UPDATE SKIP LOCKED`, at most 100) and, in one transaction, writes the fire of each one's slot, advances the row and, unless the slot has already expired, owes its `agent/scheduled-task.fire`. It then wakes the relay, and in a second transaction expires overdue fires and prunes old ones.
 - **The fire function**, `scheduled-task-fire`, admits one fire ([The fire function](#the-fire-function)). The admission commits a synthetic inbound with its owed `inbound/arrived`, and the turn starts from there.
 
 | Alternative | Why not |
@@ -271,7 +271,7 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 4. **Recovery of a fire nothing claims is manual**; revisit with a durable failure signal if such fires recur.
 5. **Skills take the lateness rule only** `[proposed]` ([skills.md → Cron fires](skills.md#cron-fires-proposed)); their fire's recovery is S12's.
 
-Quartz, Airflow, APScheduler and systemd timers all coalesce missed runs, and most take a configurable grace. A cutoff at the next occurrence is cogmo's own default.
+Quartz, Airflow and APScheduler coalesce missed runs by default; Kubernetes, APScheduler and Temporal take a configurable deadline. A cutoff at the next occurrence is cogmo's own default.
 
 ### Idempotency, drift, catch-up
 

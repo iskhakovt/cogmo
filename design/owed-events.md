@@ -52,7 +52,7 @@ Every post-commit emit, classified by the rule. A handover to another Temporal (
 | `turn/wake` (`turn-wake-<inbound/ready id>`) | `routeWake` ([turn-workflow.md → Routing a wake](turn-workflow.md#routing-a-wake)), for a window wake with pending rows that finds no turn held, and for every settlement and lapse wake | Recorded in the routing transaction | Owed: the relay's acceptance is the lane's enqueue |
 | `pipeline/stage.due` (advance), `pipeline/gate.pending`, `pipeline/gate.settled` | `finishStage`, the gate resolver's resolution, `parkStageAtGate`, a gate's resume ([stage-workflow.md → Ids and events](stage-workflow.md#ids-and-events)) | Recorded with the write that owes it: `gate.settled` with the gate's claim and `stage.due` with its advance (`agent/pipeline/resolve-gate.ts`), `stage.due` with the finished stage's (`finish-stage.ts`), `gate.pending` with the park (`park-stage-at-gate.ts`), a resume or a handover's re-arm (`start-next-gate-waiter.ts`); `cogmo pipeline resume` records `stage.due` for a running stage with no held turn, under an id of its own (`resume-run.ts`) | Owed, recorded with the cursor's move: a retry after the commit finds the cursor moved |
 
-A workflow that ran its write again after a lost result would find the row moved and write nothing, so the coding orchestrators, the turn and the stage record what they owe with the write.
+A workflow that ran its write again after a lost result would find the row moved and write nothing, so the coding orchestrators, the turn and the stage record what they owe with the write. A tool's use case (`coding/task/start`, `start_pipeline`) records too, since its handler returns text, not events.
 
 ## Consumer guards
 
@@ -79,14 +79,14 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 | `conversation/cooldown/lapse-armed` | `cooldown-lapse-wake` | One run per write key; `checkCooldownLapse` emits only for its own epoch elapsed or cleared |
 | `pipeline/gate.pending` | The gate waiter and the gate prompt | The waiter's idempotency on the gate key and its generation, and `isPipelineGateParked` on both; the prompt posts only for generation 0, while the run is parked at that key; past retention a gate still parked gets a second keyboard, and both settle it ([stage-workflow.md → Ids and events](stage-workflow.md#ids-and-events)) |
 | `pipeline/gate.settled` | The gate waiter's `cancelOn` | It names one gate key and waiter, whose gate has left the park for good: a duplicate or late delivery cancels a waiter that is closed, ignored as above, or one that would have ended at its next check |
-| `inbound/ready` (`origin: window`, `cogmo turn wake`) | `route-wake`, then admission: both read the rows' `batch_status`, so a repeat with nothing `pending` is `none` |
+| `inbound/ready` (`origin: window`, `cogmo turn wake`) | `route-wake`, then admission | Both read the rows' `batch_status`, so a repeat with nothing `pending` is `none` |
 | `inbound/ready` (`origin: settlement`) | Admission (`agent/turn/admit-wake.ts`), through `route-wake` and `turn/wake`, with no debounce window | The wake names the settled turn, and admission may take only that turn's deferred rows (and an `abandoned` or `released` turn's own) that are still `pending`. The first admission to process it moves the turn's `settlement_wake` from `owed` or `redriven` to `consumed` in its transaction, whatever its outcome, so a duplicate reads `stale` and skips, even when the rows are `pending` again; a newer arrival is never in the set, so it keeps its own window ([turn-batching.md](turn-batching.md#admission)). |
 
-An event joins `OWED_EVENT_TYPES` only with a row here.
+An event joins `OWED_EVENT_TYPES` only with a row here, and each guard has a test that delivers its event twice and late.
 
 ## Unit and table `[confirmed]`
 
-**Unit:** one owed event. **Durable id:** the event's id, which every owed event carries and which derives from the rows its transaction wrote (`inbound-arrived-<inboundMessageId>`, `turn-settled-<turnId>`, `<taskId>:<scheduledFor>`). The builders in `temporal/events.ts` are the list. `cogmo turn wake` alone mints one, once per invocation.
+**Unit:** one owed event. **Durable id:** the event's id, which every owed event carries and which derives from the rows its transaction wrote (`inbound-arrived-<inboundMessageId>`, `turn-settled-<turnId>`, `<taskId>:<scheduledFor>`). The builders in `temporal/events.ts` are the list. An operator command (`cogmo turn wake`, `cogmo pipeline resume`) mints a part of its own, once per invocation; the hourly draft sweep and a handover add their run's or row's id.
 
 ```
 owed_events (
@@ -150,7 +150,7 @@ It doesn't await the wake: that would add the publish to the edge's latency, and
 
 A `refused` outcome means an earlier record under the same id was refused and is waiting for an operator. Where an id can recur (a ticker's fire, stamped with its slot), the use case's commit stands and it logs the outcome after the commit. Where every id is new in the transaction (an inbound's arrival, a boundary's resolution), the outcome is an invariant violation and the use case throws.
 
-A handover's re-arm looks its ids up first (`findRecorded`) and leaves the ones already recorded alone, whatever their payload. An event in `OWED_EVENT_TYPES` sent through `EventPublisher.send` after a commit is the bug class review checks for.
+A handover step whose ids may already be recorded goes through `oweAgain` (`agent/cutover/owe-again.ts`), which looks them up first (`findRecorded`) and leaves the ones already recorded alone, whatever their payload; `record` itself throws on another payload under a recorded id. An event in `OWED_EVENT_TYPES` sent through `EventPublisher.send` after a commit is the bug class review checks for.
 
 ## Relay `[confirmed]`
 
