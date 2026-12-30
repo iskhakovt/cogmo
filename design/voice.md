@@ -130,7 +130,7 @@ handle-message orchestrator (per-turn):
 ```
 the turn ends → a session whose adapter has sendVoice gets a `voice` row in reply_deliveries, if voiceMode:
   `owed`, or `skipped` (`no_text`) when the reply has no text
-  ↓ deliverToSession takes the row
+  ↓ deliverToSession takes the `owed` row
       if reply.text.length > the smallest voice_max_reply_chars of the conversation's channels and the session's own:
         // Above cap → text-only fallback with one-line note
         "(text reply too long for voice — see above)"
@@ -157,14 +157,14 @@ The turn's voice decision (`voiceMode`, frozen in the turn's `turn_inputs`) is d
 /voice clear              — clear conversation override; follow profile default
 ```
 
-Per-conversation. Mutates `conversations.voice_mode` through `Transport.conversations.setVoiceMode(handle, conversationId, mode | null)`, with the identity check and ACL of `setAlias` / `setProfile`. The mode is accepted whatever the channel: a session whose adapter has no `sendVoice` gets text only, without an error.
+Per-conversation. Mutates `conversations.voice_mode` through `Transport.conversations.setVoiceMode(handle, conversationId, mode | null)`, with an identity check and a check that the user owns the conversation. The mode is accepted whatever the channel: a session whose adapter has no `sendVoice` gets text only, without an error.
 
 ## Edge cases & policies `[confirmed]`
 
 - **Long replies.** See above. Cap = `channels.voice_max_reply_chars` (default 700, ~60s of speech). Above cap → text reply already streamed, plus the note above. No splitting.
 - **Generated artifact + voice.** Agent calls `send_document` while in voice mode. The document goes through `sendDocument`; voice plays only the reply's text.
 - **Mixed turn (voice in, image out).** Three Telegram messages: streamed text, photo, voice clip.
-- **Voice in on a `never` profile.** STT still runs, since the turn needs the text; the reply is text, with no hint that voice replies are off.
+- **Voice in while the mode is `never`.** STT still runs, since the turn needs the text; the reply is text, with no hint that voice replies are off.
 - **Voice config absent.** No voice_config row → `resolveVoiceMode` returns false unconditionally. Voice messages still arrive (they're content blocks); `prepareTurn` reads a voice batch with no speech-to-text configured as `auth` ([turn-workflow.md → Activities](turn-workflow.md#activities)), so the turn pauses, the user gets a notice, and the conversation's later messages wait until voice is configured. If the pause runs out after 24 hours the turn fails, and the next one pauses on the same voice message. Known gap, in `todo.md`.
 - **Cost runaway.** No automatic budget cap. The operator lowers `channels.voice_max_reply_chars`, or turns voice off with `/voice off` in a conversation. `UPDATE profiles SET voice_mode = 'never'` changes only conversations without a mode of their own. A daily cost ceiling is not built (`todo.md`).
 

@@ -33,7 +33,7 @@ interface LlmProvider {
 
 The metadata rides in the stream because the agent loop, the only consumer, drains every frame anyway: one iterable settles on every path by construction, and the fallback wrapper passes it through with `for await`. The loop fails an iteration whose stream ends without `done` or sends anything after it.
 
-**A reply the provider didn't finish is a failure.** `[confirmed]` An adapter yields `done` only once the provider has marked the reply complete; otherwise it throws `UnfinishedReplyError`, which has no HTTP status and so is retried as the dropped connection it stands for (Class A in [agent-resilience.md](agent-resilience.md)). A retry takes back what the failed attempt streamed. The usage the provider reported is recorded all the same.
+**A reply the provider didn't finish is a failure.** `[confirmed]` An adapter yields `done` only once the provider has marked the reply complete; otherwise it throws `UnfinishedReplyError`, which has no HTTP status and so is retried as the dropped connection it stands for (Class A in [agent-resilience.md](agent-resilience.md)). A retry asks the channel to take back what the failed attempt streamed ([turn-workflow.md](turn-workflow.md) → Streaming and delivery has the limits). The usage the provider reported is recorded all the same.
 
 - **Anthropic:** a `message_delta` with a stop reason, or `message_stop`. Every content block comes before both.
 - **OpenAI-compatible:** a finish reason, or the closing usage chunk (`choices: []`, with no choices after it), which OpenAI doesn't send for an interrupted stream. The chunk counts because some servers finish a reply without a reason (reported for some Groq models); it is then read as `end_turn`. Usage on a chunk that has choices doesn't count, since a server may send it with every chunk.
@@ -166,7 +166,7 @@ Use cases for `user_selectable = false`:
 
 - **Internal models** — a cheap haiku used for summarization or extraction shouldn't appear as a user-pickable conversational model.
 - **Experimental/preview models** — admin wants to route them via `model_providers` without exposing them to users until validated.
-- **Deprecation** — flip the flag to retire a model from the picker without removing the routing entry; existing profiles keep working until the user picks a different one.
+- **Deprecation** — clear the flag on every route of a model to retire it from the picker without removing the routes, which still serve it; existing profiles keep working until the user picks a different one.
 
 Setup and `cogmo model add` create every row selectable; only SQL turns `user_selectable` off (`todo.md`).
 
@@ -180,7 +180,7 @@ The resolver memoizes by model. The first time a model is seen the resolver read
 
 Every candidate in `listProvidersForModel(model)` is wrapped in a `FallbackLlmProvider` (see [Fallback](#fallback-confirmed)) — consumers receive a plain `LlmProvider` and never see the chain, even when there is only one row (which then has no next candidate to try).
 
-`handle-message` resolves the turn's model in each activity that calls it, and uses the returned provider for streaming, summarization, and `countTokens`. When `summarization_model` differs from `model`, summarization gets its own resolution — which can land on a different provider entirely (e.g., main turn on Anthropic, summarization on a cheap haiku via OpenRouter). The Observer fixes its extraction model once per fire, and each of its activities resolves that model.
+`handle-message` resolves the turn's model in each activity that calls it, and uses the returned provider for streaming, summarization, and `countTokens`. When `summarization_model` differs from `model`, summarization gets its own resolution — which can land on a different provider entirely (e.g., main turn on Anthropic, summarization on a cheap haiku via OpenRouter). The Observer fixes its extraction model once per fire, and each activity that calls it resolves it.
 
 ## Fallback `[confirmed]`
 
@@ -209,7 +209,7 @@ Every candidate in `listProvidersForModel(model)` is tried in position-ASC order
 
 ### Streaming
 
-Streaming fallback applies **only to pre-stream failures**. The wrapper iterates the candidate's stream with `for await` inside a try/catch — if it fails with a transient error before its first frame is forwarded, we move to the next candidate. Once a frame has been yielded to the consumer, we are committed: mid-stream errors propagate, the loop classifies them and repairs, retries, degrades or ends the turn ([agent-resilience.md](agent-resilience.md)), and a retry takes back what the failed attempt streamed. A consumer that stops early returns the wrapper's stream, and `for await` returns the candidate's in turn, so the candidate's request is aborted.
+Streaming fallback applies **only to pre-stream failures**. The wrapper iterates the candidate's stream with `for await` inside a try/catch — if it fails with a transient error before its first frame is forwarded, we move to the next candidate. Once a frame has been yielded to the consumer, we are committed: mid-stream errors propagate, the loop classifies them and repairs, retries, degrades or ends the turn ([agent-resilience.md](agent-resilience.md)), and a retry asks the channel to take back what the failed attempt streamed. A consumer that stops early returns the wrapper's stream, and `for await` returns the candidate's in turn, so the candidate's request is aborted.
 
 This rule avoids two failure modes: yielding duplicated content (the agent sees the primary's tokens then restarts on the fallback), and losing context mid-turn (a tool call emitted by the primary, then a different model continuing from where it didn't start). Pre-stream recovery is safe because nothing has been committed yet.
 
@@ -252,7 +252,7 @@ Model limits (context window + max output tokens) come from a three-layer resolv
    - **Bundled.** `data/litellm-models.json`, regenerated from both sources with `pnpm tsx scripts/refresh-litellm-models.ts` and shipped with each release. It answers before the first refresh, when the refresh is off, and for ids the live copy lacks (retired or dropped upstream).
 
    The loader (`src/llm/litellm-data.ts`) normalizes lookup keys through a small alias ladder — `x-ai/grok-4.3` tries `openrouter/x-ai/grok-4.3` and then `xai/grok-4.3`, `openrouter/<x>` strips the prefix, etc. — so within each copy an OpenRouter slug finds the entry LiteLLM keys under the exact id, then OpenRouter's own, then a vendor-direct one. The whole ladder runs against the live copy before the bundled one, so a live entry under any alias beats a bundled one.
-3. **Conservative default.** 128k context / 4k max output, with a one-time `WARN` log per unknown model. Compaction errs on the side of firing too early rather than overrunning the upstream's real limit.
+3. **Conservative default.** 128k context / 4k max output, with a `WARN` log once per model that takes both limits from here. Compaction errs on the side of firing too early rather than overrunning the upstream's real limit.
 
 `resolveLimits` never throws — unknown models fall to the default. Callers receive the row's limits in the `ResolvedLlm`. In a fallback chain the primary row's limits apply, whichever candidate answers.
 

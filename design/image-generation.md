@@ -126,7 +126,7 @@ Two layers, for `openai_compatible` and `venice` providers:
 
 The catalog is loaded **live** from `image_models WHERE user_selectable = true`, joined with their `image_providers`. The `ImageToolsLoader` (`src/agent/image-tools-loader.ts`) re-queries when a turn's inputs are frozen, which fixes the tool the model sees for that turn, and again in each `toolCall` activity, for the handler. It rebuilds the Zod enum + tool description from the current rows — so wizard / CLI CRUD takes effect on the next message, not the next process restart, and a model deleted mid-turn is gone for that turn's later calls. Provider adapter instances (`buildImageProvider` output) are cached inside the loader by row id and a fingerprint of the row, so each SDK client is decrypted + constructed once per process until its row changes; only the catalog rows themselves are re-read each time (two cheap selects on small tables). The fingerprint holds the secret's id, not its value, so a key replaced under the same name takes a restart. Voice reloads the same way, and takes a replaced key too ([voice.md](voice.md#hot-reload-confirmed)); `LlmProviderResolver` doesn't yet (`todo.md`).
 
-The model picks by slug, the last path segment of a model's `name`.
+The model picks by slug, the last path segment of a model's `name`. With no `model` in the call, the first selectable model by full `name` is used.
 
 **Retry semantics:** `generateImage` is wrapped in `withRetry({ retries: 2 })`. A provider error the SDK marks not retryable (`APICallError.isRetryable === false`: 400, 401, 403, 422) ends the retries as an `ImageFailure` value. 429 (rate limit) and 5xx fall through to the default exponential-backoff retry. This mirrors `web-tools.ts` for transport-level external API calls.
 
@@ -241,9 +241,9 @@ Support for aspect ratios, a seed, a reference image and a negative prompt varie
 The wizard surfaces two distinct entry points:
 
 - **`stepConfigureOptionalTools`** handles fal — a single `fal_api_key` prompt. The boot-time `ensureFalImageDefaults` seed wires the canonical 9-model catalog automatically, so the wizard doesn't ask the operator to pick fal models one by one.
-- **`stepConfigureImageProviders`** (`src/setup/wizard/image-providers.ts`) handles `openai_compatible` and `venice` providers — Venice.ai (native API), OpenAI dall-e, custom inference servers. Asks for the provider type first, then prompts for name + base URL + API key (+ `safe_mode` default when type=venice), then loops "add a model? (name, model_string, description, ratios, seed, image-input, negative-prompt)" until the operator declines. Same domain functions back the `cogmo image-provider` / `cogmo image-model` CLI commands — no behaviour drift between wizard and CLI.
+- **`stepConfigureImageProviders`** (`src/setup/wizard/image-providers.ts`) handles `openai_compatible` and `venice` providers — Venice.ai (native API), OpenAI dall-e, custom inference servers. Asks for the provider type first, then prompts for name + base URL + API key (+ `safe_mode` default when type=venice), then loops "add a model? (name, model_string, description, ratios, seed, image-input, negative-prompt)" until the operator declines. `cogmo image-provider` and `cogmo image-model` write through the same store methods.
 
-Both surfaces are hot-reload-aware: changes take effect on the next message turn, not on process restart. A key replaced with `cogmo secrets set` is the exception.
+Both surfaces are hot-reload-aware: changes take effect on the next message turn, not on process restart. Two cases take a restart: the first fal key, since boot seeds fal's provider and models, and a key replaced with `cogmo secrets set`.
 
 Deleting an `image_providers` row cascades to its `image_models`. Deleting an `image_models` row removes it from the live tool catalog without affecting historical messages — `messages.content` carries the tool call by `name` only, not by FK.
 
@@ -269,7 +269,7 @@ llmock doesn't cover fal.ai's endpoints or CDN downloads.
 
 Fixtures live in `test/fixtures/fal/`: the response, with its URL rewritten to a mock CDN, and the image bytes.
 
-**Fixture key:** `{model-slug}-{sha256(model:prompt:image_size:seed):12}`. Stable across runs for same input, collision-safe across different inputs. `image_size` is fal's native request field (string preset like `"landscape_16_9"` or `{width, height}` object); we normalize to a stable string before hashing.
+**Fixture key:** `{model-slug}-{sha256(model:prompt:image_size:seed):12}`. Stable across runs. A request that differs in any other field, such as `negative_prompt`, gets the same key. `image_size` is fal's native request field (string preset like `"landscape_16_9"` or `{width, height}` object); we normalize to a stable string before hashing.
 
 **Modes:**
 - **Replay (default, CI):** handler loads `{key}.json` from disk, returns it (with pre-rewritten mock CDN URL `https://fal.media-mock.test/{key}.{ext}`). The SDK then fetches that URL, which routes back to the same handler and returns `{key}.{ext}` bytes. Unmatched fal URLs return 503 (strict).
