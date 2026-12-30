@@ -12,6 +12,9 @@ import { loggableError } from "../../util/loggable-error.js";
 import type { McpToolDescriptor } from "../config.js";
 import type { McpSessionEnded } from "../errors.js";
 
+/** A listing longer than this is a server whose cursors never end. */
+const MAX_TOOL_PAGES = 100;
+
 /**
  * The connection-shape the rest of the MCP module depends on. Decoupled
  * from the SDK so the pool / adapter / registry can be unit-tested with a
@@ -27,6 +30,7 @@ export interface McpConnection {
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<Result<unknown, McpSessionEnded>>;
+  /** Every tool the server offers, across the pages of `tools/list`. */
   listTools(): Promise<readonly McpToolDescriptor[]>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
@@ -153,12 +157,21 @@ export class SdkMcpConnection implements McpConnection {
 
   async listTools(): Promise<readonly McpToolDescriptor[]> {
     if (this.#closed) throw new Error("MCP connection is closed");
-    const result = await this.#client.listTools();
-    return result.tools.map((t) => ({
-      name: t.name,
-      description: t.description ?? "",
-      inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
-    }));
+    const tools: McpToolDescriptor[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+      const result = await this.#client.listTools(cursor === undefined ? {} : { cursor });
+      tools.push(
+        ...result.tools.map((t) => ({
+          name: t.name,
+          description: t.description ?? "",
+          inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
+        })),
+      );
+      cursor = result.nextCursor;
+      if (cursor === undefined) return tools;
+    }
+    throw new Error(`tools/list did not end after ${MAX_TOOL_PAGES} pages`);
   }
 
   onToolsChanged(cb: () => void): () => void {

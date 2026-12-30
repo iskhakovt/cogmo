@@ -1,0 +1,1 @@
+Approving an MCP server pins every tool it offers. A server that splits its tool list into pages had only the first page read, so the rest never appeared in `/mcp` and could not be approved. A server whose list doesn't end after 100 pages fails the approval with that reason.

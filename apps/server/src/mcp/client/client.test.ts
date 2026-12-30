@@ -8,10 +8,16 @@ import {
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { CallToolRequestSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
 import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { expectDefined } from "../../test/assertions.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import { SdkMcpConnection } from "./client.js";
 
@@ -59,6 +65,29 @@ function fakeClient(): FakeClientHandle {
       if (toolsChangedHandler) toolsChangedHandler();
     },
   } as unknown as FakeClientHandle;
+}
+
+/** A connection to an in-process server that answers `tools/list` with `page(cursor)`. */
+async function listingConnection(
+  page: (cursor: string | undefined) => { names: string[]; nextCursor?: string },
+): Promise<SdkMcpConnection> {
+  const server = new Server({ name: "paged", version: "1.0.0" }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+    const { names, nextCursor } = page(params?.cursor);
+    return {
+      tools: names.map((name) => ({ name, inputSchema: { type: "object" as const } })),
+      ...(nextCursor !== undefined && { nextCursor }),
+    };
+  });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  const conn = new SdkMcpConnection(
+    new Client({ name: "cogmo", version: "1.0.0" }),
+    clientSide,
+    SERVER_ID,
+  );
+  await conn.connect();
+  return conn;
 }
 
 describe("SdkMcpConnection", () => {
@@ -307,6 +336,26 @@ describe("SdkMcpConnection", () => {
     ["a timeout", new McpError(ErrorCode.RequestTimeout, "timed out"), "s-1"],
   ])("throws %s", async (_name, error, sessionId) => {
     await expect(failingCall(error, sessionId)).rejects.toBe(error);
+  });
+
+  it("lists the tools of every page the server answers with", async () => {
+    const pages = new Map<string | undefined, { names: string[]; nextCursor?: string }>([
+      [undefined, { names: ["a", "b"], nextCursor: "p2" }],
+      ["p2", { names: ["c"], nextCursor: "p3" }],
+      ["p3", { names: ["d"] }],
+    ]);
+    const conn = await listingConnection((cursor) => expectDefined(pages.get(cursor), "page"));
+
+    const tools = await conn.listTools();
+    expect(tools.map((t) => t.name)).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("fails the listing of a server whose pages never end", async () => {
+    const page = vi.fn(() => ({ names: ["a"], nextCursor: "again" }));
+    const conn = await listingConnection(page);
+
+    await expect(conn.listTools()).rejects.toThrow(/100 pages/);
+    expect(page).toHaveBeenCalledTimes(100);
   });
 
   it("rejects callTool / listTools after close", async () => {
