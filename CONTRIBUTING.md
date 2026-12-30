@@ -121,4 +121,4 @@ A commit whose message contains `[skip release]` (or `[release skip]`) is ignore
 
 ## Code style
 
-See [AGENTS.md](AGENTS.md) for the full style guide. The short version: idiomatic TypeScript, `function` declarations for named exports, ESM with `.js` extensions, `Result<T, E>` at boundaries, dependency injection over hard imports, strict encapsulation with `#private` fields, no dead code.
+See [.agents/rules/code-style.md](.agents/rules/code-style.md).

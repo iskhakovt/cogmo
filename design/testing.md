@@ -29,11 +29,9 @@ Use Vitest (fast, native TS, ESM). Test what's deterministic:
 
 Shared test factories in `src/test/factories.ts` — `mockAgentStore()`, `mockTransportStore()`, `mockTransport()`, `mockAdapter()`, etc.
 
-**Mock lifecycle:** `clearMocks` is on — Vitest 5's default, which `vitest.config.ts` inherits rather than declares. Vitest calls `.mockClear()` on every spy before each test. Call history (`mock.calls`, `mock.results`, `mock.instances`) resets; implementations and queued `*Once` values set outside the test do not. So a `beforeAll` that installs a `mockResolvedValue` keeps working, while an assertion that counts calls accumulated by an earlier test in the same file will not — count within the test that makes the calls. Dropping an implementation still needs an explicit `mockReset()`, and un-installing a `vi.spyOn` needs `mockRestore()` — `restoreMocks` is off.
+**Mock lifecycle:** call history resets before each test and implementations don't, so count calls inside the test that makes them (`.agents/rules/testing.md` → Principles). `vitest.config.ts` inherits `clearMocks` from Vitest rather than pinning it: a major that flips the default then breaks only a test that broke this rule.
 
-Nothing in the suite leans on the auto-clear today — it passes in full with `clearMocks: false`, because tests count calls within the test that makes them, as above. That is the point of the discipline: a Vitest major that flips the default would surface only in tests that broke the rule, which is why the setting is inherited rather than pinned in `vitest.config.ts`.
-
-**PGlite setup:** `src/test/pglite-setup.ts`, a global setup, builds a schema snapshot once per project that lists it, and again before each watch rerun: `src/test/pglite-snapshot.ts`, run as a process of its own so it imports the schema as it is on disk, applies it via `pushSchema` (PG18, so the schema's `uuidv7()` PK default resolves against core) and dumps the data directory. `createTestDatabase()` (`src/test/pglite.ts`) restores that dump into a fresh PGlite and returns the driver-agnostic `Database` type. `truncateAll()` empties every table between tests.
+**PGlite setup:** `.agents/rules/testing.md` → Store Tests with PGlite. The snapshot is built in a process of its own, so a watch rerun imports the schema as it is on disk.
 
 **Naming:** `.test.ts` suffix. `pnpm test`.
 
@@ -46,12 +44,9 @@ Docker services + app wired in-process. Tests the orchestration pipeline — deb
 - Every container definition lives in `dev/containers.ts`, shared with `scripts/dev-infra.ts` for local dev — including those a single test starts itself (`gitea()`). The `no-inline-test-container` lint rule keeps them there.
 - llmock (`@copilotkit/aimock`) runs in-process: one per test file for the app's calls, replaying that file's cassette, and one in `globalSetup` for Hindsight's
 - Hindsight reaches its llmock via `host.testcontainers.internal`, published by `exposeHostPort()` in `dev/containers.ts` — not `host-gateway`, which points into the wrong namespace under rootless Docker
-- Each test file runs against its own database, cloned from a template `globalSetup` migrates, and its own seeded user — so its own Hindsight bank
 - App modules imported directly — `bootstrap()` from `src/index.ts` wires everything
 
-**Isolation:** `test/integration-setup-per-file.ts` gives each file its own database, seeded user (so its own Hindsight bank), llmock, skills repo and Temporal task queue, in its worker slot's namespace, so one fork's events never run in another. Hindsight, RustFS, the Docker daemon and the MCP echo and Telegram mocks stay shared. `.agents/rules/testing.md` → Integration Test Isolation and Cassettes has the detail, the unmatched-request and unused-recording checks included.
-
-**Env injection:** `process.env` mutations in `globalSetup` propagate to Vitest test workers. Dynamic container URLs set via `process.env`, per-file values by the per-file setup, static values in `vitest.config.ts` `test.env`. Test files use normal top-level imports — `createEnv()` in `env.ts` sees all values.
+**Isolation:** each file has its own database, seeded user (so its own Hindsight bank), llmock, skills repo and Temporal task queue. `.agents/rules/testing.md` → Integration Test Isolation and Cassettes has the detail, how env values reach the workers included.
 
 **Naming:** `.integration.test.ts` suffix. `pnpm test:integration`.
 
@@ -67,7 +62,7 @@ Full deployment-like stack — cogmo runs from its release image. Smoke test.
 
 **Infrastructure:**
 - Testcontainers (PostgreSQL, Temporal, Hindsight, RustFS) — started in vitest `globalSetup`
-- llmock in-process — replaces both mock-anthropic container and Ollama
+- llmock in-process
 - App image: `E2E_IMAGE` when set, which is how CI hands over the tag its bake step
   produced; otherwise `globalSetup` runs `docker buildx bake --load cogmo-e2e`, the same
   bake file CI builds from. That target is `cogmo` minus the GHA cache, pinned to
@@ -115,7 +110,7 @@ Real provider APIs, for behaviour a replayed fixture can't show — recorded fix
 
 `src/test/skill-authoring.integration.test.ts` drives chat -> `delegate_coding` -> auto-register -> skill invoke on `LocalDockerSandboxClient`, against llmock and a Gitea remote. It proves that a user asking for a skill in chat gets a tool the agent calls on the next turn.
 
-**Why this tier.** The other tiers stop short of the composed seam. `claude-cli.integration.test.ts` runs the CLI's plan and execute on a planted file, with no git, task or register; `pipeline.integration.test.ts` doesn't exercise coding delegation; `skills.e2e.test.ts` registers and runs a wasm-tier skill through the CLI. This suite composes the coding task from plan to PR in a real task container, the commit and push from inside it, the skills repo's pre-submit on the pushed tip, auto-register and skill-tool registration.
+**Why this tier.** The other suites stop short of the composed seam. This one composes the coding task from plan to PR in a real task container, the commit and push from inside it, the skills repo's pre-submit on the pushed tip, auto-register and skill-tool registration.
 
 **Scenario.**
 
@@ -160,7 +155,7 @@ A fixture matches on the model, the turn index, whether the turn carries a tool 
 
 ## Coverage Patterns `[confirmed]`
 
-Concrete test recipes that should be applied alongside the tier guidance above. Distilled from the audit of Phase 6 P1 PRs (#76 / #78 / #80 / #86), shipped 2026-04-30.
+Concrete test recipes, applied alongside the tier guidance above.
 
 ### JSONB raw-SQL bypass tests
 
@@ -219,9 +214,7 @@ Reference: `src/transport/adapters/telegram/commands/repo.test.ts`; `src/agent/c
 
 ### Version-pinning canaries `[proposed]`
 
-Runtime deps with breaking-change history (octokit, dockerode, Claude CLI flag set) deserve explicit tests that the API surface our code uses still exists. Today a runtime regression only surfaces in integration tests; a unit-tier schema validation against the SDK's request/response types catches it earlier.
-
-Not built (progress.md → Phase 6 → Test infrastructure).
+Runtime deps with breaking-change history (octokit, dockerode, Claude CLI flag set) deserve explicit tests that the API surface our code uses still exists: a unit-tier check against the SDK's request/response types catches a regression before the integration tier does. Not built (progress.md → Phase 6 → Test infrastructure).
 
 ### Non-settling-promise regression guards
 
@@ -239,7 +232,7 @@ const err = await handle.wait().catch((e: Error) => e);
 expect(err).toMatchObject({ failure: { kind: "timed_out", deadline: "total" } });
 ```
 
-Reference: `src/sandbox/supervisor.test.ts → "timeoutMs: total cap on a held-open stream rejects wait() with a total-deadline ExecError"`. Motivating incident: a 4-day exec wedge on a half-closed stream ([changelog 2026-05-18](../changelog.d/2026-05-18-coding-exec-wedge-resilience.md)) had no unit-tier regression test because earlier tests modelled `wait()` as always-settling.
+Reference: `src/sandbox/supervisor.test.ts → "timeoutMs: total cap on a held-open stream rejects wait() with a total-deadline ExecError"`.
 
 ### Concurrency invariants
 
@@ -256,21 +249,7 @@ Reference: `src/agent/coding/streaming-registry.test.ts → describe("concurrenc
 
 ## LLM Tests (Non-Deterministic) `[research]`
 
-LLM outputs vary. Test with assertions on structure, not exact content:
-
-```typescript
-// Good: test structure
-const result = await extractMemories(transcript);
-expect(result).toBeArray();
-expect(result[0]).toHaveProperty('fact');
-expect(result[0]).toHaveProperty('network');
-expect(['world', 'bank', 'opinion', 'observation']).toContain(result[0].network);
-
-// Bad: test exact content
-expect(result[0].fact).toBe("User prefers dark mode");
-```
-
-For evolution Stage 4+, use LLM-as-judge rubrics with held-out test sets. Track scores over time — regression = prompt change broke something.
+What a model does is measured by the live tier's evals ([Live Tests](#live-tests-confirmed)). For evolution Stage 4+: LLM-as-judge rubrics over a held-out set, scores tracked over time.
 
 ## Mocking External Services `[confirmed]`
 

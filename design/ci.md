@@ -20,13 +20,13 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 
 ## Gate semantics `[confirmed]`
 
-Observed on this repo in November 2026; GitHub's documentation doesn't state these rules (Best practice → Several runs on one commit).
+Observed on this repo; GitHub's documentation doesn't state these rules (Best practice → Several runs on one commit).
 
 - **The required check.** The `main` ruleset requires one check, `Required Checks`, from GitHub Actions.
 - **Which run counts.** GitHub reads that check from the newest run of the CI workflow on the PR's head SHA.
-  - Older CI runs are ignored. #840 stayed blocked with every check green, because a label-triggered CI run newer than the full run reported no `Required Checks`.
-  - Runs of other workflows neither satisfy nor block it. #822, #831, #833 and #834 were mergeable with a CodeQL or Dependency Review run newest.
-- **When the check exists.** A run creates `Required Checks` only once every job it needs has finished; #837 and #838 had none mid-run. Until then the gate is pending.
+  - Older CI runs are ignored. A newer run that reports no `Required Checks` blocks the merge with every check green.
+  - Runs of other workflows neither satisfy nor block it.
+- **When the check exists.** A run creates `Required Checks` only once every job it needs has finished. Until then the gate is pending.
 - **Skips and reruns.** A job skipped by its `if:` reports success. A rerun adds an attempt to the same run, and the newest attempt is the run's result.
 
 Consequences:
@@ -60,23 +60,17 @@ Consequences:
 
 ### Measurements
 
-Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'s last 100 commits:
-
-- **Volume.** 4.2 PRs merge a day, 27% of them Dependabot's.
-- **Runs per merged head.** 1.05 for agent PRs, 2.24 for Dependabot's: Dependabot added `dependencies` and an ecosystem label to every PR, and CI then ran on each label.
-- **Latency.** The gate takes a median 8.7 min and 12.3 min at p90, from run start to `Required Checks`.
-  - Unit Tests, then running both unit projects, is the critical path: median 8.4 min, p90 11.7.
-  - Integration takes 3.5 min, web 0.8, and typecheck + lint + knip 0.7.
-- **Concurrency.** A code PR's CI run was 13 jobs (14 with E2E). CodeQL added 3, Dependency Review 1 and, on matching paths, Container E2E 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with parallel agent PRs.
-- **E2E on request.** 6 merged PRs in 36 days.
-- **Flakes.** 2 of the 31 heads with several runs had runs that disagreed on identical code (#669 E2E, #779 Unit Tests). #823 and #826 (2026-11-24) did the same, and reruns hid it.
-- **`main`.** One failed push run in 100 commits (#748, Unit Tests).
+- **Volume.** 4.2 PRs merge a day, 27% of them Dependabot's (150 PRs, October and November 2026). E2E was requested on 6 of them.
+- **Latency.** Median 9.9 min, 12.8 at p90, from a run's start to its last update (89 successful first runs of code PRs, 26 to 30 December 2026). On three of them Unit Tests took 7.5 to 9.4 min, Integration Tests 6.4 to 8.1, Container E2E 4.1 to 9.1 and Unit Tests (Pyodide) 3.8 to 4.8, so the longest job is usually Unit Tests and once was Container E2E on arm64.
+- **Concurrency.** A code PR's run takes 16 jobs, 17 with E2E, and CodeQL and Dependency Review add theirs. All draw on the account's 20 concurrent jobs on the Free plan, along with parallel PRs.
+- **Flakes.** 2 of the 31 heads with several runs had runs that disagreed on identical code.
+- **`main`.** One failed push run in 100 commits.
 
 ## Best practice `[research]`
 
-Researched November 2026; sources under References.
+Sources under References.
 
-- **Shape.** Well-run TypeScript monorepos keep one CI workflow: a change-detection job, path filtering inside the workflow, and an aggregator job as the one required check. Vitest, Vite and Astro all do this. Security linting and publishing live in workflows of their own. Biome runs about 28 workflows split by area, which works for an organization with a merge queue.
+- **Shape.** Well-run TypeScript monorepos (Vitest, Vite, Astro) keep one CI workflow: a change-detection job, path filtering inside the workflow, and an aggregator job as the one required check. Security linting and publishing live in workflows of their own.
 - **Path filters.** A workflow skipped by `on.paths` leaves its required check pending and blocks the merge, so required workflows filter inside the workflow, and the aggregator lists the skips it allows.
 - **Merge queue.** Available only to organization-owned public repos, or to organization repos on Enterprise Cloud. Under a queue, checks report on `merge_group` as well as `pull_request`, and the queue is where expensive suites usually run.
 - **Several runs on one commit.** No official tie-break rule exists. A GitHub Support reply quoted in community discussion #77942 says status checks "look up the status of the latest run". GitHub also advises unique job names across workflows.
@@ -103,35 +97,32 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **Live reads.** A rerun keeps its event payload, so CI reads from the API:
      - `changes` reads the PR's labels and fails when the read fails (R2);
      - PR Title reads the title, as Schema ⇒ design doc reads the body.
-   - **The label stays until removed.** While a PR carries `e2e`, every CI run on it includes E2E, and whoever added the label removes it. CI doesn't remove it: a removal can race a newer push's run reading the labels, and a rerun of a Dependabot run lacks the write access. E2E was requested on 6 merged PRs in 36 days, so the extra E2E runs are few.
+   - **The label stays until removed.** While a PR carries `e2e`, every CI run on it includes E2E, and whoever added the label removes it. CI doesn't remove it: a removal can race a newer push's run reading the labels, and a rerun of a Dependabot run lacks the write access. Requests are rare ([Measurements](#measurements)), so the extra E2E runs are few.
    - **`e2e-request.yml`** runs on `labeled`. Its job runs only for the `e2e` label, in a concurrency group keyed on the PR and the label name, so a newer `e2e` request replaces a pending one; each re-reads the head, so nothing is lost. The job:
-     - does nothing if the PR's head SHA has no `pull_request` CI run yet, because that run's `changes` reads the label itself;
-     - otherwise waits for the newest such run (by run ID) to finish. It never cancels it, since a cancel is asynchronous and races the rerun;
-     - then reads the head and the newest run again. It does nothing if the PR closed or lost the label. It also does nothing if the head moved or a newer push cancelled the run, because the new push's run reads the label itself. If a newer run started on the same head (a reopen), it waits for that one instead;
-     - stops if the run's newest attempt ran E2E;
+     - waits for the newest `pull_request` run on the head and never cancels it, since a cancel is asynchronous and races the rerun;
+     - does nothing where another run will read the label itself (no run yet, the head moved), where the PR closed or lost the label, or where the run's newest attempt ran E2E;
      - reruns every job if the run passed. If the run failed, it reruns nothing and fails, so the failure gets investigated, not rerun away (R10). Its message says to push a fix or use "Re-run all jobs", since "Re-run failed jobs" keeps the earlier label read.
    - **Other labels,** Dependabot's included, run that workflow's skipped job and nothing in CI.
    - **Residuals.**
      - A request isn't a gate: until its rerun starts, the earlier green `Required Checks` stands, so whoever requests E2E waits for it before merging.
      - A failed request (an API error, the per-run rerun limit, a fork PR's read-only token) shows red but can't block the merge. The owner sees the red request.
 2. **Shared setup.** `.github/actions/setup` (pnpm, Node, `pnpm install --frozen-lockfile`) replaces the steps CI's seven Node jobs, `container-e2e.yml` and `dependency-audit.yml` repeat.
-3. **Unit tests split by project (R11).** `[confirmed]` Verified on #921: both jobs ran side by side and `Required Checks` waited for both. On that run, Unit Tests (Pyodide) took 4.7 min, and Unit Tests 10.3 min, without #920's PGlite changes and on a slow runner.
+3. **Unit tests split by project (R11).** `[confirmed]`
    - **Jobs.** Unit Tests runs the `unit` project (`pnpm test:unit`) and Unit Tests (Pyodide) the `unit-pyodide` project (`pnpm test:unit-pyodide`), the three files that boot Pyodide. `pnpm test` runs the two one after the other (`sequence.groupOrder`); as two jobs, the gate waits for the longer. Both are in the aggregator's `needs:` and allowed skips. A project added to `pnpm test` needs a job of its own.
    - **Reports.** Each job reports its own JUnit file and, on `main`, uploads coverage under the `unit` flag, which Codecov merges across uploads.
    - **Why not shards.** `--shard` splits by file, so a shard takes at least as long as its longest file. `unit-pyodide`'s three files run on 2 workers, `runner.register.test.ts` on one and the other two on the other, and the two sides take 2.5–4.5 min each on CI. The job can't beat that without splitting both sides' files or raising the worker cap. Sharding `unit` (the `blob` reporter and a merge job, Best practice → Speed) pays only when `unit` is the longer job.
-   - **Job budget.** 16 jobs per run (17 with E2E) for a code PR that doesn't touch `.github/`.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
 6. **Container E2E in the gate** `[confirmed]`.
    - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on every push to `main` and every PR that changes code; it has no push or PR trigger and no path filter of its own. The skill-authoring suite, which runs there ([testing.md](testing.md#skill-authoring-integration-confirmed) → Skill-Authoring Integration), boots the whole server, so a narrower path list would miss changes that break it.
    - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no repository secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
    - **Both architectures.** It runs on an amd64 and an arm64 runner, each building the images natively, on every PR that changes code. A path filter would miss what breaks only on ARM: a dependency bump, a test image, the server code the suites boot.
-   - **Cost.** Two jobs on every code PR, side by side and beside Unit Tests. On #1079 they took 4.3 min on amd64 and 5.4 min on arm64, the latter with an empty build cache, and neither is the gate's critical path.
-7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
+   - **Cost.** Two jobs on every code PR, side by side and beside Unit Tests. With a cold build cache the arm64 job can be the run's longest ([Measurements](#measurements)).
+7. **Dependabot.** No `labels: []` entries, which don't disable its labels. `[confirmed]`
 
 ## Not adopted `[proposed]`
 
-- **Merge queue.** It needs an organization-owned repo. Moving cogmo to an organization changes the GHCR image path and the deploy pins. At 4.2 merges a day, with `main` green on 99 of 100 commits, the push run on `main` and the release gate cover post-merge breakage.
+- **Merge queue.** It needs an organization-owned repo. Moving cogmo to an organization changes the GHCR image path and the deploy pins. At this volume, with `main` this green, the push run on `main` and the release gate cover post-merge breakage.
 - **Separate required workflows.** See Best practice → Path filters.
 - **CI split into reusable workflows.** Only Container E2E (layout item 6) has a second caller, Publish. Publish already is a reusable workflow, called by Release.
 - **Retries,** of jobs or tests (R10, Best practice → Flakes).
@@ -141,24 +132,12 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 
 ## Rollout `[proposed]`
 
-One PR per slice, each verified on its own runs:
+Layout items 1, 3, 6 and 7 are built. Left, one PR each, numbered as the layout items:
 
-1. **Labels out of CI** (layout items 1 and 7) `[confirmed]`. Verified on #853:
-   - a label other than `e2e` starts no CI run, and a request already waiting keeps waiting;
-   - `e2e` added mid-run waits for the run;
-   - `e2e` on a passed run reruns it through `GITHUB_TOKEN` with `actions: write`, and the rerun runs E2E and holds the gate until it ends;
-   - `e2e` on a failed run reruns nothing and fails the request;
-   - a push while a request waits leaves it doing nothing, and the push's run includes E2E.
-2. **Composite setup** (2). A pure refactor; check names don't change.
-3. **Unit tests split by project** (3). Measure gate latency over a week of PRs against R11.
-4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
-5. **Flake visibility** (5), after confirming uploads work from Dependabot PRs, which get no repository secrets.
-6. **Container E2E in the gate** (6) `[confirmed]`. Verified on #931:
-   - a code change runs it as `Container E2E / Container suites (<arch>)`, and a green run passes `Required Checks`;
-   - a failing container job fails `Required Checks`;
-   - a newer push to the PR cancels the called run with CI's run.
-
-   A doc-only PR skips it, an allowed skip like every other job gated on `changes`.
+2. **Composite setup.** A pure refactor; check names don't change.
+3. **Unit tests split by project.** Built; the gate still misses R11, so what to split next is open (Measurements).
+4. **Workflow linting,** after fixing what zizmor reports on today's workflows.
+5. **Flake visibility,** after confirming uploads work from Dependabot PRs, which get no repository secrets.
 
 ## References
 
