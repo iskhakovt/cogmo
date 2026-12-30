@@ -43,6 +43,10 @@ const DEV_ROOT = ".dev";
 const TEMPORAL_NAMESPACE = "cogmo";
 
 async function main() {
+  // Every child gets the dev database through `DATABASE_URL`, which an exported
+  // `DATABASE_URL_FILE` would override.
+  delete process.env.DATABASE_URL_FILE;
+
   const infraOnly = process.argv.includes("--only");
   const network = await new Network().start();
 

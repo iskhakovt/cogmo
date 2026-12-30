@@ -64,9 +64,15 @@ describe("the limits stored for a discovered model", () => {
   it.each<[string, Omit<DiscoveredModel, "id">]>([
     ["is too small for them", { contextWindow: 8_192, maxOutputTokens: 8_192 }],
     ["is too small and lists no output limit", { contextWindow: 8_192 }],
-    ["lists no window", { maxOutputTokens: 8_000 }],
+    ["lists no window and an output limit above the default", { maxOutputTokens: 8_000 }],
     ["lists neither", {}],
   ])("are none when it %s", async (_, limits) => {
     expect(await pick({ id: "vendor/model", ...limits })).toEqual(ROUTE);
+  });
+
+  it("keep an output limit below the default when no window is listed", async () => {
+    const route = await pick({ id: "vendor/model", maxOutputTokens: 1_024 });
+
+    expect(route).toEqual({ ...ROUTE, maxOutputTokens: 1_024 });
   });
 });

@@ -40,6 +40,9 @@ export interface DiscoveredModel {
 export type DiscoveryError =
   { kind: "unavailable"; message: string } | { kind: "rejected"; message: string };
 
+/** An endpoint's limit. An unusable one reads as absent, so a bad row doesn't cost the list its limits. */
+const EndpointLimitSchema = z.number().int().positive().nullable().optional().catch(null);
+
 const OpenRouterEntrySchema = z
   .object({
     id: z.string(),
@@ -47,9 +50,8 @@ const OpenRouterEntrySchema = z
     context_length: z.number().optional(),
     top_provider: z
       .object({
-        // Unusable reads as absent, so one bad row doesn't cost the list its limits.
-        context_length: z.number().nullable().optional().catch(null),
-        max_completion_tokens: z.number().nullable().optional(),
+        context_length: EndpointLimitSchema,
+        max_completion_tokens: EndpointLimitSchema,
       })
       .optional(),
   })

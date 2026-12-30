@@ -9,6 +9,7 @@ import { addModelRouting } from "../../agent/provider/add-model-routing.js";
 import { type DiscoveredModel, discoverModels } from "../../agent/provider/discover-models.js";
 import { describeLlmCatalogError } from "../../agent/store/errors.js";
 import { budgetEntry } from "../../llm/litellm-upstream.js";
+import { DEFAULT_LIMITS } from "../../llm/models.js";
 import { cancelGuard, WizardCancelled, type WizardDeps } from "./step.js";
 
 interface ProviderRegistrationContext {
@@ -188,14 +189,19 @@ async function pickModelInteractive(
  * The limits to store for a discovered model, as the catalog would store them:
  * the chat budget is the window less the output limit, so the output limit is
  * capped, and a model that lists none counts as one that may fill its window.
- * A model with no listed window, or one too small to leave a budget, gets no
- * limits.
+ * A model too small to leave a budget gets no limits. One with no listed window
+ * keeps only an output limit below the resolver's default, which would exceed
+ * what the endpoint accepts.
  */
 function limitsOf(
   picked: DiscoveredModel,
 ): Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens"> {
   const { contextWindow, maxOutputTokens } = picked;
-  if (contextWindow === undefined) return {};
+  if (contextWindow === undefined) {
+    return maxOutputTokens !== undefined && maxOutputTokens < DEFAULT_LIMITS.maxOutputTokens
+      ? { maxOutputTokens }
+      : {};
+  }
   return match(budgetEntry(contextWindow, maxOutputTokens ?? contextWindow))
     .returnType<Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens">>()
     .with({ kind: "kept" }, ({ entry }) => ({
