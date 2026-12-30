@@ -16,11 +16,11 @@ Tools reach the user's data and Cogmo's own subsystems through a **`Service`** (
 
 **Why an interface and not service injection:** the same contract can hold across a plugin boundary. WASM plugins `[proposed]` would get a bridge that implements `Service`, and give their input as JSON Schema ([integrations.md](integrations.md)).
 
-`Service` has no access to binary attachments, which sit behind `AttachmentStore` (`src/transport/attachment-store.ts`).
+`Service` has no namespace for binary attachments, which sit behind `AttachmentStore` (`src/transport/attachment-store.ts`). That isn't an access limit: the two share a bucket, and until a private profile exists the file tools can list attachment objects and read them as text.
 
 ### Tool definition
 
-A `ToolSpec` (`src/agent/tools.ts`) is the registry's entry. `defineTool` builds one from a Zod schema: `z.toJSONSchema()` gives the model its schema, and the handler gets parsed input. MCP, skill and sub-agent builders make their own. An MCP tool forwards the model's input as it came, and its server validates it.
+A `ToolSpec` (`src/agent/tools.ts`) is the registry's entry. `defineTool` builds one from a Zod schema: `z.toJSONSchema()` gives the model its schema, and the handler gets parsed input. MCP, skill and sub-agent builders make their own. An MCP tool forwards the stored input, with NULs replaced and keys in canonical order but not checked against the schema, and leaves validation to its server.
 
 | Field | |
 |-|-|
