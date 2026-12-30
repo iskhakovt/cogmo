@@ -87,6 +87,15 @@ function result(toolUseId: string, isError: boolean): ContentBlock {
     : { type: "tool_result", toolUseId, content: "fine" };
 }
 
+/** The result of a call no attempt settled, as the stored row replays it. */
+function unsettled(toolUseId: string): ContentBlock {
+  return toolResultBlock(toolUseId, {
+    position: 0,
+    status: "settled",
+    outcome: { kind: "unknown" },
+  });
+}
+
 describe("recordSent", () => {
   it("extends the head chain and the ledger, and marks a diverging transformation", () => {
     const start = initialLoopControl();
@@ -373,6 +382,23 @@ describe("closeIteration", () => {
       [result("w1", true)],
       tools,
     );
+    expect(close.control.classD.consecutive?.count).toBe(1);
+  });
+
+  it("never trips on a repeated call that may have taken effect", () => {
+    const writing = [use("w1", "write", { text: "x" })];
+    const close = Array.from({ length: CLASS_D_CUMULATIVE_LIMIT }).reduce<
+      ReturnType<typeof closeIteration>
+    >((prev) => closeIteration(prev.control, writing, [unsettled("w1")], tools), {
+      kind: "continue",
+      control: initialLoopControl(),
+    });
+    expect(close.kind).toBe("continue");
+    expect(close.control.classD).toEqual(initialLoopControl().classD);
+  });
+
+  it("counts an unsettled call to a side-effect-free tool as no progress", () => {
+    const close = closeIteration(initialLoopControl(), reading, [unsettled("r1")], tools);
     expect(close.control.classD.consecutive?.count).toBe(1);
   });
 

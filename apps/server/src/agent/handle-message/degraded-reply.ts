@@ -65,7 +65,7 @@ export async function degradedReply(
   if (!isOpen(ending.turn)) return;
   const turnLogger = logger.child({ turnId: args.turnId, reason: args.reason });
 
-  const rows = await degradedRows(deps, args);
+  const rows = await degradedRows(deps, args, turnLogger);
   if (rows === null) return;
   const replayed = replayTurnEnding(rows, frozenTools(ending.inputs));
   const degraded = match(replayed.ending)
@@ -89,11 +89,13 @@ export async function degradedReply(
 
 /**
  * The turn's iterations ending on its degraded one: at the cap, with the
- * cap's row inserted. Null when the turn left `open` meanwhile.
+ * cap's row inserted, and its degrade logged by the attempt that inserted it.
+ * Null when the turn left `open` meanwhile.
  */
 async function degradedRows(
   deps: DegradedReplyDeps,
   args: DegradedReplyArgs,
+  turnLogger: Logger,
 ): Promise<ReadonlyArray<TurnIterationWithResults> | null> {
   const rows = await deps.runInTx((tx) => deps.agentStore.listTurnIterations(tx, args.turnId));
   const last = rows.at(-1)?.iteration;
@@ -120,10 +122,13 @@ async function degradedRows(
         );
         return match(inserted)
           .returnType<ReadonlyArray<TurnIterationWithResults> | null>()
-          .with({ kind: "transitioned" }, ({ iteration }) => [
-            ...rows,
-            { iteration, toolResults: [] },
-          ])
+          .with({ kind: "transitioned" }, ({ iteration }) => {
+            turnLogger.warn(
+              { event: "agent.degrade", reason: "iteration_cap", subtype: null },
+              "agent loop degraded (iteration cap)",
+            );
+            return [...rows, { iteration, toolResults: [] }];
+          })
           .with({ kind: "turn_stale" }, () => null)
           .with({ kind: P.union("stale", "not_found") }, ({ kind }) => {
             throw new Error(`degradedReply: the cap's row of turn ${args.turnId} read ${kind}`);

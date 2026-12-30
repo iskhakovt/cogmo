@@ -311,7 +311,10 @@ export function interceptCalls(
  * Whether an iteration made progress: a call that didn't end in an error, to a
  * tool not declared `sideEffectful: false`. A missing flag counts as a side
  * effect, so Class D never trips on a tool that makes progress; an unknown
- * tool's call ends in an error. See design/agent-resilience.md → Class D.
+ * tool's call ends in an error. A call no attempt settled may have taken
+ * effect, so it counts as one that did: a trip drops the iteration from the
+ * transcript, and the model must keep reading that the effect may have
+ * happened. See design/agent-resilience.md → Class D.
  */
 function iterationHadSideEffect(
   toolUses: ReadonlyArray<ToolUseBlock>,
@@ -322,7 +325,7 @@ function iterationHadSideEffect(
     results
       .filter(
         (b): b is Extract<ContentBlock, { type: "tool_result" }> =>
-          b.type === "tool_result" && b.isError === true,
+          b.type === "tool_result" && b.isError === true && b.content !== UNKNOWN_TOOL_RESULT,
       )
       .map((b) => b.toolUseId),
   );

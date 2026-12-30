@@ -90,6 +90,8 @@ export function toolCallKey(
  *   consecutiveCount, cumulativeCount }` — Class D trip; `subtype` is
  *   `stuck_loop` or `stuck_loop_cumulative`; counts are for telemetry
  *   bucketing.
+ * - `{ event: "agent.degrade", reason: "iteration_cap", subtype: null }` —
+ *   the turn ran out of iterations.
  * - `{ event: "agent.truncated", maxTokens }` — the final reply stopped at
  *   the output cap and was kept with a truncation notice; `maxTokens` is
  *   the cap the request sent.
