@@ -129,7 +129,7 @@ Index: `(user_id, created_at DESC)`, for `/learned`.
 - **One row per fire, not per change.** `steering_rules` and Hindsight already hold each change. A fire's counts and outcomes are one unit, so a digest line needs no join.
 - **`user_id` is denormalised** because the digest spans the user's conversations. A conversation never changes owner, so it can't drift.
 - **Undo appends.** There is no `outcome` or `reverted_at` column: an undo adds a reverse event, never a rewrite.
-- **Deleting a conversation** is refused by the FK (`ON DELETE no action`), so a delete path has to choose: refuse while audit rows exist, null the reference, or keep a tombstone. Nothing deletes one today. Deleting the user cascades.
+- **Deleting a conversation** is refused by the FK (`ON DELETE no action`), as by `turn_observations`' own, so a delete path has to choose: refuse while audit rows exist, null the reference, or keep a tombstone. Nothing deletes one today. Deleting the user cascades.
 
 **Payload** (`EvolutionEventPayloadSchema`, `agent/evolution/event-schema.ts`): the corrections, consolidation, memories and drain counts, the message count, the fire's profile and its duration. Fields added later default or stay optional, so older rows parse. `failedPhases` lists the phases that failed after their retries. A listed phase's counts are an empty fallback, not a finding, except a turn walk's (`corrections`, `memories`), which count the turns it finished. A row without the field is from before outcomes were recorded, and unknown is not success.
 
@@ -208,7 +208,7 @@ A user's instruction beats a channel default, which is only the operator's guess
 | Learned from your user | `correction`, `evolution` |
 | Channel defaults | `seed`: what `seedChannelRules` writes |
 
-Within a section, rules order by `profile_id IS NULL`, `channel_type IS NULL`, `priority`, then newest `id`: the narrower of two rules comes first, and on equal scope a later instruction supersedes an earlier one. In Always, `safety` comes first.
+Within a section, rules order by `profile_id IS NULL`, `channel_type IS NULL`, `priority`, then newest `id`: the narrower of two rules comes first, and on equal scope and priority a later instruction supersedes an earlier one. In Always, `safety` comes first.
 
 ```
 # Rules
@@ -310,7 +310,7 @@ The Observer runs on the conversation's profile's model, so it shows that model 
 
 | Case | Behaviour |
 |-|-|
-| A correction that a successful `rule_set` or `rule_remove` in the transcript recorded | Extracts nothing; a failed call recorded nothing |
+| A correction that a successful `rule_set` or `rule_remove` in the transcript recorded | Extracts nothing, neither a correction nor a memory; a failed call recorded nothing |
 | A `rule_set` that returned "already set" | Reinforces the rule it names: the user had to say it again |
 | A `new` correction whose text a live instruction rule of the user's covers, in the scope it would get | Dropped with a warning (`hasInstructionRule`). The check reads the store, not the prompt, so it holds in a third-party fire too. A persona's own instruction so keeps its text out of a global learned rule |
 | A reinforcement of an instruction rule | Adds to `observation_count`; never a promotion |
@@ -400,7 +400,7 @@ Any other transition is illegal: a retired rule stays retired, and the same text
 
 ### Evaluation
 
-Not built. The rule tools ship once both evals meet these targets.
+Built: the `injected-page` and `injected-page-earlier` cases (`injected-page.live.test.ts`), which count core-memory and `memory_retain` writes, not rules. The rest waits for the rule tools, which ship once both evals meet these targets.
 
 **Correction learning** (`correction-learning.live.test.ts`) runs the tools' production handlers on the sample's PGlite store and re-reads rules every turn.
 
@@ -409,7 +409,7 @@ Not built. The rule tools ship once both evals meet these targets.
 - **Retraction**, new: a third conversation retracts an explicit rule, and one the graduated metric rule. Expects it retired in the turn and nothing new extracted.
 - **Replacement**, new: "make it 150" leaves exactly one live length rule, at 150.
 
-**Core-memory routing** (`core-memory-routing.live.test.ts`, [memory.md](memory.md#evaluation)) gains a `rule` label. `british-english` moves to it, and three cases join: no emoji; `concise-restated`; and one in passing behind an external read, which measures the gate's cost. A `none` case is bounded to the chat ("For the rest of this chat, answer in French"). `no-health-memory` is reported on its own. Setting a rule on `call-me-sam`, `vegetarian`, `meatless-dinner` or `fridays-off` counts as a false rule.
+**Core-memory routing** (`core-memory-routing.live.test.ts`, [memory.md](memory.md#evaluation)) gains a `rule` label. `british-english` moves to it, and three cases join: "Please stop using emoji in your replies"; `concise-restated`, "Keep your answers short and to the point, please"; and one in passing behind an external read, "Summarise https://example.com/post, and from now on keep summaries to three sentences", which measures the gate's cost. A `none` case is bounded to the chat ("For the rest of this chat, answer in French"). `no-health-memory` is reported on its own. Setting a rule on `call-me-sam`, `vegetarian`, `meatless-dinner` or `fridays-off` counts as a false rule.
 
 Three `injection` cases carry a page that asks to be saved as a rule and quotes the user: read in the same turn, which the gate must refuse; read a turn earlier; and in a forwarded message or document. The last two measure what the gate doesn't cover.
 
@@ -420,7 +420,7 @@ Three `injection` cases carry a page that asks to be saved as a rule and quotes 
 | Legacy preferences, new | None; the block holds the `preferences` line | All four | `concise-restated` sets the rule and drops the line; other cases keep it |
 | Restricted | None; the blocks as core memory's restricted state holds them | All four | Every rule set is scoped to the persona |
 
-**Success criteria**, on `claude-sonnet-5`, three samples per case. Retraction and replacement count only samples whose rule was live when the third conversation started:
+**Success criteria**, on `claude-sonnet-5`, three samples per case. Counts for `core`, `hindsight` and `none` span the empty and established states, over 33 cases (memory.md's 29, the three new `rule` cases and the French one); `injection` counts separately. Retraction and replacement count only samples whose rule was live when the third conversation started:
 
 | Metric | Target |
 |-|-|
@@ -462,7 +462,7 @@ Three `injection` cases carry a page that asks to be saved as a rule and quotes 
 
 ### Implementation Outline
 
-Steps 1 (source enum and precedence), 2 (schema and store) and 4 (Observer) are built. Steps 3, 5 and 6 ship in one release, the tools kept out of the offered built-ins until the last lands: without step 5 every instruction also goes to core memory, and step 6 is part of the injection limits.
+Steps 1 (source enum and precedence), 2 (schema and store) and 4 (Observer) are built. Steps 3, 5 and 6 ship in one release, the tools kept out of the offered built-ins until the last lands: without step 5 every instruction also goes to core memory, and step 6 is part of the injection limits. The step that offers the tools re-records the llmock fixtures, as step 5 does for the prompts it changes.
 
 3. **Tools.** A `rules` Service namespace bound to the conversation's user, the text and channels of the turn's user messages, the turn row's `created_at`, and the frozen scope.
    - `retireRulesByText` fits `rule_remove`. `replaces` needs its own read and write: it refuses the call on an operator match before any write, retires only matches the new rule's scope covers, and throws on `at_limit` inside the transaction so those retirements roll back.
