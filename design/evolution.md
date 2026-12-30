@@ -166,7 +166,8 @@ Append-only, one row per Observer fire (`status: "processed"` only — skipped f
 | `id` | UUIDv7 PK | DB-generated |
 | `conversation_id` | UUID NOT NULL | FK → `conversations.id`; the Observer's fire trigger. Append-only — never re-pointed, so cascade is unnecessary. |
 | `user_id` | UUID NOT NULL | FK → `users.id`; denormalised from the conversation to make `/learned` lookups a single index scan. |
-| `triggered_by` | text NOT NULL | `"idle"` (autonomous fire on `conversation/idle`) or `"manual"` (`/reflect`). pgEnum `evolution_trigger`. |
+| `run_id` | text UNIQUE | The fire's workflow id, or a fresh uuid per `/reflect`: a repeated write returns the first one's row. NULL on a row written before the column. |
+| `triggered_by` | text NOT NULL | `"idle"` (autonomous fire on `conversation/idle`), `"follow_up"` (a fire that reads on after one, [observation.md](observation.md#follow-ups-confirmed)) or `"manual"` (`/reflect`). pgEnum `evolution_trigger`. |
 | `payload` | JSONB NOT NULL | The `ObserverResult` extended with the trigger metadata; validated via `EvolutionEventPayloadSchema`. |
 | `created_at` | TIMESTAMPTZ NOT NULL | `now()` default. |
 
@@ -189,15 +190,17 @@ Wraps the Observer's existing `ObserverResult` (the `status: "processed"` varian
 - `messageCount` — the conversation's message count when the fire records its row.
 - `profileId` — the profile active for the conversation at fire time. Stored so the digest can render "from profile X" without a join.
 - `durationMs` — duration of the fire, optional: from its start to its audit row, activity retries included; excludes queue time. Surfaced in the detail view as `Took: 32s`.
+- `turns` — per turn phase, `remaining` (the turns the fire left to read; null when they couldn't be listed) and `modelCalls`, which the daily budget sums. Absent on older rows.
+- `followUp` — what reads the turns left: `none`, `immediate`, `delayed`, `daily_budget` or `chain_budget` ([observation.md](observation.md#follow-ups-confirmed)). Absent on older rows.
 - `failedPhases` — the phases (`ObserverPhaseSchema`: `corrections` / `consolidation` / `memories` / `drain`) that failed after their step retries, in run order; `[]` when every phase that ran completed. A listed phase's counts are its empty fallback, not a finding, except a turn phase's (`corrections`, `memories`), which count the turns it finished before the failure. Optional with no default: older rows lack it and whether their phases failed is unknown, so readers render their counts as they stand. A list rather than a per-phase record because consolidation runs only when corrections ask for it and a phase added later leaves older lists valid.
 
 ### Observer integration
 
-After the `processed` branch in `runObserver` (`src/agent/evolution/observer.ts`) finishes its phases, the `recordObserverEvent` step writes the row via `agentStore.recordEvolutionEvent`. It is a step of its own, so a retry after a successful extraction-and-retain doesn't re-spend tokens, just retries the DB write. The write is at least once: a retry after its commit inserts a second row ([observation.md](observation.md#steps) → Steps, row b). `skipped` results don't persist (nothing happened worth surfacing).
+After the `processed` branch in `runObserver` (`src/agent/evolution/observer.ts`) finishes its phases, the `recordObserverEvent` step writes the row via `agentStore.recordEvolutionEvent`. It is a step of its own, so a retry after a successful extraction-and-retain doesn't re-spend tokens, just retries the DB write. The write is keyed on `run_id`, so a retry after its commit returns the row ([observation.md](observation.md#steps) → Steps, row b). `skipped` results don't persist (nothing happened worth surfacing).
 
 **Phases fail independently.** The corrections and memories phases are turn walks (`walkTurns`); consolidation and the pending-memory drain are steps of their own. Each step is settled to a value: once one has failed after its attempts, the failure is logged at warn with the conversation, phase and step, the phase reports its fallback (zero counts, `consolidation: null`), or for a turn walk the turns it finished before the failure, and the fire carries on to the next phase and to `recordObserverEvent`. A failed drain stops where it failed: rows not yet deleted stay pending for the next fire, whose retain replaces their Hindsight documents rather than duplicating them (see [memory.md](memory.md) → Live Retains via Staging). The audit row's `failedPhases` lists the phases that returned their fallback. `/reflect` settles nothing: a throw reports the failure to the user, and it never writes a row with a failed phase.
 
-The `triggered_by` value is threaded through `runObserver`'s `ObserverRun` argument with the run id: the workflow passes `"idle"` and its workflow id, the manual trigger (`/reflect`) `"manual"` and a fresh uuid. The event schema (`conversation/idle`) stays unchanged — this is a runtime detail, not an event-bus contract.
+The `triggered_by` value is threaded through `runObserver`'s `ObserverRun` argument with the run id: the workflow passes `"idle"` or `"follow_up"` and its workflow id, the manual trigger (`/reflect`) `"manual"` and a fresh uuid. The event schema (`conversation/idle`) stays unchanged — this is a runtime detail, not an event-bus contract.
 
 ### Manual trigger (`/reflect`)
 
@@ -278,7 +281,7 @@ The design takes the agent tools' split between instructions and facts, since an
 
 ### Precedence `[confirmed]`
 
-A user's instruction beats a channel default: a default is the operator's guess about a medium, and the instruction is the user deciding. Operator rules beat both, as deliberate configuration that chat can't change. `# Rules` renders in sections by `source`, earlier sections winning, and says so; empty sections are left out. Within a section, rules order by `profile_id IS NULL`, `channel_type IS NULL`, `priority`, then `id`: the narrower of two conflicting rules is listed first. `[confirmed]` The `id` goes newest first, so on equal scope and priority a later instruction supersedes an earlier one ([Research Base](#research-base-research)) and a consolidated rule, a new row, leads Learned. In Always, `safety` rules come first.
+A user's instruction beats a channel default: a default is the operator's guess about a medium, and the instruction is the user deciding. Operator rules beat both, as deliberate configuration that chat can't change. `# Rules` renders in sections by `source`, earlier sections winning, and says so; empty sections are left out. Within a section, rules order by `profile_id IS NULL`, `channel_type IS NULL`, `priority`, then `stated_at` and `id`: the narrower of two conflicting rules is listed first. `[confirmed]` The last two go newest first, so on equal scope and priority a later statement supersedes an earlier one ([Research Base](#research-base-research)), in whatever order the turns were read. A consolidated rule takes the date of its newest part. In Always, `safety` rules come first.
 
 | Section | `source` |
 |-|-|
