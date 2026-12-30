@@ -50,7 +50,12 @@ Read `design/` for the full picture. Key docs:
 | [providers.md](design/providers.md) | Multi-provider LLM routing, `llm_providers` table, profile FK, provider dispatch |
 | [image-generation.md](design/image-generation.md) | Image gen via Vercel AI SDK, fal.ai provider, outbound delivery, why AI SDK for images but not text LLMs |
 | [sandbox.md](design/sandbox.md) | Container sandbox — runc on a rootless Docker daemon, Docker API proxy, lineage tracking, reaper |
-| [skills.md](design/skills.md) | Skill execution — Python, two-tier runtime (Pyodide WASM + container), warm pool, git-backed library |
+| [skills.md](design/skills.md) | Skills — what a skill is, the git-backed library, the manifest, invocation, the `ctx` API, tables |
+| [skills-runtime.md](design/skills-runtime.md) | How a skill runs — the Pyodide WASM and container tiers, isolation, the warm pool, dependencies |
+| [skills-runs.md](design/skills-runs.md) | A skill run — its state machine, failures, cron fires, scheduled results |
+| [skills-egress.md](design/skills-egress.md) | Skill secrets, the network allowlist and the egress proxy |
+| [skills-deploy.md](design/skills-deploy.md) | Register, its gates and tests, risk tiers, the deploy lifecycle, the skills repo toolchain |
+| [skills-authoring.md](design/skills-authoring.md) | Skill authoring that is still to build — edits, verify and review stages, tiers without a human |
 | [skill-drafts.md](design/skill-drafts.md) | Drafting a new skill from chat — spec card, one coding task per tap, approval; the draft's state machine, workflow and build order |
 | [coding-delegation.md](design/coding-delegation.md) | Claude Code / Codex CLI subprocess delegation, worktree + draft-PR flow, autonomy gates |
 | [pipelines.md](design/pipelines.md) | User-defined pipelines — free text compiled to typed stage definitions, DB-backed runs, gates, bounded loops |
