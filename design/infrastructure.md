@@ -4,7 +4,7 @@
 
 | Dependency | Version | Purpose |
 |-|-|-|
-| PostgreSQL | 18+ recommended (14+ supported via SQL polyfill) | Application state (Drizzle) + Hindsight server storage (pgvector). PG 18 ships native `uuidv7()`; older versions get a `plpgsql` fallback from `scripts/init-db.sql` that is non-monotonic and lower quality — fine for dev, avoid in production. |
+| PostgreSQL | 18+ recommended (15+ with an SQL polyfill) | Application state (Drizzle) + Hindsight server storage (pgvector). PG 18 ships native `uuidv7()`; older versions get a `plpgsql` fallback from `scripts/init-db.sql` that is non-monotonic and lower quality — fine for dev, avoid in production. |
 | pgvector | latest | PostgreSQL extension for vector storage. Dev/test uses the `pgvector/pgvector:pg18` image. |
 | Hindsight | the range in `cogmo.hindsightCompat` (`apps/server/package.json`); boot refuses others | Self-hosted memory server (`ghcr.io/vectorize-io/hindsight`), HTTP API on port 8888 |
 | Temporal | Server 1.33.0 | Durable orchestration ([orchestration-temporal.md](orchestration-temporal.md)). `temporalio/server` on its own `temporal` and `temporal_visibility` databases in production, the CLI's dev server (`temporalio/temporal`) in dev and tests. The in-process worker's native bridge is a prebuilt glibc binary for x64 or arm64 Linux |
@@ -214,7 +214,7 @@ Going back past the [cutover](orchestration-temporal.md#cutover-proposed) to Tem
 
 ## Monitoring `[confirmed]`
 
-Cogmo exports OpenTelemetry metrics and traces over OTLP, and logs if asked, when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and nothing otherwise. [deploy.md](../deploy.md) lists what it exports, and [liveness.md](liveness.md) what to alert on. Temporal's own metrics cover task-queue backlog and workflow latency. LLM latency and errors, memory operations and conversation counts have no metric (`todo.md`).
+Cogmo exports OpenTelemetry metrics and traces over OTLP, and logs if asked, when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and nothing otherwise. [deploy.md](../deploy.md) lists what it exports, and [liveness.md](liveness.md) what to alert on. Temporal's own metrics cover task-queue backlog and workflow latency. LLM call counts, latency and errors, the count and latency of `retain`, `recall` and `reflect`, and messages per conversation have no metric (`todo.md`).
 
 ## Temporal's UI (optional)
 

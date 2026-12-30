@@ -17,7 +17,7 @@ The wizard handles **infrastructure** only — providers, channels, credentials.
 ```bash
 cogmo setup                   # interactive wizard
 cogmo setup --reset secrets   # re-enter all credentials
-cogmo setup --reset channels  # remove all channels, re-add
+cogmo setup --reset channels  # remove every channel but Direct, re-add
 cogmo setup --reset all       # both of the above; keeps users and profiles
 cogmo setup --non-interactive # CI/IaC: reads COGMO_* env vars, exits non-zero on missing
 cogmo gen-key                 # print a fresh master key to stdout
@@ -25,14 +25,14 @@ cogmo gen-key                 # print a fresh master key to stdout
 
 ### Interactive flow
 
-The wizard is a linear sequence of steps. Each names what is configured and offers to keep, add or replace it, and an optional one can be skipped. A credential with a live check is checked first. A Telegram, Tavily or GitHub one that fails is not stored, and the wizard moves on. The LLM provider, Claude Code token and voice steps can save one that failed (the provider is stored before the check's result is shown, `todo.md`). fal.ai and image-provider keys are never checked.
+The wizard is a linear sequence of steps. Each names what is configured and offers to keep, add or replace it, and an optional one can be skipped. A credential with a live check is checked first. A Telegram, Tavily or GitHub one that fails is not stored, and the wizard moves on. The LLM provider, Claude Code token and voice steps can save one that failed (the provider is stored before the check's result is shown, `todo.md`). fal.ai and image-provider keys get no live check.
 
 Before the first step, the wizard needs the master key and the environment `cogmo serve` needs, migrates the database and seeds the default user, profile and channels.
 
 | Step | Required? | Check |
 |-|-|-|
 | LLM provider (type + API key) | Yes (at least one) | `GET /v1/models` or Anthropic's equivalent |
-| Models for the provider | Yes (at least one) | Picked from the provider's own list, in a searchable picker, one at a time. OpenRouter's list includes the limits, which are written to the routing row; for other providers they resolve later ([providers.md](providers.md#limits-resolution)). An endpoint without `/v1/models` takes a typed id. A failed listing offers `retry / skip / abort`. |
+| Models for the provider | To use the provider; setup can finish without one | Picked from the provider's own list, in a searchable picker, one at a time. OpenRouter's list includes the limits, which are written to the routing row; for other providers they resolve later ([providers.md](providers.md#limits-resolution)). An endpoint without `/v1/models` takes a typed id. A failed listing offers `retry / skip / abort`. |
 | Telegram channel and allowlist | No | `getMe` → "Connected as @bot_username"; the allowlist is comma-separated user ids |
 | Tavily API key | No | One search |
 | fal.ai key | No | None |
@@ -70,7 +70,7 @@ The wizard is a settings flow, not a one-shot gate: running it again adds a chan
 
 `--reset` scopes control what gets wiped before re-prompting:
 - `secrets` — delete every `secrets` row and the egress CA's generations, and prompt for every credential again. It fails while a provider, image provider or voice config still references a secret (`todo.md`).
-- `channels` — delete every channel but the Direct one, with their identities, sessions and inbound messages. The seed recreates the web channel.
+- `channels` — delete every channel but the Direct one, with their identities, sessions and inbound messages. The seed recreates the web channel. It fails once an identity on a deleted channel has approved a skill, as replacing Telegram in the wizard does (`todo.md`).
 - `all` — both of the above.
 
 ### Non-interactive mode
@@ -83,20 +83,20 @@ For CI, IaC, or Docker entrypoint scripts. Reads from env vars with the `COGMO_`
 | `COGMO_LLM_API_KEY` (+ `_FILE`) | Provider API key | Yes |
 | `COGMO_LLM_BASE_URL` | Provider base URL (required when type is `custom`) | Optional |
 | `COGMO_LLM_MODEL` | Model id to route to this provider. Defaults to the seeded profile's model. | Optional |
-| `COGMO_LLM_CONTEXT_WINDOW` | Explicit context window override stored on the routing row. Omit to let the resolver fall through to the bundled LiteLLM snapshot → conservative default. | Optional |
+| `COGMO_LLM_CONTEXT_WINDOW` | Explicit context window override stored on the routing row. Omit to let the resolver fall through to the live catalog, the bundled LiteLLM snapshot, then a conservative default. | Optional |
 | `COGMO_LLM_MAX_OUTPUT_TOKENS` | Explicit max-output-tokens override on the routing row. Same fallback semantics. | Optional |
 | `COGMO_LLM_CACHE_DIALECT` | Caching hints the endpoint takes (`openrouter` \| `openai` \| `xai` \| `none`), stored as `llm_providers.attrs.cacheDialect`. Omit to take `openrouter` for the `openrouter` type and derive it from the base URL's host otherwise; set it for an endpoint behind a proxy. Rejected for `anthropic`. See [prompt-caching.md](prompt-caching.md) → Adapter mapping. | Optional |
 | `COGMO_TELEGRAM_BOT_TOKEN` (+ `_FILE`) | Telegram bot token | Optional |
 | `COGMO_TELEGRAM_ALLOWED_USERS` | Comma-separated Telegram user IDs | With the token: each requires the other |
 | `COGMO_TAVILY_API_KEY` (+ `_FILE`) | Tavily API key | Optional |
 | `COGMO_FAL_API_KEY` (+ `_FILE`) | fal.ai image generation key | Optional |
-| `COGMO_GITHUB_PAT` (+ `_FILE`) | GitHub identity bundle PAT (validated against `GET /user`); SSH keypair generated locally | Optional (a PAT or an SSH key is required for coding) |
-| `COGMO_GITHUB_SSH_PRIVATE_KEY` (+ `_FILE`) | An SSH-only GitHub identity; refused beside a PAT | Optional |
+| `COGMO_GITHUB_PAT` (+ `_FILE`) | GitHub identity bundle PAT (validated against `GET /user`); SSH keypair generated locally | Optional (required for coding) |
+| `COGMO_GITHUB_SSH_PRIVATE_KEY` (+ `_FILE`) | Importing a signing key isn't supported (`todo.md`): refused beside a PAT, ignored without one | — |
 | `COGMO_CLAUDE_CODE_OAUTH_TOKEN` (+ `_FILE`) | Claude Code token for coding tasks | Optional |
 
 Every secret-bearing input supports the `_FILE` convention (Docker-style — point at a file, contents used as the value).
 
-The LLM key, Telegram token, Tavily key and GitHub PAT are checked as in the wizard, *before* any credential is written: a failure aborts the run and lists the inputs that failed. fal.ai's key and the Claude Code token are stored unchecked, and an error shows on first use.
+The LLM key, Telegram token, Tavily key and GitHub PAT are checked as in the wizard, *before* anything touches the database: a failure aborts the run before it migrates, resets or stores anything, and lists the inputs that failed. fal.ai's key and the Claude Code token get no live check, and an error shows on first use.
 
 Re-running replaces what it sets, and loses what hangs on it (`todo.md`): the provider of the same name loses every model route but the one set here, the Telegram channel loses its sessions, and the GitHub identity gets a new SSH signing key to install.
 
@@ -116,11 +116,11 @@ Provider and model management after first-run lives in dedicated subcommands so 
 | `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` | Show the profiles, and show or replace one's tool set, org profiles included ([deploy.md → Profiles](../deploy.md#profiles)). |
 | `cogmo profile private <profile> [--yes]` | Mark a profile private, for good; without `--yes`, say what would change ([agents.md → Private Profiles](agents.md#private-profiles-confirmed)). |
 | `cogmo mcp private <server>` | Offer a tool server's tools only to private profiles that name it, and its secrets to no skill ([mcp.md → Private servers](integrations/mcp.md#private-servers-confirmed)). |
-| `cogmo model add <id> --provider <name> [--context N --max-output N --position N --effort LEVEL]` | Insert a routing row. `--context` / `--max-output` override the bundled LiteLLM defaults; omit to let the resolver pick. `--effort` sets a Claude model's effort on an Anthropic provider and is rejected for the others ([providers.md](providers.md#effort-confirmed)). A model already routed to the provider, a taken position, or a provider removed meanwhile exits 1, as does an add without `--position` when the position after the model's highest is past the `integer` range. |
+| `cogmo model add <id> --provider <name> [--context N --max-output N --position N --effort LEVEL]` | Insert a routing row. `--context` / `--max-output` override the catalog's limits; omit to let the resolver pick. `--effort` sets a Claude model's effort on an Anthropic provider and is rejected for the others ([providers.md](providers.md#effort-confirmed)). A model already routed to the provider, a taken position, or a provider removed meanwhile exits 1, as does an add without `--position` when the position after the model's highest is past the `integer` range. |
 | `cogmo model set <id> --provider <name> <change>` | Change one setting of a routing row, keeping the row: `--extra-body '<json>'` or `--clear-extra-body` on an OpenAI-compatible provider, `--effort LEVEL` or `--clear-effort` on an Anthropic one. Takes effect on restart. |
 | `cogmo model list [--model <id>] [--provider <name>]` | Show routing rows with effective limits and source (`db`/`litellm`/`default`). |
 | `cogmo model remove <id> [--provider <name>]` | Remove one row or every row for the model. |
-| `cogmo model refresh` | Fetch the model catalog now ([providers.md](providers.md#limits-resolution)). |
+| `cogmo model refresh` | Ask `serve` to fetch the model catalog now; refused while `MODEL_CATALOG_URL` is `off`. `cogmo model list` shows the result ([providers.md](providers.md#limits-resolution)). |
 | `cogmo image-provider`, `cogmo image-model` | Add, list and remove image providers and models ([image-generation.md](image-generation.md)). |
 | `cogmo subagent` | Add, list and remove sub-agents ([agents.md](agents.md)). |
 
@@ -147,8 +147,8 @@ The `provider` and `model` CLIs share their domain functions with the wizard (`s
 | `channels`, `user_identities` ([transport/overview.md](transport/overview.md)), `steering_rules` | The Telegram channel with its allowlist and its channel rules |
 | `coding_repos` | The skills repo's row |
 
-The wizard never constructs providers or starts adapters — it only persists config. Bootstrap reads the config on the next startup (or restart).
+The wizard starts no adapters: it persists config, and `cogmo serve` reads it at its next start. Voice and image settings are read live.
 
 ## Concurrent runs
 
-Migrating and seeding are idempotent and run every time, so nothing detects a fresh install. `cogmo serve`, `cogmo seed` and `cogmo setup` migrate and seed, and `pnpm db:migrate` migrates, under one session-level advisory lock (`bootstrapLock`, `src/db/bootstrap-lock.ts`), taken on a reserved connection before any transaction opens, so concurrent runs migrate one at a time and each sees what the previous holder seeded. The lock needs a pool of at least two connections, and refuses a smaller `max` before taking it. A `max` from the URL or `PGMAX` counts as its number, rounded up; one that isn't a number opens no connection, so the lock refuses it too. `cogmo setup` holds it across migrate, `--reset` and the default seed, and again around the wizard's skills-repo init, not across the interactive prompts. The default profile's insert is also keyed on `uq_profiles_user_name`, and the direct and web channels' on `uq_channels_fixed_type`.
+Migrating and seeding are idempotent and run every time, so nothing detects a fresh install. `cogmo seed` and `cogmo setup` migrate and seed the default user, profile and channels; `cogmo serve` migrates, seeds only the fal catalog and the web channel, and refuses to start without a default user and profile; `pnpm db:migrate` migrates. All of them run under one session-level advisory lock (`bootstrapLock`, `src/db/bootstrap-lock.ts`), taken on a reserved connection before any transaction opens, so concurrent runs migrate one at a time and each sees what the previous holder seeded. The lock needs a pool of at least two connections, and refuses a smaller `max` before taking it. A `max` from the URL or `PGMAX` counts as its number, rounded up; one that isn't a number opens no connection, so the lock refuses it too. `cogmo setup` holds it across migrate, `--reset` and the default seed, and again around the wizard's skills-repo init, not across the interactive prompts. The default profile's insert is also keyed on `uq_profiles_user_name`, and the direct and web channels' on `uq_channels_fixed_type`.
