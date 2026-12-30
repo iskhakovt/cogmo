@@ -167,7 +167,7 @@ dispatched ──► accepted ──► completed | failed | cancelled | invalid
 | `dispatched → unavailable` | no session accepts it within `CONNECTOR_LEASE_SECONDS` (default 120) of its dispatch | a reconnect does not restart the lease |
 | `accepted → lost` | no session holding the job opened within the lease of its session closing, or of an acceptance (`AcceptJob`, or the `ReportEvents` that implies it) that arrived with none open; or a new session's `held_job_ids` omitted it | — |
 | `dispatched / accepted → timed_out` | the job kind's total or idle cap, or a report whose usage passes the turn's `token_budget` | `CancelJob` sent when a session is open; on the budget, the job ends before the report's handlers run, and the report is still delivered to them |
-| any terminal state | a late `FinishJob` or `ReportEvents` | acknowledged and dropped; the hub keeps the id until a `release` of the task ends `completed` or `failed`, and keeps that release's id, so a retried `FinishJob` or `run` on it gets its outcome. That last entry is kept for the life of the process, one per task (`todo.md`, slice 2) |
+| any terminal state | a late `FinishJob` or `ReportEvents` | acknowledged and dropped; the hub keeps the id until a `release` of the task ends `completed` or `failed`, and keeps that release's id, so a retried `FinishJob` is acknowledged and a repeated `run` returns the outcome. That last entry is kept for the life of the process, one per task (`todo.md`, slice 2) |
 | any terminal state | a late `AcceptJob` | refused with `NOT_FOUND`; the connector drops the job unstarted (rule 1) |
 
 | Job | Total cap | Idle cap |
@@ -178,7 +178,7 @@ dispatched ──► accepted ──► completed | failed | cancelled | invalid
 | `publish` | 5 min | — |
 | `release` | 10 min | — |
 
-A job run again after `timed_out` keeps its `job_id`, so a connector that still holds it re-sends its recorded outcome (rule 2), usually `cancelled`, and that sticks. One run again after `invalid_result` gets the same bad result back, so the release sweep could loop on it. Slice 2 settles this first (`todo.md`).
+A job run again after `timed_out` keeps its `job_id`, so a connector that still holds it goes on reporting if it never got the cancel, or re-sends its recorded outcome (rule 2), usually `cancelled`, and that sticks. One run again after `invalid_result` gets the same bad result back, so the release sweep could loop on it. Slice 2 settles this first (`todo.md`).
 
 The connector enforces `token_budget` inside the turn. The hub also cancels a turn whose reported input and output tokens together pass it, which resolves `timed_out` with `cap: "token_budget"`. `Usage.input_tokens` counts input not read from or written to the prompt cache, as the Claude CLI's `result.usage.input_tokens` does, so both paths store the same figures. An absent budget is none, and an absent count adds nothing.
 
@@ -213,7 +213,7 @@ The `coding_tasks` state machine and its claims are unchanged, along with the pl
 | `openPullRequest`, `recordPrOpened`, the other transitions and owed events | unchanged; verify resolves the GitHub identity for `openPullRequest`, and for the skills repo's `runPresubmit`, which stays between the push and the PR and fetches the branch itself |
 | the exit's `releaseTaskSandbox` and `teardownTaskWorktree` | one activity dispatches `release` |
 
-**Open: the install step and fix passes.** On the sandbox path verify is three container sessions: `stageTree` runs the repo's `verify_install_command`, if it has one, and commits the tree; the suite runs without credentials, and without a network when there was an install command; `publishTree` pushes. An install that exits 75 is repeated after waits of 2 minutes to 2 hours. After the last wait it fails `install_unavailable`, and one that exits 78 fails `install_failed` at once. Any other failed install, a failed suite or a refused pre-submit goes back to the author for a fix pass while one is left, which is a fresh agent session ([coding-delegation.md](coding-delegation.md)). `VerifySpec` carries one command and a timeout, so the contract has no place for the install command, for its retries, for fix passes, or for the promise that the suite sees no credentials, and `ExecuteSpec` can only resume the plan's session. Settle that before slice 2.
+**Open: the install step and fix passes.** On the sandbox path verify is three container sessions: `stageTree` runs the repo's `verify_install_command`, if it has one, and commits the tree; the suite runs without credentials, and without a network when there was an install command; `publishTree` pushes. An install that exits 75 is repeated after waits of 2 minutes to 2 hours. After the last wait it fails `install_unavailable`, and one that exits 78 fails `install_failed` at once. Any other failed install, a failed suite or a refused pre-submit goes back to the author for a fix pass while one is left, which is a fresh agent session; the same tip refused again under the same release fails at once ([coding-delegation.md](coding-delegation.md)). `VerifySpec` carries one command and a timeout, so the contract has no place for the install command, for its retries, for fix passes, or for the promise that the suite sees no credentials, and `ExecuteSpec` can only resume the plan's session. Settle that before slice 2.
 
 Each dispatch is an activity of its own, since workflow code does no I/O. Before the exit, a dispatch heartbeats, watches the task row and has one attempt, as the session activities do. A job does not survive a cogmo restart: the next process has no record of it, so a second attempt would find the job stopped (rule 5), or run it twice on a connector that has forgotten it (rule 2).
 
@@ -229,7 +229,7 @@ Each dispatch is an activity of its own, since workflow code does no I/O. Before
 | `BRANCH_CONFLICT`, `PUSH_AUTH_FAILED`, `PUSH_FAILED` | `branch_conflict`, `auth_failed`, `push_failed` | the connector's message |
 | `SESSION_LOST`, `WORKSPACE_FAILED`, `JOB_CONFLICT`, `UNSUPPORTED`, `UNSPECIFIED`, and `unknown` | `connector_job_failed` | code and message |
 | `cancelled` that the hub did not request | `connector_job_failed` | "cancelled by the connector" |
-| verify verdict, with no fix pass left | `verify_failed` / `verify_timed_out` | exit code and output tail (at most 8 KiB) |
+| verify verdict, with no fix pass left | `verify_failed` / `verify_timed_out` | the exit code or the timeout, and the output tail (at most 8 KiB) |
 | `invalid_result` | `connector_job_failed` | the hub's message |
 
 **Failure modes.**

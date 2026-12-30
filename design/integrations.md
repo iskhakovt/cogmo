@@ -82,7 +82,7 @@ Plugins (and profiles that use them) operate at different trust levels. The trus
 | **Third-party sandboxed** | Untrusted/new plugins | No memory access | Minimal capabilities (e.g., no network, no filesystem) |
 
 Trust tier is enforced at two layers:
-1. **Memory (partly built):** a profile's `memory_scope` can limit recall to `trust:any` memories, by tag in Hindsight (see `memory.md` → Memory Access Control). A null scope limits nothing, no scope means "no memory access", and nothing sets one from a plugin's tier
+1. **Memory (partly built):** a profile's `memory_scope` can limit recall to `trust:any` memories, by tag in Hindsight (see `memory.md` → Memory Access Control). A null scope adds no such limit, no setting denies memory altogether, and nothing derives a scope from a plugin's tier
 2. **Capabilities (not built):** the WASM bridge exposes different `Service` based on trust tier — a sandboxed plugin simply doesn't have memory or network capabilities available
 
 ### Plugin tool validation
