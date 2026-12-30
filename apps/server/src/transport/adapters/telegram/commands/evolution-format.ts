@@ -1,6 +1,11 @@
 /** Rendering of evolution events for `/learned`. */
 
-import type { ObserverPhase } from "../../../../agent/evolution/index.js";
+import { match } from "ts-pattern";
+import {
+  type FollowUpKind,
+  type ObserverPhase,
+  turnsLeft,
+} from "../../../../agent/evolution/index.js";
 import type { EvolutionEventEntry } from "../../../transport.js";
 
 /**
@@ -23,16 +28,40 @@ export function formatEvolutionDigest(
     const withheldNote =
       (withheld > 0 ? `, ${withheld} withheld` : "") +
       (deferred > 0 ? `, ${deferred} deferred` : "");
-    const tag = e.triggeredBy === "manual" ? " [manual]" : "";
+    const tag = match(e.triggeredBy)
+      .with("idle", () => "")
+      .with("manual", () => " [manual]")
+      .with("follow_up", () => " [follow-up]")
+      .exhaustive();
+    const left = describeTurnsLeft(e);
+    const leftNote = left === null ? "" : `; ${left}`;
     const failed = e.payload.failedPhases ?? [];
     const failedNote = failed.length > 0 ? `; failed: ${failed.join(", ")}` : "";
     return (
       `${i + 1}. ${e.id}${tag}\n` +
-      `   ${formatRelativeTime(e.createdAt, now)} — ${ruleDelta} rule change(s), ${memoryDelta} memory write(s)${withheldNote}${failedNote}`
+      `   ${formatRelativeTime(e.createdAt, now)} — ${ruleDelta} rule change(s), ${memoryDelta} memory write(s)${withheldNote}${failedNote}${leftNote}`
     );
   });
   return [header, ...lines].join("\n");
 }
+
+/**
+ * The turns a fire left and what reads them, or null when it left none or its
+ * row, an older one, doesn't say.
+ */
+function describeTurnsLeft({ payload }: EvolutionEventEntry): string | null {
+  const { turns, followUp } = payload;
+  if (turns === undefined || followUp === undefined || followUp === "none") return null;
+  const left = turnsLeft(turns);
+  return `${left === null ? "turns" : `${left} turn(s)`} left, ${FOLLOW_UP_NOTES[followUp]}`;
+}
+
+const FOLLOW_UP_NOTES: Readonly<Record<Exclude<FollowUpKind, "none">, string>> = {
+  immediate: "read next",
+  delayed: "read after a delay",
+  daily_budget: "daily budget spent",
+  chain_budget: "chain budget spent",
+};
 
 /** False on an older row, which recorded no phase outcomes. */
 function phaseFailed(event: EvolutionEventEntry, phase: ObserverPhase): boolean {
@@ -64,6 +93,8 @@ export function formatEvolutionDetail(event: EvolutionEventEntry, now: Date): st
   if (payload.durationMs !== undefined) {
     lines.push(`Took: ${formatDurationMs(payload.durationMs)}`);
   }
+  const left = describeTurnsLeft(event);
+  if (left !== null) lines.push(`Unread: ${left}`);
   // A failed phase's counts are fallback zeros, not findings.
   if (phaseFailed(event, "corrections")) {
     lines.push("", `Corrections: ${PHASE_FAILED}`);

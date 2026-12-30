@@ -123,6 +123,12 @@ export const steeringRules = pgTable(
     contradictedInTurnId: uuid("contradicted_in_turn_id").references(() => turnObservations.id, {
       onDelete: "set null",
     }),
+    // When the user last said what the row's state rests on, so that a turn
+    // the Observer reads late doesn't undo or outrank what was said after it:
+    // the turn's own time for a learned rule's statement, reinforcement or
+    // contradiction, the write's for everything else, hence the default. A
+    // live rule keeps it, since `# Rules` is ordered by it.
+    statedAt: timestamp("stated_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: ts(),
   },
   (t) => [

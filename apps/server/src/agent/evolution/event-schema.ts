@@ -27,8 +27,16 @@ import type { ConsolidationResult } from "./consolidate-rules.js";
 import type { ExtractionResult } from "./extract-corrections.js";
 import type { MemoryExtractionResult } from "./extract-memories.js";
 
-export const EvolutionTriggerSchema = z.enum(["idle", "manual"]);
+export const EvolutionTriggerSchema = z.enum(["idle", "manual", "follow_up"]);
 export type EvolutionTrigger = z.infer<typeof EvolutionTriggerSchema>;
+
+/**
+ * What a fire asked for after itself (design/observation.md → Follow-ups):
+ * nothing; another fire at once, after a failure's delay, or once the daily
+ * budget admits it; or nothing because its chain is spent.
+ */
+const FollowUpKindSchema = z.enum(["none", "immediate", "delayed", "daily_budget", "chain_budget"]);
+export type FollowUpKind = z.infer<typeof FollowUpKindSchema>;
 
 /** The parts of an Observer fire that fail independently of each other. */
 export const ObserverPhaseSchema = z.enum(["corrections", "consolidation", "memories", "drain"]);
@@ -72,6 +80,27 @@ const DrainResultSchema = z.object({
   deferredToFirstParty: z.number().int().nonnegative().default(0),
 });
 
+const TurnCountsSchema = z.object({
+  /** Turns still to read when the fire ended; null when they couldn't be listed. */
+  remaining: z.number().int().nonnegative().nullable(),
+  /** Turns whose extraction the fire called for: what the daily budget sums. */
+  modelCalls: z.number().int().nonnegative(),
+});
+export type TurnCounts = z.infer<typeof TurnCountsSchema>;
+
+/** Both turn phases' counts. */
+const FireTurnsSchema = z.object({ corrections: TurnCountsSchema, memories: TurnCountsSchema });
+export type FireTurns = z.infer<typeof FireTurnsSchema>;
+
+/**
+ * The turns a fire left to read: each is read once per phase, so the phase
+ * that is further behind. Null when neither could list them.
+ */
+export function turnsLeft(turns: FireTurns): number | null {
+  const known = [turns.corrections.remaining, turns.memories.remaining].filter((n) => n !== null);
+  return known.length === 0 ? null : Math.max(...known);
+}
+
 export const EvolutionEventPayloadSchema = z.object({
   corrections: ExtractionResultSchema,
   consolidation: ConsolidationResultSchema.nullable(),
@@ -90,6 +119,10 @@ export const EvolutionEventPayloadSchema = z.object({
   durationMs: z.number().int().nonnegative().optional(),
   /** Phases that failed after their step retries, in run order; their counts above are the empty fallback, or for a turn phase (`corrections`, `memories`) the turns it finished before the failure. Absent on older rows: unknown, not `[]`. */
   failedPhases: z.array(ObserverPhaseSchema).optional(),
+  /** Absent on older rows, which the daily budget counts as no calls. */
+  turns: FireTurnsSchema.optional(),
+  /** Absent on older rows. */
+  followUp: FollowUpKindSchema.optional(),
 });
 export type EvolutionEventPayload = z.infer<typeof EvolutionEventPayloadSchema>;
 

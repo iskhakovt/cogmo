@@ -1,0 +1,74 @@
+/**
+ * The `0144_observer_backlog` migration dates each steering rule by the last
+ * thing its row records of it. Runs the committed file over rows in the shape
+ * before it.
+ */
+
+import { PGlite } from "@electric-sql/pglite";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { steeringRules } from "../agent/store/schema.js";
+import { applyFirstMigrations, migrationIndex } from "../test/pending-migration.js";
+import type { Database } from "./index.js";
+import * as schema from "./schemas.js";
+
+const BEFORE = migrationIndex("0144_observer_backlog");
+
+let client: PGlite;
+let db: Database;
+
+beforeEach(async () => {
+  client = new PGlite();
+  await applyFirstMigrations(client, BEFORE);
+  db = drizzle({ client, schema });
+}, 60_000);
+
+afterEach(async () => {
+  await client.close();
+});
+
+describe("migration 0144", { timeout: 30_000 }, () => {
+  it("dates a rule by its retirement, else its contradiction, else its creation", async () => {
+    await db.execute(sql`
+      WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id),
+      p AS (
+        INSERT INTO profiles (name, base_prompt, model, tool_set)
+        VALUES ('main', '', 'm', '{}') RETURNING id
+      ),
+      c AS (
+        INSERT INTO conversations (user_id, profile_id, is_private)
+        SELECT u.id, p.id, true FROM u, p RETURNING id
+      ),
+      o AS (
+        INSERT INTO turn_observations
+          (conversation_id, turn_cursor, turn_kind, phase, status, attempts, updated_at)
+        SELECT c.id, uuidv7(), 'chat', 'corrections', 'applied', 0, '2026-02-02T00:00:00Z' FROM c
+        RETURNING id
+      )
+      INSERT INTO steering_rules
+        (rule, category, status, source, priority, observation_count, created_at,
+         contradicted_in_turn_id, retracted_at, retired_reason)
+      SELECT r.rule, 'style', r.status::steering_rule_status, 'correction', 100, 1,
+        '2026-01-01T00:00:00Z',
+        CASE WHEN r.contradicted THEN o.id END,
+        CASE WHEN r.status = 'retired' THEN '2026-03-03T00:00:00Z'::timestamptz END,
+        CASE WHEN r.status = 'retired' THEN 'contradicted'::steering_rule_retired_reason END
+      FROM o, (VALUES
+        ('plain', 'live', false),
+        ('contradicted', 'learning', true),
+        ('retired', 'retired', true)
+      ) AS r (rule, status, contradicted)`);
+
+    await applyFirstMigrations(client, BEFORE + 1);
+
+    const rows = await db
+      .select({ rule: steeringRules.rule, statedAt: steeringRules.statedAt })
+      .from(steeringRules);
+    expect(Object.fromEntries(rows.map((r) => [r.rule, r.statedAt.toISOString()]))).toEqual({
+      plain: "2026-01-01T00:00:00.000Z",
+      contradicted: "2026-02-02T00:00:00.000Z",
+      retired: "2026-03-03T00:00:00.000Z",
+    });
+  });
+});

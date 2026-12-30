@@ -265,6 +265,9 @@ export interface TranscriptStore {
     params: { conversationId: string; afterMessageId: string | null },
   ): Promise<ReadonlyArray<TurnMessage>>;
 
+  /** When a message was written. The id is one the caller read, so a missing row throws. */
+  getMessageCreatedAt(tx: Transaction, id: string): Promise<Date>;
+
   /** The rows of the conversation's turns with these cursors, ordered by id: what the Observer renders. */
   listTurnMessages(
     tx: Transaction,
@@ -863,6 +866,14 @@ export class DrizzleTranscriptStore implements TranscriptStore {
         ),
       )
       .orderBy(asc(messages.id));
+  }
+
+  async getMessageCreatedAt(tx: Transaction, id: string): Promise<Date> {
+    const rows = await tx
+      .select({ createdAt: messages.createdAt })
+      .from(messages)
+      .where(eq(messages.id, id));
+    return single(rows).createdAt;
   }
 
   async listTurnMessages(

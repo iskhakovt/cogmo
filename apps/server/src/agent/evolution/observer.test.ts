@@ -273,9 +273,15 @@ const syncStep: Harness = {
 function fire(
   harness: Harness,
   deps: ObserverDeps,
-  run: Omit<ObserverRun, "conversationId">,
+  run: Omit<ObserverRun, "conversationId" | "chain"> & { chain?: number },
+  send: Parameters<typeof runObserver>[2] = async () => {},
 ): ReturnType<typeof runObserver> {
-  return runObserver({ conversationId: "conv-1", ...run }, harness.steps(deps), observerLog);
+  return runObserver(
+    { conversationId: "conv-1", chain: 0, ...run },
+    harness.steps(deps),
+    send,
+    observerLog,
+  );
 }
 
 function observerDeps(opts: {
@@ -299,6 +305,7 @@ function observerDeps(opts: {
     transportStore: mockTransportStore(),
     resolveProvider: mockResolver(opts.provider),
     memory: opts.memory ?? { retainBatch: vi.fn().mockResolvedValue(undefined) },
+    timezone: "Europe/London",
   };
 }
 
@@ -1010,6 +1017,94 @@ describe("runObserver phase outcomes", () => {
   });
 });
 
+describe("runObserver follow-ups", () => {
+  /** `n` open turns in each phase. */
+  const backlog = (n: number) => {
+    const turns = (phase: string) =>
+      Array.from({ length: n }, (_, i) => ({ ...PLANNED_TURN, observationId: `${phase}-${i}` }));
+    return plan(turns("corrections"), turns("memories"));
+  };
+
+  async function fireOver(store: Partial<AgentStore>, chain = 0) {
+    const deps = observerDeps({ provider: routedProvider(), store });
+    const send = vi.fn(async () => {});
+    const result = await fire(
+      exhaustedRetriesStep(),
+      deps,
+      { triggeredBy: "follow_up", runId: "run-1", chain },
+      send,
+    );
+    return { deps, send, result };
+  }
+
+  it("asks for the next fire once its audit row says how many turns are left", async () => {
+    const { deps, send } = await fireOver({ listOpenTurns: backlog(13) });
+
+    expect(recordedPayload(deps)).toMatchObject({
+      turns: {
+        corrections: { remaining: 3, modelCalls: 10 },
+        memories: { remaining: 3, modelCalls: 10 },
+      },
+      followUp: "immediate",
+    });
+    expect(deps.agentStore.recordEvolutionEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ runId: "run-1" }),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      name: "observer/backlog",
+      id: "observer-follow-up:run-1",
+      data: { conversationId: "conv-1", chain: 1 },
+    });
+    const [recorded] = vi.mocked(deps.agentStore.recordEvolutionEvent).mock.invocationCallOrder;
+    const [sent] = send.mock.invocationCallOrder;
+    expect(expectDefined(recorded, "audit row")).toBeLessThan(expectDefined(sent, "send"));
+  });
+
+  it("stops at the chain's budget, with the turns left in the audit row and the log", async () => {
+    const warn = vi.spyOn(logger, "warn");
+
+    const { deps, send } = await fireOver({ listOpenTurns: backlog(13) }, 20);
+
+    expect(send).not.toHaveBeenCalled();
+    expect(recordedPayload(deps)).toMatchObject({
+      turns: { memories: { remaining: 3 } },
+      followUp: "chain_budget",
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ correctionsRemaining: 3, memoriesRemaining: 3, chain: 20 }),
+      expect.stringContaining("chain budget spent"),
+    );
+    warn.mockRestore();
+  });
+
+  it("calls no model on a spent daily budget, and records and logs the turns that wait", async () => {
+    const warn = vi.spyOn(logger, "warn");
+
+    const { deps, send, result } = await fireOver({
+      listOpenTurns: backlog(13),
+      getPendingMemories: vi.fn().mockResolvedValue([]),
+      listFireCalls: vi.fn().mockResolvedValue([{ createdAt: new Date(), modelCalls: 400 }]),
+    });
+
+    expect(result).toMatchObject({ status: "processed", followUp: "daily_budget" });
+    expect(recordedPayload(deps)).toMatchObject({
+      turns: {
+        corrections: { remaining: 13, modelCalls: 0 },
+        memories: { remaining: 13, modelCalls: 0 },
+      },
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: "observer/backlog-delayed" }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ memoriesRemaining: 13 }),
+      expect.stringContaining("daily budget spent"),
+    );
+    warn.mockRestore();
+  });
+});
+
 describe("runObserver results", () => {
   it.each([
     ["conversation_not_found", { getConversation: vi.fn().mockResolvedValue(undefined) }],
@@ -1047,6 +1142,11 @@ describe("runObserver results", () => {
         memories: { extracted: 1, byNetwork: { bank: 1 }, skippedForUnseenRules: 0 },
         drained: { drained: 1, byNetwork: { bank: 1 }, withheld: 0, deferredToFirstParty: 0 },
         failedPhases: [],
+        turns: {
+          corrections: { remaining: 0, modelCalls: 1 },
+          memories: { remaining: 0, modelCalls: 1 },
+        },
+        followUp: "none",
       };
       expect(result).toEqual({
         status: "processed",

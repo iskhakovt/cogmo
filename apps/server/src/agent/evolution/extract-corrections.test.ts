@@ -252,6 +252,7 @@ function mockExtractionDeps(
       getCorrections: vi.fn().mockResolvedValue([]),
       getInstructionRules: vi.fn().mockResolvedValue([]),
       hasInstructionRule: vi.fn().mockResolvedValue(false),
+      wasRuleRetiredSince: vi.fn().mockResolvedValue(false),
       upsertCorrection: vi.fn().mockResolvedValue({ kind: "reinforced", id: "rule-1" }),
       contradictLearningRule: vi.fn().mockResolvedValue("reset"),
       countLiveLearnedRules: vi.fn().mockResolvedValue(5),
@@ -260,6 +261,8 @@ function mockExtractionDeps(
     activeChannelTypes,
   };
 }
+
+const SAID_AT = new Date("2026-05-05T10:00:00Z");
 
 /** Extract `history` as one turn, then apply what came back, as the Observer's turn step does. */
 async function extractAndApply(
@@ -275,6 +278,7 @@ async function extractAndApply(
   );
   return applyCorrections(FAKE_TX, corrections, {
     turnObservationId: TURN_ID,
+    saidAt: SAID_AT,
     scope,
     activeChannelTypes: deps.activeChannelTypes,
     store: deps.store,
@@ -578,6 +582,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       expect(deps.store.contradictLearningRule).toHaveBeenCalledWith(expect.anything(), {
         id: "learning",
         turnObservationId: TURN_ID,
+        saidAt: SAID_AT,
       });
       expect(deps.store.upsertCorrection).not.toHaveBeenCalled();
     });
@@ -678,7 +683,35 @@ describe("extractTurnCorrections and applyCorrections", () => {
       category: "domain",
       profileId: null,
       channelType: null,
+      saidAt: SAID_AT,
     });
+  });
+
+  it("drops a new correction that repeats a rule withdrawn after its turn", async () => {
+    const deps = mockExtractionDeps(
+      {
+        corrections: [
+          {
+            action: "new",
+            matchedExistingRuleId: null,
+            rule: "Use emoji",
+            category: "style",
+            reasoning: "asked for emoji",
+            evidence: "Use fetch_url",
+          },
+        ],
+      },
+      { wasRuleRetiredSince: vi.fn().mockResolvedValue(true) },
+    );
+
+    const result = await extractAndApply(sampleHistory, SCOPE, deps);
+
+    expect(result).toMatchObject({ extracted: 0 });
+    expect(deps.store.wasRuleRetiredSince).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ text: "Use emoji", channelType: null, since: SAID_AT }),
+    );
+    expect(deps.store.upsertCorrection).not.toHaveBeenCalled();
   });
 
   it("inserts a new correction whose output omits matchedExistingRuleId", async () => {
@@ -704,6 +737,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       category: "domain",
       profileId: null,
       channelType: null,
+      saidAt: SAID_AT,
     });
   });
 
@@ -733,6 +767,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       profileId: null,
       channelType: null,
       existingRuleId: "rule-b",
+      saidAt: SAID_AT,
     });
   });
 
@@ -881,6 +916,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       profileId: null,
       channelType: null,
       existingRuleId: "existing-rule-1",
+      saidAt: SAID_AT,
     });
   });
 
@@ -1081,6 +1117,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       category: "style",
       profileId: null,
       channelType: "telegram",
+      saidAt: SAID_AT,
     });
   });
 
@@ -1110,6 +1147,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       category: "style",
       profileId: null,
       channelType: null,
+      saidAt: SAID_AT,
     });
   });
 
@@ -1153,6 +1191,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       profileId: null,
       channelType: null,
       existingRuleId: "rule-global",
+      saidAt: SAID_AT,
     });
   });
 
@@ -1196,6 +1235,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       profileId: null,
       channelType: null,
       existingRuleId: "rule-tg",
+      saidAt: SAID_AT,
     });
   });
 

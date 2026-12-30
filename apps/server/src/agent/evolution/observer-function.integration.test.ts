@@ -25,7 +25,7 @@ import {
   mockTransportStore,
 } from "../../test/factories.js";
 import type { AgentStore, CustomCompartment, OpenTurn, PendingMemory } from "../store/index.js";
-import { createObserverActivities, observerFunction } from "./observer-function.js";
+import { createObserverActivities, observerFunctions } from "./observer-function.js";
 
 /** How the model and the stores behave in the running test. */
 interface Scenario {
@@ -123,7 +123,7 @@ const store: AgentStore = mockAgentStore({
 });
 
 beforeAll(async () => {
-  flow = await startFlowHarness([observerFunction()], FLOW_CAPS, {
+  flow = await startFlowHarness(observerFunctions(), FLOW_CAPS, {
     activities: {
       ...createObserverActivities({
         runInTx: fakeRunInTx,
@@ -131,6 +131,7 @@ beforeAll(async () => {
         transportStore: mockTransportStore(),
         resolveProvider,
         memory: { retainBatch },
+        timezone: "Europe/London",
       }),
     },
   });

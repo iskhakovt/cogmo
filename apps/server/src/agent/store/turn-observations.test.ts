@@ -15,7 +15,13 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { TurnExtraction } from "../evolution/observation/turn-extraction.js";
 import { DrizzleConversationStore } from "./conversations.js";
-import { messages, type ObservationPhaseValue, turnObservations, turns } from "./schema.js";
+import {
+  messages,
+  type ObservationPhaseValue,
+  profiles,
+  turnObservations,
+  turns,
+} from "./schema.js";
 import {
   DrizzleTurnObservationStore,
   type NewTurnObservation,
@@ -211,6 +217,79 @@ async function statusesOf(ids: ReadonlyArray<string>) {
 }
 
 describe("DrizzleTurnObservationStore", () => {
+  describe("listUnreadTurnCounts", () => {
+    const counts = () => tx((trx) => store.listUnreadTurnCounts(trx));
+
+    it("counts the answered turns a fire would still read, per phase", async () => {
+      const conv = await seedConversation(tx);
+      // Never discovered, by either phase.
+      await seedTurn(conv, ["user", "assistant"]);
+      // Not answered yet.
+      await seedTurn(conv, ["user"]);
+      // Discovered for memories: one left to extract, one to retain, one held.
+      await memoriesTurn(conv);
+      const { id: extracted } = await memoriesTurn(conv);
+      await storeExtraction(extracted, extraction(conv, "run-1"));
+      const { id: held } = await memoriesTurn(conv);
+      await hold(held);
+
+      expect(await counts()).toEqual([
+        { conversationId: conv.conversationId, userId: conv.userId, corrections: 4, memories: 3 },
+      ]);
+    });
+
+    it("counts a scheduled or pipeline turn for memories only", async () => {
+      const conv = await seedConversation(tx);
+      await seedTurn(conv, ["user", "assistant"], await inbound(conv, "scheduled"));
+      await seedTurn(conv, ["user", "assistant"], await inbound(conv, "pipeline"));
+
+      expect(await counts()).toMatchObject([{ corrections: 0, memories: 2 }]);
+    });
+
+    it("agrees with discovery on what is left", async () => {
+      const conv = await seedConversation(tx);
+      await seedTurn(conv, ["user", "assistant"]);
+      await seedTurn(conv, ["user", "assistant", "assistant"]);
+
+      const undiscovered = await tx((trx) =>
+        store.listUndiscoveredTurns(trx, { conversationId: conv.conversationId, phase: memories }),
+      );
+      expect(await counts()).toMatchObject([{ memories: undiscovered.length }]);
+    });
+
+    it("leaves out a conversation read to the end and a private profile's", async () => {
+      const read = await seedConversation(tx);
+      const cursor = await seedTurn(read, ["user", "assistant"]);
+      for (const p of ["corrections", "memories"] as const) {
+        await tx((trx) =>
+          store.insertTurnObservations(trx, {
+            conversationId: read.conversationId,
+            phase: p,
+            turns: [pending(cursor)],
+          }),
+        );
+      }
+      await db
+        .update(turnObservations)
+        .set({ status: "failed", attempts: 3, failureKind: "parse", failureMessage: "m" });
+      expect(await counts()).toEqual([]);
+
+      await seedTurn(read, ["user", "assistant"]);
+      expect(await counts()).toHaveLength(1);
+      await db.update(profiles).set({ private: true }).where(eq(profiles.id, read.profileId));
+      expect(await counts()).toEqual([]);
+    });
+
+    it("lists the oldest conversation first", async () => {
+      const conv = await seedConversation(tx);
+      const later = await anotherConversation(conv);
+      await seedTurn({ ...conv, conversationId: later }, ["user", "assistant"]);
+      await seedTurn(conv, ["user", "assistant"]);
+
+      expect((await counts()).map((c) => c.conversationId)).toEqual([conv.conversationId, later]);
+    });
+  });
+
   describe("listUndiscoveredTurns", () => {
     it("lists the answered turns without a row, with the kind their inbound gives", async () => {
       const conv = await seedConversation(tx);

@@ -24,6 +24,7 @@ export async function applyTurnCorrections(
   deps: ApplyTurnCorrectionsDeps,
   args: {
     observationId: string;
+    saidAt: Date;
     corrections: TurnCorrections;
     droppedNoEvidence: number;
     scope: ExtractionScope;
@@ -45,6 +46,7 @@ export async function applyTurnCorrections(
         kind: "applied",
         result: await applyCorrections(tx, args.corrections, {
           turnObservationId: args.observationId,
+          saidAt: args.saidAt,
           scope: args.scope,
           activeChannelTypes: args.activeChannelTypes,
           store: deps.store,

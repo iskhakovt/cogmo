@@ -11,6 +11,7 @@ import type {
   AutoRecallMode,
   CodingAutoapproveMode,
   EvolutionTriggerValue,
+  FollowUpKind,
   MemoryCompartment,
   MemoryTrust,
   ObserverPhase,
@@ -161,6 +162,15 @@ export interface EvolutionEventPayload {
   durationMs?: number | undefined;
   /** Phases that failed after their retries; absent on older rows, where it's unknown. */
   failedPhases?: ObserverPhase[] | undefined;
+  /** Per phase, the turns left to read (null: they couldn't be listed) and the extraction calls made. Absent on older rows. */
+  turns?:
+    | {
+        corrections: { remaining: number | null; modelCalls: number };
+        memories: { remaining: number | null; modelCalls: number };
+      }
+    | undefined;
+  /** What reads the turns left next. Absent on older rows. */
+  followUp?: FollowUpKind | undefined;
 }
 
 export interface EvolutionEventRow {

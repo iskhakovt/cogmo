@@ -7,6 +7,7 @@ import { choice, optionalOption } from "./cli/args.js";
 import type { MigrationCliDeps } from "./cli/memory-migrations.js";
 import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js";
 import type { ModelCliDeps } from "./cli/model.js";
+import type { ObserverCliDeps } from "./cli/observer.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
 import type { SchedulesCliDeps } from "./cli/schedules.js";
 import type { SecretsCliDeps } from "./cli/secrets.js";
@@ -86,6 +87,8 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
     (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps, loadEgressCheckDeps),
   secrets: async () => (await import("./cli/secrets.js")).secretsCli(CONSOLE_IO, loadSecretsDeps),
   coding: async () => (await import("./cli/coding.js")).codingCli(CONSOLE_IO, loadCore),
+  observer: async () =>
+    (await import("./cli/observer.js")).observerCli(CONSOLE_IO, loadObserverDeps),
   events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
   turn: async () =>
     (await import("./cli/turn.js")).turnCli(CONSOLE_IO, loadCore, loadTurnControlDeps),
@@ -257,6 +260,24 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
               publisher.send(event),
             );
           },
+  };
+}
+
+async function loadObserverDeps(): Promise<ObserverCliDeps> {
+  const { runInTx, agentStore } = await loadCore();
+  return {
+    runInTx,
+    store: agentStore,
+    clock: () => new Date(),
+    requestId: randomUUID(),
+    // `--send` alone publishes, so Temporal loads here.
+    publish: async (events) => {
+      const { withPublisher } = await import("./boot/temporal.js");
+      const { temporalFunctions } = await import("./boot/runtime.js");
+      await withPublisher({ runInTx, store: agentStore }, temporalFunctions(), (publisher) =>
+        publisher.send(events),
+      );
+    },
   };
 }
 

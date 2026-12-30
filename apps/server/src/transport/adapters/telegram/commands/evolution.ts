@@ -1,6 +1,7 @@
 /** `/learned` and `/reflect`: the Observer's audit log and its manual trigger. */
 
 import { match } from "ts-pattern";
+import type { FollowUpKind } from "../../../../agent/evolution/index.js";
 import type { Transport } from "../../../transport.js";
 import { formatEvolutionDetail, formatEvolutionDigest } from "./evolution-format.js";
 import { looksLikeUuid } from "./lookup.js";
@@ -65,6 +66,18 @@ export async function handleLearned(
   await ctx.reply(formatEvolutionDetail(res.value, new Date()));
 }
 
+/** What `/reflect` left unread and what reads it, as a line of its own, or nothing. */
+function turnsLeftLine(turnsLeft: number | null, followUp: FollowUpKind): string {
+  const left = turnsLeft === null ? "Some turns" : `${turnsLeft} turn(s)`;
+  return match(followUp)
+    .with("none", () => "")
+    .with("immediate", () => `${left} left to read, continuing in the background.\n`)
+    .with("delayed", () => `${left} left to read; the Observer tries again in half an hour.\n`)
+    .with("daily_budget", () => `${left} left to read once the Observer's daily budget frees.\n`)
+    .with("chain_budget", () => `${left} left to read when this conversation next goes idle.\n`)
+    .exhaustive();
+}
+
 /**
  * `/reflect` — run the Observer synchronously for the current conversation
  * and reply with a one-line digest. The autonomous idle-fire path is
@@ -117,6 +130,8 @@ export async function handleReflect(
         withheld,
         skippedForUnseenRules,
         deferredToFirstParty,
+        turnsLeft,
+        followUp,
         eventId,
       } = processed;
       const ruleSummary =
@@ -147,6 +162,7 @@ export async function handleReflect(
             (deferredToFirstParty > 0 ? `, ${deferredToFirstParty} deferred` : "");
       return ctx.reply(
         `Reflected. Rules: ${ruleSummary}. Memories: ${memorySummary}.\n` +
+          turnsLeftLine(turnsLeft, followUp) +
           `/learned ${eventId} for the full breakdown.`,
       );
     })

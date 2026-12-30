@@ -94,6 +94,38 @@ describe("handleLearned", () => {
     expect(reply).toContain("3 rule change(s), 0 memory write(s), 4 withheld, 5 deferred");
   });
 
+  it("tags a follow-up fire, and says what it left and why in the digest and the detail", async () => {
+    const event = {
+      id: EVT_A,
+      conversationId: "c1",
+      triggeredBy: "follow_up",
+      payload: {
+        ...makePayload(),
+        turns: {
+          corrections: { remaining: 4, modelCalls: 0 },
+          memories: { remaining: 9, modelCalls: 0 },
+        },
+        followUp: "daily_budget",
+      },
+      createdAt: new Date("2026-05-30T08:00:00Z"),
+    };
+    const transport = transportWith({
+      evolution: {
+        listEvents: vi.fn().mockResolvedValue(ok([event])),
+        getEvent: vi.fn().mockResolvedValue(ok(event)),
+      },
+    });
+
+    const digest = mkCtx();
+    await handleLearned(transport, digest);
+    expect(digest.reply.mock.calls[0]?.[0]).toContain(`${EVT_A} [follow-up]`);
+    expect(digest.reply.mock.calls[0]?.[0]).toContain("9 turn(s) left, daily budget spent");
+
+    const detail = mkCtx(EVT_A);
+    await handleLearned(transport, detail);
+    expect(detail.reply.mock.calls[0]?.[0]).toContain("Unread: 9 turn(s) left, daily budget spent");
+  });
+
   it("names the failed phases on a digest line, and nothing on a fire without them", async () => {
     const transport = transportWith({
       evolution: {
@@ -189,6 +221,8 @@ describe("handleReflect", () => {
             withheld: 0,
             skippedForUnseenRules: 0,
             deferredToFirstParty: 0,
+            turnsLeft: 0,
+            followUp: "none",
           }),
         ),
       },
@@ -219,6 +253,8 @@ describe("handleReflect", () => {
             withheld: 2,
             skippedForUnseenRules: 0,
             deferredToFirstParty: 0,
+            turnsLeft: 0,
+            followUp: "none",
           }),
         ),
       },
@@ -243,6 +279,8 @@ describe("handleReflect", () => {
             withheld: 0,
             skippedForUnseenRules: 2,
             deferredToFirstParty: 3,
+            turnsLeft: 0,
+            followUp: "none",
           }),
         ),
       },
@@ -254,6 +292,60 @@ describe("handleReflect", () => {
       "Memories: 0 extracted, 2 turn(s) held (a user's memory rule a profile can't see), 0 drained, 3 deferred.",
     );
   });
+
+  it.each([
+    {
+      turnsLeft: 7,
+      followUp: "immediate",
+      line: "7 turn(s) left to read, continuing in the background.",
+    },
+    {
+      turnsLeft: 7,
+      followUp: "delayed",
+      line: "7 turn(s) left to read; the Observer tries again in half an hour.",
+    },
+    {
+      turnsLeft: null,
+      followUp: "delayed",
+      line: "Some turns left to read; the Observer tries again in half an hour.",
+    },
+    {
+      turnsLeft: 7,
+      followUp: "daily_budget",
+      line: "7 turn(s) left to read once the Observer's daily budget frees.",
+    },
+    {
+      turnsLeft: 7,
+      followUp: "chain_budget",
+      line: "7 turn(s) left to read when this conversation next goes idle.",
+    },
+  ] as const)(
+    "says $turnsLeft turns are left on $followUp",
+    async ({ turnsLeft, followUp, line }) => {
+      const transport = transportWith({
+        evolution: {
+          triggerReflection: vi.fn().mockResolvedValue(
+            ok({
+              status: "processed",
+              eventId: "019e2900-0000-7000-8000-0000000000ff",
+              ruleChanges: { extracted: 0, reinforced: 0, promoted: 0, retired: 0, reset: 0 },
+              memoryCount: 0,
+              drained: 0,
+              withheld: 0,
+              skippedForUnseenRules: 0,
+              deferredToFirstParty: 0,
+              turnsLeft,
+              followUp,
+            }),
+          ),
+        },
+      });
+      const ctx = mkCtx();
+      await handleReflect(transport, ctx);
+      const digest = (ctx.reply.mock.calls[1]?.[0] ?? "") as string;
+      expect(digest.split("\n")[1]).toBe(line);
+    },
+  );
 
   it("says when nothing is new since the Observer last ran", async () => {
     const transport = transportWith({
@@ -292,6 +384,8 @@ describe("handleReflect", () => {
             withheld: 0,
             skippedForUnseenRules: 0,
             deferredToFirstParty: 0,
+            turnsLeft: 0,
+            followUp: "none",
           }),
         ),
       },

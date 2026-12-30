@@ -4,9 +4,11 @@ import {
   count,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
   or,
   type SQL,
@@ -132,8 +134,8 @@ export interface RuleReview {
 
 /**
  * What `upsertCorrection` did: wrote a learning row, counted a reinforcement,
- * promoted a learning rule to live, or found no live or learning row to
- * reinforce and wrote nothing.
+ * promoted a learning rule to live, or, with no live or learning row to
+ * reinforce or one contradicted after the turn, wrote nothing.
  */
 export type UpsertCorrectionResult =
   | { kind: "inserted"; id: string }
@@ -161,15 +163,16 @@ type ObserverStatus = Extract<SteeringRuleStatusValue, "live" | "learning">;
 /**
  * `# Rules` order within a section: `safety` first (only operators write it),
  * then the narrower scope, so it is listed before a wider rule it conflicts
- * with, then priority, then the newest, which supersedes an older rule on
- * equal scope and priority. The `id` also keeps the order fixed across an
- * in-place update, which moves a row in the heap.
+ * with, then priority, then the one stated last, which supersedes an older
+ * rule on equal scope and priority. The `id` also keeps the order fixed across
+ * an in-place update, which moves a row in the heap.
  */
 const RULE_ORDER = [
   desc(eq(steeringRules.category, "safety")),
   asc(isNull(steeringRules.profileId)),
   asc(isNull(steeringRules.channelType)),
   asc(steeringRules.priority),
+  desc(steeringRules.statedAt),
   desc(steeringRules.id),
 ];
 
@@ -308,7 +311,17 @@ async function upsertInstructionRule(
 
 /** The columns a retirement writes; a contradiction's also records its turn. */
 function retirement(reason: SteeringRuleRetireReason) {
-  return { status: "retired" as const, retractedAt: sql`now()`, retiredReason: reason };
+  return {
+    status: "retired" as const,
+    retractedAt: sql`now()`,
+    retiredReason: reason,
+    statedAt: sql`now()`,
+  };
+}
+
+/** `stated_at` moved to `saidAt`, or kept when the row already rests on something later. */
+function restatedAt(saidAt: Date): SQL {
+  return sql`GREATEST(${steeringRules.statedAt}, ${saidAt.toISOString()}::timestamptz)`;
 }
 
 /** No contradiction record, for a retirement that isn't one. */
@@ -387,12 +400,29 @@ export interface SteeringRuleStore {
   ): Promise<boolean>;
 
   /**
+   * Whether a rule with this text (normalized), in exactly this channel scope
+   * and visible to the profile and user, was retired by something said after
+   * `since`: a correction older than the withdrawal doesn't bring it back.
+   */
+  wasRuleRetiredSince(
+    tx: Transaction,
+    params: {
+      text: string;
+      channelType: string | null;
+      since: Date;
+      profileId: string;
+      userId: string;
+    },
+  ): Promise<boolean>;
+
+  /**
    * Insert a new correction, learning (`inserted`), or reinforce an existing
    * rule (`reinforced`), which promotes a learning rule to live when its
    * observation count reaches 2 and clears its contradiction record
    * (`promoted`); reinforcing a live rule only counts. `stale` when
-   * `existingRuleId` names no live or learning rule: it was retired or merged
-   * since the caller read it, and nothing is written.
+   * `existingRuleId` names no live or learning rule (it was retired or merged
+   * since the caller read it) or one contradicted by a turn later than
+   * `saidAt`, and nothing is written. `saidAt` is when the turn took place.
    */
   upsertCorrection(
     tx: Transaction,
@@ -401,6 +431,7 @@ export interface SteeringRuleStore {
       category: string;
       profileId: string | null;
       channelType?: string | null;
+      saidAt: Date;
       existingRuleId?: string;
     },
   ): Promise<UpsertCorrectionResult>;
@@ -413,11 +444,12 @@ export interface SteeringRuleStore {
    * that turn instead (`retired`). A contradiction from the recorded turn
    * writes nothing and reports what that turn did. Every other retirement
    * clears the record, so one against a rule that is live, retired otherwise
-   * or not learned writes nothing (`unchanged`).
+   * or not learned writes nothing (`unchanged`), as does one whose turn, at
+   * `saidAt`, is older than what the rule rests on.
    */
   contradictLearningRule(
     tx: Transaction,
-    params: { id: string; turnObservationId: string },
+    params: { id: string; turnObservationId: string; saidAt: Date },
   ): Promise<"reset" | "retired" | "unchanged">;
 
   /**
@@ -600,16 +632,48 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
     return rows.length > 0;
   }
 
+  async wasRuleRetiredSince(
+    tx: Transaction,
+    params: {
+      text: string;
+      channelType: string | null;
+      since: Date;
+      profileId: string;
+      userId: string;
+    },
+  ): Promise<boolean> {
+    const rows = await tx
+      .select({ id: steeringRules.id })
+      .from(steeringRules)
+      .where(
+        and(
+          eq(steeringRules.status, "retired"),
+          gt(steeringRules.statedAt, params.since),
+          textMatches(params.text),
+          visibleTo(params),
+          params.channelType === null
+            ? isNull(steeringRules.channelType)
+            : eq(steeringRules.channelType, params.channelType),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
   async contradictLearningRule(
     tx: Transaction,
-    params: { id: string; turnObservationId: string },
+    params: { id: string; turnObservationId: string; saidAt: Date },
   ): Promise<"reset" | "retired" | "unchanged"> {
     const learning = and(
       eq(steeringRules.id, params.id),
       eq(steeringRules.status, "learning"),
       inArray(steeringRules.source, LEARNED_RULE_SOURCES),
+      lte(steeringRules.statedAt, params.saidAt),
     );
-    const marker = { contradictedInTurnId: params.turnObservationId };
+    const marker = {
+      contradictedInTurnId: params.turnObservationId,
+      statedAt: params.saidAt,
+    };
     const retired = await tx
       .update(steeringRules)
       .set({ ...retirement("contradicted"), ...marker })
@@ -684,6 +748,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       category: string;
       profileId: string | null;
       channelType?: string | null;
+      saidAt: Date;
       existingRuleId?: string;
     },
   ): Promise<UpsertCorrectionResult> {
@@ -698,11 +763,16 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
           observationCount: sql`${steeringRules.observationCount} + 1`,
           status: sql`CASE WHEN ${graduates} THEN 'live' ELSE ${steeringRules.status} END`,
           contradictedInTurnId: sql`CASE WHEN ${graduates} THEN NULL ELSE ${steeringRules.contradictedInTurnId} END`,
+          statedAt: sql`CASE WHEN ${steeringRules.status} = 'learning' THEN ${restatedAt(params.saidAt)} ELSE ${steeringRules.statedAt} END`,
         })
         .where(
           and(
             eq(steeringRules.id, params.existingRuleId),
             inArray(steeringRules.status, OBSERVER_STATUSES),
+            or(
+              isNull(steeringRules.contradictedInTurnId),
+              lte(steeringRules.statedAt, params.saidAt),
+            ),
           ),
         )
         .returning({
@@ -727,6 +797,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
           observationCount: 1,
           profileId: params.profileId,
           channelType: params.channelType ?? null,
+          statedAt: params.saidAt,
         })
         .returning({ id: steeringRules.id }),
     );
@@ -775,8 +846,9 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
             inArray(steeringRules.status, OBSERVER_STATUSES),
           ),
         )
-        .returning({ id: steeringRules.id });
-      if (deleted.length !== params.oldIds.length) {
+        .returning({ statedAt: steeringRules.statedAt });
+      const newest = R.firstBy(deleted, [(r) => r.statedAt, "desc"]);
+      if (newest === undefined || deleted.length !== params.oldIds.length) {
         return err({
           kind: "rule_group_changed" as const,
           deleted: deleted.length,
@@ -795,6 +867,8 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
               observationCount: params.newRule.observationCount,
               profileId: params.newRule.profileId,
               channelType: params.newRule.channelType,
+              // The merged rule is as recent as its newest part, not as the merge.
+              statedAt: newest.statedAt,
             })
             .returning({ id: steeringRules.id }),
         ),

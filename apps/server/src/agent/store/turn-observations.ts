@@ -1,14 +1,17 @@
-import { and, asc, eq, inArray, notExists, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { TurnExtraction } from "../evolution/observation/turn-extraction.js";
 import {
+  conversations,
   messages,
   type ObservationFailureKindValue,
   type ObservationPhaseValue,
   type ObservationSkipReasonValue,
   type ObservationStatusValue,
+  profiles,
   type TurnBatchSourceValue,
   type TurnKindValue,
   turnBatchSource,
@@ -92,6 +95,14 @@ export interface TurnFailure {
   message: string;
 }
 
+/** A conversation's answered turns that a fire would still read, per phase. */
+export interface UnreadTurnCounts {
+  conversationId: string;
+  userId: string;
+  corrections: number;
+  memories: number;
+}
+
 export interface TurnObservationStore {
   /**
    * The conversation's answered turns (cursors at least one assistant row
@@ -122,6 +133,15 @@ export interface TurnObservationStore {
     tx: Transaction,
     params: { conversationId: string; phase: ObservationPhaseValue },
   ): Promise<ReadonlyArray<OpenTurn>>;
+
+  /**
+   * Every conversation with turns left to read, the oldest conversation first:
+   * what discovery would find and what it has left `pending` or `extracted`.
+   * Held turns, which only a rule change frees, are left out, and so are the
+   * conversations of a private profile. Reads the whole transcript table, for
+   * an operator's command.
+   */
+  listUnreadTurnCounts(tx: Transaction): Promise<ReadonlyArray<UnreadTurnCounts>>;
 
   getTurnObservation(tx: Transaction, id: string): Promise<TurnObservation | undefined>;
 
@@ -302,6 +322,60 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
       )
       .orderBy(asc(turnStarts.firstMessageId));
     return rows.map((r) => ({ ...r, status: openStatus(r.observationId, r.status) }));
+  }
+
+  async listUnreadTurnCounts(tx: Transaction): Promise<ReadonlyArray<UnreadTurnCounts>> {
+    const answered = tx
+      .selectDistinct({
+        conversationId: messages.conversationId,
+        cursor: messages.lastInboundMessageId,
+      })
+      .from(messages)
+      .where(eq(messages.role, "assistant"))
+      .as("answered");
+    const corrections = alias(turnObservations, "corrections");
+    const memories = alias(turnObservations, "memories");
+    const open = (row: typeof corrections | typeof memories) =>
+      inArray(row.status, ["pending", "extracted"]);
+    // A scheduled or pipeline turn is skipped for corrections on discovery.
+    const unreadCorrections = or(
+      open(corrections),
+      and(
+        isNull(corrections.id),
+        or(isNull(inboundMessages.source), eq(inboundMessages.source, "user")),
+      ),
+    );
+    const unreadMemories = or(open(memories), isNull(memories.id));
+    const counts = {
+      corrections: sql<number>`count(*) FILTER (WHERE ${unreadCorrections})`.mapWith(Number),
+      memories: sql<number>`count(*) FILTER (WHERE ${unreadMemories})`.mapWith(Number),
+    };
+    return tx
+      .select({ conversationId: conversations.id, userId: conversations.userId, ...counts })
+      .from(answered)
+      .innerJoin(conversations, eq(conversations.id, answered.conversationId))
+      .innerJoin(profiles, eq(profiles.id, conversations.profileId))
+      .leftJoin(inboundMessages, eq(inboundMessages.id, answered.cursor))
+      .leftJoin(
+        corrections,
+        and(
+          eq(corrections.conversationId, answered.conversationId),
+          eq(corrections.turnCursor, answered.cursor),
+          eq(corrections.phase, "corrections"),
+        ),
+      )
+      .leftJoin(
+        memories,
+        and(
+          eq(memories.conversationId, answered.conversationId),
+          eq(memories.turnCursor, answered.cursor),
+          eq(memories.phase, "memories"),
+        ),
+      )
+      .where(eq(profiles.private, false))
+      .groupBy(conversations.id)
+      .having(or(gt(counts.corrections, 0), gt(counts.memories, 0)))
+      .orderBy(asc(conversations.id));
   }
 
   async getTurnObservation(tx: Transaction, id: string): Promise<TurnObservation | undefined> {

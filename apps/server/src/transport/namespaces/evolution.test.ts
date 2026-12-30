@@ -136,6 +136,11 @@ describe("evolution namespace", () => {
       corrections: { extracted: 1, reinforced: 2, promoted: 3, retired: 6, reset: 9 },
       memories: { extracted: 4, skippedForUnseenRules: 1 },
       drained: { drained: 5, withheld: 7, deferredToFirstParty: 8 },
+      turns: {
+        corrections: { remaining: 4, modelCalls: 3 },
+        memories: { remaining: 6, modelCalls: 3 },
+      },
+      followUp: "immediate",
     });
     const { evolution } = buildEvolutionTransport({
       identity: { userId: "user-1" },
@@ -153,6 +158,9 @@ describe("evolution namespace", () => {
       skippedForUnseenRules: 1,
       deferredToFirstParty: 8,
       ruleChanges: { extracted: 1, reinforced: 2, promoted: 3, retired: 6, reset: 9 },
+      // The two phases read the same turns, so the larger count is the turns left.
+      turnsLeft: 6,
+      followUp: "immediate",
     });
   });
 });
