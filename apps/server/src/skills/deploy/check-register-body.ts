@@ -38,7 +38,7 @@ interface RegisterBodyChecks {
   ): ClassifierLog;
 }
 
-/** Why register's body checks refuse a tip (design/skills.md → Register-time gates → Outcomes). */
+/** Why register's body checks refuse a tip (design/skills-deploy.md → Register-time gates → Outcomes). */
 export type RegisterBodyRejection =
   /** The gates' and `wasm-lint`'s findings, terminal for the tip. */
   | { kind: "lint_failed"; findings: readonly SkillFinding[] }

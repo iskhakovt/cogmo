@@ -1,5 +1,5 @@
 /**
- * The skills egress proxy (design/skills.md → Egress proxy): `ctx.http`'s way
+ * The skills egress proxy (design/skills-egress.md → Egress proxy): `ctx.http`'s way
  * out in every process that runs skills, and the listener `cogmo serve` runs.
  */
 
@@ -56,7 +56,7 @@ const CHILD_TIMING: EgressChildTiming = { startMs: 15_000, callMs: 5_000, stopMs
 const KIB = 1024;
 const MIB = 1024 * KIB;
 
-/** What a connection may cost (design/skills.md → Egress proxy → Credential classes). */
+/** What a connection may cost (design/skills-egress.md → Egress proxy → Credential classes). */
 const LIMITS: Pick<EgressChildOptions, "gate" | "tunnel"> = {
   gate: { connections: 100, connectionsPerCredential: 16, unauthenticatedMs: 10_000 },
   tunnel: {

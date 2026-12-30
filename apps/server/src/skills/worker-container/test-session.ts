@@ -33,7 +33,7 @@ function testSessionLimits(skill: Partial<ResourceLimits>): ResourceLimits {
 
 /**
  * The {@link SkillTests} over a session of the skills image created with no
- * network, deleted whatever the outcome (design/skills.md → Register-time
+ * network, deleted whatever the outcome (design/skills-deploy.md → Register-time
  * tests → The session).
  */
 export function makeSandboxSkillTests(opts: SandboxSkillTestsOptions): SkillTests {

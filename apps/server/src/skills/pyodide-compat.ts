@@ -238,7 +238,7 @@ export type PyodideCompatIssue =
 
 /**
  * Load-tests the lockfile's bundled native packages under the wasm
- * boundary (design/skills.md → Wasm-tier boundary, layer 1): Emscripten side
+ * boundary (design/skills-runtime.md → Wasm-tier boundary, layer 1): Emscripten side
  * modules that define JS with `EM_JS` build it from strings at load, which
  * the boundary refuses.
  */

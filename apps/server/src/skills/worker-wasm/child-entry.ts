@@ -3,7 +3,7 @@ import { match, P } from "ts-pattern";
 import { INTERRUPT_MESSAGE } from "./interrupt-message.js";
 
 /**
- * A wasm child's main thread (design/skills.md → Wasm-tier boundary, layer 1).
+ * A wasm child's main thread (design/skills-runtime.md → Wasm-tier boundary, layer 1).
  * The host forks it under `--permission` and relays frames over IPC; this
  * thread runs no Python. It owns the interrupt buffer it shares with the
  * Pyodide worker thread, so the host's `interrupt` message reaches a worker

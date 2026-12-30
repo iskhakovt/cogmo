@@ -1,4 +1,4 @@
-Cogmo commits a toolchain to the skills repo (design/skills.md → Verify stage → The skills repo toolchain).
+Cogmo commits a toolchain to the skills repo (design/skills-deploy.md → The skills repo toolchain).
 
 - **Toolchain entries.** There are five root entries: `pyproject.toml`, `uv.lock`, `CLAUDE.md`, `.gitignore` and `.cogmo/`.
   - All but `.cogmo/cogmo_ctx/` are checked in under `images/skills/toolchain/`, generated where derived, with drift tests. `cogmo_ctx/` is joined from `images/skills/src/` when the boot reads the toolchain.

@@ -13,8 +13,8 @@ import { PYYAML_VERSION, SKILLS_CHECK_COMMAND } from "./toolchain.js";
 import { SKILL_EFFECTS, SkillManifestSchema } from "./types.js";
 
 /**
- * The skills repo toolchain's generated files (design/skills.md → Verify
- * stage → The skills repo toolchain), relative to the repo root.
+ * The skills repo toolchain's generated files (design/skills-deploy.md → The skills
+ * repo toolchain), relative to the repo root.
  * `pnpm --filter cogmo codegen:toolchain` writes them, and a unit test fails
  * when the checked-in copies differ.
  */
@@ -72,7 +72,7 @@ const IMPORT_TEST_ROOTS = ["pytest", "pytest_asyncio", "skill"];
 const SUITE_CAP_S = 60;
 
 /**
- * The verify stage's ruff rule set (design/skills.md → Verify stage, Types and
+ * The verify stage's ruff rule set (design/skills-authoring.md → Verify stage, Types and
  * lint), with PGH004, which refuses a `noqa` that names no rule, and RUF100
  * and RUF102, which refuse one that suppresses nothing or names no rule ruff
  * knows (Register-time CPython checks → Suppressions).

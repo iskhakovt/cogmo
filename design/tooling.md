@@ -1,6 +1,6 @@
 # Tooling
 
-TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/server`), the web UI SPA (`apps/web`), and the contracts they share (`packages/contracts`).
+TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/server`), the web UI SPA (`apps/web`), the contracts they share (`packages/contracts`), and the connectors' protobuf contract (`packages/connector-proto`).
 
 ## Core Stack
 
@@ -13,13 +13,14 @@ TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/s
 | Type check | tsc --noEmit | Separate from build — run in CI and as watch process |
 | HTTP | `node:http` + oRPC + sirv | No framework: the UI server routes on raw `node:http`, serves the admin API through oRPC's node handler and the SPA through sirv — see [web-ui.md](web-ui.md) |
 | Connector RPC | connect-es (`@connectrpc/connect-node`) speaking gRPC over h2c; buf | The connector contract is two `.proto` files in `packages/connector-proto`, following [protobuf.md](../.agents/rules/protobuf.md); `buf generate` writes their protobuf-es types — see [connectors.md](connectors.md) |
-| Egress interception `[confirmed]` for `ctx.http`, container-tier workers and register's sessions | mockttp | HTTPS-intercepting forward proxy for skill egress, in a child process of `cogmo serve`; the policy is Cogmo's — see [skills.md](skills.md#egress-proxy-proposed) |
+| Egress interception `[confirmed]` for `ctx.http`, container-tier workers and register's sessions | mockttp | HTTPS-intercepting forward proxy for skill egress, in a child process of `cogmo serve`; the policy is Cogmo's — see [skills-egress.md](skills-egress.md#egress-proxy) |
 | Validation | Zod v4 | 14x faster than v3, 78+ integrating libraries, ecosystem standard |
 | ORM | Drizzle | SQL-like query chains, TS-native schema, tiny (5KB) |
 | Migrations | drizzle-kit | Schema diffs → SQL files, comes with Drizzle |
 | Testing | Vitest | 10-20x faster than Jest, native TS/ESM, same API |
 | Logging | Pino | Structured JSON, 5x faster than Winston |
-| Linter/formatter | Biome | Replaces ESLint + Prettier, 20x faster, one tool |
+| Linter/formatter | Biome | Replaces ESLint + Prettier, 20x faster, one tool; the repo's own rules are Grit plugins in `biome-plugins/` |
+| Dead code | knip | Unused files, exports, types and dependencies; CI runs it |
 | Collections | Remeda + ES2025 | Kotlin-feel pipe chains, groupBy, lazy eval |
 | Error handling | neverthrow | Result\<T, E\> without exceptions |
 | CLI parsing | cmd-ts | Typed argument decoders, nested subcommands, generated help — see [decisions.md](decisions.md) |
@@ -27,10 +28,10 @@ TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/s
 
 ## Runtime
 
-Node.js, on the `engines` floor in `apps/server/package.json`. Re-checked 2026-10 against the two alternatives:
+Node.js, on the `engines` floor in `apps/server/package.json`, over two alternatives:
 
 - **Bun** — memory growth in long-running processes is still reported through 2026, and its Rust rewrite has not had a stable track record yet. Cogmo is one process running for weeks under a fixed memory cap, the workload that exposes it. Revisit after several stable releases with no long-run leak reports.
-- **Deno** — runs most npm packages and ships OpenTelemetry built in, but offers cogmo nothing it lacks: Node strips TypeScript types natively, isolation is the container sandbox rather than runtime permissions, and OTel already works through Node's module hooks. Moving would mean re-proving dockerode, pyodide's loader, the Temporal worker's native bridge, PGlite, testcontainers, Vitest and `pnpm deploy` for no gain. Revisit if in-process plugins need runtime-level permissions that Node's permission model can't give.
+- **Deno** — offers cogmo nothing it lacks, and moving would mean re-proving dockerode, pyodide's loader, the Temporal worker's native bridge, PGlite, testcontainers, Vitest and `pnpm deploy`. Revisit if in-process plugins need runtime-level permissions that Node's permission model can't give.
 
 ## Web UI
 
@@ -49,73 +50,17 @@ Node.js, on the `engines` floor in `apps/server/package.json`. Re-checked 2026-1
 
 ## Kotlin-Developer Patterns
 
-### Collection Processing (Remeda)
+[code-style.md](../.agents/rules/code-style.md) says how each is used here.
 
-```typescript
-import { pipe, groupBy, mapValues, sortBy, filter } from 'remeda';
+| Kotlin | Here |
+|-|-|
+| Collection chains, `groupBy`, sequences | ES2025 built-ins (`Object.groupBy()`, `Map.groupBy()`, lazy iterator helpers) where they suffice; Remeda's `pipe` for richer processing |
+| `Result`, sealed errors | neverthrow's `Result` over a discriminated union, chained with `.map`, `.andThen`, `.match` |
+| Exhaustive `when` | ts-pattern's `match(…).exhaustive()`: a missed case is a type error |
+| Value classes | Branded types, `type Brand<K, T> = K & { readonly __brand: T }`, so one kind of id can't be passed for another; none in the code yet |
+| Exposed / jOOQ | Drizzle: the schema is TypeScript, queries are SQL-like chains |
 
-// Kotlin: users.filter { it.active }.groupBy { it.role }.mapValues { it.value.size }
-pipe(
-  users,
-  filter(u => u.active),
-  groupBy(u => u.role),
-  mapValues(v => v.length),
-);
-```
-
-ES2025 built-ins: `Object.groupBy()`, `Map.groupBy()`, iterator helpers (`.map()`, `.filter()`, `.take()`, `.drop()`, `.flatMap()` on iterators — lazy sequences natively).
-
-Use ES2025 where it suffices, Remeda for richer processing or pipe chains.
-
-### Result Types (neverthrow)
-
-```typescript
-import { ok, err, Result, ResultAsync } from 'neverthrow';
-
-function parseConfig(raw: string): Result<Config, ParseError> {
-  // Returns Ok<Config> or Err<ParseError> — no exceptions
-}
-
-// Chain with .map, .andThen, .match
-const result = parseConfig(input)
-  .map(config => config.port)
-  .match(
-    port => startServer(port),
-    error => console.error(error),
-  );
-```
-
-### Branded Types (like Kotlin value classes)
-
-```typescript
-type Brand<K, T> = K & { readonly __brand: T };
-type UserId = Brand<string, 'UserId'>;
-type ConversationId = Brand<string, 'ConversationId'>;
-// Can't accidentally pass UserId where ConversationId expected
-```
-
-## Drizzle (SQL-like, Kotlin Exposed/jOOQ equivalent)
-
-```typescript
-import { sql } from 'drizzle-orm';
-import { pgTable, text, uuid, boolean, timestamp } from 'drizzle-orm/pg-core';
-
-// Schema as TypeScript
-export const steeringRules = pgTable('steering_rules', {
-  id: uuid('id').primaryKey().default(sql`uuidv7()`),
-  rule: text('rule').notNull(),
-  category: text('category').notNull(),
-  active: boolean('active').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
-
-// Query — SQL-like chains with full autocompletion
-const activeRules = await db
-  .select()
-  .from(steeringRules)
-  .where(eq(steeringRules.active, true))
-  .orderBy(steeringRules.createdAt);
-```
+## Drizzle
 
 drizzle-kit generates migration SQL from schema diffs (`pnpm db:generate`, then review the `.sql`). Boot, `cogmo seed` and `pnpm db:migrate` apply pending migrations through `src/db/migrate-per-file.ts`, one transaction per file under the bootstrap advisory lock, so a file that adds an enum value commits before the file that uses it. `drizzle-kit migrate` applies every pending file in one transaction, which rejects that pair whenever the enum predates the run.
 
@@ -125,48 +70,18 @@ Small, focused libraries that fill gaps in the TS stdlib.
 
 ### Zero-Runtime (Types Only)
 
-| Library | What | Stars |
-|-|-|-|
-| **type-fest** | 200+ utility types (`PartialDeep`, `Merge`, `JsonObject`, `Promisable`, etc.) | ~15k |
-| **ts-reset** | Fixes TS stdlib holes — `JSON.parse` returns `unknown`, `.filter(Boolean)` narrows, `.includes()` works with `as const` | ~8k |
+| Library | What |
+|-|-|
+| **type-fest** | 200+ utility types (`PartialDeep`, `Merge`, `JsonObject`, `Promisable`, etc.) |
+| **ts-reset** | Fixes TS stdlib holes — `JSON.parse` returns `unknown`, `.filter(Boolean)` narrows, `.includes()` works with `as const` |
 
-Install both, forget about them. Immediate DX improvement, zero runtime cost.
-
-### Pattern Matching
-
-```typescript
-import { match, P } from 'ts-pattern';
-
-// Exhaustive at compile time — miss a case, get a type error
-const response = match(event)
-  .with({ type: 'message' }, e => handleMessage(e))
-  .with({ type: 'callback' }, e => handleCallback(e))
-  .with({ type: 'command', command: P.string }, e => handleCommand(e))
-  .exhaustive();
-```
-
-**ts-pattern** (~13k stars) — replaces sprawling if/else and switch. Exhaustiveness checking means the compiler catches missing cases.
-
-### Async Primitives (p-* family by Sindre Sorhus)
+### Async Primitives
 
 **p-retry** — retry with backoff for transient failures: `pRetry(() => fetch(url), { retries: 3 })`. Reach for **p-limit** / **p-queue** from the same family when a call site needs a concurrency cap.
 
 ### Environment Parsing
 
-```typescript
-import { createEnv } from '@t3-oss/env-core';
-import { z } from 'zod';
-
-const env = createEnv({
-  server: {
-    ANTHROPIC_API_KEY: z.string().min(1),
-    WEB_PORT: z.coerce.number().int().positive().default(9090),
-  },
-  runtimeEnv: process.env,
-});
-```
-
-**@t3-oss/env-core** — type-safe `process.env` parsing with Zod. Coerces correctly, per-environment defaults.
+**@t3-oss/env-core** — type-safe `process.env` parsing with Zod (`src/env.ts`).
 
 ### IDs, Dates, Serialization
 
@@ -215,10 +130,10 @@ The TypeScript host is the primary stack, but container-tier skills run inside a
 - **uv** for dep management. `pyproject.toml` + `uv.lock`, `uv sync --locked` in CI and Dockerfiles. uv binary copied out of `ghcr.io/astral-sh/uv:<pinned>` in multi-stage Docker builds — no apt install of uv at runtime.
 - **`.python-version`** holds the Python minor the image runs, as a bare `X.Y`. CI's `uv sync` reads it; the Dockerfile builder copies it and syncs with `UV_PYTHON_DOWNLOADS=0`, so a base image on another minor fails the build, and `version-pins.test.ts` holds the FROM to it.
 - **ruff** for lint + format. Single tool replaces flake8/black/isort. `select = ["F", "E", "W", "I", "B", "UP", "RUF"]` — tight at the small scale we run.
-- **pyrefly** for typechecking — Meta's Rust typechecker, replaces Pyre. Picked over `mypy` (slower, weaker inference on partial annotations) and Astral's `ty` (still beta, ~53% spec conformance vs pyrefly's ~88% as of May 2026). Re-evaluate when `ty` hits 1.0 (Astral's track record on `ruff` / `uv` makes it the long-term favourite).
+- **pyrefly** for typechecking — Meta's Rust typechecker, replaces Pyre. Picked over `mypy` (slower, weaker inference on partial annotations) and Astral's `ty` (still beta, lower spec conformance). Re-evaluate when `ty` hits 1.0.
 - **pytest** + `pytest-asyncio` (`asyncio_mode = "auto"`).
 - **mutmut** for mutation testing of `images/skills/`, in its own `mutation` dependency group, which neither CI nor the published image installs (`design/testing.md` → Mutation Testing).
 - src layout: `src/<package_name>/`, `tests/`, `py.typed` marker.
 - Every python sub-project ships its CI in `.github/workflows/ci.yml` as a separate job that runs `uv sync --locked`, `ruff check`, `ruff format --check`, `pyrefly check`, `pytest`.
-- Multi-stage Dockerfile: builder syncs locked deps into a venv; runtime stage copies just the venv to `/opt/<name>/.venv` and adds it to `PATH`. `UV_NO_DEV=1`, `UV_NO_EDITABLE=1`, `UV_COMPILE_BYTECODE=1`. No build deps in the runtime stage.
+- Multi-stage Dockerfile: builder syncs locked deps into a venv; runtime stage copies the built venv to `/opt/<name>/.venv` and adds it to `PATH`. The skills image also carries uv, a tools venv and the skills repo's toolchain, which registering a skill and installing its dependencies use. `UV_NO_DEV=1`, `UV_NO_EDITABLE=1`, `UV_COMPILE_BYTECODE=1`. No build deps in the runtime stage.
 - Python that runs inside the TypeScript host's Pyodide worker is a `.py` file beside its host, not a string in TS: `apps/server/src/skills/worker-wasm/py/`. Its `ruff.toml` extends `images/skills/pyproject.toml`, and the `skills-runtime` job runs `ruff check` and `ruff format --check` over it. No pyrefly: `pyodide.ffi`, `js` and `micropip` resolve only inside Pyodide.

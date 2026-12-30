@@ -24,7 +24,7 @@ import {
 } from "./reasons.js";
 
 /**
- * `ctx.http` as the egress proxy's client (design/skills.md → Egress proxy →
+ * `ctx.http` as the egress proxy's client (design/skills-egress.md → Egress proxy →
  * One path): a plain absolute-URL request on its Unix socket with the
  * run's credential. The proxy decides, sends and records; there is no other way out.
  */

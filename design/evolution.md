@@ -43,7 +43,7 @@ When a multi-step task repeats, the agent writes a reusable skill: a directory i
 
 Not built:
 
-- the cross-family reviewer panel and the draft's verify stage ([skills.md → Review stage](skills.md#review-stage));
+- the cross-family reviewer panel and the draft's verify stage ([skills-authoring.md → Review stage](skills-authoring.md#review-stage));
 - composition at run time ([skills.md → Inter-skill composition](skills.md#inter-skill-composition));
 - a hierarchy over the library, which a flat list of descriptions is expected to need at about 50–100 skills.
 

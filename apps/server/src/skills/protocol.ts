@@ -8,7 +8,7 @@ import { SkillSuppressionSchema } from "./types.js";
  * wasm (IPC to a forked child process) and container (NDJSON over the
  * supervisor's stdin/stdout) workers. Tasks and ctx calls correlate by
  * `id`; every ctx message also names the task it belongs to. See
- * `design/skills.md` → Protocol.
+ * `design/skills-runtime.md` → Protocol.
  */
 
 /**
@@ -29,7 +29,7 @@ export const RUNTIME_PYTHON = "/opt/cogmo-skills/.venv/bin/python3";
 
 /**
  * The loopback port the egress bridge listens on inside a skills session,
- * which a session's proxy variables name (design/skills.md → Session socket).
+ * which a session's proxy variables name (design/skills-egress.md → Session socket).
  * `protocol.test.ts` holds it equal to the bridge's own constant.
  */
 export const EGRESS_BRIDGE_PORT = 3128;
@@ -152,7 +152,7 @@ const TaskResultOkSchema = z.object({
 });
 /**
  * The run error kinds a worker reports in a failed `task_result`
- * (design/skills.md → Run failures → who decides each kind): the runner's
+ * (design/skills-runs.md → Run failures → who decides each kind): the runner's
  * `load_failed`, `skill_raised`, `memory_exceeded` and `output_invalid`, a
  * refused `Input`'s `input_invalid`, a `SkillError`'s `skill_failed` and
  * `skill_retryable`, and the relay's and the task process's own.
@@ -191,7 +191,7 @@ const TaskResultErrSchema = z.object({
 });
 /**
  * An `output_invalid` that keeps what the skill returned, which JSON carries
- * but its `Output` model refused (design/skills.md → Run failures).
+ * but its `Output` model refused (design/skills-runs.md → Run failures).
  */
 const TaskResultKeptOutputSchema = TaskResultErrSchema.extend({
   errorKind: z.literal("output_invalid"),
@@ -240,7 +240,7 @@ export function fromTaskResult(result: TaskResult): TaskOutcome {
 /**
  * Asked by a runtime immediately before it sends `task_invoke`: `send` once
  * the run row is at `dispatched`, `withhold` when the sweeper finished the
- * run first, and the task must not be sent (design/skills.md → Stuck runs).
+ * run first, and the task must not be sent (design/skills-runs.md → Stuck runs).
  */
 export type DispatchGate = () => Promise<DispatchDecision>;
 export type DispatchDecision = { kind: "send" } | { kind: "withhold" };
@@ -324,7 +324,7 @@ export type SchemaImportReply = z.infer<typeof SchemaImportReplySchema>;
  * Register's CPython checks' request, which `cogmo_skills_runtime.check`
  * reads on stdin: `skill.py`, `test_skill.py` or null without one, the
  * manifest's `dependencies` and the hash of the lockfile whose venv holds
- * them, null without dependencies (design/skills.md → Register-time CPython
+ * them, null without dependencies (design/skills-deploy.md → Register-time CPython
  * checks, Register-time tests → The file's checks).
  */
 export const CheckRequestSchema = z.object({
@@ -396,7 +396,7 @@ export const CheckReplySchema = z.discriminatedUnion("type", [
  * The request `cogmo_skills_runtime.skill_tests` reads on stdin: the skill's
  * files at the tip, as `.cogmo/verify`'s run sees them in `skills/<name>/`,
  * and the hash of the lockfile whose venv holds its dependencies, null
- * without (design/skills.md → Register-time tests).
+ * without (design/skills-deploy.md → Register-time tests).
  */
 export const SkillTestsRequestSchema = z.object({
   files: z.object({

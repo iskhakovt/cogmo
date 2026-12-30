@@ -25,7 +25,7 @@ import OUTPUT_PY from "./py/output.py";
 import TASK_PY from "./py/task.py";
 
 /**
- * A wasm child's Pyodide worker thread (design/skills.md → Wasm-tier
+ * A wasm child's Pyodide worker thread (design/skills-runtime.md → Wasm-tier
  * boundary). It inherits the child's permission flags and runs with an empty
  * `env`. In `run` mode it boots Pyodide under the memory cap with minimal
  * `jsglobals`, loads the skill's packages from local files only, deletes the
@@ -80,7 +80,7 @@ function shimProcessBinding(): void {
 }
 
 /**
- * Cap WebAssembly memory at `memoryMb` (design/skills.md → layer 5). Pyodide
+ * Cap WebAssembly memory at `memoryMb` (design/skills-runtime.md → Wasm-tier boundary, layer 5). Pyodide
  * grows its heap through `WebAssembly.Memory.prototype.grow` from JS; past the
  * cap the call throws, Emscripten's allocator returns null and Python raises
  * `MemoryError`, and the interpreter carries on. The property is locked so
@@ -115,7 +115,7 @@ async function bootPyodide(options: {
     indexURL: options.pyodideDistDir,
     packageCacheDir: options.packageCacheDir,
     // `js` is this object: `setTimeout`/`clearTimeout` for the asyncio loop
-    // `ctx` calls await, and nothing else (design/skills.md → layer 3).
+    // `ctx` calls await, and nothing else (design/skills-runtime.md → Wasm-tier boundary, layer 3).
     jsglobals: Object.freeze(Object.assign(Object.create(null), { setTimeout, clearTimeout })),
     env: {},
     // A worker thread's stdout and stderr have no descriptor for Pyodide's
@@ -162,7 +162,7 @@ async function loadPackages(
 /**
  * Install every wheel in `wheelDir` with micropip, from a read-only mount and
  * without dependency resolution: the host resolved and hash-checked the set
- * (design/skills.md → layer 4). micropip is a Pyodide built-in the host puts
+ * (design/skills-runtime.md → Wasm-tier boundary, layer 4). micropip is a Pyodide built-in the host puts
  * in the cache. `py/install_deps.py` checks each installed version
  * against its wheel's.
  */

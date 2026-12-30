@@ -4,7 +4,7 @@ import { Language, type Node, Parser } from "web-tree-sitter";
 
 /**
  * The tree-sitter Python parser the register-time gates and the classifier
- * share (design/skills.md → Classifier → Implementation).
+ * share (design/skills-deploy.md → Classifier).
  *
  * The grammar resolves from `process.cwd()`: bootstrap's convention is that
  * cwd is the project root (`loadHindsightCompat` in `src/boot/checks.ts`), and

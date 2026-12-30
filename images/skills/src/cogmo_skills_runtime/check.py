@@ -8,7 +8,7 @@ columns as the register-time gates count them, and every suppression `skill.py` 
 image baked beside its toolchain and `testRunner`, which tells the host the image runs a skill's tests; or `fatal` when
 a check could not run. The tools run by absolute path
 from the tools venv, which no task's `PATH` or `sys.path` holds, and nothing here runs the skill's code or its
-dependencies' (design/skills.md → Register-time CPython checks).
+dependencies' (design/skills-deploy.md → Register-time CPython checks).
 """
 
 import ast

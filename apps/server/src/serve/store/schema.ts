@@ -3,7 +3,7 @@ import { check, pgEnum, pgTable, timestamp, uuid } from "drizzle-orm/pg-core";
 import { pk, ts } from "../../db/helpers.js";
 
 /**
- * Where a serve process's egress listener stands (design/skills.md → Egress
+ * Where a serve process's egress listener stands (design/skills-egress.md → Egress
  * proxy → One path → Listener state).
  */
 export const egressListenerStatus = pgEnum("egress_listener_status", [

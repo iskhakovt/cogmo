@@ -247,8 +247,8 @@ export const APPROVE_GATING_EFFECTS: ReadonlySet<SkillEffect> = new Set<SkillEff
 ]);
 
 /**
- * The effects a write request falls under (design/skills.md → Register-time
- * gates → ctx rows): a skill declaring none of them has each write request
+ * The effects a write request falls under (design/skills-deploy.md →
+ * Classifier): a skill declaring none of them has each write request
  * detected as `writes_user_data`.
  */
 export const WRITE_EFFECTS: ReadonlySet<SkillEffect> = new Set<SkillEffect>([
@@ -274,7 +274,7 @@ interface WriteEndpoint {
   paths: readonly string[];
 }
 
-/** The APIs that act on `GET` (design/skills.md → Write requests). */
+/** The APIs that act on `GET` (design/skills-deploy.md → Write requests). */
 const WRITE_ENDPOINTS: readonly WriteEndpoint[] = [
   // The Telegram Bot API, `/bot<token>/<method>`, whose method names are
   // case-insensitive.
@@ -328,7 +328,7 @@ function globRegExp(pattern: string): RegExp {
 
 /**
  * The Entrypoint gate's rule as an author reads it, in the toolchain's
- * `CLAUDE.md` and the authoring prompts (design/skills.md → Register-time
+ * `CLAUDE.md` and the authoring prompts (design/skills-deploy.md → Register-time
  * gates → Entrypoint).
  */
 export const ENTRYPOINT_RULE =
@@ -337,7 +337,7 @@ export const ENTRYPOINT_RULE =
 /** The entrypoint's signature with pydantic models, `Ctx` from `cogmo_ctx`, which the Entrypoint gate accepts. */
 export const ENTRYPOINT_SIGNATURE = "async def run(inputs: Input, ctx: Ctx) -> Output";
 
-/** `skill.py`'s and `test_skill.py`'s bounds (design/skills.md → Register-time gates → Size). */
+/** `skill.py`'s and `test_skill.py`'s bounds (design/skills-deploy.md → Register-time gates → Size). */
 export const SKILL_BODY_MAX_LINES = 1000;
 /** 1000 lines at the toolchain's 120-column `line-length`. */
 export const SKILL_BODY_MAX_CHARACTERS = 120_000;
@@ -365,7 +365,7 @@ export const DYNAMIC_IMPORT_NAMES: ReadonlySet<string> = new Set(["import_module
 /** A declared secret count at or above this threshold forces `approve`. */
 export const APPROVE_SECRETS_THRESHOLD = 3;
 
-/** Deps that don't bump risk tier — pure HTTP / data / template libs. See `design/skills.md`. */
+/** Deps that don't bump risk tier — pure HTTP / data / template libs. See `design/skills-runtime.md`. */
 export const DEPENDENCY_ALLOWLIST: ReadonlySet<string> = new Set<string>([
   "anyio",
   "beautifulsoup4",
@@ -396,7 +396,7 @@ export const DEPENDENCY_ALLOWLIST: ReadonlySet<string> = new Set<string>([
   "urllib3",
 ]);
 
-/** Deps that force `approve` — destructive surfaces, RCE, credentials. See `design/skills.md`. */
+/** Deps that force `approve` — destructive surfaces, RCE, credentials. See `design/skills-runtime.md`. */
 export const DEPENDENCY_APPROVE_LIST: ReadonlySet<string> = new Set<string>([
   // Cloud SDKs — broad surface, IAM-shaped credentials
   "boto3",

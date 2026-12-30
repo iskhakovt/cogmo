@@ -16,7 +16,7 @@ import { EgressBindingsSchema } from "./secret-placement.js";
 
 /**
  * What `cogmo serve` and the egress proxy's process say to each other over
- * IPC, each message parsed by whoever receives it (design/skills.md → Egress
+ * IPC, each message parsed by whoever receives it (design/skills-egress.md → Egress
  * proxy → The process).
  */
 

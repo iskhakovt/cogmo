@@ -24,13 +24,13 @@ Shipped:
 - **Stage 1 self-evolution** — a post-conversation Observer extracts behavioural corrections into steering rules.
 - **Tools** — web search and fetch, files on S3-compatible storage, image generation, voice (TTS/STT), sub-agents, MCP servers.
 - **Scheduling** — recurring and one-off tasks the agent sets itself, managed with `/schedules`.
-- **Skill library** — Python skills in a git-backed repo, run in Pyodide or a container, with risk-tiered deploy approval and an optional egress proxy that limits each skill to the hosts it declares.
-- **Coding delegation** — Claude Code in a sandbox, plan approval over Telegram, verified changes pushed as a draft PR.
+- **Skill library** — Python skills in a git-backed repo, run in Pyodide or a container, with risk-tiered deploy approval and an optional egress proxy that limits each skill to the hosts it declares. Ask for a skill in a private Telegram chat and the agent drafts it; you approve its spec and the result.
+- **Coding delegation** — Claude Code in a sandbox, plan approval over Telegram, verified changes pushed as a pull request.
 - **Web UI** — streaming chat and admin screens.
 - **User-defined pipelines** — staged runs compiled from a free-text description, with human gates.
 - **Direct clients** — an HTTP API for your own programs to send messages and read replies.
 
-Next: skills the agent drafts itself, which go live after automated checks and review, and coding tasks on external connectors. Later: pipeline loops and waits, ingestion (Gmail and Calendar over MCP), prompt optimization, and the full evolutionary loop. See [`progress.md`](progress.md) for the phased plan and [`changelog.d/`](changelog.d/) for what's landed.
+Next: a verify stage, automatic revision rounds and reviewers for drafted skills, and coding tasks on external connectors. Later: pipeline loops and waits, ingestion (Gmail and Calendar over MCP), prompt optimization, and the full evolutionary loop. See [`progress.md`](progress.md) for the phased plan and [`changelog.d/`](changelog.d/) for what's landed.
 
 ## Deploy
 

@@ -21,7 +21,7 @@ const SkillChildShape = {
  * skill task, import a skill to read its models' JSON Schemas, or probe that
  * built-in packages load under the boundary, from the package cache the host
  * filled and verified. The child's main thread hands it to its Pyodide worker
- * thread unread. design/skills.md → Wasm-tier boundary.
+ * thread unread. design/skills-runtime.md → Wasm-tier boundary.
  */
 export const ChildInitSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("run"), ...SkillChildShape }),

@@ -15,7 +15,7 @@ type PostSkillDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_
 type SkillDeployOutcome = PostSkillDeployOutcome["outcome"];
 type DeployedOutcome = Extract<SkillDeployOutcome, { status: "live" | "pending_approval" }>;
 
-/** Each risk reason as the deploy message names it (design/skills.md → Risk tiers without a human → Reasons). */
+/** Each risk reason as the deploy message names it (design/skills-deploy.md → Reasons). */
 const REASON_LABELS: Readonly<Record<SkillRiskReason, string>> = {
   binding_unenforced: "a bound secret this deployment cannot substitute yet",
   egress_network_missing: "container network access without the egress proxy",
@@ -43,7 +43,7 @@ const REASON_LABELS: Readonly<Record<SkillRiskReason, string>> = {
 };
 
 /**
- * The message for a deploy outcome (design/skills.md → Notifications and
+ * The message for a deploy outcome (design/skills-deploy.md → Notifications and
  * undo). Plain text on purpose: skill names, descriptions and errors are
  * manifest-author-controlled, and a Markdown parse failure would 400 the
  * whole send. A section with nothing to say is left out.
