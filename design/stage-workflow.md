@@ -379,7 +379,7 @@ No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys
 
 ## Versioning
 
-No release has shipped these workflows, so a change to one's commands re-records its history ([turn-workflow.md → Build order](turn-workflow.md#build-order)).
+These workflows shipped in 3.0.0, so a change to one's commands goes behind `patched()` ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)).
 
 | Workflow | Change | History | PR |
 |-|-|-|-|
