@@ -1,14 +1,17 @@
-import { and, asc, eq, inArray, notExists, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, notExists, or, type SQL, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { TurnExtraction } from "../evolution/observation/turn-extraction.js";
 import {
+  conversations,
   messages,
   type ObservationFailureKindValue,
   type ObservationPhaseValue,
   type ObservationSkipReasonValue,
   type ObservationStatusValue,
+  profiles,
   type TurnBatchSourceValue,
   type TurnKindValue,
   turnBatchSource,
@@ -29,6 +32,27 @@ const REANSWERED: { readonly [S in TurnBatchSourceValue]: boolean } = {
   pipeline: false,
 };
 const REANSWERED_SOURCES = turnBatchSource.enumValues.filter((source) => REANSWERED[source]);
+
+/**
+ * Whether a `messages` row is one of the turn its cursor names. A failed
+ * turn's user row isn't one of the turn that later answers its inbounds
+ * (design/turn-batching.md → What reads the turn), though it shares their
+ * cursor. A failed pipeline turn's is: a restarted stage's turns are one unit.
+ */
+export function belongsToTurn(tx: Transaction): SQL {
+  return notExists(
+    tx
+      .select({ id: turns.id })
+      .from(turns)
+      .where(
+        and(
+          eq(turns.userMessageId, messages.id),
+          eq(turns.status, "failed"),
+          inArray(turns.batchSource, REANSWERED_SOURCES),
+        ),
+      ),
+  );
+}
 
 /** An answered turn with no observation row for a phase yet. */
 export interface UndiscoveredTurn {
@@ -92,6 +116,18 @@ export interface TurnFailure {
   message: string;
 }
 
+/** A conversation's answered turns that a fire would still read, per phase. */
+export interface UnreadTurnCounts {
+  conversationId: string;
+  userId: string;
+  corrections: number;
+  memories: number;
+  /** Memories turns in `held`, which a fire reads only once no rule binds its profile. */
+  held: number;
+  /** Memories turns in `held_extracted`, likewise. */
+  heldExtracted: number;
+}
+
 export interface TurnObservationStore {
   /**
    * The conversation's answered turns (cursors at least one assistant row
@@ -122,6 +158,15 @@ export interface TurnObservationStore {
     tx: Transaction,
     params: { conversationId: string; phase: ObservationPhaseValue },
   ): Promise<ReadonlyArray<OpenTurn>>;
+
+  /**
+   * Every conversation with turns left to read or held, the oldest conversation
+   * first: what discovery would find, what it has left `pending` or
+   * `extracted`, and the held ones apart. A private profile's conversations
+   * are left out. Reads the whole transcript table, for
+   * an operator's command.
+   */
+  listUnreadTurnCounts(tx: Transaction): Promise<ReadonlyArray<UnreadTurnCounts>>;
 
   getTurnObservation(tx: Transaction, id: string): Promise<TurnObservation | undefined>;
 
@@ -253,34 +298,14 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
     tx: Transaction,
     params: { conversationId: string; phase: ObservationPhaseValue },
   ): Promise<ReadonlyArray<OpenTurn>> {
-    // Each turn's oldest row: one per cursor, the lowest id first. A failed
-    // turn's user row is no row of the turn that later answers its inbounds
-    // (design/turn-batching.md → What reads the turn), though it shares their
-    // cursor, so it starts no turn. A failed pipeline turn's does: a restarted
-    // stage's turns are one unit.
+    // Each turn's oldest row: one per cursor, the lowest id first.
     const turnStarts = tx
       .selectDistinctOn([messages.lastInboundMessageId], {
         cursor: messages.lastInboundMessageId,
         firstMessageId: messages.id,
       })
       .from(messages)
-      .where(
-        and(
-          eq(messages.conversationId, params.conversationId),
-          notExists(
-            tx
-              .select({ id: turns.id })
-              .from(turns)
-              .where(
-                and(
-                  eq(turns.userMessageId, messages.id),
-                  eq(turns.status, "failed"),
-                  inArray(turns.batchSource, REANSWERED_SOURCES),
-                ),
-              ),
-          ),
-        ),
-      )
+      .where(and(eq(messages.conversationId, params.conversationId), belongsToTurn(tx)))
       .orderBy(messages.lastInboundMessageId, asc(messages.id))
       .as("turn_starts");
     const rows = await tx
@@ -302,6 +327,65 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
       )
       .orderBy(asc(turnStarts.firstMessageId));
     return rows.map((r) => ({ ...r, status: openStatus(r.observationId, r.status) }));
+  }
+
+  async listUnreadTurnCounts(tx: Transaction): Promise<ReadonlyArray<UnreadTurnCounts>> {
+    const answered = tx
+      .selectDistinct({
+        conversationId: messages.conversationId,
+        cursor: messages.lastInboundMessageId,
+      })
+      .from(messages)
+      .where(eq(messages.role, "assistant"))
+      .as("answered");
+    const corrections = alias(turnObservations, "corrections");
+    const memories = alias(turnObservations, "memories");
+    const open = (row: typeof corrections | typeof memories) =>
+      inArray(row.status, ["pending", "extracted"]);
+    // A scheduled or pipeline turn is skipped for corrections on discovery.
+    const unreadCorrections = or(
+      open(corrections),
+      and(
+        isNull(corrections.id),
+        or(isNull(inboundMessages.source), eq(inboundMessages.source, "user")),
+      ),
+    );
+    const unreadMemories = or(open(memories), isNull(memories.id));
+    const counts = {
+      corrections: sql<number>`count(*) FILTER (WHERE ${unreadCorrections})`.mapWith(Number),
+      memories: sql<number>`count(*) FILTER (WHERE ${unreadMemories})`.mapWith(Number),
+      held: sql<number>`count(*) FILTER (WHERE ${eq(memories.status, "held")})`.mapWith(Number),
+      heldExtracted:
+        sql<number>`count(*) FILTER (WHERE ${eq(memories.status, "held_extracted")})`.mapWith(
+          Number,
+        ),
+    };
+    return tx
+      .select({ conversationId: conversations.id, userId: conversations.userId, ...counts })
+      .from(answered)
+      .innerJoin(conversations, eq(conversations.id, answered.conversationId))
+      .innerJoin(profiles, eq(profiles.id, conversations.profileId))
+      .leftJoin(inboundMessages, eq(inboundMessages.id, answered.cursor))
+      .leftJoin(
+        corrections,
+        and(
+          eq(corrections.conversationId, answered.conversationId),
+          eq(corrections.turnCursor, answered.cursor),
+          eq(corrections.phase, "corrections"),
+        ),
+      )
+      .leftJoin(
+        memories,
+        and(
+          eq(memories.conversationId, answered.conversationId),
+          eq(memories.turnCursor, answered.cursor),
+          eq(memories.phase, "memories"),
+        ),
+      )
+      .where(eq(profiles.private, false))
+      .groupBy(conversations.id)
+      .having(or(...Object.values(counts).map((n) => gt(n, 0))))
+      .orderBy(asc(conversations.id));
   }
 
   async getTurnObservation(tx: Transaction, id: string): Promise<TurnObservation | undefined> {

@@ -34,6 +34,8 @@ export interface RetainBatchItem {
   metadata?: Record<string, string>;
   tags?: string[];
   observationScopes?: "per_tag" | "combined";
+  /** When the content was said, for the fact's dates and for reading relative ones. Omitted, the provider takes the time of the call. */
+  timestamp?: Date;
 }
 
 /** How to match tags during recall/reflect: 'any' (OR, includes untagged), 'all' (AND, includes untagged), 'any_strict' (OR, excludes untagged), 'all_strict' (AND, excludes untagged). */

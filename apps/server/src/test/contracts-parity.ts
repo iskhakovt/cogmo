@@ -8,7 +8,11 @@
  * This module has no runtime effect; it exists solely to be type-checked.
  */
 import type * as C from "@cogmo/contracts";
-import type { EvolutionEventPayload, ObserverPhase } from "../agent/evolution/event-schema.js";
+import type {
+  EvolutionEventPayload,
+  FollowUpKind,
+  ObserverPhase,
+} from "../agent/evolution/event-schema.js";
 import type { MemoryTrust } from "../agent/evolution/memory-extraction-schema.js";
 import type { PipelineRunStatus } from "../agent/pipeline/store/index.js";
 import type { AutoRecallMode } from "../agent/recall-gate.js";
@@ -72,6 +76,7 @@ assertParity<Mutual<SkillRiskTier, C.SkillRiskTier>>();
 assertParity<Mutual<MemoryTrust, C.MemoryTrust>>();
 assertParity<Mutual<EvolutionTriggerValue, C.EvolutionTriggerValue>>();
 assertParity<Mutual<ObserverPhase, C.ObserverPhase>>();
+assertParity<Mutual<FollowUpKind, C.FollowUpKind>>();
 assertParity<Mutual<McpServerApprovalStatus, C.McpServerApprovalStatus>>();
 assertParity<Mutual<McpTransportKind, C.McpTransportKind>>();
 // `released` hands the rows back to the next turn, so a Direct status never reads it.

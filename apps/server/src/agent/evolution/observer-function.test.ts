@@ -17,7 +17,7 @@ import {
   createObserverActivities,
   createObserverCalls,
   type ObserverDeps,
-  observerFunction,
+  observerFunctions,
 } from "./observer-function.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -33,27 +33,39 @@ function deps(
     transportStore: mockTransportStore(),
     resolveProvider,
     memory: { retainBatch: vi.fn() },
+    timezone: "Europe/London",
   };
 }
 
-describe("observerFunction", () => {
-  it("runs one fire at a time per conversation, on a lane of its own", () => {
-    const fn = observerFunction();
+describe("observerFunctions", () => {
+  const byId = new Map(observerFunctions().map((fn) => [fn.id, fn]));
 
-    expect(fn).toMatchObject({
-      id: "observer",
+  it("runs one fire at a time per conversation, an idle one or a follow-up, on one lane", () => {
+    const idle = expectDefined(byId.get("observer"), "observer");
+    const backlog = expectDefined(byId.get("observer-backlog"), "observer-backlog");
+    const lane = { scope: "observer", limit: 1 };
+
+    expect(idle).toMatchObject({
       trigger: "conversation/idle",
       workflowType: "observerWorkflow",
-      lane: { scope: "observer", limit: 1 },
-      debounce: null,
-      cancelOn: null,
+      lane,
     });
-    const event = {
-      name: "conversation/idle",
-      id: "e",
-      data: { conversationId: "conv-9" },
-    } as const;
-    expect(fn.lane?.key?.(event)).toBe("conv-9");
+    expect(backlog).toMatchObject({
+      trigger: "observer/backlog",
+      workflowType: "observerWorkflow",
+      lane,
+    });
+    const data = { conversationId: "conv-9", chain: 1 };
+    expect(idle.lane?.key?.({ name: "conversation/idle", id: "e", data })).toBe("conv-9");
+    expect(backlog.lane?.key?.({ name: "observer/backlog", id: "e", data })).toBe("conv-9");
+  });
+
+  it("holds a delayed follow-up on no lane, so it keeps no other fire waiting", () => {
+    expect(byId.get("observer-backlog-delay")).toMatchObject({
+      trigger: "observer/backlog-delayed",
+      workflowType: "observerBacklogDelayWorkflow",
+      lane: null,
+    });
   });
 });
 

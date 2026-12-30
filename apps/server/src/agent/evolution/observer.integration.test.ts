@@ -127,12 +127,17 @@ async function cleanupTestState(): Promise<void> {
 function fire(
   event: { data: { conversationId: string } },
   deps: ObserverDeps,
-  run: Omit<ObserverRun, "conversationId">,
+  run: Omit<ObserverRun, "conversationId" | "chain">,
 ): ReturnType<typeof runObserver> {
   const steps = observerSteps(createObserverCalls(deps), (_step, err) => {
     throw err;
   });
-  return runObserver({ conversationId: event.data.conversationId, ...run }, steps, observerLog);
+  return runObserver(
+    { conversationId: event.data.conversationId, chain: 0, ...run },
+    steps,
+    async () => {},
+    observerLog,
+  );
 }
 
 // Mirrors `migrate-untagged-memories.integration.test.ts` — pass through
@@ -325,6 +330,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -357,6 +363,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -386,6 +393,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -419,6 +427,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -476,9 +485,11 @@ describe("runObserver — real PG + recording memory mock", () => {
     });
     const recorder = buildRecordingMemory();
     const result = await triggerReflection(conversationId, {
+      publisher: { send: vi.fn() },
       runInTx: fakeRunInTx,
       agentStore: store,
       transportStore,
+      timezone: "Europe/London",
       resolveProvider: () =>
         Promise.resolve({
           provider: stub.provider,
@@ -526,6 +537,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -565,6 +577,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -615,6 +628,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -654,6 +668,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -704,6 +719,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -763,6 +779,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({
             provider: stub.provider,
@@ -830,6 +847,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({ provider, limits: { contextWindow: null, maxOutputTokens: null } }),
         memory: recorder.memory,
@@ -918,6 +936,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         runInTx: fakeRunInTx,
         agentStore: store,
         transportStore,
+        timezone: "Europe/London",
         resolveProvider: () =>
           Promise.resolve({ provider, limits: { contextWindow: null, maxOutputTokens: null } }),
         memory: recorder.memory,
