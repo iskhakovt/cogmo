@@ -496,7 +496,7 @@ The apply transaction runs in this order:
 
 1. `UPDATE turn_observations SET status = 'applied' … WHERE id = $1 AND status = 'extracted' RETURNING extraction`. No row back writes nothing and returns `alreadyApplied`, or `stale` with the status another run moved it to.
 2. The stored items, collapsed to one action per target rule. A contradiction wins over a reinforcement of the same rule.
-3. The writes, through `SteeringRuleStore.upsertCorrection` and `contradictLearningRule` (`src/agent/store/steering-rules.ts`). `contradictLearningRule` takes `{ id, turnObservationId, saidAt }` in place of the conversation id and still returns `"reset" | "retired" | "unchanged"`; `upsertCorrection` takes the turn's date as `saidAt` ([Read late](#follow-ups-confirmed)).
+3. The writes, through `SteeringRuleStore.upsertCorrection` and `contradictLearningRule` (`src/agent/store/steering-rules.ts`). `contradictLearningRule` takes `{ id, turnObservationId, saidAt }` in place of the conversation id and still returns what it did (`ContradictionOutcome`); `upsertCorrection` takes the turn's date as `saidAt` ([Read late](#follow-ups-confirmed)).
 
 Under REPEATABLE READ, a concurrent apply of the same row blocks on the row lock and then fails with `40001`. The transactor retries it against a snapshot where the row is `applied`, so it writes nothing. A reinforcement is applied exactly once per turn, because the rule writes and the transition commit together.
 
@@ -547,16 +547,27 @@ A phase that moved no turn starts nothing by itself, since the next fire would p
 
 **Catch-up.** Nothing sweeps old conversations on its own. `cogmo observer backlog` lists every conversation with unread turns and how many each phase has, and changes nothing: it doesn't migrate the database either. It counts what a fire would read, so a held turn counts once no rule holds it, and the conversations of private profiles are left out. With `--send` it starts a chain for each, oldest first, 15 seconds apart, as far as the user's daily budget has room for their unread turns; the rest wait for another run of the command. The last conversation started may pass the budget, and its chain then waits for it.
 
+<a id="read-late"></a>
+
 **Read late.** A follow-up or a catch-up can read a turn long after it took place, so each phase uses the turn's own date, its first message's `created_at`:
 
 - **Facts** go to Hindsight with it as their `timestamp`, and the extraction prompt gives it as the day to read "tomorrow" or "last week" against, in the user's time zone.
-- **Corrections** don't override what was said since. `steering_rules.stated_at` is when the statement a rule rests on was made. A first contradiction older than it is recorded without resetting the count, and a second one changes nothing. A reinforcement from before the turn that contradicted the rule is `stale`. A correction, new or reinforcing, whose rule was withdrawn after its turn is dropped. `# Rules` orders ties by it, so a rule learned late from an old turn doesn't lead a newer one.
+- **Corrections** don't override what was said since. `steering_rules.stated_at` is when the statement a rule rests on was made. A reinforcement from before the recorded contradiction is `stale`. A correction, contradictions included, whose rule was withdrawn after its turn is dropped. The recorded contradiction is never newer than the last statement, so a contradiction of a rule still learning falls in one of three places (`contradictLearningRule`):
+
+  | The contradicting turn is | Outcome |
+  |-|-|
+  | Older than the recorded contradiction | `unchanged` |
+  | Older than the last statement only | `recorded`: it replaces the recorded one, and the statement keeps its count |
+  | Newer than both | `reset`, or `retired` when another turn was recorded before |
+
+  `# Rules` orders ties by `stated_at`, so a rule learned late from an old turn doesn't lead a newer one.
 
 Residuals:
 
 - An old correction worded unlike the rule withdrawn since is learned as a new rule, which stays out of the prompt until a second turn repeats it.
-- Two contradictions of one rule read in reverse order only reset it, where in order they retire it.
-- Rules from before `stated_at` that nothing contradicted or retired are dated by their row's `created_at`.
+- A contradiction acts only on a rule still learning when it is read. Read before the rule exists, or once it is live, it leaves no trace; read before the statement that would first have taken the rule live, it counts. The rule then comes to the statements since the last contradiction that did act. In every other order it comes to what reading in order does (`apply-corrections-order.test.ts`).
+- Read out of order, a contradiction can retire a rule where in order it only resets it, or the reverse. Either way no statement from before counts, and it takes two new ones.
+- Rules from before `stated_at` that nothing contradicted or retired are dated by their row's `created_at`, and a learning one reinforced since a contradiction by the migration.
 
 ## Failure Modes `[proposed]`
 

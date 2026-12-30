@@ -598,6 +598,33 @@ describe("extractTurnCorrections and applyCorrections", () => {
       expect(result).toMatchObject({ contradictions: 1, reset: 0, retired: 1 });
     });
 
+    it("counts no reset when the store only records it", async () => {
+      const deps = mockExtractionDeps(contradiction("R1"), {
+        getCorrections: vi.fn().mockResolvedValue([learningRow("learning", "Use bullet points")]),
+        contradictLearningRule: vi.fn().mockResolvedValue("recorded"),
+      });
+
+      const result = await extractAndApply(sampleHistory, SCOPE, deps);
+
+      expect(result).toMatchObject({ contradictions: 1, reset: 0, retired: 0 });
+    });
+
+    it("drops one from a turn before the rule's text was withdrawn", async () => {
+      const deps = mockExtractionDeps(contradiction("R1"), {
+        getCorrections: vi.fn().mockResolvedValue([learningRow("again", "Use bullet points")]),
+        wasRuleRetiredSince: vi.fn().mockResolvedValue(true),
+      });
+
+      const result = await extractAndApply(sampleHistory, SCOPE, deps);
+
+      expect(result).toMatchObject({ contradictions: 1, reset: 0, retired: 0 });
+      expect(deps.store.wasRuleRetiredSince).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ text: "Use bullet points", since: SAID_AT }),
+      );
+      expect(deps.store.contradictLearningRule).not.toHaveBeenCalled();
+    });
+
     it("only logs one against an active learned rule or an instruction rule", async () => {
       for (const store of [
         { getCorrections: vi.fn().mockResolvedValue([ruleRow("active", "Use bullet points")]) },

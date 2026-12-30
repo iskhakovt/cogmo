@@ -225,6 +225,15 @@ export async function applyCorrections(
   const { rulesByLabel } = corrections;
   const activeChannelSet = new Set(args.activeChannelTypes);
 
+  /** Whether the rule was withdrawn after the turn, which then says nothing about one learned again since. */
+  const withdrawnSince = (rule: { text: string; channelType: string | null }) =>
+    store.wasRuleRetiredSince(tx, {
+      ...rule,
+      since: args.saidAt,
+      profileId: scope.profileId,
+      userId: scope.userId,
+    });
+
   let extracted = 0;
   let reinforced = 0;
   let contradictions = 0;
@@ -276,6 +285,14 @@ export async function applyCorrections(
         );
         continue;
       }
+      const { rule: text, channelType } = contradictedRule;
+      if (await withdrawnSince({ text, channelType })) {
+        logger.info(
+          log,
+          "extraction: contradiction rests on a turn before its rule was withdrawn — dropped",
+        );
+        continue;
+      }
       const outcome = await store.contradictLearningRule(tx, {
         id: contradictedRule.id,
         turnObservationId: args.turnObservationId,
@@ -293,10 +310,16 @@ export async function applyCorrections(
           reset++;
           logger.info(log, "correction contradicts a rule still learning — reset its count");
         })
+        .with("recorded", () => {
+          logger.info(
+            log,
+            "correction contradicts a rule still learning, stated again since — recorded, count kept",
+          );
+        })
         .with("unchanged", () => {
           logger.info(
             log,
-            "extraction: contradiction already applied from this turn, older than the rule's last statement, or of a rule promoted or retired since it was listed",
+            "extraction: contradiction already applied from this turn, older than the one recorded, or of a rule promoted or retired since it was listed",
           );
         })
         .exhaustive();
@@ -361,13 +384,7 @@ export async function applyCorrections(
       existingRule === null
         ? { text: correction.rule, channelType }
         : { text: existingRule.rule, channelType: existingRule.channelType };
-    const withdrawn = await store.wasRuleRetiredSince(tx, {
-      ...target,
-      since: args.saidAt,
-      profileId: scope.profileId,
-      userId: scope.userId,
-    });
-    if (withdrawn) {
+    if (await withdrawnSince(target)) {
       if (existingRule !== null) unknownRuleReinforcementsSkipped++;
       logger.info(
         { rule: target.text, channelType: target.channelType, reasoning: correction.reasoning },

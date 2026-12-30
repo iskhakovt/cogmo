@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { steeringRules } from "../agent/store/schema.js";
+import { expectDefined } from "../test/assertions.js";
 import { applyFirstMigrations, migrationIndex } from "../test/pending-migration.js";
 import type { Database } from "./index.js";
 import * as schema from "./schemas.js";
@@ -29,7 +30,7 @@ afterEach(async () => {
 });
 
 describe("migration 0144", { timeout: 30_000 }, () => {
-  it("dates a rule by the turn that contradicted it, else its retirement, else its creation", async () => {
+  it("dates a rule by the turn that contradicted it, else its retirement, else its creation, and one reinforced since a contradiction by the migration", async () => {
     await db.execute(sql`
       WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id),
       p AS (
@@ -73,25 +74,31 @@ describe("migration 0144", { timeout: 30_000 }, () => {
       INSERT INTO steering_rules
         (rule, category, status, source, priority, observation_count, created_at,
          contradicted_in_turn_id, retracted_at, retired_reason)
-      SELECT r.rule, 'style', r.status::steering_rule_status, 'correction', 100, 1,
+      SELECT r.rule, 'style', r.status::steering_rule_status, 'correction', 100, r.count,
         '2026-01-01T00:00:00Z',
         CASE WHEN r.contradicted THEN o.id END,
         CASE WHEN r.status = 'retired' THEN '2026-03-03T00:00:00Z'::timestamptz END,
         CASE WHEN r.contradicted AND r.status = 'retired' THEN 'contradicted'::steering_rule_retired_reason
           WHEN r.status = 'retired' THEN 'removed_by_user'::steering_rule_retired_reason END
       FROM o, (VALUES
-        ('plain', 'live', false),
-        ('contradicted', 'learning', true),
-        ('contradicted twice', 'retired', true),
-        ('removed', 'retired', false)
-      ) AS r (rule, status, contradicted)`);
+        ('plain', 'live', false, 2),
+        ('contradicted', 'learning', true, 0),
+        ('contradicted, then reinforced', 'learning', true, 1),
+        ('contradicted twice', 'retired', true, 1),
+        ('removed', 'retired', false, 2)
+      ) AS r (rule, status, contradicted, count)`);
+    const before = Date.now();
 
     await applyFirstMigrations(client, BEFORE + 1);
 
     const rows = await db
       .select({ rule: steeringRules.rule, statedAt: steeringRules.statedAt })
       .from(steeringRules);
-    expect(Object.fromEntries(rows.map((r) => [r.rule, r.statedAt.toISOString()]))).toEqual({
+    const { "contradicted, then reinforced": reinforced, ...dated } = Object.fromEntries(
+      rows.map((r) => [r.rule, r.statedAt.toISOString()]),
+    );
+    expect(Date.parse(expectDefined(reinforced, "reinforced"))).toBeGreaterThanOrEqual(before);
+    expect(dated).toEqual({
       plain: "2026-01-01T00:00:00.000Z",
       contradicted: "2026-01-15T00:00:00.000Z",
       "contradicted twice": "2026-01-15T00:00:00.000Z",

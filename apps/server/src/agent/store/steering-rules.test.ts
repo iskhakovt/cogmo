@@ -1208,7 +1208,7 @@ describe("the Observer's rule reads", () => {
       const inserted = await said(wednesday);
       const id = inserted.kind === "inserted" ? inserted.id : "";
 
-      expect(await contradict(id, await turn(undefined, tuesday), tuesday)).toBe("reset");
+      expect(await contradict(id, await turn(undefined, tuesday), tuesday)).toBe("recorded");
       expect(await countOf(id)).toBe(1);
       expect(await said(monday, id)).toEqual({ kind: "stale" });
       expect(await stateOf(id)).toBe("learning");
@@ -1251,13 +1251,15 @@ describe("the Observer's rule reads", () => {
       expect(reinforced).toEqual({ kind: "stale" });
     });
 
-    it("reports the same reset to a retry from the turn, writing nothing more", async () => {
+    it("reports a retry from the recorded turn by what the row shows, writing nothing more", async () => {
       const turnA = await turn();
+      const saidAt = new Date();
       const id = await row({ rule: "Learning", source: "correction", status: "learning" });
-      await contradict(id, turnA);
+      await contradict(id, turnA, new Date(saidAt.getTime() + 1000));
+      expect(await contradict(id, turnA, new Date(saidAt.getTime() + 1000))).toBe("reset");
       await tx((trx) =>
         store.upsertCorrection(trx, {
-          saidAt: new Date(),
+          saidAt: new Date(saidAt.getTime() + 2000),
           rule: "Learning",
           category: "style",
           profileId: null,
@@ -1265,7 +1267,7 @@ describe("the Observer's rule reads", () => {
         }),
       );
 
-      expect(await contradict(id, turnA)).toBe("reset");
+      expect(await contradict(id, turnA, new Date(saidAt.getTime() + 1000))).toBe("recorded");
       expect(await countOf(id)).toBe(1);
       expect(await stateOf(id)).toBe("learning");
     });

@@ -7,7 +7,6 @@ import {
   exists,
   gt,
   inArray,
-  isNotNull,
   isNull,
   lte,
   ne,
@@ -135,6 +134,9 @@ export interface RuleReview {
   learning: ReadonlyArray<ReviewedRule>;
   retired: ReadonlyArray<ReviewedRule>;
 }
+
+/** What `contradictLearningRule` did. */
+export type ContradictionOutcome = "recorded" | "reset" | "retired" | "unchanged";
 
 /**
  * What `upsertCorrection` did: wrote a learning row, counted a reinforcement,
@@ -470,21 +472,25 @@ export interface SteeringRuleStore {
 
   /**
    * Apply a contradiction from the turn whose `corrections` observation row
-   * is `turnObservationId` to a learned rule still learning. The first resets
-   * its observation count to 0 and records the turn (`reset`); one from any
-   * other turn, in the same conversation or another, retires it and records
-   * that turn instead (`retired`). A contradiction from the recorded turn
-   * writes nothing and reports what that turn did. Every other retirement
-   * clears the record, so one against a rule that is live, retired otherwise
-   * or not learned writes nothing (`unchanged`). `saidAt` is when the turn took
-   * place. A first contradiction older than what the rule rests on is recorded
-   * without taking the count, so that reinforcements older still don't add to
-   * it; a second one older than that writes nothing.
+   * is `turnObservationId`, which took place at `saidAt`, to a learned rule
+   * still learning. Its recorded contradiction is never newer than its last
+   * statement, so the turn falls in one of three places, whatever order turns
+   * are read in:
+   *
+   * | The turn is | Outcome |
+   * |-|-|
+   * | older than the recorded contradiction | `unchanged` |
+   * | older than the last statement only | `recorded`: replaces the recorded turn, and the statement keeps its count |
+   * | newer than both | `reset` to a count of 0 and recorded; `retired` when another turn was recorded before |
+   *
+   * One from the recorded turn writes nothing and reports what the row shows
+   * that turn did. One against a rule that is live, retired otherwise or not
+   * learned is `unchanged`.
    */
   contradictLearningRule(
     tx: Transaction,
     params: { id: string; turnObservationId: string; saidAt: Date },
-  ): Promise<"reset" | "retired" | "unchanged">;
+  ): Promise<ContradictionOutcome>;
 
   /**
    * The live `memory`-category rules, of every source, that any of
@@ -697,41 +703,42 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
   async contradictLearningRule(
     tx: Transaction,
     params: { id: string; turnObservationId: string; saidAt: Date },
-  ): Promise<"reset" | "retired" | "unchanged"> {
+  ): Promise<ContradictionOutcome> {
     const learning = and(
       eq(steeringRules.id, params.id),
       eq(steeringRules.status, "learning"),
       inArray(steeringRules.source, LEARNED_RULE_SOURCES),
     );
-    const marker = {
-      contradictedInTurnId: params.turnObservationId,
-      statedAt: restatedAt(params.saidAt),
-    };
-    const retired = await tx
+    const isFirst = isNull(steeringRules.contradictedInTurnId);
+    const isAnother = ne(steeringRules.contradictedInTurnId, params.turnObservationId);
+    const record = { contradictedInTurnId: params.turnObservationId };
+    const recorded = await tx
       .update(steeringRules)
-      .set({ ...retirement("contradicted"), ...marker })
+      .set(record)
       .where(
         and(
           learning,
-          lte(steeringRules.statedAt, params.saidAt),
-          isNotNull(steeringRules.contradictedInTurnId),
-          ne(steeringRules.contradictedInTurnId, params.turnObservationId),
+          gt(steeringRules.statedAt, params.saidAt),
+          or(isFirst, and(isAnother, contradictedBy(tx, params.saidAt))),
         ),
       )
+      .returning({ id: steeringRules.id });
+    if (recorded.length > 0) return "recorded";
+    const newest = and(learning, lte(steeringRules.statedAt, params.saidAt));
+    const retired = await tx
+      .update(steeringRules)
+      .set({ ...retirement("contradicted"), ...record, statedAt: params.saidAt })
+      .where(and(newest, isAnother))
       .returning({ id: steeringRules.id });
     if (retired.length > 0) return "retired";
     const reset = await tx
       .update(steeringRules)
-      .set({
-        // A learning rule counts at most one observation, made at `stated_at`.
-        observationCount: sql`CASE WHEN ${lte(steeringRules.statedAt, params.saidAt)} THEN 0 ELSE ${steeringRules.observationCount} END`,
-        ...marker,
-      })
-      .where(and(learning, isNull(steeringRules.contradictedInTurnId)))
+      .set({ observationCount: 0, ...record, statedAt: params.saidAt })
+      .where(and(newest, isFirst))
       .returning({ id: steeringRules.id });
     if (reset.length > 0) return "reset";
     const [applied] = await tx
-      .select({ status: steeringRules.status })
+      .select({ status: steeringRules.status, statedAt: steeringRules.statedAt })
       .from(steeringRules)
       .where(
         and(
@@ -742,7 +749,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       );
     if (applied === undefined) return "unchanged";
     return match(applied.status)
-      .with("learning", () => "reset" as const)
+      .with("learning", () => (applied.statedAt > params.saidAt ? "recorded" : "reset"))
       .with("retired", () => "retired" as const)
       .with("live", "disabled", (status) => {
         // The CHECK keeps a contradiction record to learning and retired rows.
