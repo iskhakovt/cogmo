@@ -246,7 +246,7 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | h | Two fires at once: `/reflect` beside a lane run | Each row moves once | Both may call the model for one turn. The second's guarded write raises `40001`, retries and finds the row moved: `taken`. Residual: one duplicate model call; and a retain beside a run that moves the row to `held_extracted` or `failed` leaves its facts retained |
 | h′ | Between the release of held turns and discovery, which commit separately | Rows released, no plan recorded | The step's retry finds nothing to release and plans the released rows, up to the cap; its count of releases reads 0 |
 | i | A turn's reply commits after discovery's snapshot | Not discovered | The next fire's anti-join finds it |
-| j | More turns than the cap, a failure, or held turns, in a conversation nobody returns to | Unchanged | [Residual](#how-far-a-fire-reads-confirmed) |
+| j | A follow-up budget spent, or held turns, in a conversation nobody returns to | Unchanged | [Residual](#how-far-a-fire-reads-confirmed) |
 | k | A rule merged or retired between extraction and apply | `applied` | Counted as `unknownRuleReinforcementsSkipped` |
 | l | A memory rule set after the extraction read the rules, under a profile that sees them | `applied` | Residual: it binds from the next turn on |
 | m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the rules and carry the class of the later profile |
