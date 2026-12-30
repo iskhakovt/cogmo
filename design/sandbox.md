@@ -24,7 +24,7 @@ One backend, **Local-Docker**: containers run as siblings on the host's Docker d
 | `ensureImagePresent(image)` | pulls a missing image. Callers run it before `create`. `[residual]` Some skills paths compute `expiresAt` before that pull, so a slow one eats the margin that keeps the reaper behind the wall clock |
 | `create(spec)` | [Lifecycle](#lifecycle-confirmed) |
 | `resume(state)`, `tryResumeByTaskId(id)` | a session on a container that exists. One that another process instance started is never returned: it may still run that instance's commands. `resume` checks only that the Docker id exists and its row is this instance's, and throws otherwise. `tryResumeByTaskId` also needs a depth-0 row in `starting` or `running` and a running container, and returns null without one |
-| `deleteByTaskId(id, fence?)` | removes every container of the task and resolves only once none is left. With a fence, every effect runs behind it |
+| `deleteByTaskId(id, fence?)` | removes the containers, networks and volumes the task's rows record, and resolves only once those containers are confirmed gone. A create that outlives the [teardown](#teardown-order-confirmed)'s wait can escape it, and a network or volume that won't go stays for a later pass. With a fence, every effect runs behind it |
 | `shutdown()` | closes connections and listeners |
 
 | `SessionSpec` | |
@@ -204,7 +204,7 @@ Every rule below is built.
 - **A ref is resolved through the daemon and rewritten to the full id**, so a rename between the check and the forward can't redirect it. A volume is inspected by name. The default `bridge` network is recognised by its resolved id, not its name, because testcontainers passes the id.
 - **A ref from a request body is checked before it goes into a lookup's path**: one with an empty, `.` or `..` segment is refused, since canonicalising the client's path doesn't cover it. A container ref may first lose one leading slash, a network ref must be well-formed text, and an image ref must also pass the image character check.
 - **An object the task doesn't own gets the daemon's own 404**, as a missing one does: a sibling's, Cogmo's, an ambiguous id prefix.
-- A 404 moves a live row only for a ref that is exactly its id: a network's or volume's to `gone` in any ownership check, a container's to `exited` only in the check of its `DELETE`. One for a name or a prefix moves nothing.
+- A 404 moves a live row only for a ref that is exactly its id: a network's or volume's to `gone` in any ownership check, a container's to `exited` only in the check of its `DELETE`. A volume's id is its name. A container's or network's name, or a prefix, moves nothing.
 - With no anchor yet, or its row gone, a request that needs one is `unavailable`. A volume inspect, `DELETE` or list and a network `DELETE` need none.
 - **Exec ids** are those created through this socket, kept in memory, at most 4096. So a task can't start or resize an exec Cogmo runs in its container, though an inspect lists it.
 
@@ -223,7 +223,7 @@ Most routes cost one store read and one daemon lookup; creates, connects and the
 
 #### The forwarded request `[confirmed]`
 
-The proxy never forwards the client's URL. It forwards the canonical path it classified, with refs rewritten to full ids, and the parsed and re-serialised query. A create, exec create, connect or disconnect body goes as the re-serialised value the checks ran on; a pull, `start`, `restart` and every `DELETE` go with none, the client's being drained; any other, such as a `PUT /archive` tar, is streamed as sent.
+The proxy never forwards the client's URL. It forwards the canonical path it classified, with refs rewritten to full ids, and the parsed and re-serialised query. A create, exec create, connect or disconnect body goes as the re-serialised value the checks ran on; a pull, `start`, `restart` and every `DELETE` go with none, the client's being drained; an upgrade's is read whole, up to 1 MiB, and sent unchanged; any other, such as a `PUT /archive` tar, is streamed as sent.
 
 - **The path** is decoded once, cleaned at least as strictly as the daemon's router does it (`..`, `.`, empty segments and `\`), and re-encoded, so the daemon routes the path that was checked. Anything outside printable ASCII, a fragment or a bad escape is `malformed`.
 - **API versions** below 1.44 are denied. A request with no prefix gets the daemon's own version, so the floor depends on the daemon's. `[residual]` Nothing checks that the daemon is API 1.44 or later (Docker 25), which the body rules assume.
@@ -243,7 +243,7 @@ The proxy never forwards the client's URL. It forwards the canonical path it cla
 | `expectation_failed` | 417 | an upgrade with `Expect`, on which client and proxy would wait for each other |
 | `unavailable` | 503 | a store read or daemon lookup failed, the task has no live container or is being torn down, or a volume name stayed locked for 5 s. The client may retry |
 | `daemon_failed` | 502 | the daemon's answer was lost, unreadable, late (a create after 60 s, a network's or volume's `DELETE` after 30 s) or too large (16 MiB; a create's 201, 1 MiB) |
-| `record_failed` | 500 | the object was created and its row wasn't. The proxy removes it, except a named volume |
+| `record_failed` | 500 | the object was created and the write of its row wasn't confirmed, though it may have committed. The proxy tries to remove a container, a network or an unnamed volume, and keeps a named one |
 
 #### Route table `[confirmed]`
 
@@ -318,7 +318,7 @@ Both bodies are rebuilt under the create policy's rules: a field off the allowli
 Raw bytes flow only on a stream route, only to that route's protocol (`tcp` for exec start and attach, `websocket` for `/attach/ws`), and only once its checks have passed. The daemon switches exec start and attach whatever `Upgrade` it is sent, so this check is the only one, and a list or a version is denied. An upgrade anywhere else is denied, and one with a chunked body is `malformed`.
 
 - **Every byte the client sends after the upgrade's body is held until the daemon has answered `101`.** The daemon answers a refused exec start and goes on to parse the next request on the connection, so an unheld byte could smuggle a request past the checks. The forward also carries `Connection: close`, which ends the daemon's side on a refusal. A `101` that Node doesn't recognise as a protocol switch (no `Connection: Upgrade`) releases nothing and gets 502.
-- A refusal is read whole, up to 16 MiB, relayed with its length, and both connections end, after up to 500 ms of draining so the client sees the answer rather than a reset. Once the write of it begins, 5 s without progress drops the client, a timer that input from the client resets, and 60 s ends it in any case. Neither bounds reading a refusal the daemon sends without a length, which lasts until the daemon closes.
+- A refusal is read whole, up to 16 MiB, relayed with its length (but for a 204 or 304), and both connections end, after up to 500 ms of draining so the client sees the answer rather than a reset. Once the write of it begins, 5 s without progress drops the client, a timer that input from the client resets, and 60 s ends it in any case. Neither bounds reading a refusal the daemon sends unframed, which lasts until the daemon closes or the task is torn down.
 - Sockets are half-open: a client that ends its side after the `101`, as `docker exec -i` does, still reads the output.
 - A streamed answer's status and headers go out before its body: `docker run` waits for a `wait`'s headers before it starts the container.
 - Any other request, a stream without `Upgrade` included, goes through `http.request`, so a request pipelined behind it is classified on its own.
@@ -401,7 +401,7 @@ The supervisor anchors a registration by the socket path it was given, so a slow
 
 Denied. The proxy could carry BuildKit's gRPC as bytes, but a policy on what a build does (its `FROM` registries, what a `RUN` mounts) means parsing that session. Deferred until a task needs builds.
 
-**Tests** replay recorded requests of the Docker CLI, compose and testcontainers (`src/test/docker-*`, `src/test/testcontainers-*`) against a fake daemon, and each denial asserts which lookups and forwards reached it. A create of another task's volume is refused from the daemon's answer, so that one does reach it. `supervisor.integration.test.ts` runs children, networks, volumes and capabilities on a real daemon.
+**Tests** replay recorded requests of the Docker CLI, compose and testcontainers (`src/test/docker-*`, `src/test/testcontainers-*`) against a fake daemon, and check which lookups or forwards reached it. A create of another task's volume is refused from the daemon's answer, so that one does reach it. `supervisor.integration.test.ts` runs children, networks, volumes and capabilities on a real daemon.
 
 ### Reaper `[confirmed]`
 
@@ -413,7 +413,7 @@ The Temporal cron `sandbox-reaper`, every minute, one attempt, `SKIP` on overlap
 
 Networks and volumes are reaped by the first two passes, after the containers, so endpoints and mounts are gone first. `[residual]` `ttl_expires_at` is fixed at the create and nothing extends it, so the TTL pass can end a session that is still working. A coding container's is 20 minutes by default (`CODING_TASK_IDLE_TTL_MINUTES`), less than the 30 one CLI session may take. A skills session's is set past its own wall clock, less what an image pull took on the paths that compute it first.
 
-**The cascade** (`deleteByTaskId`) isn't on the cron: it reaps every object of a task when the task's run releases it.
+**The cascade** (`deleteByTaskId`) isn't on the cron: it reaps the task's recorded objects when the task's run releases it.
 
 Every daemon call of the passes, reconcile and the cascade is cut at 30 s and then counts as a failure, so a wedged daemon can't stall them.
 
@@ -531,10 +531,10 @@ A FIFO mutex per volume name, in memory, around every path that reads what a nam
 | A `DELETE` or a reap races a create that would adopt the row | the lock orders them. Without it the create could answer 201 for a volume that is then removed |
 | A `DELETE`'s write is lost, and another task then creates the name | that create supersedes the old row |
 | A task resumed on a new instance recreates a name | `unavailable` until the old instance's volume is reaped |
-| A network's insert fails, or it is cut off after its 201 | the network is removed. A row that commits late moves to `gone` at the next inspect, cap check or reap |
+| A network's insert fails, or it is cut off after its 201 | the proxy tries to remove the network. A row that commits late moves to `gone` at the next inspect, cap check or reap |
 | A named volume's insert fails or is cut off | nothing is removed: the orphan pass takes a rowless one, and a late row is correct. `[residual]` One that commits after the cascade stands until its TTL |
 | Crash between the remove and the transition | on a live instance the row stands, counting toward the cap, until a request names it, the network cap's reconcile, the TTL pass or the cascade. `[residual]` A dead instance's row stays `created` until the task's next cascade or a create of the same name (`todo.md`) |
-| A name an owned row records now holds another task's volume | requests for it get a 404, and the row counts toward the cap until its TTL or the cascade supersedes it |
+| A name an owned row records now holds another task's volume | requests for it get a 404, and the row counts toward the cap until a create or a reap supersedes it, the orphan pass's look at the replacement included |
 | The daemon answers an inspect with another volume's name | `[residual]` every pass logs and retries, indefinitely |
 
 ### Crash Recovery `[confirmed]`
