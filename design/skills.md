@@ -55,7 +55,7 @@ Vendor SDKs belong in the container tier: they use `httpx` or `requests` inside,
 | wasm | 128 MiB of linear memory | 30 s | one thread | the `grow` hook raises `MemoryError` past the cap, with no hard ceiling behind it; an interrupt, then `SIGKILL` of the child's process group |
 | container | 512 MB | 60 s | 1 share | the container's limits, 1,024 pids included; a skill that sets its own memory or CPU runs in a container of its own. The relay ends the task at the wall clock and the supervisor kills its processes |
 
-`resources` in the manifest overrides them, up to `memory_mb` 2048, `wall_clock_s` 600 and `cpu_shares` 4 on either tier.
+`resources` in the manifest overrides them, up to `memory_mb` 2048, `wall_clock_s` 600 and `cpu_shares` 4. The wasm tier parses `cpu_shares` and ignores it.
 
 ## Skill storage `[confirmed]`
 
@@ -141,7 +141,7 @@ name: send-morning-digest
 description: >
   Send a one-paragraph summary of the user's unread email. Runs daily at 09:00.
 tier: container                    # wasm | container
-isolation: subinterpreter          # container tier only; or recycle: a container of its own per task
+isolation: subinterpreter          # container tier only; or recycle: the worker is retired after the task
 
 triggers: [manual, cron]           # default: manual. `event` parses, and nothing fires it
 schedule: "0 9 * * *"              # required with cron
@@ -158,7 +158,7 @@ secrets:
       path: "/bot{{value}}/*"
   - signing_key                    # raw: the skill gets the value
 
-network:                           # absent: no network
+network:                           # absent: ctx.http reaches nothing
   allow: [api.telegram.org, "feeds.example.com:8443"]
 
 resources: { memory_mb: 512, wall_clock_s: 60, cpu_shares: 1 }
@@ -172,7 +172,7 @@ When to use it, and what it does, in prose.
 ```
 
 - **`inputs` and `outputs`** come from `skill.py`'s pydantic models ([Contracts](#contracts-confirmed)). A skill with no `Input` model declares `inputs` here, as an object schema, since tool-call APIs take only objects.
-- **A binding** names its `destination` and one `location`: `header`, with the whole header the skill sends (not one of the connection's own); `query`, with a parameter whose whole value it is; or `path`, with segments that are literals or `*`, exactly one holding `{{value}}`. One that names no location leaves the secret raw. Never a body: a credential that must travel there stays raw. `exchange: oauth_refresh` is `[proposed]` and doesn't parse ([skills-egress.md](skills-egress.md#oauth-refresh-proposed)).
+- **A binding** names its `destination` and one `location`: `header`, with the whole header the skill sends (not one of the connection's own); `query`, with a parameter whose whole value it is; or `path`, with segments that are literals or `*`, exactly one holding `{{value}}`. One that names no location leaves the secret raw, except an older `substitute: "header:<template>"`, which is enforced as that header. Never a body: a credential that must travel there stays raw. `exchange: oauth_refresh` is `[proposed]` and doesn't parse ([skills-egress.md](skills-egress.md#oauth-refresh-proposed)).
 
 ## Invocation `[confirmed]`
 
@@ -235,7 +235,7 @@ Each skill is its own entry in the model's tool list: `name`, `description` and 
 
 A run under a [private profile](agents.md#private-profiles-confirmed) is refused `ctx.memory.remember` and `ctx.files.write`, which other profiles read.
 
-**`ctx.http`** returns `{ status, headers, body }`, a 4xx or 5xx included. `http` and `https` only, 5 MiB, timed out under the skill's own wall clock so a hang stays catchable. A redirect comes back as a value, so the next hop is a call checked again. The destination must be in `network.allow`, and one that resolves to a non-public address is refused (`isBlockedAddress`). Through the [egress proxy](skills-egress.md#egress-proxy) the connection goes only to the checked address. `[residual]` Without the proxy the name is resolved again, so DNS rebinding between the check and the connection is open.
+**`ctx.http`** returns `{ status, headers, body }`, a 4xx or 5xx included. `http` and `https` only, 5 MiB, timed out just under the skill's whole wall clock, so a hang early in the run stays catchable. `[residual]` A request made late can end with its worker instead (`todo.md`). A redirect comes back as a value, so the next hop is a call checked again. The destination must be in `network.allow`; without that block `ctx.http` reaches nothing, though with the proxy off a container's own clients still have the bridge network. One that resolves to a non-public address is refused (`isBlockedAddress`). Through the [egress proxy](skills-egress.md#egress-proxy) the connection goes only to the checked address. `[residual]` Without the proxy the name is resolved again, so DNS rebinding between the check and the connection is open.
 
 **Records.** A `skill_context_calls` row holds a secret's name, a file's path or a request's origin, never a value; memory calls record no target. A request the proxy recorded is in `skill_egress` instead. `[residual]` A row that can't be written is only logged, for a secret too; failing closed there is planned with S12.
 
@@ -289,15 +289,15 @@ class Output(BaseModel):
 async def run(inputs: Input, ctx: Ctx) -> Output: ...
 ```
 
-**Inputs and outputs: pydantic in `skill.py`.** At register the skill is imported in its own tier's runtime, with no network, and the models' JSON Schemas become `skills.inputs` (the tool's schema and the host's ajv check) and `skills.outputs`.
+**Inputs and outputs: pydantic in `skill.py`.** At register the skill is imported in its own tier's runtime, with no network, and the models' JSON Schemas become `skills.inputs` (the tool's schema and the host's ajv check) and `skills.outputs`. `Input` is described in validation mode, by alias unless the model says otherwise; `Output` in serialization mode, by field name unless it says otherwise.
 
 - Each deploy keeps its schemas, so approve and rollback run no skill code. A rollback target from before schemas were recorded uses its frontmatter's; with neither it is refused, `schemas_unknown`.
 - A skill that doesn't import, or whose `Input` isn't an object, is `schema_import_failed`; an import that could not run is `schema_import_unavailable`. Both reject the register. `[residual]` A timeout reads as the second even when the skill's own module code ran too long.
-- A schema has one source: frontmatter `inputs` beside an `Input` model is refused (`inputs_declared_twice`), as is `outputs`. With neither model nor `inputs` it is `missing_inputs`. Without a shared venv volume, a container-tier skill with dependencies can't be imported and keeps its frontmatter.
+- A schema has one source: frontmatter `inputs` beside an `Input` model is refused (`inputs_declared_twice`), as is `outputs`. With neither model nor `inputs` it is `missing_inputs`. Without a shared venv volume a skill with dependencies is refused before its import (`registrar_unavailable`) wherever a sandbox is configured.
 - **The runner validates again** with the models: pydantic applies defaults and formats, so a cron fire's `{}` works, and what it refuses is `input_invalid` before `run` starts. An output the model refuses, or that its JSON would change, is `output_invalid`.
 - `[residual]` ajv reads draft-07 and ignores the `prefixItems` of a fixed tuple, so the model refuses such inputs instead. A nested model whose alias settings differ from its root's is described under the root's. An output Python can't dump for comparison (a set of frozen models) isn't compared.
 
-**pydantic belongs to the runtime.** Both tiers have the version Pyodide builds in, since Pyodide loads only its own `pydantic-core` (`RUNTIME_PACKAGES`, tested against Pyodide's lockfile). A lockfile that pins another, or one of pydantic's requirements below its floor, is `runtime_package_conflict` at register and approve. Rollback doesn't check, so an old version runs with its own copy. Declaring the runtime's `pydantic` resolves around a dependency that would bring another; `[residual]` a skill whose dependency caps one of pydantic's requirements below its floor can't register, whether or not it imports pydantic.
+**pydantic belongs to the runtime.** Both tiers have the version Pyodide builds in, since Pyodide loads only its own `pydantic-core` (`RUNTIME_PACKAGES`, tested against Pyodide's lockfile). A lockfile that pins another, or one of pydantic's requirements below its floor, is `runtime_package_conflict` at register and approve. Rollback doesn't check: a container runs an old version with its own copy, while on the wasm tier its packages must still fit the installed Pyodide. Declaring the runtime's `pydantic` resolves around a dependency that would bring another; `[residual]` a skill whose dependency caps one of pydantic's requirements below its floor can't register, whether or not it imports pydantic.
 
 **`ctx`: one package, `cogmo_ctx`** (`images/skills/src/cogmo_ctx/`), installed in the image and embedded in the wasm child. It calls through each tier's `Bridge`. Its types come from `src/skills/ctx-contract.ts`, the Zod source the host validates against: `pnpm --filter cogmo codegen:ctx` writes `_contract.py` and `worker-protocol.schema.json`, and tests on both sides fail on a stale or mismatched frame. `Ctx` itself is written by hand, since its Python surface isn't the wire's. `SkillError(kind, message, retryable=False)` is a skill's expected failure.
 
@@ -332,7 +332,7 @@ skills (                          -- derived from git; written in the deploy's t
   schedule TEXT,                  -- nullable: null = not scheduled
   next_run_at, last_fired_at,     -- nullable: next_run_at set iff schedule is; last_fired_at null until the first fire
   run_as_user_id, run_as_profile_id,   -- nullable: set iff schedule is set and the row enabled
-  git_sha TEXT,                   -- the live version
+  git_sha TEXT,                   -- the live version; on a disabled row, a first deploy still pending or denied
   lockfile_hash TEXT,             -- nullable: null with no dependencies; keys the venv cache
   inputs JSONB, outputs JSONB,    -- outputs nullable: a side-effect-only skill
   disabled BOOLEAN

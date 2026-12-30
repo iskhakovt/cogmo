@@ -43,7 +43,7 @@ A call is first refused `not_found`, `disabled`, `invalid_inputs` or `sandbox_un
 | recovered, `executed` | checks the stored output and finishes |
 | recovered, `started` or `dispatched` | refuses as `inflight`, naming the run: the row can't tell a crash from another attempt at work, and running again could repeat side effects |
 
-A warm-pool skill whose key has no row starts the pool before that write, so a pool that can't start leaves no row, and the retry runs the skill.
+A warm-pool skill whose key has no row starts the pool before that write, so a pool that can't start leaves no row, and the retry runs the skill. A key that has a row skips that step, so **a keyed row must not be deleted while its key can come again**: the insert that follows would find no runtime prepared, and throws. Any retention of `skill_runs` has to keep it.
 
 `[proposed]` A manifest flag `idempotent_invocation: true` could opt a skill into running again.
 
@@ -80,7 +80,7 @@ A warm-pool skill whose key has no row starts the pool before that write, so a p
 | `runtime_unavailable`, `dependency_unavailable`, `result_lost` | the runtime host: before the send, the first two; after it, the last. On the container tier the task's own processes also report the first two after the send: a venv that won't activate, or a protocol mismatch, which a `ctx` reply can reveal once the skill is running |
 | `output_invalid` against the skill's schema | `finishRun` |
 | `egress_unavailable` | the runner or container host: the proxy is down before a task that needs it, or found down behind a networked skill's own error; or it has no CA yet, which fails every container-tier task, networked or not |
-| `credential_unavailable` | the runner, when the proxy refused one of the run's requests for want of a bound secret's value |
+| `credential_unavailable` | the runner, in place of the skill's own error, when the proxy refused one of the run's requests for want of a bound secret's value |
 | `host_lost`, `result_lost` | the sweeper |
 
 `[residual]` A container-tier skill shares its task process's stdout with the runner, so it can write its own `task_result` and name any kind a worker reports. The kind is the worker's claim, as its message is. The wasm tier's frames are written by host JavaScript, and a skill that tampers with its report gets `skill_raised`.

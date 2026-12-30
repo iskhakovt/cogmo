@@ -75,7 +75,7 @@ Each deploy gets a tier from its manifest and a static read of its code. The tie
 
 ### Classifier
 
-`computeRiskTier` is deterministic. It reads the declared effects, the names and number of the declared secrets (not their bindings), the dependencies, whether there is a `network:` block, the tier, the capability flags, and what the static pass found. The result goes to `skills.risk_tier` and, with every reason that applies, to `skill_deploys.classifier_log`.
+`computeRiskTier` is deterministic. It reads the declared effects, the number of the declared secrets (it logs their names, and reads no binding), the dependencies, whether there is a `network:` block, the tier, the capability flags, and what the static pass found. The result goes to `skills.risk_tier` and, with every reason that applies, to `skill_deploys.classifier_log`.
 
 **The static pass** walks the tree-sitter parse of `skill.py` (the WASM build, so no native build step) for imports and calls that show an effect: `subprocess`, `smtplib`, `stripe`, `os.remove`, `open(…, "w")`, and calls on `ctx`. The rules are data in `ast-rules.ts`; one of an existing shape is one row.
 
@@ -106,9 +106,9 @@ A change to any rule, gate or the grammar bumps `AST_CLASSIFIER_VERSION`, so `cl
 | `network_declared` | `notify` | a `network:` block without secrets |
 | `no_review_panel` | cap; a draft's `approve` | no reviewer stands in for the tap |
 | `wasm_unhardened` | cap | a build without the wasm-tier boundary |
-| `classifier_fallback` | cap | the declarations-only stub ran |
+| `classifier_fallback` | cap | the declarations-only stub ran, and would have said `auto` |
 
-The list also holds the reasons of the unbuilt rules. `ClassifierLogSchema` reads the older names some rows hold (`tier1_unhardened`, `tier2_unenforced`, `tier2_shared_worker`, `tier1Hardened`, `tier1MemoryBounded`) as the current ones.
+The list also holds the reasons of the unbuilt rules, `raw_secret` among them. `ClassifierLogSchema` reads the older names some rows hold (`tier1_unhardened`, `tier2_unenforced`, `tier2_shared_worker`, `tier1Hardened`, `tier1MemoryBounded`) as the current ones.
 
 **Capability flags** (`capabilities.ts`) say what this deployment enforces; the classifier reads them and never inspects the build.
 
@@ -142,7 +142,7 @@ register (blocked tier) ──────────────────�
 | `rollback` → `rolled_back` | `main` unchanged since the read; for the Roll back button, the deploy's sha still live | before the transaction, a restoring commit. Then `skills` at it, the target's manifest and schemas; the row, with `restores_git_sha`; `update-ref main` | `live`, `no_op`, `main_moved`, `live_version_moved` |
 
 - `update-ref` is a compare-and-swap inside the transaction (`applyFilesystem`), the last thing before the commit. After the commit, best-effort: delete a registered branch, then push to the mirror.
-- **A rollback is a forward commit.** The restoring commit is `main` with `skills/<name>/` replaced by the target's files, under Cogmo's identity with a `Cogmo-Restores` trailer. No other skill's files move, and every push of `main` stays a plain one. It needs no prior `live` row and ignores a pending deploy: it is the owner's override. `restores_git_sha` always names a commit that had a deploy of its own.
+- **A rollback is a forward commit.** The restoring commit is `main` with `skills/<name>/` replaced by the target's files, under Cogmo's identity with a `Cogmo-Restores` trailer. No other skill's files move, and every push of `main` stays a plain one. It needs no prior `live` row and ignores a pending deploy: it is the owner's override. A target that never had one supplies its schemas from its frontmatter. When `main` already holds the target's files, no commit is made. `restores_git_sha` names the commit whose files run, followed back through earlier rollbacks.
 - **Approve runs no gate, check or test** beyond the lockfile compile and the fast-forward. Register judged the same sha, and the owner's tap was on that verdict. The compile has 240 s; past it, approve rejects as `requirements_lock_transport_failed` and the deploy stays pending. **Rollback runs none** except the classifier: a gate added since must not put a working version out of reach.
 - **Enable's guard.** `enable` refuses (`no_live_deploy`) when the skill's sha has no `live` row, so `/disable` then `/enable` can't activate a denied or pending first deploy. A `rolled_back` row counts when its `restores_git_sha` once had a `live` row.
 - **`main` is authoritative.** After reconciliation every enabled skill's `skills.git_sha` is on `main`. A pending or denied first deploy's sha is not, and it runs nothing.
@@ -153,7 +153,7 @@ An approve after another skill has deployed is refused today, and the tip must b
 
 - **Guard**, read before the transaction: `git diff --name-only main...<reviewed sha>` names only `skills/<name>/`, and the merge `git merge-tree` computes has a `skills/<name>/` tree equal to the reviewed one's.
 - **The commit** is a merge, never a rebase: `main` is the first parent, so `main` still only fast-forwards, and the reviewed commit stays a parent. It carries a `Cogmo-Reviewed` trailer.
-- **The row** keeps both: `git_sha` is the merge, and `reviewed_git_sha`, a column that exists and equals `git_sha` on every row today, is what was judged. Their inequality will be legal only on a `live` row (a CHECK).
+- **The row** keeps both: `git_sha` is the merge, and `reviewed_git_sha`, a column that exists and today equals `git_sha`, or is null on a row older than it, is what was judged. Their inequality will be legal only on a `live` row (a CHECK).
 - A failed guard is `non_fast_forward_at_approve_time`. A compare-and-swap lost to another deploy runs approve once more from a fresh read. A crash before `update-ref` leaves an unreachable commit; one after it is met by a repeat, which finds the merge is `main` itself.
 - **Residual:** the merge brings in the toolchain files `main` changed, which verify didn't run against. A run reads only `skills/<name>/`.
 
@@ -180,7 +180,7 @@ A coding task's auto-register runs once. `register_skill` is `retry: "safe"`, so
 | Deny or approve of an unknown or resolved row (a second tap) | nothing written | the guarded UPDATE matches no row; the caller gets the row's status |
 | Approve racing a deny or another approve | one resolution | the loser's first UPDATE raises `40001`, and its retry reads the winner's status |
 | Two registers of one skill at once | may be: a live deploy beside a stranded pending row; two pending rows; a thrown `23505` for two first deploys | **Residual**, until the advisory-lock audit (`todo.md`). A stranded row blocks register until it is denied; approving it is refused unless `main` already holds its tip. Only a lock taken before the snapshot closes the mixed case |
-| `register_skill` runs again after its commit | `no_op`, or `pending_deploy_exists` | the database is consistent. **Residual:** a crash between the commit and the emit posts no notification; `/skills` names the pending id |
+| `register_skill` runs again after its commit | `branch_not_found` after a live deploy, which deletes its branch; with the branch still there `no_op`, or `non_fast_forward` once `main` has moved on; `pending_deploy_exists` after a pending one | the database is consistent; only the reply misleads. **Residual:** a crash between the commit and the emit posts no notification; `/skills` names the pending id |
 | `main` moves between the checks and `update-ref` | nothing committed | the compare-and-swap throws inside the transaction, and the caller retries |
 | `update-ref` lands, then the commit fails or the process dies | `main` at the new sha; the database as before | **the database decides what runs**, so the code doesn't execute. A repeat of the register, approve or rollback converges. **Residual** until then: every other branch is `non_fast_forward`, and if the operator denies instead, `main` keeps a denied commit. See the repair below |
 | Deleting the branch after a register fails | the deploy is live, the branch lingers | logged; delete it by hand |

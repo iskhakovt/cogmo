@@ -238,11 +238,12 @@ Each move is a conditional UPDATE on the phase, the generation and the draft's s
 |-|-|-|
 | `verifyInstall` | `install` | populates (idempotent) and moves |
 | | `code` | nothing when the artefact is there, or none is declared; else resets and installs again |
-| `verifyCode` | `code`, the artefact gone | resets and returns, so the workflow runs `verifyInstall` again |
+| `verifyCode` | `code`, the artefact gone | resets and returns `reset`, so the workflow runs `verifyInstall` again |
+| | `install` | returns `reset`: its own reset committed and the result was lost |
 | `register` | `register_install` | takes the phase as its own and compiles again |
 | | `register_code` | resets: skill code may already have run in the lost attempt's session |
 
-An activity resets at most twice per attempt; then the draft parks (`resets_exhausted`), and the owner's Retry or Override performs the reset, uncapped, so a resumed stage starts with a fresh install credential.
+A reset from `code` also matches the `deps_hash` it judged, clears it and adds one to the generation. An activity resets at most twice per attempt; the refusal of a third and the draft's park (`blocked: stage_unavailable`, cause `resets_exhausted`) commit together, and the owner's Retry or Override performs the reset, uncapped, so a resumed stage starts with a fresh install credential.
 
 | Failure mode | Why it is safe |
 |-|-|

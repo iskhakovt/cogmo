@@ -14,8 +14,8 @@ How a skill gets a secret, where its traffic may go, and the proxy that enforces
 
 ## Secrets: pull model `[confirmed]`
 
-1. `SKILL.md` lists the secrets a skill may read, as `skill:<key>` names. `cogmo secrets set skill:<key>` stores one ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)). Deploying doesn't check that a listed secret is stored: a missing one is refused when it is needed.
-2. `ctx.secrets.get(name)` checks the manifest, reads the encrypted row, and returns the value, or a placeholder for a bound secret where the proxy is on. The access is recorded by name in `skill_context_calls`; a failed write of that row is only logged, so a value can be handed over with no record. The proxy's audit fails closed instead. The next `get` after a rotation returns the new value.
+1. `SKILL.md` lists the secrets a skill may read, by their names in the store. `cogmo secrets set skill:<key>` stores one of the skill's own ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)). The prefix is a namespace, **not an access boundary**: a manifest can name any key, a provider's included, except the egress CA's and a private tool server's. The names are in the deploy's `classifier_log`. Deploying doesn't check that a listed secret is stored: a raw one is refused `secret_not_found` at `get`, a bound one at its substitution.
+2. `ctx.secrets.get(name)` checks the manifest and returns the value from the encrypted row, or, for a bound secret where the proxy is on, a placeholder whose value is read when a request is sent. The access is recorded by name in `skill_context_calls`; a failed write of that row is only logged, so a value can be handed over with no record. The proxy's audit fails closed instead. The next `get` after a rotation returns the new value.
 3. A secret that a [private tool server](integrations/mcp.md#private-servers-confirmed) uses is refused, declared or not.
 
 **What the host guarantees:** it puts no secret in a worker's or a task's environment, writes none of its own accord to a run's stored inputs or output or to a log, and hands one to the worker only as the reply to the skill's own `get`.
@@ -52,7 +52,8 @@ mockttp answers a `CONNECT` and mints a certificate before any rule runs, and ca
 
 - A `CONNECT` or a plain request needs an admitted credential, and a `CONNECT` also a host and port on that credential's allowlist. An unauthenticated client gets `407` before any TLS handshake and before its body is read.
 - Connections are capped at 16 per credential (`429`, `over_limit`) and in total. uv is held to 8 to stay under it, and the acceptor's and the bridge's caps sit above it, so a task meets the proxy's `429` first. One without a credential is dropped after a deadline.
-- A connection carries one request. A request inside a tunnel that carries a credential of its own is refused, so no credential reaches an upstream. An upgrade is refused `not_http`; TLS outside a tunnel and cleartext HTTP/2 are closed.
+- mockttp's own listener, which binds every interface, is closed before the gate opens.
+- A connection carries one request. A request inside a tunnel that carries a credential of its own is refused, so no credential reaches an upstream. An upgrade is refused `not_http`; TLS outside a tunnel is closed, and so is cleartext HTTP/2, explicitly: mockttp's `http2: false` only stops TLS from offering it.
 - A response an upstream ends by closing goes out chunked, since a Unix socket has no reset and a response cut short would read as whole. **Residual:** it does for an HTTP/1.0 client.
 
 mockttp has no hook for this, so the gate reaches its server objects by name and refuses to start when one has moved. The dependency is pinned exactly for that reason, and the integration test runs on every bump. **Residual:** an admitted client's SNI can name any host for its certificate, bounded by a cache of 1,000.
@@ -64,7 +65,7 @@ No credential, no egress.
 - A credential is `<class>.<subject fields>.<mac>`: an HMAC-SHA256 under a key derived from the master key (purpose `skill-egress`). Nothing stores it. Every subject is a row, and **admission is never cached**: each request reads its subject, by the database's clock, so a transition committed by any process refuses the next request. Only the allowlist and bindings are cached, by skill and commit, which never change.
 - The task process puts it in its own environment, from `task_invoke.env`, before the skill loads; it is never in the container's environment or on a command line. A task can read its own credential, which is bounded: it opens only its own run's allowlist, while that run is in flight.
 - A request in flight when a run ends carries no further secret, and ends with its client socket, or at the class timeout at the latest.
-- **Masking** (`egressMask`). The host masks a credential's exact values, and a cut-off part of one, in everything a task or a register returns, stores or logs, since an HTTP client's error can quote its proxy URL. A `ctx.files` path or prefix that holds one is refused, since two masked paths could name one file. **Residual:** a credential the skill rewrites (reversed, in two parts) is not masked.
+- **Masking** (`egressMask`). The host masks a credential's exact values, and a cut-off part of one, in everything a task or a register returns, stores or logs, since an HTTP client's error can quote its proxy URL. A `ctx.files` path or prefix that holds one is refused, since two masked paths could name one file. Percent-encoded forms count. A cut credential is recognised at the start of a text by 16 or more characters of its end, and at the end of a text once the cut lies past its fixed prefix. **Residual:** one the skill rewrites (reversed, in two parts), one shortened in the middle, and another run's are not masked.
 
 ### Credential classes
 
@@ -111,11 +112,11 @@ In order:
 1. No valid credential: `407 credential_missing`. A valid one not admitted: `credential_revoked`.
 2. A scheme other than `http` or `https` is refused.
 3. A body past the 5 MiB request cap: `413 too_large`, never forwarded truncated. **Residual:** an empty chunked body is refused with it.
-4. The tunnel's destination, the URL and the `Host` header must name one host and port, else `host_not_allowed`. The policy returns the URL it checked, so mockttp connects to that and no other.
+4. The URL and the `Host` header must name one host and port, else `host_not_allowed`. A relative URL inside a tunnel takes the tunnel's destination; an absolute one names its own, which the allowlist judges by itself. The policy returns the URL it checked, so mockttp connects to that and no other.
 5. A host or port off the allowlist: `host_not_allowed`, before resolution.
 6. A `verify_code` request is recorded `shadowed` and answered in shadow. So is a [write request](skills-deploy.md#write-requests) in a shadow run, with `202`; nothing starts a shadow run yet (S11). Neither is resolved, so a shadowed request to a host with an inward address is `202`, not `blocked_address`.
 7. Substitution, then the audit's `pending` row.
-8. The **pin tunnel**, a `CONNECT` server on loopback that takes a one-use ticket, resolves the host, requires every address to pass `isBlockedAddress` and connects to one of them; a refused address completes the row as `denied`. So the checked address is the connected one, which closes DNS rebinding. SNI and certificate validation use the hostname. The tunnel enforces the class's response cap and time limit by resetting the connection, so a cut response never looks complete.
+8. The **pin tunnel**, a `CONNECT` server on loopback that takes a one-use ticket, resolves the host, requires every address to pass `isBlockedAddress` and connects to one of them; a refused address completes the row as `denied`. So the checked address is the connected one, which closes DNS rebinding. SNI and certificate validation use the hostname. A request without a ticket throws, since mockttp would take an absent proxy URL for a direct connection. The tunnel enforces the class's response cap, counted in wire bytes with TLS and headers, where `ctx.http`'s own cap counts the decoded body, and time limit by resetting the connection, so a cut response never looks complete.
 
 The proxy never follows a redirect.
 
@@ -126,11 +127,13 @@ A request the proxy can't judge or record is refused `503 unavailable`.
 Where the proxy is on, `ctx.secrets.get` returns for a bound secret a placeholder unique to the run, and Cogmo never hands the worker the value (`secret-placement.ts`). Where it is off, every secret is raw, and the deploy's notification says so.
 
 - **A binding** names a destination (`https`, one exact host, a port or 443, optionally a path pattern) and one place: a header, a query parameter or a path segment ([SKILL.md schema](skills.md#skillmd-schema-confirmed)). A body is never one.
-- **The placeholder is replaced only there**, on a request to that destination: a header sent once and equal to its template, a parameter present once with the placeholder as its whole value, a path matching its template.
+- **The placeholder is replaced only there**, on a request to that destination: a header sent once and equal to its template, a parameter present once with the placeholder as its whole value, a path matching its template. A `*` at the end of a template matches one or more segments, any other exactly one.
+- **Only with a method `ctx.http` has** (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`): a `TRACE` would echo the value.
+- **The value must fit its place.** A header must be printable ASCII with no space at either end. In a query or a path everything but `:` and `@` is percent-encoded, and a path segment can't become `.` or `..`.
 - **Matching and the audit read what the skill sent**, never the value. For the shadow run's write rule, a path that holds a bound secret counts as templated, so to a host with `WRITE_ENDPOINTS` entries it is always a write, a `GET` included.
 - **Anywhere else** it is passed through as the opaque string it is, and audited as `misuse`.
-- **With no value to send** (not stored, unreadable, or one the place can't hold), the request is refused `502 credential_unavailable`, and a run that then fails ends with that kind, naming the secrets.
-- A secret with no binding stays raw (`raw_secret` in the [tier rules](skills-deploy.md#tiers)): the fallback for a signing key or HTTP Basic.
+- **With no value to send** (not stored, unreadable, or one the place can't hold), the request is refused `502 credential_unavailable`. A run that then ends in an error of the skill's own (`skill_raised`, `skill_failed`, `skill_retryable`, `wall_clock_exceeded`) is recorded as that kind instead, naming the secrets; any other outcome stands.
+- A secret with no binding stays raw: the fallback for a signing key or HTTP Basic.
 
 **Residuals.** A destination's path is compared as sent, so on a server that decodes `%2F` and climbs `..`, a `*` reaches other paths of the host. An upstream can reflect the value back in its response, which streams to the skill unmodified; redacting it would end streaming (p3).
 
@@ -148,10 +151,10 @@ Where the proxy is on, `ctx.secrets.get` returns for a bound secret a placeholde
 
 Every proxied request writes one `skill_egress` row: its subject (a run or a register session), class, method, origin, path, sizes, status, `outcome` and `failure_reason`, and `bindings`, which says what became of each bound secret it named.
 
-- The path never holds the query string. A bound secret's place reads `{{value}}`, and a raw value `ctx.secrets.get` issued to the run reads `{{raw}}`. When the run is not in flight in the proxy's own process (`cogmo skills run`), the proxy can't know what it was issued, so the path is empty.
-- A forwarded request's row is inserted `pending` **before** it is sent, and a request whose insert fails is refused. So a crash, or a completion that can't be written, leaves a row that says "sent, result unknown", which the next holder marks `failed: process_lost`.
-- Only a request with no valid credential, and one refused `unavailable`, have no row; they are logged.
-- `ctx.http` writes a `skill_context_calls` row, with the origin alone, only where nothing shows that the proxy recorded the call.
+- The path never holds the query string. A bound secret's place reads `{{value}}`, and a raw value `ctx.secrets.get` issued to the run reads `{{raw}}`. For a raw value over 64 characters, its first 64 are what is looked for, and the rest of the path goes with them. When the run is not in flight in the proxy's own process (`cogmo skills run`), the proxy can't know what it was issued, so the path is empty.
+- A forwarded request's row is inserted `pending` **before** it is sent, and a request whose insert fails is refused. So a crash, or a completion that can't be written, leaves a `pending` row, which the next holder marks `failed: process_lost`. **`pending` means the request may have been sent**, not that it was: an insert can commit after its caller gave up on it.
+- A request with no valid credential, and one refused `unavailable`, are logged and normally have no row. A denied or shadowed request records zero request bytes.
+- `ctx.http` writes a `skill_context_calls` row, with the origin alone, only where nothing shows that the proxy recorded the call; a call cut before the proxy answers can have both.
 
 **Retention.** The daily `skill-venvs-reaper` deletes an ended row 30 days after its request began, since its path can name people (`EGRESS_LOG_RETENTION_DAYS`), in batches of 1,000, with the proxy off too. **Residual:** a row a crash left `pending` stays until a serve next takes the proxy lock, and a restored backup brings rows back until the next clean-up.
 
@@ -164,17 +167,17 @@ A socket belongs to one session and lives inside its lifecycle, so it has no sta
 - **Acceptor.** A listener in the process that created the session, up to 32 connections. If it ends while the session lives, the process tears the session down: the mount pins the socket's inode, so a new listener at the path would not reach it.
 - **Bridge** (`cogmo_skills_runtime.bridge`), up to 64 connections. It runs under the supervisor's uid, so a task can only connect to it. In a worker the supervisor forks it before the first relay; after each task's wipe it closes every connection and its listener and starts afresh, and one that doesn't confirm within 2 s ends the worker. In a session with no supervisor it is the first exec, and nothing else runs until it writes its ready byte; one that doesn't within 10 s, or dies later, fails the session.
 
-Every failure closes egress: a crashed creator, an unbound socket, a dead bridge or a missing directory each leave a session that reaches nothing. Boot reconcile and the reaper's orphan pass remove what a dead instance left. **Residuals:** after a signal ends a `cogmo skills` command, its directory and containers stay until a `cogmo serve` on the same database runs; a bridge that dies while its worker is idle fails the next task's egress first.
+No failure opens a way around the proxy. A crashed creator or an unbound socket leaves a session that reaches nothing. Two leave the gate reachable, which still asks for a credential: a dead bridge closes the loopback route, but a task can connect to the mounted socket itself, and removing the socket's path on the host doesn't cut a session that has it mounted. Boot reconcile and the reaper's orphan pass remove what a dead instance left. **Residuals:** after a signal ends a `cogmo skills` command, its directory and containers stay until a `cogmo serve` on the same database runs; a bridge that dies while its worker is idle fails the next task's egress first.
 
 ### Proxy holder
 
 One holder per database: `cogmo serve` takes an exclusive session advisory lock, on a connection of its own, before the sweep and the listener. It tries every 5 s in the background, so boot never waits on it. The holder checks on every 30 s heartbeat that its connection still holds the lock, and stops the listener when it doesn't.
 
-Every write a holder makes of shared state commits on the lock's own connection after checking the lock, so a holder that lost it writes nothing. **Residual:** for up to one heartbeat after a dropped connection, a second serve can take the lock and sweep rows the old one is still completing.
+The sweep, the CA's take-up, the listener's transitions and its heartbeats commit on the lock's own connection after checking the lock, so a holder that lost it writes none of them. The audit's rows use ordinary transactions, and so does the holder's own `stopped`, written after it lets the lock go. **Residual:** for up to one heartbeat after a dropped connection, a second serve can take the lock and sweep rows the old one is still completing.
 
 ### Listener state
 
-The holder publishes `egress_listener_status` on its `serve_heartbeats` row, because a CLI register classifies in a process of its own. `egressListener` is true when some row is `listening` with a heartbeat within 90 s, by the database's clock.
+The holder publishes `serve_heartbeats.egress_listener` (enum `egress_listener_status`), because a CLI register classifies in a process of its own. `egressListener` is true when some row is `listening` with a heartbeat within 90 s, by the database's clock.
 
 | Transition | When |
 |-|-|
@@ -191,8 +194,9 @@ A crash leaves `listening`, which stops counting after 90 s, so the flag fails c
 
 mockttp parses bytes that skills send, and `cogmo serve` handles no uncaught exception, so the gate, mockttp and the tunnel run in a child process (`child.ts`, `child-host.ts`). A crash ends the child alone.
 
-- **Serve keeps** the lock, the CA's custody, admission, bound secrets' values, the audit's rows and path redaction. The child has no database connection. It asks for the values one request needs and gets only those the run's manifest binds.
-- **Its reach.** Node's permission model gives it its own file, the socket's directory and the network, and no child process, worker, addon or code from strings. **Residual:** `--allow-net` names no destination, so code running in the child could reach whatever the host does. Its environment is `NODE_ENV` and `LOG_LEVEL`, and its secrets arrive in the first IPC message.
+- **The child holds signing keys:** serve sends it the active CA certificate and private key, and the key that verifies credentials, in the first IPC message. Code running in the child could mint leaves and credentials.
+- **Serve keeps** the lock, the CA's storage and rotation, admission, bound secrets' values, the audit's rows and path redaction. The child has no database connection. It asks for the values one request needs and gets only those the run's manifest binds.
+- **Its reach.** Node's permission model gives it its own file, the socket's directory and the network, and no child process, worker, addon or code from strings. Node documents that it limits accidents and is no guarantee against malicious code. **Residual:** `--allow-net` names no destination, so code running in the child could reach whatever the host does. Its environment is `NODE_ENV` and `LOG_LEVEL`.
 - **Its output** is logged field by field from a closed list; anything else is logged as a byte count, since it may quote a request.
 - **IPC** (`child-protocol.ts`) is parsed with Zod on both sides. A call that fails, answers in another shape or takes over 5 s refuses its request; only a parsed `admitted` admits one. Serve works on 400 calls at once. **Residual:** Node reads an IPC message whole, so a child running an attacker's code could exhaust serve's memory.
 - **Stopping** asks, waits 2 s and sends `SIGKILL`, and always waits for the exit before the lock is released. A child whose channel closes exits.
