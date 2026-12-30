@@ -17,7 +17,7 @@ Hindsight is a client-server system. Our app talks to it via HTTP — no direct 
 
 ## Core Memory vs Hindsight `[confirmed]`
 
-Two stores hold what the agent knows about its user. **Core memory** is a few keyed blocks (`core_memory_blocks`) rendered into the system prompt's `# User` section, so it needs no retrieval; a change is announced in the next turn context until the next [snapshot](prompt-caching.md#system-prompt-snapshot-confirmed) renders it. Only the agent writes it, through `core_memory_update`, and a block's scope follows from its key and the writing profile's class ([Core Memory Scope by Profile Class](#core-memory-scope-by-profile-class-confirmed)). **Hindsight** holds everything else and is searched on demand by auto-recall, `memory_recall` and `memory_reflect`. The Observer fills it from every conversation at idle, whether or not the agent called `memory_retain`.
+Two stores hold what the agent knows about its user. **Core memory** is a few keyed blocks (`core_memory_blocks`) rendered into the system prompt's `# User` section, so it needs no retrieval; a change is announced in the next turn context until the next [snapshot](prompt-caching.md#system-prompt-snapshot-confirmed) renders it. Only the agent writes it, through `core_memory_update`, and a block's scope follows from its key and the writing profile's class ([Core Memory Scope by Profile Class](#core-memory-scope-by-profile-class-confirmed)). **Hindsight** holds everything else and is searched on demand by auto-recall, `memory_recall` and `memory_reflect`. The Observer fills it at idle from every conversation except a [private profile's](agents.md#private-profiles-confirmed), whether or not the agent called `memory_retain`.
 
 **Rule.** Core memory holds what every conversation needs. Everything that can be looked up when the topic comes up goes to Hindsight.
 
@@ -126,7 +126,7 @@ One Hindsight bank per user, tags for memory networks. Networks are **not** sepa
 | **One bank per user, tags for networks** | Unified entity graph — "Alice" connects across all networks. Query one network, multiple, or all. Hindsight supports `observation_scopes: "per_tag"` for separate consolidation per network. | **Adopt** |
 | One global bank, metadata for everything | All users share entity graph. Missing filter = data leakage. No benefit over per-user banks for single-user. | Reject |
 
-Usage: `bankId = userId` (e.g. `"ti"`), retain with `tags: ["network:world"]`, recall with tags to filter or omit for full-brain search. Hindsight's `tagsMatch` modes (`any`, `all`, `any_strict`, `all_strict`) and compound `tag_groups` provide fine-grained filtering.
+Usage: `bankId` is the user's UUID, retain with `tags: ["network:world"]`, recall with tags to filter or omit for full-brain search. Hindsight's `tagsMatch` modes (`any`, `all`, `any_strict`, `all_strict`) and compound `tag_groups` provide fine-grained filtering.
 
 **Interface:** `MemoryProvider` exposes `tags`, `tagsMatch` and `tagGroups` (compound boolean filters) on `RecallOptions` and `ReflectOptions`; the Service's access control folds its scope into `tagGroups` (Memory Access Control via Tags below).
 
@@ -134,14 +134,15 @@ Usage: `bankId = userId` (e.g. `"ti"`), retain with `tags: ["network:world"]`, r
 
 Memory access control uses the same Hindsight tag mechanism as network classification — no separate ACL system needed.
 
-**Two orthogonal dimensions:**
+**Three orthogonal dimensions:**
 
 | Dimension | Purpose | Examples |
 |-|-|-|
 | **Compartment** (lateral) | Domain isolation — different areas of life | `compartment:personal`, `compartment:work`, `compartment:health`, `compartment:financial`, `compartment:technical`, `compartment:misc`, plus per-user customs (e.g. `compartment:dnd`) |
 | **Trust tier** (vertical) | Plugin trust boundary — who can access | `trust:first-party` (only profiles you control), `trust:any` (safe for third-party plugins) |
+| **Profile class** | Which persona wrote it | `profile_class:<name>`, stamped from the writing profile rather than classified; absent for an unclassed one |
 
-Profiles declare which compartments and trust tiers they can access via the `profiles.memory_scope` JSONB column (`{ compartments: NonEmpty<string>, trust: NonEmpty<string> } | null`, validated by `ProfileMemoryScopeSchema`). The `Service` constructor folds the scope into a `tag_groups` filter applied to every recall and reflect — retain is intentionally not scoped, since writes go to Hindsight as-is and tagging happens at extraction time. The filter is AND across dimensions, OR within (`any_strict` mode, which excludes untagged memories so legacy un-compartmented rows don't leak):
+Profiles declare which compartments and trust tiers they can access, and optionally which profile classes, via the `profiles.memory_scope` JSONB column (`{ compartments: NonEmpty<string>, trust: NonEmpty<string>, profileClasses?: NonEmpty<string> } | null`, validated by `ProfileMemoryScopeSchema`). The `Service` constructor folds the scope into a `tag_groups` filter applied to every recall and reflect — retain is intentionally not scoped, since writes go to Hindsight as-is and tagging happens at extraction time. The filter is AND across dimensions, OR within (`any_strict` mode, which excludes untagged memories so legacy un-compartmented rows don't leak):
 
 ```
 // "coder" profile recall filter (memoryScope = {compartments: ["work","technical"], trust: ["first-party"]}):
@@ -153,34 +154,34 @@ Profiles declare which compartments and trust tiers they can access via the `pro
 }
 ```
 
-A memory about a date tagged `compartment:personal` is invisible to the coder profile. A memory tagged `trust:first-party` is invisible to third-party plugin profiles. Same bank, same entity graph — just filtered at the capability boundary. `memoryScope = null` means "no restriction" (every memory visible) — the default for profiles that don't declare a scope.
+A memory about a date tagged `compartment:personal` is invisible to the coder profile. A memory tagged `trust:first-party` is invisible to third-party plugin profiles. Same bank, same entity graph — just filtered at the capability boundary. `memoryScope = null` means every memory is visible except those of a restricted class the profile doesn't speak as — the default for profiles that don't declare a scope.
 
 Caller-supplied `tags` / `tagsMatch` and `tagGroups` are folded into the same AND group as additional leaves, so a profile-scoped recall composes cleanly with tool-level filters.
 
 **Tagging strategy:**
 - **Observer assigns** compartment and trust tags during post-conversation extraction (same path as network classification — see `extract-memories.ts` and `drain-pending-memories.ts`).
 - **Default:** untagged memories are excluded from scoped recalls (`any_strict` semantics). Profiles with `memoryScope: null` see them.
-- **Migration backfill** through `cogmo migrate-memories <bankId>` ensures every pre-existing memory is reclassified through the same Observer prompt. A complementary `cogmo backfill profile-class --tag=<a,b>` stamps `profile_class:*` tags onto existing memories without re-classifying anything else — used to opt an existing deployment into class-scoped recall without classifier drift on already-correct compartment / trust labels.
+- **Migration backfill** through `cogmo migrate-memories <bankId>` restages every existing memory for the drain to classify again. The restaged row keeps neither the memory's `profile_class:*` tag nor its dates nor its metadata. A complementary `cogmo backfill profile-class --tag=<a,b>` stamps `profile_class:*` tags onto existing memories without re-classifying anything else — used to opt an existing deployment into class-scoped recall without classifier drift on already-correct compartment / trust labels.
 
 **Relationship to networks:** Networks classify *what kind of knowledge* (world/bank/opinion/observation). Compartments classify *what domain*. Trust classifies *who can access*. All three are just tags — independent, combinable, filtered by the same mechanism. A memory can be `network:world` + `compartment:work` + `trust:any` (a public work fact any plugin can see).
 
-**UX for declaring scope:** Set via `/profile scope <name>` from Telegram — text-spec, scriptable. `/profile scope <name>` shows; `clear` removes; `compartments=work,technical trust=first-party` sets (both keys required, comma-separated lists, order-independent). Inline-keyboard multi-select picker would be polish but text-spec is enough for personal use; revisit only if multi-user adoption stresses the scriptable form.
+**UX for declaring scope:** Set via `/profile scope <name>` from Telegram — text-spec, scriptable. `/profile scope <name>` shows; `clear` removes; `compartments=work,technical trust=first-party [classes=general]` sets (the first two keys required, comma-separated lists, order-independent). Inline-keyboard multi-select picker would be polish but text-spec is enough for personal use; revisit only if multi-user adoption stresses the scriptable form.
 
 **Custom compartments (hybrid registry) `[confirmed]`:** The six core values (`personal/work/health/financial/technical/misc`) are an in-code Zod enum (`CORE_COMPARTMENTS`), always classifiable. Per-user extensions live in the `custom_compartments` table (`(user_id, name, description)`, unique on `(user_id, name)`, capped at 10). The Observer loads these on each fire and templates `description` into the classifier prompt via `buildCompartmentDefinitions`, then locks the structured-output `compartment` field to `[...CORE, ...customs]` via `buildExtractedMemorySchema(customs)` / `buildClassifiedMemorySchema(customs)` — descriptions are LLM-facing instructions, not documentation. The classifier is told to prefer custom buckets over core when a fact fits both, so adding `compartment:dnd` actually pulls campaign facts out of `personal`. Profile scope validation is runtime: an unknown value on `/profile scope` surfaces as `compartment_unknown` from Transport (parser can't see customs without DB I/O); reserved-name guard rejects core values at create time. Forward-only delete: `/compartments rm dnd` drops the option from future classifications but leaves existing `compartment:dnd` Hindsight tags intact (Cogmo doesn't store memory rows itself, so an FK-style RESTRICT isn't possible). UX is `/compartments [list|add <name> <description>|rm <name>]`, mirroring `/classes`. Cap is from Zep's playbook: >10 buckets degrades classifier accuracy and bloats the prompt linearly.
 
-**Restricted profile classes (fail-closed recall) `[confirmed]`:** A `profile_classes.restricted` boolean flips recall to fail-closed for the marked class — memories tagged `profile_class:<r>` are invisible to any profile that doesn't either (a) explicitly opt the class into `memory_scope.profileClasses` or (b) speak as the class itself (`profile.profile_class = <r>`). Default `false` preserves the open-by-default behaviour for unmarked classes. The Service builds a NOT leaf alongside the existing scope leaves: `{ not: { tags: ["profile_class:r1", "profile_class:r2", …], match: "any" } }` over the set of restricted classes the profile hasn't opted into. The leaf uses `match: "any"` (not `any_strict`) — only memories carrying one of those tags are excluded; untagged legacy rows pass through unchanged. Marking a class restricted has no retroactive effect on already-tagged memories — same forward-only semantics as `/compartments rm`. Telegram surface: `/classes restrict <name>` / `/classes unrestrict <name>`; `/classes list`, `/profile list`, `/profile scope` annotate restricted classes with a marker (`(restricted)` in `/classes`, `!` in `formatScope`, `[class=…!]` in `/profile list`). `/classes rm` is independent of `restricted` — the FK-RESTRICT contract still gates deletion of in-use classes regardless of the flag.
+**Restricted profile classes (fail-closed recall) `[confirmed]`:** A `profile_classes.restricted` boolean flips recall to fail-closed for the marked class — memories tagged `profile_class:<r>` are invisible to any profile that doesn't either (a) explicitly opt the class into `memory_scope.profileClasses` or (b) speak as the class itself (`profile.profile_class = <r>`). Default `false` preserves the open-by-default behaviour for unmarked classes. The Service builds a NOT leaf alongside the existing scope leaves: `{ not: { tags: ["profile_class:r1", "profile_class:r2", …], match: "any" } }` over the set of restricted classes the profile hasn't opted into. The leaf uses `match: "any"`, which in Hindsight also matches a row with no tags at all, so under the `not` a wholly untagged row is excluded too; a row tagged with anything else passes. **Known gap:** the leaf doesn't cover consolidated observations. Retains use `observation_scopes: "per_tag"`, which writes an observation per tag carrying only that tag, so an observation built from a restricted class's facts exists under `network:*`, `compartment:*` and `trust:*` without the class tag, and a profile with no `memory_scope` can recall it. A scoped profile can't, since no single-tag observation satisfies its AND. Marking a class restricted has no retroactive effect on already-tagged memories — same forward-only semantics as `/compartments rm`. Telegram surface: `/classes restrict <name>` / `/classes unrestrict <name>`; `/classes list`, `/profile list`, `/profile scope` annotate restricted classes with a marker (`(restricted)` in `/classes`, `!` in `formatScope`, `[class=…!]` in `/profile list`). `/classes rm` is independent of `restricted` — the FK-RESTRICT contract still gates deletion of in-use classes regardless of the flag.
 
 **Speaker auto-include in the recall filter `[confirmed]`:** A profile *always* sees its own writes, regardless of how the operator configured `memory_scope.profileClasses`. The class leaf the Service emits is structurally `scope.profileClasses ∪ {profile.profile_class}`, not just `scope.profileClasses`. This applies symmetrically to both the `any_strict` opt-in leaf (when scope is set) and the `NOT` restricted-exclusion leaf (when restricted classes exist). Matches the convention in every personal-data system surveyed — email's Sent folder, Drive owner-implicit-read, PostgreSQL RLS's `USING (owner = current_user)` idiom: self-recall is a primitive of the actor, not a configuration parameter. Concrete consequence: a profile with `profileClass = "intimate"` and `memory_scope.profileClasses = ["general"]` sees both intimate and general writes on recall — the today-footgun where the profile silently lost access to its own writes is gone. For the rare auditor / write-only-channel pattern (write to one class, *deliberately* don't recall those writes), the right primitive is `profile.profileClass = null` (write untagged) plus `memory_scope.profileClasses = […]` for what to read — don't conflate "what tag to stamp on writes" with "speaker identity in the recall filter." `formatScope` renders the auto-include explicitly: `classes: general, intimate (speaker)` so the operator's view matches the effective filter, not just the stored config.
 
 ### Live Retains via Staging `[confirmed]`
 
-`memory_retain` and a skill's `ctx.memory.remember` do not write directly to Hindsight. Both insert into a `pending_memories` table (a skill's row has `source = 'skill'` and names the skill in `skill_name` and `context`); Observer drains pending rows during post-conversation extraction, classifies each (network + compartment + trust) via `chatTyped()`, retains to Hindsight, and deletes the staging row. This guarantees a single classification path — every memory in Hindsight is tagged by the Observer prompt, and live writes cannot bypass policy.
+`memory_retain` and a skill's `ctx.memory.remember` do not write directly to Hindsight. Both insert into a `pending_memories` table (a skill's row has `source = 'skill'` and names the skill in `skill_name` and `context`); Observer drains pending rows during post-conversation extraction, classifies each (network + compartment + trust) via `chatTyped()`, retains to Hindsight, and deletes the staging row. So a live write can't bypass classification. A row whose classification fails stays pending for the next fire. The drain and turn extraction use two prompts that share the taxonomy's text (`buildPendingClassificationPrompt`, `buildMemoryExtractionPrompt`).
 
 **Memory rules withhold a row.** A `live_retain` or `skill` row is classified under the live `memory`-category rules its staging profile sees ("Don't save anything about my health"), and the classifier answers `withhold` beside the tags. A withheld row is deleted without a retain and counted in the audit row's `drained.withheld`; a `migration` row passes. A fire on a third-party profile classifies only the rows its own profile staged, and none of those one of the user's own rules binds, since its model sees neither other profiles' facts nor those rules; the rest stay pending for a first-party fire, counted in `drained.deferredToFirstParty`. The fire reads its rows through that filter before the batch limit, so deferred rows never fill its batch ([evolution.md](evolution.md#observer-and-consolidation-confirmed) → Observer and Consolidation).
 
 **The drain's retain is keyed on the staging row.** Retain and delete are separate steps with no transaction spanning Hindsight and Postgres, so a delete that fails after its retain leaves the row pending and the next drain retains it again. Each row goes to Hindsight under its id (`RetainBatchItem.documentId` → `document_id`), and Hindsight upserts on `document_id` within a bank. A row's content never changes, so repeating a retain Hindsight has processed finds no changed chunk: it keeps the extracted facts, extracts nothing new, and relabels the document and its facts with the repeat's tags and metadata. One copy of the fact remains. Turn extraction keys each fact on its turn and position the same way (`observer:turn:<turn cursor>:<position>`, [Memory Extraction](#memory-extraction-confirmed)).
 
-`pending_memories` is user-scoped (FK to `users`, no `conversation_id`): pending rows survive `/reset` and are drained on any subsequent `conversation/idle` for that user. The trade-off is freshness — a live retain isn't searchable in a *different* conversation until the source conversation goes idle. Acceptable because conversations are typically idle within seconds of the last user turn, and within the source conversation the fact is already in the LLM context. A scheduled skill's write has no source conversation: it waits for the user's next `conversation/idle`, however long that is.
+`pending_memories` is user-scoped (FK to `users`, no `conversation_id`): pending rows survive `/reset` and are drained on any subsequent `conversation/idle` for that user, up to 100 rows per fire. `/reflect` drains too, a private profile's fire skips the drain, and a third-party profile's fire takes only the rows its own profile staged. The trade-off is freshness — a live retain isn't searchable in a *different* conversation until the source conversation goes idle. Conversations go idle an hour after the last reply by default (`SESSION_IDLE_TIMEOUT_MINUTES`). Acceptable because within the source conversation the fact is already in the LLM context. A scheduled skill's write has no source conversation: it waits for the user's next `conversation/idle`, however long that is.
 
 ```
 pending_memories (
@@ -195,7 +196,7 @@ pending_memories (
 )
 ```
 
-`source` records who staged the row: the agent's `memory_retain` (`live_retain`), a skill's `ctx.memory.remember` (`skill`), or `cogmo migrate-memories` (`migration`). The drain writes it to Hindsight's `metadata.source`, and a skill row's `skill_name` to `metadata.skill`, so every memory a skill writes names the skill. Cogmo doesn't branch on either key, and Hindsight can't filter on metadata, so there is no per-skill audit or purge; Hindsight's fact extraction sees both keys in its prompt. `migrate-memories` restages every memory as `migration` without its metadata, so a skill's memory loses `skill`.
+`source` records who staged the row: the agent's `memory_retain` (`live_retain`), a skill's `ctx.memory.remember` (`skill`), or `cogmo migrate-memories` (`migration`). The drain writes it to Hindsight's `metadata.source`, and a skill row's `skill_name` to `metadata.skill`, so every memory a skill writes names the skill. Cogmo doesn't branch on either key, and Hindsight can't filter on metadata, so there is no per-skill audit or purge; Hindsight's fact extraction sees both keys in its prompt. `migrate-memories` restages every memory as `migration` without its metadata, so a skill's memory loses `skill`, and a classed profile's memory loses its class.
 
 ## Core Memory Scope by Profile Class `[confirmed]`
 
@@ -330,7 +331,7 @@ How the agent replies is a rule's, not a memory's ([evolution.md](evolution.md#t
 
 ### Classification Strategy `[confirmed]`
 
-Tags are assigned **at extraction time, not retain time**. No production memory system asks the agent to pick a category during conversation — classification is a post-processing concern. Observer is the sole writer to Hindsight; both extraction paths flow through the same classifier prompt.
+Tags are assigned **at extraction time, not retain time**. No production memory system asks the agent to pick a category during conversation — classification is a post-processing concern. The Observer is the only writer of new memories to Hindsight (`cogmo backfill profile-class` also writes there, adding class tags to stored ones), and both of its paths classify with the same taxonomy text.
 
 | Path | Source | When classified |
 |-|-|-|
@@ -347,7 +348,7 @@ Auto-recall and `memory_recall` tool search **all networks** — no network filt
 
 ## Observer Pattern (Post-Conversation Extraction) `[confirmed]`
 
-Adopted from Mastra's 94.87% LongMemEval approach. The Observer is a Temporal function triggered by `conversation/idle` ([observation.md](observation.md#steps) → Steps). It has two extraction phases:
+Adopted from Mastra's 94.87% LongMemEval approach. The Observer is a Temporal function triggered by `conversation/idle` ([observation.md](observation.md#steps) → Steps). A fire drains staged rows, consolidates steering rules when that is due, and runs two extraction phases:
 
 1. **Correction extraction** (Stage 1 evolution) — already implemented. Extracts behavioral corrections, persists as steering rules with graduation.
 2. **Memory extraction** — extracts facts from conversation, classifies into networks, retains to Hindsight with tags.
@@ -371,14 +372,14 @@ interface ExtractedMemory {
 The extraction prompt instructs the LLM to:
 - Extract facts worth remembering from the conversation (skip greetings, small talk, transient discussion)
 - Classify each fact into a network (world/bank/opinion/observation)
-- Avoid extracting information the agent already stored via `memory_retain` during the conversation (dedup hint)
+- Quote the turn's words that state each fact
 - Apply memory admission criteria: future utility, factual confidence, semantic novelty
 
 Hindsight handles deduplication and consolidation automatically after each `retain()` call — if the same fact is extracted from multiple conversations, Hindsight merges them rather than creating duplicates.
 
 ### Observation Scoping `[confirmed]`
 
-Retain calls use `observation_scopes: "per_tag"` so Hindsight creates separate consolidated observations per network. Without this, a world fact and a personal preference about the same entity would be merged into one observation — losing the network distinction at the observation layer. From 1.3.3 a new fact is merged only into observations of exactly its own tag scope; earlier servers also considered those carrying further tags.
+Retain calls use `observation_scopes: "per_tag"` so Hindsight creates separate consolidated observations per network. Without this, a world fact and a personal preference about the same entity would be merged into one observation — losing the network distinction at the observation layer. Each of a fact's tags gets an observation of its own that carries only that tag. From 1.3.3 a new fact is merged only into observations of exactly its own tag scope; earlier servers also considered those carrying further tags.
 
 ### Why Post-Conversation, Not Real-Time `[confirmed]`
 
@@ -393,7 +394,7 @@ Three distinct operations — don't confuse them:
 
 | Operation | What it does | When to use |
 |-|-|-|
-| **`retain()`** | Stores a memory. Consolidation engine runs **automatically** after each call — creates/updates observations (synthesized knowledge from multiple related facts), deduplicates. | Post-conversation extraction (Observer), real-time via `memory_retain` tool |
+| **`retain()`** | Stores a memory. Consolidation engine runs **automatically** after each call — creates/updates observations (synthesized knowledge from multiple related facts), deduplicates. | Post-conversation extraction and the drain, both in the Observer; `memory_retain` only stages a row |
 | **`recall()`** | Searches memories — parallel vector, keyword, graph, and temporal search, returns ranked raw results. | Real-time retrieval via `memory_recall` tool |
 | **`reflect()`** | Spins up an **agentic reasoning loop** inside Hindsight — searches memories, follows entity graph links, synthesizes an answer. Returns interpretation, not raw data. | Real-time Q&A for complex questions needing synthesis across many facts |
 
@@ -409,13 +410,13 @@ Decision: **implemented** as the `memory_reflect` tool alongside `memory_recall`
 
 ### Hindsight Adapter Workarounds `[confirmed]`
 
-Three upstream behaviours the `HindsightMemoryProvider` adapter compensates for. Bypassing the adapter (calling `HindsightClient` directly) gets each of them wrong: the first surfaces as an error where the adapter returns an empty recall, the second cuts the query with no word in cogmo's log, and the third hides memories silently. `src/test/memory.integration.test.ts` pins the first against the real server; `src/memory/hindsight.test.ts` pins the adapter's own cut for the second.
+Three upstream behaviours the `HindsightMemoryProvider` adapter compensates for. Bypassing the adapter (calling `HindsightClient` directly) loses them: the first surfaces as an error where the adapter returns an empty recall, the second cuts the query with no word in cogmo's log, and the third leaves the searched types to the server. `src/test/memory.integration.test.ts` pins the first against the real server; `src/memory/hindsight.test.ts` pins the adapter's own cut for the second.
 
 **Recall on a bank that was never created is a 404.** Hindsight creates a bank on its first write; reads refuse a bank that does not exist rather than answer as if it were empty. With `bankId = userId`, that is every user who has not had a memory retained yet — a new user's first conversation, before the Observer drains anything. The adapter maps the 404 to no memories, so auto-recall, `memory_recall` and skills see an empty bank rather than an error. It matches Hindsight's exact detail, `Bank '<id>' not found`, so any other 404 (a wrong base path, a proxy prefix, a gateway echoing the request path, which carries the bank id) still fails loudly instead of reading as a forgetful agent. Operator CLIs that list a bank (`cogmo migrate-memories`, `cogmo backfill profile-class`) keep the 404: an explicitly named bank that does not exist is worth being told about. Reflect is unaffected — it creates the bank.
 
 **Query cap counted in `o200k_base`.** Hindsight caps a recall query at `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS` (default 500) counted in `HINDSIGHT_API_TOKENIZER_ENCODING` (default `o200k_base`), and cuts an over-cap query itself, saying so only in its own log. The adapter cuts to the cap in the same vocabulary before sending, and logs it. The two must agree. Other encodings differ from `o200k_base` by a few tokens either way on ordinary prose and code: roughly a third of 500-token `cl100k_base` cuts measure over 500 in `o200k_base`, which the server would cut again. Special-token text such as `<|endoftext|>` counts as ordinary text on both sides.
 
-**Default `types` filter excludes `observation`**. Hindsight's `recall` endpoint defaults to `types: ["world", "experience"]`. The extraction LLM produces `observation`-type facts routinely — enough that the default filter hides a meaningful slice of stored content. The adapter overrides the default in `buildRecallBody` to `["world", "experience", "observation"]` so callers see every extracted fact unless they explicitly narrow. This is independent of our `network:*` tag taxonomy: Hindsight's `fact_type` is a server-side classification, our `network:*` is a client-side tag, both are stored, both are queryable. No upstream issue filed (the default is a deliberate Hindsight design choice).
+**`types` is always sent.** The adapter asks for `["world", "experience", "observation"]` in `buildRecallBody` unless a caller narrows, so what recall searches doesn't depend on the server's default. Hindsight's extraction yields only `world` and `experience` facts; `observation` is what consolidation writes. This is independent of our `network:*` tag taxonomy: Hindsight's `fact_type` is a server-side classification, our `network:*` is a client-side tag, both are stored, both are queryable.
 
 ## Hindsight Provider Configuration `[proposed]`
 
@@ -428,7 +429,7 @@ Hindsight uses three external capabilities: LLM (fact extraction), embeddings (v
 | `hindsight:latest` | ~9 GB | PyTorch + bge-small + ms-marco reranker | Production (if running local models) |
 | `hindsight:latest-slim` | ~500 MB | None | Tests, or when using external providers for everything |
 
-Slim image requires external embeddings and reranker — no PyTorch, no model downloads, ~5s startup.
+Pin a release inside `cogmo.hindsightCompat` (`apps/server/package.json`) rather than a floating tag: boot refuses a server outside the range. Slim image requires external embeddings and reranker — no PyTorch, no model downloads, ~5s startup.
 
 ### LLM (Fact Extraction)
 
@@ -439,10 +440,10 @@ Used by `retain()` for structured fact extraction. Needs structured output / JSO
 | OpenRouter | gpt-5-nano | $0.05 | $0.40 | Best quality-to-cost. Hindsight `provider=openai` with OpenRouter base URL |
 | OpenRouter | gpt-oss-20b | $0.03 | $0.11 | Cheapest. Adequate for extraction |
 | Google | gemini-2.5-flash-lite | $0.10 | $0.40 | 1000 req/day free tier |
-| Anthropic | claude-haiku-4.5 | $1.00 | $5.00 | Hindsight default for `provider=anthropic`. Tested. |
+| Anthropic | claude-haiku-4.5 | $1.00 | $5.00 | |
 | Local (Ollama) | qwen2.5:3b | Free | Free | Slow (60-90s per extraction). Needs full image. |
 
-**Chosen:** gpt-4o-mini via OpenRouter for production (target was gpt-5-nano — see "Known Gaps"). Test fixtures recorded via aimock (`@copilotkit/aimock`).
+**Recommended:** gpt-4o-mini via OpenRouter, the model the recorded tests cover. Hindsight 1.3.0 and later send `max_completion_tokens`, so the cheaper gpt-5-nano works too; no test covers it. Test fixtures recorded via aimock (`@copilotkit/aimock`).
 
 ### Embeddings
 
@@ -487,7 +488,7 @@ RRF alone for tests — zero dependencies, deterministic, sufficient for "did re
 ### Production Config
 
 ```bash
-# LLM — gpt-4o-mini via OpenRouter (gpt-5-nano blocked, see "Known Gaps")
+# LLM — gpt-4o-mini via OpenRouter
 HINDSIGHT_API_LLM_PROVIDER=openai
 HINDSIGHT_API_LLM_BASE_URL=https://openrouter.ai/api/v1
 HINDSIGHT_API_LLM_API_KEY=$OPENROUTER_API_KEY
@@ -519,7 +520,7 @@ HINDSIGHT_API_RERANKER_1_PROVIDER=rrf
 HINDSIGHT_API_LLM_PROVIDER=openai
 HINDSIGHT_API_LLM_BASE_URL=http://host.testcontainers.internal:$LLMOCK_PORT/v1
 HINDSIGHT_API_LLM_API_KEY=test-key
-HINDSIGHT_API_LLM_MODEL=gpt-4o-mini  # NOT gpt-5-nano — see "Known Gaps" below
+HINDSIGHT_API_LLM_MODEL=gpt-4o-mini
 
 # Embeddings — llmock deterministic vectors (no real API)
 HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai
@@ -537,19 +538,6 @@ HINDSIGHT_API_RERANKER_PROVIDER=rrf
 HINDSIGHT_API_SKIP_LLM_VERIFICATION=true
 ```
 
-### Known Gaps
-
-**Production-vs-test model divergence (gpt-5-nano vs gpt-4o-mini).** Production targets `gpt-5-nano` for cost ($0.05/$0.40 per 1M tokens). Tests use `gpt-4o-mini` ($0.15/$0.60). Both are functionally equivalent for fact extraction.
-
-The reason: OpenAI deprecated `max_tokens` for the entire GPT-5 series — `max_completion_tokens` is now required. Hindsight v0.5.0 explicitly uses `max_tokens` for Mistral compatibility ([hindsightai/hindsight#858](https://github.com/hindsightai/hindsight/pull/858)), so any GPT-5 call returns `400 Unsupported parameter`. This affects the entire ecosystem ([vercel/ai#7863](https://github.com/vercel/ai/issues/7863), [BerriAI/litellm#13381](https://github.com/BerriAI/litellm/issues/13381), [stanfordnlp/dspy#8612](https://github.com/stanfordnlp/dspy/issues/8612)).
-
-**Implications:**
-- **Production must also use `gpt-4o-mini`** until Hindsight emits `max_completion_tokens` for GPT-5 models. Production cost rises from ~$2/mo to ~$6/mo for the LLM line item — total memory cost ~$10/mo instead of $6/mo.
-- **Recorded test fixtures use `gpt-4o-mini` request shape.** When Hindsight fixes this, we re-record fixtures and switch both prod + test back to `gpt-5-nano`.
-- **No way to use `gpt-5-nano` today** without forking Hindsight or running a translation proxy. Not worth the complexity for a temporary issue.
-
-Tracked in `todo.md`. Re-evaluate when Hindsight ships GPT-5 support.
-
 ### Estimated Monthly Cost (Production, 500 queries/day)
 
 | Component | Provider | Monthly |
@@ -559,18 +547,7 @@ Tracked in `todo.md`. Re-evaluate when Hindsight ships GPT-5 support.
 | Reranker | OpenRouter voyageai/rerank-2.5 | ~$8 |
 | **Total** | | **~$14** |
 
-Cost will drop to ~$10/mo when Hindsight ships GPT-5 support — see "Known Gaps". Switching the reranker to `voyageai/rerank-2.5-lite` puts that line at ~$3.20/mo — $4.80 less, and below the ~$4 zerank-2 was budgeted at — for 24 points of Agentset ELO.
-
-## Retrieval Strategy `[proposed]`
-
-Start simple, add complexity only when needed:
-
-1. **Keyword search** (tsvector) — handles exact name/term matches
-2. **Vector search** (pgvector) — add when FTS misses conceptual/semantic matches
-3. **No graph DB** — overkill for personal-scale thousands of facts
-4. **No RAG** — not needed at personal scale. Revisit if a document corpus (PDFs, notes) grows large enough to need chunking
-
-**Graduation:** pgvector handles up to ~10M vectors. Past that, evaluate Qdrant (pgvectorscale gets 471 QPS / 99% recall on 50M vectors, but dedicated vector DBs earn their keep at that scale).
+Switching the reranker to `voyageai/rerank-2.5-lite` puts that line at ~$3.20/mo — $4.80 less, and below the ~$4 zerank-2 was budgeted at — for 24 points of Agentset ELO.
 
 ## Salience Scoring `[research]`
 
@@ -595,8 +572,8 @@ A failed recall degrades to no memories rather than failing the turn's preparati
 Auto-recall behavior is controlled by a profile-level setting:
 
 ```sql
-ALTER TABLE profiles ADD COLUMN auto_recall TEXT NOT NULL DEFAULT 'heuristic';
--- CHECK (auto_recall IN ('off', 'always', 'heuristic', 'llm'))
+auto_recall  auto_recall_mode NOT NULL DEFAULT 'heuristic'
+-- pgEnum: 'off' | 'always' | 'heuristic' | 'llm'
 ```
 
 | Mode | Behavior | Use case |
@@ -604,7 +581,7 @@ ALTER TABLE profiles ADD COLUMN auto_recall TEXT NOT NULL DEFAULT 'heuristic';
 | `off` | No auto-recall. Agent uses `memory_recall` tool explicitly. | Profiles where memory is irrelevant (utility bots, code-only). |
 | `always` | Recall on every message. Current behavior. | Maximum recall coverage, no risk of missing context. |
 | `heuristic` | Skip recall for messages that obviously don't need memory. **Default.** | Daily driver — low latency, catches 20-30% of messages as skippable. |
-| `llm` | LLM classifier decides whether to recall. | Higher accuracy gating (~50-60% skip rate), but adds ~200-500ms latency. |
+| `llm` | Not built: recalls on every message, as `always` does. | — |
 
 **Default is `heuristic`**, not `always`. The heuristic is conservative — it only skips obvious acks/greetings, so false negatives (skipping when recall would have helped) are rare. The cost of a false positive (unnecessary recall) is ~$0.01 + ~300ms — harmless. The cost of a false negative (missing context) is user-visible — harmful.
 
@@ -634,11 +611,11 @@ interface GateResult {
 
 **Why it exists alongside heuristic:** The heuristic catches syntactic patterns. The LLM understands intent — it knows "what's 2+2?" doesn't need memory but "what's that thing I mentioned yesterday?" does, even though both are short questions. At ~50 queries/day the cost difference is negligible ($0.25/day saved), but at higher volume the LLM gate's 50-60% skip rate vs heuristic's 20-30% matters.
 
-**Implementation:** Stub the `"llm"` path initially (log a warning, fall through to `always`). Implement when there's a concrete profile that benefits from it.
+**Not built.** The `"llm"` mode recalls always, without a warning. Implement when there's a concrete profile that benefits from it.
 
 ### Error Handling `[confirmed]`
 
-If the gate function throws (LLM call fails, regex error), **fall through to always-recall**. Memory recall is the safe default — skipping it is the optimization, not the other way around.
+A mode the gate doesn't know recalls. Memory recall is the safe default — skipping it is the optimization, not the other way around. The gate is a pure function that calls nothing, and nothing catches a throw out of it; an LLM gate must fall through to recall when its call fails.
 
 ## Tiered Retrieval `[research]`
 
