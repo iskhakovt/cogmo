@@ -12,7 +12,7 @@ import { loggableError } from "../../util/loggable-error.js";
 import type { McpToolDescriptor } from "../config.js";
 import type { McpSessionEnded } from "../errors.js";
 
-/** A listing longer than this is a server whose cursors never end. */
+/** The most pages one listing reads: a cursor that repeats would never end it. */
 const MAX_TOOL_PAGES = 100;
 
 /**
@@ -157,19 +157,19 @@ export class SdkMcpConnection implements McpConnection {
 
   async listTools(): Promise<readonly McpToolDescriptor[]> {
     if (this.#closed) throw new Error("MCP connection is closed");
-    const tools: McpToolDescriptor[] = [];
+    const pages: McpToolDescriptor[][] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+    while (pages.length < MAX_TOOL_PAGES) {
       const result = await this.#client.listTools(cursor === undefined ? {} : { cursor });
-      tools.push(
-        ...result.tools.map((t) => ({
+      pages.push(
+        result.tools.map((t) => ({
           name: t.name,
           description: t.description ?? "",
           inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
         })),
       );
       cursor = result.nextCursor;
-      if (cursor === undefined) return tools;
+      if (cursor === undefined) return pages.flat();
     }
     throw new Error(`tools/list did not end after ${MAX_TOOL_PAGES} pages`);
   }
