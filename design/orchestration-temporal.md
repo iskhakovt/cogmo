@@ -298,7 +298,7 @@ Cogmo is one process, so a deploy replays every open workflow on the new code; w
 <a id="semantic-differences-from-inngest"></a>
 
 - **A lane's slot is held for the whole run**, sleeps and retries included, and the lane is FIFO by arrival at the server.
-- **Fan-out isn't atomic.** It is idempotent by id instead.
+- **Fan-out isn't atomic.** A start whose id comes from the event is refused while its run is open or retained. A signal to an orderless window isn't: an arrival delivered again after its window fired opens another window and one more run. So a consumer absorbs a duplicate from its own rows, as the wake's admission does.
 - **A dead worker fails no run.** The workflow waits; when a worker returns, an activity that timed out is retried if it has attempts left, and fails to its workflow otherwise.
 - **A failed run is reported best effort**, by the lane's `flow/function.failed`, within `reportFailure`'s attempts. Every consumer narrows it with `where`: `report-turn-failure`, `report-stage-failure` and `coding-task-run-failed` ([coding-delegation.md → The lane's report](coding-delegation.md#the-lanes-report)). An unlaned run's failure is reported by nothing.
 

@@ -78,12 +78,14 @@ schedule_task({
     | { kind: "one_off", runAt: string, lateness?: Exclude<Lateness, { kind: "next_occurrence" }> },  // default { kind: "none" }
   prompt: string,
   timezone?: string,
-}) → Result<{ id, nextRunAt }, SchedulingError>
-list_tasks() → Array<{ id, kind, cron, timezone, prompt, nextRunAt, enabled }>
-remove_task({ id }) → Result<void, SchedulingError>
+})
+list_tasks()
+remove_task({ id })
 ```
 
-Both leave out the tasks of a [private profile](agents.md#private-profiles-confirmed) other than the caller's; `/schedules`, which only the user reads, shows them all, up to its display cap; the web UI's System page lists them, with their ids and no cap.
+Each returns text: the new task's id and first fire, a numbered list with shortened prompts, or a confirmation. A `SchedulingError` from the service becomes a rejection the model reads.
+
+`list_tasks` and `remove_task` leave out the tasks of a [private profile](agents.md#private-profiles-confirmed) other than the caller's; `/schedules`, which only the user reads, shows them all, up to its display cap; the web UI's System page lists them, with their ids and no cap.
 
 Each `schedule` branch is strict: an unknown field, `catchupMissed` included, is refused, as is a `grace` outside 300 to 31,536,000 whole seconds (`invalid_grace` from the service for a caller past the tool's schema). Cron strings are validated with `croner` (zero-dep, `Intl.DateTimeFormat`-backed for IANA tz). The handler restricts to standard 5-field cron (rejecting croner's optional 6-field-with-seconds form so "minutes" stays the smallest unit) and enforces a per-user task cap (200, `DEFAULT_SCHEDULED_TASK_CAP`). Validation errors are structured (`unsupported_field_count` / `invalid_timezone` / `malformed` / `interval_too_short` / `no_next_occurrence`) so the LLM can self-correct from the `tool_result`; unstructured ones are known to cause retry loops.
 
@@ -193,6 +195,7 @@ Residuals: with no reachable channel the message is skipped like any fire, and o
 It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_found`, each a committed fact that a retry returns again. A database error is thrown for the activity's retry. The command reports a `40001` that outlasted the transactor's three attempts as `contended`, naming it on stderr and exiting 1 as any failed command does: nothing was written and the retry is safe to repeat.
 
 - **One dispatch per slot, and none below a dispatched one, is enforced by rows.** Every admission of a task holds its row lock, and a dispatch writes the task row. An admission whose snapshot is stale fails with `40001` on the task, or at the fire's conditional write, and decides again.
+- **A fire runs as its task's owner.** The destination is one of the owner's own conversations, and the turn's `Service` is scoped to that conversation's user, as for a message the user typed.
 - **The destination holds until the commit.** Both a kept conversation (step 4) and a rotation write or lock the rows they were decided on, so a change committed first fails the admission with `40001` and it is decided again. A chat that leaves after the commit, or a tab that closes as it happens, can still leave a fire `dispatched` onto a conversation nobody watches; the turn's routing delivers to the sessions that exist.
 - **`no_reachable_channel` is terminal**, though the condition can clear: nothing re-admits a fire when a destination returns, and a recurring task's next slot replaces it.
 - **A task disabled after the tick still fires:** disabling stops new slots, not work already owed.
@@ -214,7 +217,7 @@ It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_
 
 #### Unresolved fires
 
-A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it but a [handover to another Temporal](temporal-rebuild.md#the-steps), which records the event again for every fire still `owed`; otherwise the operator does:
+A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it but a [handover to another Temporal](temporal-rebuild.md#the-steps), which records the event again for every fire still `owed`, except one whose refused event is still on record; otherwise the operator does:
 
 - `cogmo schedules fires list` shows `owed` fires with their age, and the fires skipped in the last 24 hours with their reasons, so a short-period fire that failed and expired inside the warning's threshold is still seen.
 - `cogmo schedules fires retry <id>` calls the admission. An expired fire is resolved `expired` and reported, not run. A dispatched one's arrival is published by `serve`'s relay.
@@ -280,4 +283,4 @@ Quartz, Airflow and APScheduler coalesce missed runs by default; Kubernetes, APS
 | Idempotency | The event's id, the fire's key and the inbound's key are one: `${taskId}:${scheduledFor}`. The advance owes the event in its transaction, so a commit whose activity result is lost keeps its fire, and the next tick finds the row advanced |
 | Drift | The next occurrence is searched from the tick's `now` in the task's timezone. Occurrences are the cron's own instants, so a late tick shifts none |
 | Catch-up on outage | [Lateness](#lateness) |
-| Editing a row | Safe mid-flight: `next_run_at` is recomputed from `cron` on every fire |
+| Editing a row by hand | Set `next_run_at` with `cron` or `timezone`. The tick takes the stored `next_run_at` as a real occurrence, so a stale one fires once at the old time, or late when the new time is earlier. No command or tool edits a row |
