@@ -120,7 +120,8 @@ export interface ConversationsNamespace {
   /**
    * Ordered message history of a conversation the caller owns — the web chat
    * history read. Each turn is flattened to displayable `text`. Identity- and
-   * ownership-checked: `access_denied` when the conversation isn't the caller's.
+   * ownership-checked: `access_denied` when the conversation isn't the caller's,
+   * or isn't private.
    */
   getMessages(
     platformUserHandle: string,

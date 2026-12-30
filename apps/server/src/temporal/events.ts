@@ -111,12 +111,13 @@ const boundaryResolvedReasons = [
   "user_fresh",
   "user_command",
   "waiter_timeout",
+  "prompt_failed",
 ] as const;
 
 /**
  * Fired when a boundary hold has been resolved — by user button tap,
- * by `/new` or `/resume` during the hold, or by waiter timeout falling
- * back to "fresh." Cancels the waiter and starts `boundary-prompt-edit`,
+ * by `/new` or `/resume` during the hold, by waiter timeout falling back
+ * to "fresh", or by the adapter when its buttons couldn't be shown. Cancels the waiter and starts `boundary-prompt-edit`,
  * which rewrites the prompt on the channel that posted it.
  *
  * `resolvedConversationId` carries the conversation the buffered inbounds

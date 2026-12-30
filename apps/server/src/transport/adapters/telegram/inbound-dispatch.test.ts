@@ -354,11 +354,20 @@ describe("createInboundDispatch", () => {
     });
 
     it.each([
-      ["resolves the hold fresh", ok(undefined)],
-      ["leaves the hold to its waiter when that fails too", err({ code: "boundary_not_found" })],
+      ["resolves the hold fresh", async () => ok(undefined)],
+      [
+        "leaves the hold to its timeout when that is refused",
+        async () => err({ code: "boundary_not_found" }),
+      ],
+      [
+        "leaves the hold to its timeout when that throws",
+        async () => {
+          throw new Error("connection lost");
+        },
+      ],
     ])(
       "the prompt's buttons fail after the hold is saved: %s, and sends the message once",
-      async (_, resolved) => {
+      async (_, resolved: () => Promise<unknown>) => {
         const { transport } = await createAdapterWithBoundary({
           peek: vi.fn().mockResolvedValue({
             conversationId: "conv-prior",
@@ -367,7 +376,7 @@ describe("createInboundDispatch", () => {
             alias: null,
             firstUserSnippet: "hi",
           }),
-          resolve: vi.fn().mockResolvedValue(resolved),
+          resolve: vi.fn().mockImplementation(resolved),
         });
         mockBotApi.editMessageReplyMarkup.mockRejectedValueOnce(new Error("Bad Gateway"));
 
@@ -381,7 +390,7 @@ describe("createInboundDispatch", () => {
         expect(transport.boundary.resolve).toHaveBeenCalledExactlyOnceWith({
           boundaryId: "boundary-77",
           choice: { kind: "fresh" },
-          reason: "user_fresh",
+          reason: "prompt_failed",
         });
       },
     );

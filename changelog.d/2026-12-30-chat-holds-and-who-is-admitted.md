@@ -1,4 +1,4 @@
-**A message held behind the "pick up where we left off?" prompt is answered once.** When Telegram refuses the prompt's buttons after the hold is saved, the hold keeps the message and is resolved as a fresh chat at once. If that fails too, its waiter resolves it at the timeout.
+**A message held behind the "pick up where we left off?" prompt is answered once.** When Telegram refuses the prompt's buttons after the hold is saved, the hold keeps the message and is resolved as a fresh chat at once. If that fails too, it is resolved after the timeout.
 
 **The prompt counts the user's own messages.** `BOUNDARY_PROMPT_MIN_USER_TURNS` leaves out tool results and harness prompts, which are stored as `user` rows, so a single question that used two tools stays a one-shot.
 

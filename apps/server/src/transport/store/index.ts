@@ -399,7 +399,7 @@ export interface TransportStore
   /** Find active sessions with receive='all' for a conversation, a Telegram group's left out. */
   getReceiveAllSessions(tx: Transaction, conversationId: string): Promise<ReadonlyArray<Session>>;
 
-  /** The user a platform handle maps to on a channel: the channel's wildcard identity if it has one, else the handle's own row. */
+  /** The user a platform handle maps to on a channel: a `fixed` channel's wildcard identity if it has one, else the handle's own row. */
   resolveUser(
     tx: Transaction,
     channelId: string,

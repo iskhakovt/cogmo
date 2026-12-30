@@ -63,7 +63,7 @@ function boundaryButtonLabel(prior: PriorClosedConversation): string {
  * Returns `true` when the hold was created (caller should NOT emit the
  * inbound; it's buffered). Returns `false` to fall through to fresh-create.
  * A hold whose buttons can't be shown still owns the inbound: it is resolved
- * fresh at once, or by its waiter if that fails.
+ * fresh at once, or after its timeout if that fails.
  */
 async function fireBoundaryPrompt(
   { transport, api, boundary: boundaryConfig }: InboundDispatchDeps,
@@ -137,16 +137,16 @@ async function resolveUnpromptedHold(
     const resolved = await transport.boundary.resolve({
       boundaryId,
       choice: { kind: "fresh" },
-      reason: "user_fresh",
+      reason: "prompt_failed",
     });
     if (resolved.isErr()) {
       logger.warn(
         { error: resolved.error, boundaryId },
-        "telegram: hold not resolved, left to its waiter",
+        "telegram: hold not resolved, left to its timeout",
       );
     }
   } catch (err) {
-    logger.warn({ err, boundaryId }, "telegram: hold not resolved, left to its waiter");
+    logger.warn({ err, boundaryId }, "telegram: hold not resolved, left to its timeout");
   }
 }
 
