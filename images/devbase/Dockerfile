@@ -36,9 +36,9 @@ ARG PNPM_DIGEST
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_DIGEST} AS uv
 FROM ghcr.io/pnpm/pnpm:${PNPM_VERSION}@${PNPM_DIGEST} AS pnpm
 
-# The full version, not `ubuntu26.04`: Dependabot offers the next version of a
-# versioned tag, but only a new digest for a tag that never changes, and a
-# closed PR blocks that one for good.
+# The full version, so Dependabot offers newer ones. A tag that never
+# changes gets only digest PRs, and closing one blocks the rest until it is
+# reopened.
 FROM mcr.microsoft.com/devcontainers/base:3.0.14-ubuntu26.04@sha256:e15941f70f26542ef9b0ef4bb64f88b8ecdfe8c3372e730ab6e405792805e742
 
 # Make `RUN ... | ...` fail when any element of the pipe fails. The
