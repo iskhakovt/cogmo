@@ -42,12 +42,17 @@ afterAll(async () => {
 function fire(
   event: { data: { conversationId: string } },
   observerDeps: ObserverDeps,
-  run: Omit<ObserverRun, "conversationId">,
+  run: Omit<ObserverRun, "conversationId" | "chain">,
 ): ReturnType<typeof runObserver> {
   const steps = observerSteps(createObserverCalls(observerDeps), (_step, err) => {
     throw err;
   });
-  return runObserver({ conversationId: event.data.conversationId, ...run }, steps, observerLog);
+  return runObserver(
+    { conversationId: event.data.conversationId, chain: 0, ...run },
+    steps,
+    async () => {},
+    observerLog,
+  );
 }
 
 /** The user's words the scripted correction quotes. */
@@ -131,6 +136,7 @@ async function seedTurn(
   userText: string,
   reply: string,
   cursor: string = randomUUID(),
+  createdAt: Date = new Date(),
 ): Promise<string> {
   await db.insert(messages).values(
     [
@@ -145,6 +151,7 @@ async function seedTurn(
       lastInboundMessageId: cursor,
       firstInboundMessageId: null,
       outputTokens: -1,
+      createdAt,
     })),
   );
   return cursor;
@@ -188,6 +195,7 @@ function deps(
     transportStore: mockTransportStore(),
     resolveProvider: mockResolver(provider),
     memory,
+    timezone: "Europe/London",
   };
 }
 
@@ -391,5 +399,92 @@ describe("runObserver over the facts it has already retained", () => {
     );
 
     expect(retained(memory)).toEqual([]);
+  });
+});
+
+describe("runObserver over a turn read long after it took place", () => {
+  const LONG_AGO = new Date("2026-02-03T10:00:00Z");
+
+  /** One turn of `LONG_AGO` in a conversation of its own. */
+  async function oldTurn(text: string): Promise<{ data: { conversationId: string } }> {
+    const seeded = await seedConversation();
+    await seedTurn(seeded, text, "Noted.", randomUUID(), LONG_AGO);
+    return { data: { conversationId: seeded.conversationId } };
+  }
+
+  const FIRE = { triggeredBy: "follow_up", runId: "run-1" } as const;
+
+  const correction = (fields: Record<string, unknown>) =>
+    scriptedProvider([
+      {
+        category: "style",
+        reasoning: "the user said so",
+        evidence: "Use bullet points",
+        ...fields,
+      },
+    ]);
+
+  it("dates its facts by the turn, in the prompt and in what it retains", async () => {
+    const event = await oldTurn("My homelab IP is 10.0.10.10.");
+    const memory = { retainBatch: vi.fn().mockResolvedValue(undefined) };
+    const provider = scriptedProvider([], () => [HOMELAB_FACT]);
+
+    await fire(event, deps(provider, memory), FIRE);
+
+    expect(retained(memory)).toMatchObject([{ content: HOMELAB_FACT.fact, timestamp: LONG_AGO }]);
+    const prompt = vi
+      .mocked(provider.chat)
+      .mock.calls.map(([p]) => p.system)
+      .find((system) => system.includes("memory extraction engine"));
+    expect(prompt).toContain("The turn took place on Tuesday, February 3, 2026");
+  });
+
+  it("doesn't let it contradict a rule learned since", async () => {
+    const event = await oldTurn("Use bullet points, not prose.");
+    const ruleId = await seedLearningRule("Write prose", 1);
+
+    await fire(
+      event,
+      deps(
+        correction({
+          action: "contradiction",
+          matchedExistingRuleId: "R1",
+          rule: "Write prose",
+        }),
+      ),
+      FIRE,
+    );
+
+    expect(await ruleState(ruleId)).toEqual({ status: "learning", observationCount: 1 });
+  });
+
+  it("doesn't let it bring back a rule withdrawn since", async () => {
+    const event = await oldTurn("Use bullet points, not prose.");
+    const ruleId = await seedLearningRule("Use bullet points", 1);
+    await db
+      .update(steeringRules)
+      .set({
+        status: "retired",
+        retiredReason: "removed_by_user",
+        retractedAt: new Date(),
+        statedAt: new Date(),
+      })
+      .where(eq(steeringRules.id, ruleId));
+
+    await fire(event, deps(correction({ action: "new", rule: "Use bullet points" })), FIRE);
+
+    expect(await db.select({ id: steeringRules.id }).from(steeringRules)).toEqual([{ id: ruleId }]);
+  });
+
+  it("learns a correction it is the first to state, dated by the turn", async () => {
+    const event = await oldTurn("Use bullet points, not prose.");
+
+    await fire(event, deps(correction({ action: "new", rule: "Use bullet points" })), FIRE);
+
+    expect(
+      await db
+        .select({ status: steeringRules.status, statedAt: steeringRules.statedAt })
+        .from(steeringRules),
+    ).toEqual([{ status: "learning", statedAt: LONG_AGO }]);
   });
 });

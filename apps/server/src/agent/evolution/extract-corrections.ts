@@ -41,7 +41,11 @@ export interface ExtractionDeps {
 /** The store calls `applyCorrections` makes, all on the caller's transaction. */
 export type ApplyCorrectionsStore = Pick<
   AgentStore,
-  "hasInstructionRule" | "upsertCorrection" | "contradictLearningRule" | "countLiveLearnedRules"
+  | "hasInstructionRule"
+  | "wasRuleRetiredSince"
+  | "upsertCorrection"
+  | "contradictLearningRule"
+  | "countLiveLearnedRules"
 >;
 
 export interface ExtractionResult {
@@ -56,7 +60,7 @@ export interface ExtractionResult {
   outOfScopeReinforcementsSkipped: number;
   /** Contradictions of a rule still learning on a channel the conversation isn't on: logged, not applied. */
   outOfScopeContradictionsSkipped: number;
-  /** Reinforcements naming no listed rule, or one retired or merged since the list was read. */
+  /** Reinforcements naming no listed rule, one retired or merged since the list was read, or one contradicted or withdrawn after the turn. */
   unknownRuleReinforcementsSkipped: number;
   consolidationNeeded: boolean;
 }
@@ -202,6 +206,8 @@ function normalizedText(text: string): string {
 /**
  * Write one turn's corrections on `tx`: the transaction that moved the turn's
  * observation row to `applied`, so the writes and the move commit together.
+ * The turn may be read after newer ones: `saidAt`, when it took place, keeps it
+ * from undoing what the user has said since.
  * Returns counts of what was written and whether consolidation is needed.
  */
 export async function applyCorrections(
@@ -209,6 +215,7 @@ export async function applyCorrections(
   corrections: TurnCorrections,
   args: {
     turnObservationId: string;
+    saidAt: Date;
     scope: ExtractionScope;
     activeChannelTypes: ReadonlyArray<string>;
     store: ApplyCorrectionsStore;
@@ -217,6 +224,15 @@ export async function applyCorrections(
   const { store, scope } = args;
   const { rulesByLabel } = corrections;
   const activeChannelSet = new Set(args.activeChannelTypes);
+
+  /** Whether the rule was withdrawn after the turn, which then says nothing about one learned again since. */
+  const withdrawnSince = (rule: { text: string; channelType: string | null }) =>
+    store.wasRuleRetiredSince(tx, {
+      ...rule,
+      since: args.saidAt,
+      profileId: scope.profileId,
+      userId: scope.userId,
+    });
 
   let extracted = 0;
   let reinforced = 0;
@@ -269,9 +285,18 @@ export async function applyCorrections(
         );
         continue;
       }
+      const { rule: text, channelType } = contradictedRule;
+      if (await withdrawnSince({ text, channelType })) {
+        logger.info(
+          log,
+          "extraction: contradiction rests on a turn before its rule was withdrawn — dropped",
+        );
+        continue;
+      }
       const outcome = await store.contradictLearningRule(tx, {
         id: contradictedRule.id,
         turnObservationId: args.turnObservationId,
+        saidAt: args.saidAt,
       });
       match(outcome)
         .with("retired", () => {
@@ -285,10 +310,16 @@ export async function applyCorrections(
           reset++;
           logger.info(log, "correction contradicts a rule still learning — reset its count");
         })
+        .with("recorded", () => {
+          logger.info(
+            log,
+            "correction contradicts a rule still learning, stated again since — recorded, count kept",
+          );
+        })
         .with("unchanged", () => {
           logger.info(
             log,
-            "extraction: contradiction already applied from this turn, or the rule was promoted or retired since it was listed",
+            "extraction: contradiction already applied from this turn, older than the one recorded, or of a rule promoted or retired since it was listed",
           );
         })
         .exhaustive();
@@ -318,7 +349,7 @@ export async function applyCorrections(
       }
     }
 
-    let existingRuleId: string | null = null;
+    let existingRule: LabelledRule | null = null;
     if (correction.action === "reinforce") {
       const matchedRule = rulesByLabel.get(correction.matchedExistingRuleId);
       if (matchedRule === undefined) {
@@ -346,10 +377,28 @@ export async function applyCorrections(
         );
         continue;
       }
-      existingRuleId = matchedRule.id;
+      existingRule = matchedRule;
     }
 
-    const result = await applyCorrection(tx, correction, channelType, existingRuleId, store);
+    const target =
+      existingRule === null
+        ? { text: correction.rule, channelType }
+        : { text: existingRule.rule, channelType: existingRule.channelType };
+    if (await withdrawnSince(target)) {
+      if (existingRule !== null) unknownRuleReinforcementsSkipped++;
+      logger.info(
+        { rule: target.text, channelType: target.channelType, reasoning: correction.reasoning },
+        "extraction: correction rests on a turn before its rule was withdrawn — dropped",
+      );
+      continue;
+    }
+
+    const result = await applyCorrection(tx, correction, {
+      channelType,
+      existingRuleId: existingRule?.id ?? null,
+      saidAt: args.saidAt,
+      store,
+    });
     const countApplied = () => {
       if (correction.action === "new") extracted++;
       if (correction.action === "reinforce") reinforced++;
@@ -357,8 +406,8 @@ export async function applyCorrections(
     match(result)
       .with({ kind: "stale" }, () => {
         logger.warn(
-          { rule: correction.rule, matchedId: existingRuleId },
-          "extraction: reinforce targets a rule retired or merged since it was listed — skipping",
+          { rule: correction.rule, matchedId: existingRule?.id },
+          "extraction: reinforce targets a rule retired or merged since it was listed, or contradicted after the turn — skipping",
         );
         unknownRuleReinforcementsSkipped++;
       })
@@ -395,20 +444,26 @@ export async function applyCorrections(
 /**
  * Delegates to the store's upsert; the caller has already gated scope and
  * resolved the model's label to `existingRuleId` (null for a new rule).
- * `stale` when that rule is no longer live or learning.
+ * `stale` when that rule is no longer live or learning, or was contradicted
+ * after the turn.
  */
 async function applyCorrection(
   tx: Transaction,
   correction: CorrectionItem,
-  channelType: string | null,
-  existingRuleId: string | null,
-  store: Pick<AgentStore, "upsertCorrection">,
+  args: {
+    channelType: string | null;
+    existingRuleId: string | null;
+    saidAt: Date;
+    store: Pick<AgentStore, "upsertCorrection">;
+  },
 ): Promise<UpsertCorrectionResult> {
+  const { channelType, existingRuleId, saidAt, store } = args;
   return store.upsertCorrection(tx, {
     rule: correction.rule,
     category: correction.category,
     profileId: null, // global — industry standard for personal assistants
     channelType,
+    saidAt,
     ...(existingRuleId !== null && { existingRuleId }),
   });
 }

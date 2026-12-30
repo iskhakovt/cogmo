@@ -7,21 +7,21 @@ Personal life-management agent runtime. Long-running Node.js process that orches
 | Term | Meaning |
 |-|-|
 | **Tool** | An LLM-callable function. Defined by name, description, and JSON Schema input. The LLM decides when to call it via `tool_use`. Implementation can be simple (return current time) or heavy (run a nested agent loop). See `ToolSpec` in `src/agent/tools.ts`. |
-| **Agent** | An autonomous loop with its own system prompt, tool set, and model. Heavier than a simple tool — makes multiple LLM calls. Exposed to the orchestrator as a Tool (agents-as-tools pattern). The orchestrator doesn't distinguish agents from simple tools — both are `ToolSpec` entries. |
-| **Service** | Scoped runtime dependencies injected into tool handlers by the orchestrator. The ACL boundary — tools access memory, http, etc. through this interface, never via direct service references. Scoped per conversation turn (userId, profile rules baked in). See `Service` in `src/agent/service.ts`. |
+| **Agent** | A system prompt and a model that do one job. The conversation agent loops over tools. A sub-agent is one LLM call without tools, exposed to the conversation agent as a Tool ([agents.md](agents.md)); both kinds of tool are `ToolSpec` entries. |
+| **Service** | Scoped runtime dependencies injected into tool handlers by the orchestrator. The ACL boundary — tools reach memory, files, core memory, coding, skill authoring, scheduling and pipelines through this interface, never via direct service references. A live skill's tool calls the skill runner, handing it the turn's service. Web, image and sub-agent tools call their providers with dependencies of their own, and what they send can hold user data. Scoped per conversation turn (userId, profile rules baked in). See `Service` in `src/agent/service.ts`. |
 | **Channel** | A platform connection (Telegram, Direct, Web UI). DB row with credentials and identity mode. Each channel type has an `AdapterModule` in `src/transport/adapters/`. |
 | **Channel Session** | Maps a platform address to an active conversation (a Telegram DM, a Direct client's address, a Web UI tab). Invisible to the agent — only the transport layer manages sessions. |
 | **Conversation** | A dialogue thread with shared LLM context. No explicit lifecycle — just goes idle. |
 | **Profile** | A named agent configuration: base prompt, model, enabled tools. Conversations use a profile. |
 | **Orchestrator** | `handle-message`, the turn workflow ([turn-workflow.md](turn-workflow.md)). Thin controller — its activities admit the turn, construct the scoped service, run the loop's iterations and tool calls, persist and deliver the reply. Zero business logic. |
-| **Control Command** | A channel command that doesn't go through the orchestrator (`/new`, `/profile`, `/model`, `/voice`). Intercepted by the channel adapter, executed via domain services directly. Instant response, no LLM call. Distinct from regular messages which flow through the full pipeline. |
+| **Control Command** | A channel command that doesn't go through the orchestrator (`/new`, `/profile`, `/model`, `/voice`). Intercepted by the channel adapter, executed via domain services directly. Most answer at once without an LLM call; `/compact` and `/reflect` make one. Distinct from regular messages which flow through the full pipeline. |
 | **Steering Rules** | Dynamic behavioral rules stored as DB rows, injected into system prompts at invocation time. Can be global or scoped to a profile. Managed by evolution stages. |
-| **Observer** | Post-conversation extraction. Runs after a conversation goes idle, extracts facts into Hindsight memory. |
+| **Observer** | Post-conversation extraction. Runs after a conversation goes idle, extracts facts into Hindsight memory and corrections into steering rules. |
 
-## What It Does `[confirmed]`
+## What It Is For `[confirmed]`
 
 - **Manages life-wide knowledge:** email, calendar, finances, health, travel, recipes, people, decisions
-- **Proactively acts:** morning briefings, nudges, scheduled ingestion of external data
+- **Proactively acts:** morning briefings, nudges, and, planned, scheduled ingestion of email, calendars and other sources
 - **Learns over time:** extracts facts from every interaction, evolves prompts and skills as data accumulates
 - **Exposes pluggable interfaces:** Telegram first, but messenger is just transport
 
@@ -36,15 +36,15 @@ Month 6 should be qualitatively different from month 1.
 | Framework | None — raw Anthropic/OpenAI SDK |
 | Budget | ~$80-200/mo API costs (Sonnet for real-time); coding delegation runs `claude -p` on a subscription |
 
-## Cost Model `[proposed]`
+## Cost Model `[confirmed]`
 
 | Use case | Method | Cost |
 |-|-|-|
 | Interactive (Telegram) | Anthropic SDK, per-token | ~$80-200/mo (Sonnet) |
 | Background (extraction, evolution, scheduled turns) | Configured API provider | Per-token |
 | Coding delegation | `claude -p` headless in a sandbox | $0 (subscription) |
-| Local sub-tasks (future, Mac Mini tier) | Ollama | $0 after hardware |
+| Local sub-tasks (planned) | Ollama | $0 after hardware |
 
 ## Scaling Path `[proposed]`
 
-Start on current host. Monitor RAM and API costs. Scale host or add local inference when actual pressure appears — not before.
+Monitor RAM and API costs. Scale the host or add local inference when actual pressure appears, not before ([infrastructure.md](infrastructure.md) → Scaling Triggers).

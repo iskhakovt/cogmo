@@ -188,6 +188,7 @@ describe("instruction rules against a concurrent writer (real Postgres)", () => 
         }),
       (trx) =>
         store.upsertCorrection(trx, {
+          saidAt: new Date(),
           rule: `${PREFIX}Use metric units.`,
           category: "style",
           profileId: null,

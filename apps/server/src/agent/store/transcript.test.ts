@@ -1092,6 +1092,17 @@ describe("DrizzleTranscriptStore", () => {
       expect(await tx((trx) => store.listTurnMessages(trx, conversationId, []))).toEqual([]);
     });
 
+    it("gives when a message was written, and throws for a row that isn't there", async () => {
+      const { conversationId, stamp } = await seedConversation(tx);
+      const { first1 } = await threeTurns(conversationId, stamp);
+      const [row] = await tx((trx) => store.listTurnMessages(trx, conversationId, [TURN_1]));
+      const createdAt = await tx((trx) => store.getMessageCreatedAt(trx, first1));
+
+      expect(row?.content).toBe("one");
+      expect(Math.abs(Date.now() - createdAt.getTime())).toBeLessThan(60_000);
+      await expect(tx((trx) => store.getMessageCreatedAt(trx, UNANSWERED))).rejects.toThrow();
+    });
+
     it("lists the user rows after a reply with their cursors", async () => {
       const { conversationId, stamp } = await seedConversation(tx);
       const cursor = (n: number) => `019d0000-0000-7000-8000-0000000000b${n}`;

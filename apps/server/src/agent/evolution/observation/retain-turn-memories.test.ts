@@ -20,6 +20,9 @@ const TURN: OpenTurn = {
   attempts: 0,
 };
 
+/** When the turn's first message was stored. */
+const SAID_AT = new Date("2026-02-03T10:00:00Z");
+
 /** A first-party fire. */
 const FIRE: ObserverFire = {
   conversationId: "conv-1",
@@ -75,6 +78,7 @@ function setup(opts: {
   };
   const store = mockAgentStore({
     getTurnObservation: vi.fn().mockResolvedValue(row),
+    getMessageCreatedAt: vi.fn().mockResolvedValue(SAID_AT),
     getMemoryRules: vi.fn().mockResolvedValue(opts.rules ?? []),
     ...opts.store,
   });
@@ -94,7 +98,7 @@ function setup(opts: {
 }
 
 describe("retainTurnMemories", () => {
-  it("retains each stored fact under the turn's positional document id, then applies the row", async () => {
+  it("retains each stored fact under the turn's positional document id and date, then applies the row", async () => {
     const { store, memory, run } = setup({});
 
     const outcome = await run();
@@ -111,6 +115,7 @@ describe("retainTurnMemories", () => {
       [
         {
           content: "homelab IP is 10.0.10.10",
+          timestamp: SAID_AT,
           documentId: "observer:turn:cursor-1:0",
           tags: [
             "network:world",
@@ -123,6 +128,7 @@ describe("retainTurnMemories", () => {
         },
         {
           content: "prefers trains to flying",
+          timestamp: SAID_AT,
           documentId: "observer:turn:cursor-1:1",
           context: "while planning a trip",
           tags: [
@@ -188,7 +194,7 @@ describe("retainTurnMemories", () => {
       fire: FIRE,
     });
 
-    expect(await run()).toEqual({ kind: "held" });
+    expect(await run()).toEqual({ kind: "held", extracted: true });
     expect(store.getMemoryRules).toHaveBeenCalledWith(FAKE_TX, {
       profileIds: ["profile-third-party"],
       userId: "user-1",

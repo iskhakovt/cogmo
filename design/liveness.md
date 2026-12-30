@@ -1,22 +1,15 @@
-# Liveness `[proposed]`
+# Liveness `[confirmed]`
 
-Some of cogmo's work fails by not happening: a Telegram receive loop that has exited, a cron that no longer fires. Such a failure leaves at most one log line, and `/health` stays `pass`. This doc defines the checks that turn that absence into a signal, the registry they report to, and what an operator alerts on. It serves [#801](https://github.com/iskhakovt/cogmo/issues/801) (channel adapters), [#427](https://github.com/iskhakovt/cogmo/issues/427) (crons) and [#429](https://github.com/iskhakovt/cogmo/issues/429) (memory).
+Some of cogmo's work fails by not happening: a Telegram receive loop that has exited, a cron that no longer fires. Without a check, such a failure leaves at most one log line and `/health` stays `pass`. This doc defines the checks that turn that absence into a signal, the registry they report to, and what an operator alerts on.
 
-**Decisions** (the owner, 2026-11-22, except 4 and 5, 2026-12-22, which the owner has yet to confirm):
+Two decisions await the owner's confirmation: cron heartbeats store nothing in Postgres, since Temporal holds each Schedule and its completed runs ([Cron heartbeats](#cron-heartbeats-confirmed)), and a cron declares nothing for its heartbeat beyond `defineFunction`'s `cron`.
 
-1. Adapter contract: `liveness(): ChannelLiveness | null`, required on `Adapter` and `StreamingAdapter`; `startChannels` reports every row ([Channel contract](#channel-contract-confirmed)).
-2. Surface: `/health`'s top-level `status` stays public, and `checks` appears only for a valid web session ([Surface](#surface-confirmed)).
-3. Polling state: the supervisor's `PollingState` gains a receive sub-state and its projection's fields ([Telegram receive loop](#telegram-receive-loop-confirmed)).
-4. Cron storage: none in Postgres. Temporal holds each cron's Schedule and its completed runs, and the check reads them ([Cron heartbeats](#cron-heartbeats-confirmed)), plus a `cogmo.cron.last_tick` gauge.
-5. Cron builder: `defineFunction`'s `cron` alone; a cron workflow does nothing for its heartbeat.
-6. Thresholds: 90 s stale, 5 min wedged, two 409s in a row; a cron overdue 5 min past the second tick after its reference, or 30 min past the next tick for a period of a day or more.
-
-## Sources `[proposed]`
+## Sources `[confirmed]`
 
 | Component | Can stop silently | Check |
 |-|-|-|
 | Telegram adapter | Yes: polling goes down on a 401 or a setup rejection, a second poller keeps it restarting, grammY retries other `getUpdates` errors forever, and a hung handler stalls it | `telegram:polling`, one entry per channel row |
-| Cron-triggered functions | Yes: #427, two months without a fire | `crons:heartbeat`, one entry per function |
+| Cron-triggered functions | Yes: the cron just stops firing | `crons:heartbeat`, one entry per function |
 | Owed-event relay | Yes: a stopped loop or Temporal down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness-confirmed)) |
 | Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
 | Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-confirmed)) |
@@ -25,8 +18,8 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 | Hindsight | Yes: a turn goes on without memories when recall fails, and a consolidation stuck in `processing` stops its bank's later ones | `memory:recall` and `memory:operations`, one entry each ([Memory](#memory-confirmed)) |
 | Skill drafts `[proposed]` | Yes: a draft whose workflow keeps ending is restarted by the hourly sweep, so nothing else shows it | `drafts:restarting`: warns while an open draft has four or more starts ([skills-authoring.md → The wake and the workflow](skills-authoring.md#the-wake-and-the-workflow)) |
 | Direct and web adapters | No loop: both are routes on the server that answers `/health`; direct writes its replies to a feed, web to the SSE registry | none |
-| Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
-| MCP pool, skills warm pool | Fail per call; pool spawn failures are a `todo.md` entry | none |
+| Connector server | No: an inbound gRPC server; a job no connector accepts ends `unavailable` when its lease runs out | none |
+| MCP pool, skills warm pool | Fail per call; the skills pool's spawn failures are a `todo.md` entry | none |
 
 ## Surface `[confirmed]`
 
@@ -38,7 +31,7 @@ One in-process check registry, read three ways:
 
 The registry evaluates every check on a 15-second tick, the first when it is built; `/health` and the gauge render the last tick from memory. A check that throws, a bug, reports `warn` (`check_error`) and logs at error. Probes alert on `status`; the gauge and the log lines name the failing check.
 
-**Only fixed text leaves the process.** `output` is a text per reason and cause from a constant table, plus a normalized code: digits, a system code (`[A-Z][A-Z0-9_]*`), a node-fetch `type` (`[a-z][a-z-]*`), else `unknown`. The gauge carries no text. A Bot API error's own text can echo the request URL or the bare token from a custom `apiRoot`, so it reaches log lines only. The Telegram adapter's setup registers its configured token with the logger (`maskInLogs`), which masks a secret of 16 characters or more, as every Bot API token is, by value in every serialized line, raw or with any character but a letter or digit percent-encoded in either hex case, before the URL shapes; since it matches the serialized line, it covers the verdict line's `detail`, an error's cause chain and every nesting.
+**Only fixed text leaves the process.** `output` is a text per reason and cause from a constant table, plus a normalized code: digits, a system code (`[A-Z][A-Z0-9_]*`), a node-fetch `type` (`[a-z][a-z-]*`), else `unknown`; `events:owed` adds a count. The gauge carries no text. A Bot API error's own text can echo the request URL or the bare token from a custom `apiRoot`, so it reaches log lines only. The Telegram adapter's setup registers its configured token with the logger (`maskInLogs`), which masks a secret of 16 characters or more, as every Bot API token is, by value in every serialized line, raw or with any character but a letter or digit percent-encoded in either hex case, before the URL shapes; since it matches the serialized line, it covers the verdict line's `detail`, an error's cause chain and every nesting.
 
 The public body, and the same with a session:
 
@@ -61,7 +54,7 @@ The public body, and the same with a session:
 }
 ```
 
-`observedValue` is the seconds since the last progress or served tick; `reason` is a user-defined key the draft allows.
+`observedValue` is an age in seconds, each check's own; the key is left out when there is none. `reason` is a user-defined key the draft allows. `releaseId` is added when `GIT_SHA` is set.
 
 | Alternative | Why not |
 |-|-|
@@ -70,58 +63,25 @@ The public body, and the same with a session:
 | An optional `liveness?()` | Fails by omission: an adapter with a loop that forgets it reports nothing, and unlike a missing `sendVoice?`, nothing notices. |
 | `AdapterSetupResult.liveness` | Splits the running adapter's lifecycle between `stop()` and a getter returned beside it. |
 | Beside the boot checks, where `hindsightCompat` fails | Boot checks run once and fail boot closed; these watch what stops after boot, which failing boot wouldn't fix. |
-| `/health/ready` | Readiness gates traffic, so an orchestrator would take the web UI out of service over a Telegram fault; cogmo has no load balancer to gate. |
-| A separate checks endpoint | A second route and gate for what one cookie check on `/health` does; the restart risk is the status code, not the body. |
-| One projection alone | `/health` alone needs a JSON exporter for a metrics-based alerting stack; the gauge alone leaves operators without one nothing to probe; log rules alone miss a state reached without a transition (a stale poll, a cron that stops). |
-| A Prometheus scrape endpoint | A runtime dependency and a second export path beside OTLP, and the scraper needs a route to a port deploy.md publishes on loopback only; `absent_over_time` covers the missing `up`. |
-| Dead-man's-switch pings per cron | A ping URL and key per check in cogmo, an outbound call per fire, and crons only. |
+| `/health/ready` | Readiness gates traffic: an orchestrator would take the web UI out of service over a Telegram fault. |
+| One projection alone | `/health` needs an exporter to reach a metrics stack; the gauge leaves an operator without one nothing to probe; log rules miss a state reached without a transition (a stale poll). |
+| A Prometheus scrape endpoint | A runtime dependency and a second export path beside OTLP; `absent_over_time` covers the missing `up`. |
+| Dead-man's-switch pings per cron | A ping URL and key per check, an outbound call per fire, and crons only. |
 | Persisting channel state | [Not persisted](#not-persisted). |
 
 ## Channel contract `[confirmed]`
 
 `Adapter` and `StreamingAdapter` each require `liveness(): ChannelLiveness | null`, both because `AdapterSetupResult.adapter` is either and web is streaming-only; Telegram's one method satisfies both. An adapter with a receive loop returns a projection of its own state; `null` means no loop, and direct and web return it explicitly.
 
-```ts
-/** A channel's receive loop, projected from its adapter's state. Times are monotonic ms. */
-interface ChannelLiveness {
-  readonly state: LoopState;
-  /** The later of the last valid update batch or finished update, and the current run's start or backoff. */
-  readonly progressAt: number;
-  readonly handlingSince: number | null;   // when handling the update in hand began
-  readonly conflicts: number;              // conflict restarts in a row; zero once a run resets the streak
-  readonly thresholds: { staleAfterMs: number; wedgedAfterMs: number };
-}
-type LoopState =
-  | { kind: "starting" } | { kind: "receiving" }
-  | { kind: "retrying"; since: number; cause: RetryCause; error: ChannelError }
-  | { kind: "failed"; reason: "unauthorized" | "rejected" | "ended"; error: ChannelError | null }
-  | { kind: "stopped" };
-type RetryCause = "conflict" | "network" | "rate_limited" | "server_error" | "client_error" | "bad_reply" | "unknown";
-/** `code` is normalized and is all `/health` shows; `detail` is the platform's text, for logs, which mask the token. */
-interface ChannelError { readonly code: string; readonly detail: string | null }
-```
+The projection (`ChannelLiveness`, `src/transport/types.ts`) holds the loop's state (`starting`, `receiving`, `retrying`, `failed`, `stopped`), `progressAt` (the later of the last valid update batch or finished update, and the current run's start or backoff), `handlingSince`, the conflict restarts in a row, and the channel's thresholds. An error is a normalized `code`, all that `/health` shows, and a `detail`, the platform's text, for log lines, which mask the token.
 
 A pure `channelCheck(liveness, now)` turns a projection into a reading ([Verdict](#verdict-and-thresholds)), reusable by a later channel with a loop. Ages are monotonic.
 
-`startChannels` returns each row it read: the started ones with their adapter and `channelId`, and the ones whose type this build has no adapter for, which it skips with a warning; each skipped row gets a `channels:adapter` entry that always warns `unsupported`. A setup that throws fails boot (design/infrastructure.md → Boot-Time Blocking Policy), so no running process has a channel whose setup threw. `bootstrapRuntime` builds the registry from those rows and the function registry's unpaused crons, and returns it on `RuntimeDeps` for `/health` and the gauge. The tick timer is unref'd and cleared on shutdown.
+`startChannels` returns each row it read: the started ones with their adapter and `channelId`, and the ones whose type this build has no adapter for, which it skips with a warning; each skipped row gets a `channels:adapter` entry that always warns `unsupported`. A setup that throws fails boot (design/infrastructure.md → Boot-Time Blocking Policy), so no running process has a channel whose setup threw. `bootstrapRuntime` builds the registry from those rows, the function registry's unpaused crons and the fixed checks of [Sources](#sources-confirmed), and returns it on `RuntimeDeps` for `/health` and the gauge. The tick timer is unref'd and cleared on shutdown.
 
 ## Telegram receive loop `[confirmed]`
 
-This extends the polling supervisor's `PollingState` ([design/transport/telegram.md → Polling Supervision](transport/telegram.md#polling-supervision-confirmed), #800), and adds no second machine. The unit is one channel's loop in one `cogmo serve` process, keyed by the channel id.
-
-```ts
-type ReceiveState =
-  | { kind: "starting" }   // bot.start()'s setup, until getUpdates returns a batch
-  | { kind: "receiving" }
-  | { kind: "retrying"; since: number; cause: Exclude<RetryCause, "conflict">; error: ChannelError };
-type PollingState =
-  | { kind: "idle" }
-  | { kind: "polling"; run: Promise<void>; startedAt: number; conflicts: number;
-      receive: ReceiveState }   // written in place, since the supervisor finds the run by identity
-  | { kind: "backoff"; timer: NodeJS.Timeout; conflicts: number; since: number; error: ChannelError }
-  | { kind: "failed"; reason: "unauthorized" | "rejected" | "ended"; error: ChannelError | null }
-  | { kind: "stopped"; drained: Promise<void> };
-```
+This is a sub-state of the polling supervisor's `PollingState` ([design/transport/telegram.md → Polling Supervision](transport/telegram.md#polling-supervision-confirmed)), not a second machine: while `polling`, `receive` is `starting`, `receiving` or `retrying` (`polling-state.ts`). The unit is one channel's loop in one `cogmo serve` process, keyed by the channel id. `receive` is updated in place: the supervisor knows a run by its `PollingState` object, so replacing the object would lose the run's exit.
 
 Beside the state, the adapter keeps `#progressAt` (set at construction and on each progress) and `#handlingSince`, which span runs.
 
@@ -134,7 +94,7 @@ Two writers add what the supervisor can't see, a `getUpdates` error grammY retri
 | An API transformer (`bot.api.config.use`), installed before polling starts, filtering on `getUpdates` | Every `getUpdates` outcome | The current run's `receive`; `#progressAt` on a valid batch |
 | The update-tracking middleware, ahead of every handler | Each update's start and end | `#handlingSince` when handling begins. Its `finally` clears it and, only for an `update_id` that is a safe integer, sets `#progressAt` and the handled id `stop()` confirms past, so a malformed update can't credit progress or store a `NaN` offset. Once `stop()` fixes its offset, it runs no handler and writes nothing |
 
-The transformer returns `prev`'s result, or rethrows its error, unchanged, and its bookkeeping can't throw: grammY reads a transformer's throw as a failed request. grammY hands it the parsed reply before checking `ok`, and wraps a failure of the request, its reply or its client timeout in an `HttpError`; a throw while building the request propagates unwrapped.
+The transformer returns `prev`'s result, or rethrows its error, unchanged, except while the adapter stops: until `stop()` fixes its offset, it refuses `getUpdates` itself, so grammY acknowledges nothing (`adapter.ts`). Its bookkeeping can't throw: grammY reads a transformer's throw as a failed request. grammY hands it the parsed reply before checking `ok`, and wraps a failure of the request, its reply or its client timeout in an `HttpError`; a throw while building the request propagates unwrapped.
 
 | `getUpdates` outcome | `receive` | `cause`, `code` |
 |-|-|-|
@@ -170,7 +130,7 @@ stateDiagram-v2
   failed --> stopped: stop()
 ```
 
-Polling Supervision's table holds every top-level transition. This design adds:
+Polling Supervision's table holds every top-level transition. The sub-state adds:
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
@@ -263,7 +223,7 @@ The 5 minutes cover boot, which reconciles the Schedules after the check starts:
 - **A period under a day:** 5 minutes past the second tick after the reference, so one missed or failed run passes unseen; about 7 minutes for a per-minute ticker.
 - **A day or more:** 30 minutes past the first tick after it, so one missed or failed run warns. 30 minutes covers a usual run and a deploy across the tick, not every retry: `direct-reply-sweep` may take three attempts of ten minutes.
 
-Ticks come from croner in UTC over the schedule the code declares, never the one the server holds. So a Schedule sent to another task queue or workflow, given an end or a limit, edited to fire too rarely for the cutoff, or whose runs hang or fail reads `overdue`. The cutoff is a threshold on completions, with two limits: a Schedule edited to fire a little less often stays inside it (every 3 minutes instead of every minute), and a run still working past it warns as a hung one does, since either way no tick is served meanwhile. `observedValue` is the seconds since that completion, `null` before one; `detail`, for the verdict log line only, is the declared schedule and its time.
+Ticks come from croner in UTC over the schedule the code declares, never the one the server holds. So a Schedule sent to another task queue or workflow, given an end or a limit, edited to fire too rarely for the cutoff, or whose runs hang or fail reads `overdue`. The cutoff is a threshold on completions, with two limits: a Schedule edited to fire a little less often stays inside it (every 3 minutes instead of every minute), and a run still working past it warns as a hung one does, since either way no tick is served meanwhile. `observedValue` is the seconds since that completion, `null` before one; `detail`, for the verdict log line only, is the declared schedule and its time. Under `stale`, `observedValue` is the seconds since a read last succeeded, or since the check started if none has, with no `detail`.
 
 **Operator action:** `overdue`: open the Schedule `cron:<function id>` in Temporal. A run still open holds the Schedule's single flight, or for `model-catalog-refresh` its lane, `lane:model-catalog-refresh`, so its state is the cause; failed runs carry theirs in the worker's log lines; no runs at all is the Schedule's own spec or the server. `paused` and `missing`: restart cogmo. Boot's reconcile restores a Schedule that is gone, paused, or edited to another workflow, queue, arguments or overlap policy, but not one whose timing or limit alone was edited, since the server doesn't return the cron string it holds: delete that one, then restart.
 
@@ -284,13 +244,13 @@ Ticks come from croner in UTC over the schedule the code declares, never the one
 
 | Alternative | Why not |
 |-|-|
-| A `cron_heartbeats` table, a row written by a final activity of each cron | A table, a boot baseline, an activity in every cron's history and a rule that none forgets it, to store what the server records already. It would outlast retention and an empty Temporal, where a Schedule's creation time serves. |
+| A `cron_heartbeats` table, a row written by a final activity of each cron | An activity in every cron, and a rule that none forgets it, to store what the server records already. |
 | The Schedule's `recentActions` alone | They say a run started, not that it completed. |
 | The Schedule list instead of a describe each | One request, but eventually consistent and without the creation time. |
 
 ## Open turns `[confirmed]`
 
-The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout item 5. It gates the major. One entry, `turns:open` / `turn-batching`, over three signals read in one transaction:
+One entry, `turns:open` / `turn-batching`, over three signals read in one transaction:
 
 | Signal | Rows | Age |
 |-|-|-|
@@ -301,7 +261,7 @@ The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout 
 - **Waiting rows are `pending` rows.** A `claimed` row has a held turn (`chk_inbound_turn`, and only Complete, Fail and Interrupt end a turn, each moving its rows), so "no held turn" leaves `pending` alone. A row deferred to a paused turn is skipped with it: the pause's own verdict covers it. `legacy`, `answered` and `exempt` rows are never read.
 - **The cutover** is the `orchestration_cutovers` row of kind `inngest_to_temporal`, and a row is after it when its `created_at` is strictly greater. The boot inserts that row after migrations, so after the backfill, and before the owed-event relay and the channels start ([orchestration-temporal.md](orchestration-temporal.md#cutover-proposed) → Boot). So every row the backfill left `pending` is before it, and every inbound a channel writes is after it. A fresh install inserts the row at its first boot. No row reads no waiting row; the registry is built after the cutover step, so it doesn't arise.
 - **Cooldown** is read as admission reads it: `isInCooldown(cooldown_state, now())` with the database's `now()` from the same read (`agent/turn/admit-wake.ts`). A conversation in cooldown is skipped. Once the cooldown ends, the row's wait counts from its end, since no wake could admit it before.
-- **No grace after a settlement.** A row a settled turn names (its `deferred_ids`, or the `inbound_ids` a Fail returned) has a wake owed, so its wait should count from the settlement. `turns` records no settlement time: a completed turn's is its reply's `created_at`, a failed one has none. And finding the turn that names a row reads `turns` by conversation and array containment, which no index serves (`turns` has `uq_turns_execution_key` and the partial `uq_turns_open` only). So the wait counts from the row, and the residual is failure-mode row l. Any other assistant row, such as a pipeline stage's reply, says nothing about the row and is not read.
+- **No grace after a settlement.** A row a settled turn leaves to its settlement wake (its `deferred_ids`, or an `abandoned` or `released` turn's `inbound_ids`) has a wake owed, so its wait should count from the settlement. `turns` records no settlement time: a completed turn's is its reply's `created_at`, a failed one has none. And finding the turn that names a row reads `turns` by conversation and array containment, which no index serves. So the wait counts from the row, and the residual is failure-mode row l. Any other assistant row, such as a pipeline stage's reply, says nothing about the row and is not read.
 - **Ages are on the database's clock**: `now()` and every timestamp come from the database, so the process clock enters only as how long no read has succeeded.
 
 **Verdict.** The first matching row decides:
@@ -316,8 +276,6 @@ The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout 
 
 `observedValue` is the deciding age, or under `pass` the larger of the oldest open turn's and the longest-waiting row's, 0 when neither has a row; `null` before the first read. `detail`, which reaches the verdict log line only, names the row and nothing else: `conversation=<id> turn=<id> age=<s>s` or `conversation=<id> inbound=<id> age=<s>s`. No content, names or addresses.
 
-There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only, and a 503 is its rejected alternative.
-
 **Thresholds** are warning heuristics, not bounds on legitimate work: both can warn while healthy work runs long, and the entry passes once it ends.
 
 - **`waitingAfter` = 15 min.** With no held turn and no cooldown, a row waits for its debounce window, which `DEBOUNCE_MAXWAIT_SECONDS` closes after 30 s by default (`env.ts`), and for its conversation's lane. A pipeline stage's job holds the lane whole, pauses included, but while its turn is `open` or `paused` its rows are not read. What counts is the job outside its turn: up to 30 s for the origin turn before it; after it, its deliveries and `finishStage`, 10 minutes at most with its retries (`agent/pipeline/stage-activity-options.ts`). So a row that arrives then waits past 15 minutes only when sends time out as well. A row deferred to the stage's turn counts from its arrival, so it can warn from the turn's end: failure-mode row l.
@@ -329,9 +287,9 @@ There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only
 
 | Verdict | Action |
 |-|-|
-| `stale`, a message waited | If a pipeline stage is finishing on the conversation the log line names, wait for it. Otherwise send a message to that conversation: its wake admits every pending row. |
+| `stale`, a message waited | If a pipeline stage is finishing on the conversation the log line names, wait for it. Otherwise run `cogmo turn wake <conversation-id>`, or send a message to that conversation: either wakes it. |
 | `retrying`, a turn paused | The turn's `pause_reason` names the cause (`auth`, `billing`, `provider_unavailable`, `timed_out`). Fix the provider, then `cogmo turn resume <conversation-id>`, or let the pause timer retry it; `cogmo turn abandon <conversation-id>` gives it up. The pause ceiling fails it 24 h after admission ([turn-workflow.md → Pauses](turn-workflow.md#pauses)). |
-| `wedged` | Look up the run named by the turn's `execution_key`. A live run is a long turn: leave it, and the entry passes when it settles; an `open` turn whose `failTurnAndArm` or `interruptTurn` attempts settle `failed` again and again is held in its exit's write, which the attempt lines diagnose ([turn-workflow.md → Operability](turn-workflow.md#operability)). The same on a `paused` turn reads `retrying`, and during a database outage the check reads `stale`. A closed one is an owner that ended with no report, which the reconciler fails ([turn-batching.md](turn-batching.md#the-reconciler-confirmed)). |
+| `wedged` | Look up the run named by the turn's `execution_key`. A live run is a long turn: leave it, and the entry passes when it settles, or give it up with `cogmo turn abandon <conversation-id>`, which a turn already in its exit refuses; an `open` turn whose `failTurnAndArm` or `interruptTurn` attempts settle `failed` again and again is held in its exit's write, which the attempt lines diagnose ([turn-workflow.md → Operability](turn-workflow.md#operability)). The same on a `paused` turn reads `retrying`, and during a database outage the check reads `stale`. A closed one is an owner that ended with no report, which the reconciler fails ([turn-batching.md](turn-batching.md#the-reconciler-confirmed)). |
 | `stale`, unread | The database or its pool, as every other check shows. |
 
 | # | Crash, race or event | Reads | Why it is safe, or the residual |
@@ -342,12 +300,12 @@ There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only
 | d | A pipeline's rows, and its replies | Nothing: `exempt`, and assistant rows are not read | A chat row deferred to a stage's turn can warn `stale` from the turn's end until the stage's job ends. Residual: a warning on healthy work. A stage reply never postpones a stranded row's warning. |
 | e | The app's and the database's clocks differ | Database ages | `lastErroredAt` is stamped with the database's `now()`, and admission compares it with `now()` too, so the check and admission agree on when a cooldown ends. |
 | f | A row the backfill left `pending` | Nothing: before the cutover | Nothing answers it unprompted, so it would hold the check at warn for good. One the re-arm hands to a turn shows through that turn while it is open. |
-| g | A quiet conversation after a failure | The row, from the cooldown's end | `stale` 15 min after the cooldown ends: the quiet-conversation residual, which this signal exists to show. |
+| g | A quiet conversation after a failure | The row, from the cooldown's end | The first failure of a streak schedules a wake for the cooldown's end, which gives the row one automatic retry. Admission can defer it, and a retry that fails returns the row to `pending`. After a later one, or if that wake is lost, it reads `stale` 15 min after the cooldown ends: the quiet-conversation residual, which this signal exists to show. |
 | h | `DEBOUNCE_MAXWAIT_SECONDS=0` and a burst longer than 15 min | The burst's first row | `stale` until the window fires. Residual. |
 | i | A second conversation waits while the first warns | The oldest | The log line names the row at a verdict change only. Residual: a row behind the first is named once the entry passes and warns again. |
 | j | The database's clock steps back | Shorter ages | A warning is late by the step. Residual. |
 | k | Inbound rows deleted (a channel removed, a reset) | The rows left | A deleted row stops counting. |
-| l | A turn settles with rows it names still `pending`: Complete with `deferred_ids`, and every other exit that records the settlement wake, Fail and Interrupt with `deferred_ids` whatever the kind, and an `abandoned` or `released` Fail with its own rows, neither of which arms a cooldown | The rows, from their `created_at` | A row whose wait, from the later of its arrival and the cooldown's end, has reached 15 min warns `stale` until a turn opens, usually within a tick, or once a pipeline stage's job has finished the stage; the open turn holds the signal off while it runs. A settlement wake claims one source class, so a row of the other class stays `pending` and can warn again at the next turn's settlement. An `internal` Fail arms a cooldown, whose end the wait counts from. Residual: a brief warning between turns; the grace needs a settlement time on `turns` and an index to find the turn naming a row. |
+| l | A turn settles with rows it names still `pending`: Complete with `deferred_ids`, and every other exit that records the settlement wake, Fail and Interrupt with `deferred_ids` whatever the kind, and an `abandoned` or `released` Fail with its own rows, neither of which arms a cooldown | The rows, from their `created_at` | A row whose wait, from the later of its arrival and the cooldown's end, has reached 15 min warns `stale` until a turn opens, usually within a tick, or once a pipeline stage's job has finished the stage; the open turn holds the signal off while it runs. A settlement wake claims one source class, so a row of the other class stays `pending` and can warn again at the next turn's settlement. A chat turn's Fail of any kind but these, row m's and `rows_deleted` arms a cooldown, whose end the wait counts from. Residual: a brief warning between turns; the grace needs a settlement time on `turns` and an index to find the turn naming a row. |
 | m | An `operator`, `cancelled` or `terminated` Fail | Its own rows, `pending` with no wake owed, until the next arrival | They warn `stale` 15 min after their arrival: the failure notice asked the user to write again, and the operator who abandoned the turn expects it. Residual: a warning on a deliberate state. |
 
 ## Stalled workflows `[confirmed]`
@@ -413,7 +371,7 @@ The unit is this process's view of Hindsight, held in memory: a restart checks a
 | State | Meaning | Probes | Auto-recall |
 |-|-|-|-|
 | `working` | The last evidence is a recall that worked | none | runs |
-| `checking` | A recall failed, or the process just started | on the next tick, then one a minute | runs |
+| `checking` | A recall failed, or the process just started | on a tick, at most one a minute | runs |
 | `down` | Three probes in a row failed | one a minute | skipped |
 
 | From | To | By | Writes |
@@ -436,9 +394,9 @@ The unit is this process's view of Hindsight, held in memory: a restart checks a
 
 An outage therefore warns about two to three minutes after the first failed turn or the boot, and passes within about a minute of its end, both without traffic. An unexplained failure is one that a probe then contradicts. Three of them with no working recall between mean a fault that only real queries meet, so the entry warns, but auto-recall still runs. `observedValue` is the seconds since recall began failing under `failed`, else `null`; `detail`, for the verdict log line only, is the last failure's class, status and code, never its text, which can quote the query.
 
-**While `down`, a turn skips auto-recall** instead of waiting for a recall and its retries, and still counts in `cogmo.memory.recall.failures`, which counts turns that went on without memories, once per preparation attempt. `memory_recall` always tries, and shows the model the real error.
+**While `down`, a turn that would recall skips it** instead of waiting for a recall and its retries, and still counts in `cogmo.memory.recall.failures`, which counts turns that went on without memories, once per preparation attempt. `memory_recall` always tries, and shows the model the real error.
 
-**The model is told.** A turn whose recall failed or was skipped carries one line in its turn context, `Memory recall: unavailable for this message…` ([prompt-caching.md → Turn Context](prompt-caching.md#turn-context-confirmed)), so it doesn't take the missing memories for having none. The system prompt doesn't change, so no epoch opens.
+**The model is told.** A turn whose recall failed or was skipped for the outage carries one line in its turn context, `Memory recall: unavailable for this message…` ([prompt-caching.md → Turn Context](prompt-caching.md#turn-context-confirmed)), so it doesn't take the missing memories for having none. The system prompt doesn't change, so no epoch opens.
 
 | # | Crash, race or event | State | Why it is safe, or the residual |
 |-|-|-|-|
@@ -482,10 +440,10 @@ An hour is a heuristic. A consolidation batch is usually one LLM call of at most
 |-|-|
 | Recall's own successes and failures alone, no probe | Nothing would end `down` without spending a user's turn on it, or notice an outage after one failed turn on a quiet day. |
 | Classifying 4xx as harmless | A revoked key or an incompatible server is a 4xx on every call. |
-| Hindsight's `/health` as the probe | Green while embeddings or the reranker fail, the outage of #429. |
+| Hindsight's `/health` as the probe | Green while embeddings or the reranker fail. |
 | Reading Hindsight's database, or `hindsight-admin` from cogmo | Another service's schema and credentials, for what its API lists. |
 
-## Alerting `[proposed]`
+## Alerting `[confirmed]`
 
 | Signal | Alert when | Absence means |
 |-|-|-|
@@ -493,7 +451,7 @@ An hour is a heuristic. A consolidation batch is usually one LLM call of at most
 | `/health` | `status` is not `pass` | The process is down or its event loop blocked |
 | The supervisor's log lines | The newest of the start line and the terminal lines is terminal | Nothing: a log rule can't tell a quiet process from a dead one |
 
-**The gauge** is exported every 60 s, both state-set series per entry each time. Through a Prometheus translation it arrives as `cogmo_check_status` with `check`, `component_id`, `status` and `job`, from `OTEL_SERVICE_NAME` (deploy.md → Observability); a backend that keeps OTel names stores `cogmo.check.status`. A collector in between needs a metrics pipeline fed by its OTLP receiver, which otherwise refuses every cogmo metric ([`otlpreceiver/otlp.go`](https://github.com/open-telemetry/opentelemetry-collector/blob/main/receiver/otlpreceiver/otlp.go)). Every `serve` registers crons, so the cron entries make "cogmo silent" independent of channels:
+**The gauge** is exported every 60 s, both state-set series per entry each time. Through a Prometheus translation it arrives as `cogmo_check_status` with `check`, `component_id`, `status` and `job`, from `OTEL_SERVICE_NAME` (deploy.md → Observability); a backend that keeps OTel names stores `cogmo.check.status`. A collector in between needs a metrics pipeline fed by its OTLP receiver, which otherwise refuses every cogmo metric ([`otlpreceiver/otlp.go`](https://github.com/open-telemetry/opentelemetry-collector/blob/main/receiver/otlpreceiver/otlp.go)). Set it up in this order: the pipeline, a check of the name the gauge arrives under, the rules on it, and only then remove a log rule that stood in for them. Every `serve` registers crons, so the cron entries make "cogmo silent" independent of channels:
 
 ```promql
 cogmo_check_status{job="cogmo", status="warn"} == 1                                        # for 5m
@@ -502,7 +460,7 @@ absent_over_time(cogmo_check_status{job="cogmo", check="crons:heartbeat", status
 
 `cogmo.owed_events.oldest_pending_age` gives the oldest pending owed event's age in seconds, 0 when none is pending, so a backend can alert on a relay that stopped without trusting cogmo's own evaluation.
 
-`cogmo.cron.last_tick` gives when a run of each cron last completed, or its Schedule's creation when that is later, in seconds since the epoch, with `component_id` as above; its unit `s` makes it `cogmo_cron_last_tick_seconds` after translation, so a backend can alert on `time() -` it without trusting cogmo's own evaluation.
+`cogmo.cron.last_tick` `[proposed]` isn't built (`todo.md`). It would give when a run of each cron last completed, or its Schedule's creation when that is later, in seconds since the epoch, with `component_id` as above; its unit `s` would make it `cogmo_cron_last_tick_seconds` after translation. A backend could then alert on `time() -` it without trusting cogmo's own evaluation.
 
 **`/health`:** any prober that reads the public `status`, such as Gatus with `[BODY].status == pass`.
 
@@ -524,27 +482,8 @@ The SPA reads `/health` with its session, so it gets `checks`, and shows a statu
 
 ## Telegram self-notification `[research]`
 
-Messaging the owner when the loop warns works only for a 409 or a wedged handler, since other faults take sending down too, and duplicates any alerting stack. Revisit with S11's owner channel (design/skills.md).
+Messaging the owner when the loop warns works only for a fault that leaves sending alone, such as a 409, a wedged handler or a receive loop that ended, and duplicates any alerting stack. Revisit with the owner channel of skills autonomy S11 (`todo.md`).
 
-## Rollout `[proposed]`
+## Testing `[confirmed]`
 
-0. Operator: a log rule on the supervisor's lines.
-1. Operator: an OTLP metrics pipeline in any collector in front of the metrics backend; confirm the gauge's name.
-2. cogmo: `src/liveness/` with the registry, the gauge and the verdict lines; `/health`'s public `status` and session-gated `checks`; the required `liveness()`, `null` from direct, web and the adapter test stubs; `startChannels` reporting every row; the receive sub-state; the token registered with the logger, and `%2Fbot` in `util/redact-secrets.ts`. Update deploy.md (Health check, Observability), design/web-ui.md's `/health` line, Polling Supervision, and AGENTS.md → Module Structure.
-3. cogmo: the `crons:heartbeat` entries ([Cron heartbeats](#cron-heartbeats-confirmed)).
-4. Operator: the gauge rules, retiring the log rule.
-5. cogmo, once an operator's collector carries metrics: the `cogmo.cron.last_tick` gauge.
-6. The web UI strip.
-
-## Testing `[proposed]`
-
-- `channelCheck`: each row and threshold at its boundary, precedence, and a reason change logged under `warn`.
-- The adapter: each sub-state transition, field write and projection row (a backoff after a slow poll isn't `stale`), events refused outside `polling`, `conflicts` clearing at `HEALTHY_RUN_MS`, a transformer that passes `prev`'s result or error through unchanged, and a malformed batch then a valid update through `stop()`, which credits and confirms only the valid one.
-- The outcome table, one case per row: each throw shape (system code, `invalid-json`, grammY's timeout, `AbortError`, unwrapped), no `ok`, `error_code` 302, `ok: true` with no `result`, a non-array one, and `[{}]` (`bad_reply`, no progress), `[]` (progress), and the `failed` (`rejected`) mapping; no `code` carries the URL.
-- Redaction: the token, raw and percent-encoded, bare or in a URL, masked in each adapter line that carries a Bot API error once setup has registered it; `/health` shows no `detail`.
-- `/health`: always 200 and `Cache-Control: no-store`; `status` without `checks` with no session, an invalid one, or a lookup that rejects or passes its deadline; `checks` with a valid one; a throwing check; an `unsupported` row.
-- The gauges: exactly three attributes on `cogmo.check.status`; `cogmo.cron.last_tick` at the Schedule's creation, then at the last completion.
-- Cron heartbeats: each cutoff at its boundary, per-minute, six-hourly, daily and weekly; each verdict, precedence and the reconcile grace; an entry turning `overdue` between reads; one shared read a minute; the read's queries over a fake connection; and on the dev server, completed runs in order, a Schedule paused, resumed and deleted, a run that never finishes, one terminated and one of another workflow, and a triggered cron counted by its tick's job only.
-- Open turns, on PGlite: the oldest open turn's age; an open turn past `openAfter` beside an older paused turn (`wedged`), a resumed turn aged from its resume, a waiting row past `waitingAfter` beside a paused turn (`stale`), and a paused turn beside an older open turn under `openAfter` and a row under `waitingAfter` (`retrying`); a waiting row before and after the cutover, in cooldown and after it, with an open turn, and with a later stage reply counted from the row; `legacy`, `exempt` and `answered` rows not read. The verdict: each row at its threshold, precedence, and `detail` carrying ids and an age only.
-- Stalled workflows: each verdict over a fake reader, precedence and the read deadline; the read's query, sample and missing capability over a fake connection; and on the dev server, in a namespace of the test's own, a workflow whose tasks really fail warning `wedged`, then passing once it recovers or is terminated.
-- Memory: each transition of the recall machine, probes at their interval and one at a time, a failure at boot with no traffic, an aborted recall, three unexplained failures warning without skipping; a turn that skips recall while `down`, counts it and tells the model; the operations read's request, and its verdicts at their thresholds.
+Each check's verdicts are unit tests over fake reads, at the thresholds' boundaries and for most precedences between rows (`src/liveness/*.test.ts`). What the reads rely on is tested against the real thing: the open-turn query on PGlite, and on the Temporal dev server the cron runs (paused, deleted, never-ending and terminated ones included) and a workflow whose tasks really fail, in a namespace of its own (`src/temporal/cron-runs.integration.test.ts`, `stalled-workflows.integration.test.ts`). The adapter's tests cover one case per row of the `getUpdates` outcome table, and that no `code` carries the request URL; the web server's (`src/web/server.test.ts`), that no `/health` body carries a `detail`.
