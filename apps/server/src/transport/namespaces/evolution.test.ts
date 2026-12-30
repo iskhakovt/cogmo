@@ -129,6 +129,30 @@ describe("evolution namespace", () => {
     expect(res._unsafeUnwrap()).toEqual({ status: "skipped", reason: "drained_zero" });
   });
 
+  it.each([
+    [{ remaining: 4 }, { remaining: 6 }, 6],
+    [{ remaining: null }, { remaining: 0 }, null],
+  ])("triggerReflection: %o and %o leave %s turns", async (corrections, memories, left) => {
+    const trigger = vi.fn().mockResolvedValue({
+      status: "processed",
+      eventId: "evt-99",
+      corrections: {},
+      memories: {},
+      drained: {},
+      turns: { corrections, memories },
+      followUp: "delayed",
+      followUpSent: true,
+    });
+    const { evolution } = buildEvolutionTransport({
+      identity: { userId: "user-1" },
+      session: { conversationId: "c1" },
+      conv: { id: "c1", userId: "user-1" },
+      triggerReflection: trigger,
+    });
+    const res = await evolution.triggerReflection("h", "addr");
+    expect(res._unsafeUnwrap()).toMatchObject({ turnsLeft: left });
+  });
+
   it("triggerReflection: processed → emits eventId + counts", async () => {
     const trigger = vi.fn().mockResolvedValue({
       status: "processed",
@@ -136,6 +160,12 @@ describe("evolution namespace", () => {
       corrections: { extracted: 1, reinforced: 2, promoted: 3, retired: 6, reset: 9 },
       memories: { extracted: 4, skippedForUnseenRules: 1 },
       drained: { drained: 5, withheld: 7, deferredToFirstParty: 8 },
+      turns: {
+        corrections: { remaining: 4, modelCalls: 3 },
+        memories: { remaining: 6, modelCalls: 3 },
+      },
+      followUp: "immediate",
+      followUpSent: true,
     });
     const { evolution } = buildEvolutionTransport({
       identity: { userId: "user-1" },
@@ -153,6 +183,10 @@ describe("evolution namespace", () => {
       skippedForUnseenRules: 1,
       deferredToFirstParty: 8,
       ruleChanges: { extracted: 1, reinforced: 2, promoted: 3, retired: 6, reset: 9 },
+      // The two phases read the same turns, so the larger count is the turns left.
+      turnsLeft: 6,
+      followUp: "immediate",
+      followUpSent: true,
     });
   });
 });

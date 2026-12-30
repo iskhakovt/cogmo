@@ -19,7 +19,7 @@ import { type HandoverStepsDeps, handoverSteps } from "../agent/cutover/handover
 import type { CodingSandboxAtCutover } from "../agent/cutover/rearm-coding-tasks.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
 import { createDebounceRouterActivities, debounceRouterFunction } from "../agent/debounce.js";
-import { observerFunction } from "../agent/evolution/index.js";
+import { observerFunctions } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGatePrompt } from "../agent/pipeline/load-gate-prompt.js";
@@ -134,7 +134,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...pipelineStageFunctions(),
     ...pipelineGateFunctions(),
     pipelineGatePromptFunction,
-    observerFunction(),
+    ...observerFunctions(),
     cooldownLapseWakeFunction,
     ...turnFunctions(),
   ];
@@ -232,7 +232,7 @@ export async function bootstrapRuntime(
   const agentTools = createAgentTools(core, webTools, opts);
   const timing = sessionTiming();
   const mcpRegistry = await startMcpRegistry(core);
-  const triggers = createConversationTriggers(core, agentTools);
+  const triggers = createConversationTriggers(core, publisher, agentTools);
 
   // The cutover's re-arm, under the bootstrap lock, before the relay and the
   // channels admit anything and before `serve` starts the worker

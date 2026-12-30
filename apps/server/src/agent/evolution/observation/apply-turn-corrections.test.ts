@@ -31,6 +31,7 @@ const REINFORCE: CorrectionItem = {
 function args() {
   return {
     observationId: "obs-1",
+    saidAt: new Date(),
     corrections: {
       items: [REINFORCE],
       rulesByLabel: new Map([["R1", { ...RULE, setByUser: false }]]),

@@ -158,7 +158,7 @@ Identity, `# User` (core memory), `# Tools`, `# Capabilities`, `# Rules` and the
 
 **Rules open an epoch.** The Observer's graduation, an operator and the user's explicit instruction all change rules. Each change reaches the model with system authority, at the cost of one uncached prefix per open conversation.
 
-**Rule order** `[confirmed]`. `# Rules` lists rules by section, then scope, then priority, then id, newest first ([evolution.md → Precedence](evolution.md#precedence-confirmed)). The id keeps correction rules, which share priority 100, in one order across the Observer's in-place updates.
+**Rule order** `[confirmed]`. `# Rules` lists rules by section, then scope, then priority, then the rule stated last (`stated_at`), then id, newest first ([evolution.md → Precedence](evolution.md#precedence-confirmed)). Correction rules all share priority 100, so one stated again can move ahead of the others and open a `configuration` epoch.
 
 **An epoch opens** at:
 

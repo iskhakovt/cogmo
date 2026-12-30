@@ -256,11 +256,13 @@ ${memoryRules.map((r) => `- ${r}`).join("\n")}
 /**
  * Build the extraction system prompt for one turn. Customs are templated into
  * the compartment section verbatim; pass `[]` for the core-only version.
- * `memoryRules` are the live `memory`-category rules the fire's profile sees.
+ * `memoryRules` are the live `memory`-category rules the fire's profile sees,
+ * and `saidOn` the turn's date, last so that the rest stays a shared prefix.
  */
 export function buildMemoryExtractionPrompt(
   customs: ReadonlyArray<CompartmentDefinition>,
   memoryRules: ReadonlyArray<string>,
+  saidOn: string,
 ): string {
   return `You are a memory extraction engine. Your job is to analyze one turn of a conversation between a user and an AI assistant, and extract facts worth storing in long-term memory. For each fact, assign three independent classifications: network, compartment, and trust tier.
 
@@ -286,7 +288,11 @@ Classify each fact into exactly one tier:
 
 ${TRUST_DEFINITIONS}
 
-${memoryRulesSection(memoryRules, "Extract nothing a rule forbids.")}${EXTRACTION_RULES}`;
+${memoryRulesSection(memoryRules, "Extract nothing a rule forbids.")}${EXTRACTION_RULES}
+
+## The Turn's Date
+
+The turn took place on ${saidOn}, which may be long ago. Read relative dates in it ("tomorrow", "last week", "in June") against that date, and write the calendar date they mean in the fact.`;
 }
 
 /**

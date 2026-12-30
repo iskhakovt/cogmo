@@ -126,7 +126,7 @@ The run and its finished stages stay, and only the current stage starts again:
 |-|-|
 | Events recorded and not published | The relay |
 | **An `owed` reply delivery** | The reconciler, changed: an unknown owner of a row created before the current handover is lost with its Temporal, so the reply is sent, up to 50 a run, every 5 minutes. A later row's is left, as today. The scan reads only rows younger than the namespace's retention (720 h): an older reply stays in the transcript alone |
-| Boundary holds; skill runs; Observer fires; Schedules and cron ticks | `boundary-janitor`; `skill-runs-sweeper`; the next idle timer; the Schedules' reconcile at boot, and the tickers' due rows |
+| Boundary holds; skill runs; Observer fires; Schedules and cron ticks | `boundary-janitor`; `skill-runs-sweeper`; the next idle timer, or `cogmo observer backlog --send` for conversations that won't have one; the Schedules' reconcile at boot, and the tickers' due rows |
 
 ## The command
 

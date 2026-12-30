@@ -4,7 +4,7 @@ How cogmo routes LLM calls to different providers and manages their credentials.
 
 ## Problem
 
-A user may want to call Claude via Anthropic directly, via OpenRouter (cheaper, different rate limits), or use OpenAI/xAI/DeepSeek entirely. The provider choice, credentials, and endpoint differ — but the agent loop, prompt assembly, and tool system are provider-agnostic. The system needs a config layer that maps "profile wants model X" → "call provider Y with credentials Z."
+The same model may be served by Anthropic directly or by OpenRouter, and others by OpenAI, xAI or DeepSeek. Provider, credentials and endpoint differ, while the agent loop, prompt assembly and tools are provider-agnostic. This layer maps "the profile wants model X" to "call provider Y with credentials Z".
 
 ## Architecture
 
@@ -21,17 +21,19 @@ Both implement `LlmProvider` — the agent loop and orchestrator are provider-ag
 
 ```typescript
 interface LlmProvider {
+  readonly name: string;
   chat(params: ChatParams, options?: ChatOptions): Promise<LlmResponse>;
   chatStream(params: ChatParams, options?: ChatOptions): AsyncIterable<ChatStreamFrame>;
   countTokens(params: CountTokensParams): Promise<number>;
+  attachmentLimits(contextWindow: number): AttachmentLimits;   // a chain answers with its candidates' strictest
 }
 ```
 
-`chatStream` yields content frames (`text_delta`, `thinking_delta`, and `tool_start` with complete parsed input), then one `done` frame carrying `{ stopReason, model, usage }`. A failure throws from the iterator. A consumer that stops early, by `break` or a throw in its loop body, returns the iterator: the adapter's generator leaves the SDK stream's loop, which aborts the request, and ends the span.
+`chatStream` yields content frames (`text_delta`, `thinking_delta`, and `tool_start` with complete parsed input), then one `done` frame carrying `{ stopReason, model, usage }`, and `inputTransformations` when the provider reported any. A failure throws from the iterator. A consumer that stops early, by `break` or a throw in its loop body, returns the iterator: the adapter's generator leaves the SDK stream's loop, which aborts the request, and ends the span.
 
-The metadata rides in the stream because the agent loop, the only consumer, drains every frame anyway: one iterable settles on every path by construction, and the fallback wrapper passes it through with `for await`. It is the provider-level shape of the Vercel AI SDK (`doStream`, whose last part is `finish`) and of OpenAI's final usage chunk. The loop fails an iteration whose stream ends without `done` or sends anything after it.
+The metadata rides in the stream because the agent loop, the only consumer, drains every frame anyway: one iterable settles on every path by construction, and the fallback wrapper passes it through with `for await`. The loop fails an iteration whose stream ends without `done` or sends anything after it.
 
-**A reply the provider didn't finish is a failure.** `[confirmed]` An adapter yields `done` only once the provider has marked the reply complete; otherwise it throws `UnfinishedReplyError`, which has no HTTP status and so is retried as the dropped connection it stands for (Class A in [agent-resilience.md](agent-resilience.md)). A retry takes back what the failed attempt streamed. The usage the provider reported is recorded all the same.
+**A reply the provider didn't finish is a failure.** `[confirmed]` An adapter yields `done` only once the provider has marked the reply complete; otherwise it throws `UnfinishedReplyError`, which has no HTTP status and so is retried as the dropped connection it stands for (Class A in [agent-resilience.md](agent-resilience.md)). A retry asks the channel to take back what the failed attempt streamed ([turn-workflow.md](turn-workflow.md) → Streaming and delivery has the limits). The usage the provider reported is recorded all the same.
 
 - **Anthropic:** a `message_delta` with a stop reason, or `message_stop`. Every content block comes before both.
 - **OpenAI-compatible:** a finish reason, or the closing usage chunk (`choices: []`, with no choices after it), which OpenAI doesn't send for an interrupted stream. The chunk counts because some servers finish a reply without a reason (reported for some Groq models); it is then read as `end_turn`. Usage on a chunk that has choices doesn't count, since a server may send it with every chunk.
@@ -43,7 +45,7 @@ The metadata rides in the stream because the agent loop, the only consumer, drai
 - They throw their own `APIUserAbortError`; the adapter throws the reason instead (`src/llm/abort.ts`).
 - They end an aborted stream quietly, as if it had finished, and the Anthropic SDK first yields the events it had buffered from the current network chunk (the OpenAI SDK checks the signal between lines). The adapters check the signal after the SDK's last event, and the Anthropic adapter before each one, so nothing past the abort is yielded, a `done` frame for the cut-off response included.
 
-The degraded-reply synthesis is the one caller that passes a signal: its 5-second cap (see [agent-resilience.md](agent-resilience.md) → Tools-free synthesis on degrade).
+A tool call and the turn's model call pass their activity's cancellation signal; turn preparation, which may summarize, doesn't. The degraded-reply synthesis passes its 5-second cap (see [agent-resilience.md](agent-resilience.md) → Tools-free synthesis on degrade).
 
 `OpenAICompatibleProvider` maps three request parameters by OpenAI model family, matched by bare or fine-tuned model id on any host (`modelFamilyParams`):
 
@@ -51,7 +53,7 @@ The degraded-reply synthesis is the one caller that passes a signal: its 5-secon
 - **Reasoning effort.** From GPT-5.5, Chat Completions rejects function tools at any effort but `none` (GPT-5.6 onward also at their default), and every reasoning model rejects a `temperature` other than 1 except at `none`. A request with tools or a temperature to a model with a `none` effort (GPT-5.1 onward, except the Astra tier and `chat-latest`) goes at `none`; any other request keeps the model's default. So those models' tool turns run without reasoning, and the degraded-reply synthesis (`temperature: 0`) answers quickly within its 5-second cap.
 - **Temperature.** Sent at `none`, and dropped with a once-per-model warning from every other request to a reasoning model.
 
-Reasoning text an endpoint returns outside the reply — `reasoning_content` (DeepSeek, Venice, vLLM) or `reasoning` (OpenRouter), on the message or each stream delta — is not forwarded. The adapter measures it instead: the chat span carries `cogmo.llm.reasoning_chars`, stamped however the call ends, so a stream cut off mid-thought still shows how long the model had been thinking; and a reported `completion_tokens_details.reasoning_tokens` becomes `Usage.reasoningTokens`, a subset of `outputTokens`, on the span as `gen_ai.usage.reasoning.output_tokens` and in the turn's summed usage on the `agent loop complete` log line. `[confirmed]`
+Reasoning text an endpoint returns outside the reply — `reasoning_content` (DeepSeek, Venice, vLLM) or `reasoning` (OpenRouter), on the message or each stream delta — is not forwarded. The adapter measures it instead: the chat span carries `cogmo.llm.reasoning_chars`, stamped however the call ends, so a stream cut off mid-thought still shows how long the model had been thinking; and a reported `completion_tokens_details.reasoning_tokens` becomes `Usage.reasoningTokens`, a subset of `outputTokens`, on the span as `gen_ai.usage.reasoning.output_tokens` and in the iteration's stored usage. `[confirmed]`
 
 The Responses API keeps reasoning on tool calls but is a separate wire protocol this adapter doesn't speak. GPT-6 Astra has no `none` effort and takes tools only there, so it can't serve chat turns.
 
@@ -78,13 +80,13 @@ llm_providers (
 )
 ```
 
-**`type`** is a `pgEnum` adapter discriminator — maps to which class to instantiate. Two values today; a third (e.g., `"google"` for Gemini) adds one constructor branch *and* an `ALTER TYPE ... ADD VALUE` migration, both shipped together (no runtime cost). The enum gives the TS column a literal-union type and makes `switch(row.type)` in `buildProvider` exhaustive without `assertNever`.
+**`type`** is a `pgEnum` adapter discriminator — maps to which class to instantiate. Two values today; a third (e.g., `"google"` for Gemini) adds one constructor branch *and* an `ALTER TYPE ... ADD VALUE` migration, both shipped together (no runtime cost). The enum gives the TS column a literal-union type and makes `switch(row.type)` in `buildAdapter` exhaustive without `assertNever`.
 
-**`base_url`** is NULL for providers that use their SDK's default endpoint (Anthropic). Required for OpenAI-compatible providers (OpenRouter, xAI, custom).
+**`base_url`** is NULL for providers that use their SDK's default endpoint (Anthropic). Required for OpenAI-compatible providers (OpenRouter, xAI, custom); no CHECK enforces that, so a row without one fails at the model's first call with `ProviderConfigError`.
 
 **`secret_id`** references the `secrets` table (see [infrastructure.md](infrastructure.md) → Secrets). Decoupled from the provider row so the same key can serve multiple providers (e.g., one OpenRouter key for both Claude-via-OpenRouter and GPT-via-OpenRouter).
 
-**`attrs`** JSONB for provider-specific config (`ProviderAttrsSchema`): `cacheDialect`, `headers`, `prefixMismatchBehavior`. `cacheDialect` (`openrouter` \| `openai` \| `xai` \| `none`) says which caching and routing hints an OpenAI-compatible endpoint takes for a cache intent. The `openrouter` provider type sets `openrouter`, and `addProvider` derives it from the base URL's host when the caller names none; absent reads as `none`, and Anthropic rows carry none. See [prompt-caching.md](prompt-caching.md) → Adapter mapping. `[confirmed]` An Anthropic row's `prefixMismatchBehavior` (`drop_block` \| `error`, `PrefixMismatchBehaviorSchema`), unset by default, goes out as `thinking.block_binding.prefix_mismatch_behavior` on messages and counts, from a first-party row only, to the models on the adapter's preserved-thinking list; a row pointing elsewhere logs a warning. Absent sends no field and keeps the account's default, and so does a value the API doesn't take, which reads as absent with a warning rather than failing the row ([prompt-caching.md](prompt-caching.md#server-side-controls-confirmed) → Server-side controls).
+**`attrs`** JSONB for provider-specific config (`ProviderAttrsSchema`): `cacheDialect`, `headers`, `prefixMismatchBehavior`. No command or wizard step sets the last two, so they take SQL. `cacheDialect` (`openrouter` \| `openai` \| `xai` \| `none`) says which caching and routing hints an OpenAI-compatible endpoint takes for a cache intent. The `openrouter` provider type sets `openrouter`, and `addProvider` derives it from the base URL's host when the caller names none; absent reads as `none`, and Anthropic rows carry none. See [prompt-caching.md](prompt-caching.md) → Adapter mapping. `[confirmed]` An Anthropic row's `prefixMismatchBehavior` (`drop_block` \| `error`, `PrefixMismatchBehaviorSchema`), unset by default, goes out as `thinking.block_binding.prefix_mismatch_behavior` on messages and counts, from a first-party row only, to the models on the adapter's preserved-thinking list; a row pointing elsewhere logs a warning. Absent sends no field and keeps the account's default, and so does a value the API doesn't take, which reads as absent with a warning rather than failing the row ([prompt-caching.md](prompt-caching.md#server-side-controls-confirmed) → Server-side controls).
 
 ### Model → Provider routing
 
@@ -143,81 +145,42 @@ The `UNIQUE (model, position)` constraint prevents ambiguous ties. Adding a fall
 profiles (
   ...
   model               TEXT NOT NULL,      -- main conversational model
-  summarization_model  TEXT,              -- null = use main model
+  summarization_model TEXT,               -- null = use main model
+  extraction_model    TEXT,               -- null = use main model
   ...
 )
 ```
 
-Profiles declare **what model** they want, not **which provider** serves it. Named columns for well-known roles (default, summarization). Adding a role = adding a nullable column. If roles proliferate beyond 3-4, promote to a `profile_models` join table.
-
-`summarization_model` replaces the `SUMMARIZATION_MODEL` env var — it's a per-profile concern, not a system-wide one.
+Profiles declare **what model** they want, not **which provider** serves it. Named columns for well-known roles (default, summarization, extraction). Adding a role = adding a nullable column. If roles proliferate beyond 3-4, promote to a `profile_models` join table.
 
 **Editing `profiles.model`:** the wizard seeds initial values, but profiles are also editable at runtime via `Transport.profiles.update` (e.g., Telegram `/model <model>`). Updates validate that the chosen model exists in `model_providers` AND has `user_selectable = true` — anything else returns `model_unavailable`. Each `messages` row records the model that produced it (`messages.model`), so changing `profiles.model` doesn't lose history. See [transport/adapters.md](transport/adapters.md) → Profile admin and [transport/overview.md](transport/overview.md) → Profile and Model Stamping.
 
 ## Model policy
 
-`model_providers.user_selectable` is the org-level policy gate. Two consumers care:
+`model_providers.user_selectable` is the org-level policy gate. Its consumers:
 
 - **`Transport.models.list()`** filters to `user_selectable = true` for the `/model` picker.
-- **`Transport.profiles.update({ model })`** validates the new model is `user_selectable`.
+- **`Transport.profiles.create` and `update`** accept only a `user_selectable` model.
 
 Use cases for `user_selectable = false`:
 
 - **Internal models** — a cheap haiku used for summarization or extraction shouldn't appear as a user-pickable conversational model.
 - **Experimental/preview models** — admin wants to route them via `model_providers` without exposing them to users until validated.
-- **Deprecation** — flip the flag to retire a model from the picker without removing the routing entry; existing profiles keep working until the user picks a different one.
+- **Deprecation** — clear the flag on every route of a model to retire it from the picker without removing the routes, which still serve it; existing profiles keep working until the user picks a different one.
 
-Admin toggles via psql or the wizard. There is no Transport mutation for `user_selectable` in v0 — model policy is out-of-band.
+Setup and `cogmo model add` create every row selectable; only SQL turns `user_selectable` off (`todo.md`).
 
-`profile.summarization_model` is not gated by `user_selectable` — it's an internal field set at profile creation/edit time, and admins control whether end users can edit profile fields beyond `model` via the broader profile ACL (see [transport/adapters.md](transport/adapters.md) → Profile admin).
+`summarization_model` and `extraction_model` are not gated by `user_selectable`: no Transport method sets them.
 
 ## Provider dispatch
 
-Dispatch is **per turn**, not per bootstrap. Bootstrap builds a resolver — a function `(model: string) => Promise<LlmProvider>` — and hands it to `handle-message` and the Observer. Each turn reads the snapshot's model and calls the resolver, so a profile that targets `claude-sonnet-4-6` lands on `AnthropicProvider` while a sibling profile that targets `x-ai/grok-4` on the same conversation table lands on `OpenAICompatibleProvider` — both running in the same process. This is what makes per-profile cross-provider configuration actually work; bootstrap-only resolution silently mis-routes the moment `/model` switches to a model the bootstrap provider can't serve.
+Dispatch is **per turn**, not per bootstrap. Bootstrap builds a resolver — a function `(model: string) => Promise<ResolvedLlm>`, the adapter and the primary row's limits — and hands it to everything that calls a model: the turn, the Observer, compaction, sub-agents and pipelines. Each turn reads the snapshot's model and calls the resolver, so a profile that targets `claude-sonnet-4-6` lands on `AnthropicProvider` while a sibling profile that targets `x-ai/grok-4` on the same conversation table lands on `OpenAICompatibleProvider` — both running in the same process. Resolving once at boot would misroute as soon as `/model` picked a model that provider can't serve.
 
-The resolver memoizes by model. The first time a model is seen the resolver reads `model_providers`, decrypts each row's secret, and constructs the adapter chain; every subsequent turn for the same model is a `Map` lookup. Adapter instances and decrypted secrets are immutable for a given row, and the single-user deployment never has competing writers, so cache invalidation is unnecessary — DB changes to `model_providers` / `llm_providers` / `secrets` take effect on next process restart. Hot-reload is deferred until there's a workflow that demands it.
+The resolver memoizes by model. The first time a model is seen the resolver reads `model_providers`, decrypts each row's secret, and constructs the adapter chain; every subsequent turn for the same model is a `Map` lookup. Adapter instances and decrypted secrets are immutable for a given row, and the single-user deployment never has competing writers, so a resolved model stays cached: DB changes to `model_providers` / `llm_providers` / `secrets` take effect on next process restart. A failed resolution isn't kept, so a missing route or credential can be fixed without one. Hot-reload is deferred until there's a workflow that demands it.
 
-Every candidate in `listProvidersForModel(model)` is wrapped in a `FallbackLlmProvider` (see [Fallback](#fallback-confirmed)) — consumers receive a plain `LlmProvider` and never see the chain, even when there is only one row (in which case the wrapper is a no-op pass-through).
+Every candidate in `listProvidersForModel(model)` is wrapped in a `FallbackLlmProvider` (see [Fallback](#fallback-confirmed)) — consumers receive a plain `LlmProvider` and never see the chain, even when there is only one row (which then has no next candidate to try).
 
-```typescript
-type LlmProviderResolver = (model: string) => Promise<LlmProvider>;
-
-function createDbProviderResolver(deps: {
-  agentStore: AgentStore;
-  secretsStore: SecretsStore;
-}): LlmProviderResolver {
-  const cache = new Map<string, Promise<LlmProvider>>();
-  return (model) => {
-    const hit = cache.get(model);
-    if (hit) return hit;
-    const built = buildProvider(model, deps).catch((err) => {
-      cache.delete(model); // don't poison on transient failures
-      throw err;
-    });
-    cache.set(model, built);
-    return built;
-  };
-}
-
-async function buildProvider(model: string, deps): Promise<LlmProvider> {
-  // 1. Find every provider for this model, ordered by position (primary first)
-  const rows = await deps.agentStore.listProvidersForModel(model);
-  if (rows.length === 0) throw new Error(`No provider configured for "${model}"`);
-
-  // 2. Construct an adapter per row (each has its own credential)
-  const providers = await Promise.all(rows.map(async (row) => {
-    const apiKey = await deps.secretsStore.getSecretById(row.secretId);
-    return row.type === "anthropic"
-      ? new AnthropicProvider(apiKey, row.baseUrl)
-      : new OpenAICompatibleProvider(row.name, { apiKey, baseURL: row.baseUrl, ... });
-  }));
-
-  // 3. Wrap the ordered list in a fallback provider
-  return new FallbackLlmProvider(providers);
-}
-```
-
-`handle-message` resolves the turn's model in each activity that calls it, and uses the returned provider for streaming, summarization, and `countTokens`. When `summarization_model` differs from `model`, summarization gets its own resolution — which can land on a different provider entirely (e.g., main turn on Anthropic, summarization on a cheap haiku via OpenRouter). The Observer fixes its extraction model once per fire, and each of its activities resolves that model.
+`handle-message` resolves the turn's model in each activity that calls it, and uses the returned provider for streaming, summarization, and `countTokens`. When `summarization_model` differs from `model`, summarization gets its own resolution — which can land on a different provider entirely (e.g., main turn on Anthropic, summarization on a cheap haiku via OpenRouter). The Observer fixes its extraction model once per fire, and each activity that calls it resolves it.
 
 ## Fallback `[confirmed]`
 
@@ -232,7 +195,7 @@ Errors are classified by duck-typing a numeric `status` field on the thrown `Err
 | Class | Statuses | Behaviour |
 |-|-|-|
 | **transient** | no status (network/DNS/TLS/timeout), 408, 425, 429, all 5xx | try the next candidate |
-| **permanent** | 400, 401, 403, 404, 409, 422, any other 4xx | propagate (no fallback) |
+| **permanent** | 400, 401, 403, 404, 409, 422, any other 4xx; `ProviderProtocolError` (a reply that arrived but can't be used) and `RefusalError`, which carry no status | propagate (no fallback) |
 
 Non-Error throws (strings, objects) are treated as **permanent** — the caller is misusing the SDK. The classifier (`isRetriableProviderError`) is a pure function and is covered by a table-driven test.
 
@@ -246,13 +209,13 @@ Every candidate in `listProvidersForModel(model)` is tried in position-ASC order
 
 ### Streaming
 
-Streaming fallback applies **only to pre-stream failures**. The wrapper iterates the candidate's stream with `for await` inside a try/catch — if it fails with a transient error before its first frame is forwarded, we move to the next candidate. Once a frame has been yielded to the consumer, we are committed: mid-stream errors propagate and the partial output stays in history. A consumer that stops early returns the wrapper's stream, and `for await` returns the candidate's in turn, so the candidate's request is aborted.
+Streaming fallback applies **only to pre-stream failures**. The wrapper iterates the candidate's stream with `for await` inside a try/catch — if it fails with a transient error before its first frame is forwarded, we move to the next candidate. Once a frame has been yielded to the consumer, we are committed: mid-stream errors propagate, the loop classifies them and repairs, retries, degrades or ends the turn ([agent-resilience.md](agent-resilience.md)), and a retry asks the channel to take back what the failed attempt streamed. A consumer that stops early returns the wrapper's stream, and `for await` returns the candidate's in turn, so the candidate's request is aborted.
 
 This rule avoids two failure modes: yielding duplicated content (the agent sees the primary's tokens then restarts on the fallback), and losing context mid-turn (a tool call emitted by the primary, then a different model continuing from where it didn't start). Pre-stream recovery is safe because nothing has been committed yet.
 
 ### Observability
 
-- `logger.warn` per fallback transition — fields: `op`, `fromProvider`, `toProvider`, `err` (the error's class, HTTP status, network code and stack frames, as `loggableError` reads them) and `providerCode` (the provider's own error code or type, when it is a documented one). One line per hop, easy to grep.
+- `logger.warn` per fallback transition, with `op`, `fromProvider`, `toProvider`, `err` (the error's class, HTTP status, network code and stack frames, as `loggableError` reads them) and `providerCode` (the provider's own error code or type, when it is a documented one). One line per hop, easy to grep.
 - `logger.error` when the chain exhausts — fields: `op`, ordered `attempts` list with each provider's name, `err` and `providerCode`.
 - A provider's message can quote the prompt, so neither line records it. `AllProvidersFailedError.attempts` carries the errors themselves for programmatic inspection.
 
@@ -271,7 +234,7 @@ Models that think by default (adaptive on Sonnet 5, Sonnet 5.5 and Haiku 5.5, al
 
 ## Validation
 
-The setup wizard validates each provider by calling `GET /v1/models` (standard across OpenAI-compatible APIs) or Anthropic's equivalent. This is free (no tokens consumed), confirms the API key works, and returns the list of available models — which the wizard uses to auto-populate `model_providers` entries.
+The setup wizard validates each provider by calling `GET /v1/models` (standard across OpenAI-compatible APIs) or Anthropic's equivalent. This is free (no tokens consumed) and confirms the API key works. It is best-effort: a failed check doesn't stop the save. A second call lists the models, from which the operator picks the ones to route; with no list, they type an id.
 
 Validation status is tracked on the **secret** (`secrets.validated_at`), not on the provider row — the credential is what gets validated, not the provider config.
 
@@ -279,8 +242,8 @@ Validation status is tracked on the **secret** (`secrets.validated_at`), not on 
 
 Model limits (context window + max output tokens) come from a three-layer resolver in `src/llm/models.ts:resolveLimits(model, rowLimits)`. Layers, in priority order:
 
-1. **DB row override.** `model_providers.context_window` and `model_providers.max_output_tokens` (nullable). Set by the setup wizard or `cogmo model add` when an operator wants to pin explicit limits. Layered per-column: a row that sets only `max_output_tokens` still falls through to the next layer for `context_window`.
-2. **Model catalog.** Two sources pruned to the two fields we consume, ~3,700 models:
+1. **DB row override.** `model_providers.context_window` and `model_providers.max_output_tokens` (nullable). Set by `cogmo model add` when an operator pins explicit limits, and by the setup wizard for an OpenRouter model picked there, from the limits OpenRouter lists for it; a limit set this way doesn't follow the catalog's refresh. Layered per-column: a row that sets only `max_output_tokens` still falls through to the next layer for `context_window`.
+2. **Model catalog.** Two sources pruned to the two fields we consume. An entry's output limit is the smallest of the published one, a quarter of the context window, and 64,000, so a model whose output limit equals its context still has an input budget; an entry left with none is dropped.
    - **LiteLLM's community registry** (`src/llm/litellm-upstream.ts`) supplies every key outside the `openrouter/` namespace.
    - **OpenRouter's model list** (`/api/v1/models`, `src/llm/openrouter-models.ts`) supplies `openrouter/<id>`, which LiteLLM does not publish. The context window is the smaller of the model's `context_length` and its top provider's, and the output limit is the top provider's `max_completion_tokens`, or the context window when none is published, under the same caps as LiteLLM's entries.
 
@@ -289,12 +252,12 @@ Model limits (context window + max output tokens) come from a three-layer resolv
    - **Bundled.** `data/litellm-models.json`, regenerated from both sources with `pnpm tsx scripts/refresh-litellm-models.ts` and shipped with each release. It answers before the first refresh, when the refresh is off, and for ids the live copy lacks (retired or dropped upstream).
 
    The loader (`src/llm/litellm-data.ts`) normalizes lookup keys through a small alias ladder — `x-ai/grok-4.3` tries `openrouter/x-ai/grok-4.3` and then `xai/grok-4.3`, `openrouter/<x>` strips the prefix, etc. — so within each copy an OpenRouter slug finds the entry LiteLLM keys under the exact id, then OpenRouter's own, then a vendor-direct one. The whole ladder runs against the live copy before the bundled one, so a live entry under any alias beats a bundled one.
-3. **Conservative default.** 128k context / 4k max output, with a one-time `WARN` log per unknown model. Compaction errs on the side of firing too early rather than overrunning the upstream's real limit.
+3. **Conservative default.** 128k context / 4k max output, with a `WARN` log once per model that takes both limits from here. Compaction errs on the side of firing too early rather than overrunning the upstream's real limit.
 
-`resolveLimits` never throws — unknown models silently fall to the default. `getModelLimits` no longer exists; callers receive limits as a `ResolvedLlm` from `LlmProviderResolver` (the resolver loads `model_providers` once per turn and surfaces the primary row's columns alongside the adapter).
+`resolveLimits` never throws — unknown models fall to the default. Callers receive the row's limits in the `ResolvedLlm`. In a fallback chain the primary row's limits apply, whichever candidate answers.
 
 `cogmo model list` prints each routing row's effective limits with the source (`db`/`litellm`/`default`, where `litellm` is the model catalog whichever source supplied the entry), so operators can see why compaction behaves the way it does. On stderr, it says whether `litellm` read a live catalog and when that catalog was fetched, or that the refresh is off.
 
 ## Ecosystem context
 
-The routing table pattern follows **LiteLLM** (`model_list` with provider-prefixed model strings and priority), **OpenRouter** (request-time `provider.order` for the same model across upstream providers), and **Dify** (separate `provider_models` table per tenant). Cogmo's schema is the minimal single-user variant — one `model_providers` table with position-based ordering replaces LiteLLM's YAML config and Dify's 7-table schema.
+The routing table follows LiteLLM's `model_list`, OpenRouter's `provider.order` and Dify's `provider_models`, reduced to one table with an order for a single user.
