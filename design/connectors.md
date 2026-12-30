@@ -178,7 +178,7 @@ dispatched ──► accepted ──► completed | failed | cancelled | invalid
 | `publish` | 5 min | — |
 | `release` | 10 min | — |
 
-A job run again after `timed_out` keeps its `job_id`, so a connector that still holds it re-sends `cancelled` (rule 2), and that outcome sticks. Slice 2 settles this first (`todo.md`).
+A job run again after `timed_out` keeps its `job_id`, so a connector that still holds it re-sends `cancelled` (rule 2), and that outcome sticks. One run again after `invalid_result` gets the same bad result back, so the release sweep could loop on it. Slice 2 settles this first (`todo.md`).
 
 The connector enforces `token_budget` inside the turn. The hub also cancels a turn whose reported input and output tokens together pass it, which resolves `timed_out` with `cap: "token_budget"`. `Usage.input_tokens` counts input not read from or written to the prompt cache, as the Claude CLI's `result.usage.input_tokens` does, so both paths store the same figures. An absent budget is none, and an absent count adds nothing.
 
@@ -213,7 +213,7 @@ The `coding_tasks` state machine and its claims are unchanged, along with the pl
 | `openPullRequest`, `recordPrOpened`, the other transitions and owed events | unchanged; verify resolves the GitHub identity for `openPullRequest` only |
 | the exit's `releaseTaskSandbox` and `teardownTaskWorktree` | one activity dispatches `release` |
 
-**Open: the install step.** On the sandbox path verify is three container sessions: `stageTree` commits the tree and runs the repo's `verify_install_command`, the suite runs without a network or credentials, and `publishTree` pushes. A failed install is tried again after waits of 2 minutes to 2 hours ([coding-delegation.md](coding-delegation.md)). `VerifySpec` carries one command and a timeout, so the contract has no place for the install command, for its retries, or for the promise that the suite sees no credentials. Settle that before slice 2.
+**Open: the install step.** On the sandbox path verify is three container sessions: `stageTree` runs the repo's `verify_install_command`, if it has one, and commits the tree; the suite runs without credentials, and without a network when there was an install command; `publishTree` pushes. An install that exits 75 is repeated after waits of 2 minutes to 2 hours. Any other failed install, or a failed suite, goes back to the author for a fix pass while one is left ([coding-delegation.md](coding-delegation.md)). `VerifySpec` carries one command and a timeout, so the contract has no place for the install command, for its retries, for fix passes, or for the promise that the suite sees no credentials. Settle that before slice 2.
 
 Each dispatch is an activity of its own, since workflow code does no I/O. Before the exit, a dispatch heartbeats, watches the task row and has one attempt, as the session activities do. A job does not survive a cogmo restart: the next process has no record of it, so a second attempt would find the job stopped (rule 5), or run it twice on a connector that has forgotten it (rule 2).
 
@@ -229,7 +229,7 @@ Each dispatch is an activity of its own, since workflow code does no I/O. Before
 | `BRANCH_CONFLICT`, `PUSH_AUTH_FAILED`, `PUSH_FAILED` | `branch_conflict`, `auth_failed`, `push_failed` | the connector's message |
 | `SESSION_LOST`, `WORKSPACE_FAILED`, `JOB_CONFLICT`, `UNSUPPORTED`, `UNSPECIFIED`, and `unknown` | `connector_job_failed` | code and message |
 | `cancelled` that the hub did not request | `connector_job_failed` | "cancelled by the connector" |
-| verify verdict | `verify_failed` / `verify_timed_out` | exit code and output tail (at most 8 KiB) |
+| verify verdict, with no fix pass left | `verify_failed` / `verify_timed_out` | exit code and output tail (at most 8 KiB) |
 | `invalid_result` | `connector_job_failed` | the hub's message |
 
 **Failure modes.**
@@ -289,7 +289,7 @@ The unit tier is built, apart from the mapping onto `TaskFailure`s. The rest com
 
 ## Slices `[proposed]`
 
-1. **Built.** `packages/connector-proto` and its CI checks, with the generated code excluded from Biome. `src/connector/`: the server, auth, hub, store and migration, plus its place in the shutdown order. `cogmo connector add | rotate | revoke | list`, and the unit tier. Docs: the AGENTS.md module table, `store-pattern.md`, and `infrastructure.md` → Shutdown.
+1. **Built:** the contract and its CI checks, `src/connector/`, `cogmo connector add | rotate | revoke | list`, and the unit tier.
 2. Coding on a connector: the columns, the CHECKs and the assignment variant; `revoke` refusing while a repo points at the connector; the dispatching activities; the four reasons; the session's held tasks and the release sweep; the integration test. Docs: `coding-delegation.md`'s schema block, activity table and failure-reason table.
 3. The Paseo spike, then `connectors/paseo`, the contract suite, and the protovalidate annotations.
 4. Channel connectors, after operator-facade slice 3.
