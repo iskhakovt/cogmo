@@ -1,7 +1,7 @@
 /**
  * Live: the agent loop's tool iterations read the transcript the iteration
- * before them cached — the claim prompt-caching step 1 exists for
- * (design/prompt-caching.md → Implementation Plan, step 1).
+ * before them cached — the claim the cache intent exists for
+ * (design/prompt-caching.md → Cache Intent).
  *
  * `anthropic.live.test.ts` shows the relation for plain text turns through
  * the adapter. This drives the loop's own requests
@@ -18,7 +18,7 @@
  *   set -a; . ./.env; set +a; LIVE=1 pnpm test:live
  *
  * `LIVE_MODELS` (comma-separated) runs the scenario on other models than
- * Sonnet 5, the production chat model.
+ * the seeded default.
  */
 
 import { randomUUID } from "node:crypto";

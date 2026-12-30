@@ -1,4 +1,4 @@
-Register runs the verify stage's host-side gates before its transaction (design/skills.md → Verify stage → Register-time gates). Each gate rejects with one `errors` string per finding, `<id>: skills/<name>/skill.py:<line>:<column>: <message>`, or, for a wasm-lint finding, which has no column, `wasm_lint: skills/<name>/skill.py:<line>: <message>`.
+Register runs the verify stage's host-side gates before its transaction (design/skills-deploy.md → Register-time gates). Each gate rejects with one `errors` string per finding, `<id>: skills/<name>/skill.py:<line>:<column>: <message>`, or, for a wasm-lint finding, which has no column, `wasm_lint: skills/<name>/skill.py:<line>: <message>`.
 
 - **Size:** `skill.py` within 1000 lines and 120 000 characters.
 - **Syntax:** the tree-sitter parse has no error.

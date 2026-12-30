@@ -134,7 +134,7 @@ Invariants:
 
 **The index at verify.** A `verifyInstall` that can't reach the index or a sandbox waits 2 minutes, 15 minutes, 1 hour and 2 hours, on the attempt row, and the fifth refusal parks. No author session runs meanwhile, and Abandon works throughout. `registerDraft` parks at once.
 
-**Rounds and the pre-submit.** The coding task already runs register's checks on its tip and answers a refusal with its own fix passes ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-proposed)), so most refusals spend no round. Rounds are for what register doesn't check, for a reviewer's `revise`, for a refusal the pre-submit couldn't foresee, and for a pre-submit that ran out of passes. When the pre-submit passed at the tip under the running release, verify skips the checks it made.
+**Rounds and the pre-submit.** The coding task already runs register's checks on its tip and answers a refusal with its own fix passes ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-confirmed)), so most refusals spend no round. Rounds are for what register doesn't check, for a reviewer's `revise`, for a refusal the pre-submit couldn't foresee, and for a pre-submit that ran out of passes. When the pre-submit passed at the tip under the running release, verify skips the checks it made.
 
 ### Cost bounds
 
