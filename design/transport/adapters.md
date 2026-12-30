@@ -5,7 +5,7 @@ The interface between a channel adapter and the transport layer. The first-party
 An adapter does platform IO, and reads and writes conversations through a `Transport` scoped to its channel. That alone would not confine a third-party adapter, since `AdapterDeps` hands every adapter more:
 
 - **`attachments`**: the whole `AttachmentStore`, which can list, read and delete any attachment.
-- **`codingProgress`**, where coding is enabled: the writable `CodingStore` and a transaction runner. Only Telegram uses it, to read a task's row.
+- **`codingProgress`**, whether or not coding is enabled: the writable `CodingStore`, a transaction runner and the progress streams. Only Telegram uses it, to read a task's row.
 
 ## Transport
 
