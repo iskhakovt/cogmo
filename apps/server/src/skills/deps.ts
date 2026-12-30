@@ -316,7 +316,7 @@ async function runCompile(
     // (`uv pip compile requirements.in -o requirements.lock`) and
     // ours (`uv pip compile -`), so its presence would mask
     // byte-identical resolver output as stale. Authors must use
-    // the same flag — documented in `design/skills.md`.
+    // the same flag — documented in `design/skills-runtime.md`.
     const handle = await session.execStreaming(
       [
         ...["uv", "pip", "compile", "--generate-hashes", "--no-header", "--quiet"],

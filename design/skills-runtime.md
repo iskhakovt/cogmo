@@ -51,7 +51,7 @@ One file per child under `.wasm-children/` in the skills directory. The process 
 
 ### Wasm pool `[proposed]`
 
-Unbuilt (`todo.md`, S13): each invocation forks a child and boots Pyodide. The design is pre-booted **single-use** children, so module state, `sys.modules` and MEMFS never cross tasks. The pool keeps one idle child for the empty dependency set and one per recently used lockfile hash, within the `max` it shares with the container tier; a waiter of either tier takes the slot of the least recently used idle child. Memory snapshots would cut boot from about 1 s to 115 ms, but `makeMemorySnapshot` is private API and a snapshot can't carry dependencies, so it waits for a public one.
+Unbuilt (`todo.md`, S13): each invocation forks a child and boots Pyodide. The design is pre-booted **single-use** children, so module state, `sys.modules` and MEMFS never cross tasks. The pool keeps one idle child for the empty dependency set and one per recently used lockfile hash, within the `max` it shares with the container tier; a waiter of either tier takes the slot of the least recently used idle child, the empty set's last. Memory snapshots would cut boot from about 1 s to 115 ms, but `makeMemorySnapshot` is private API and a snapshot can't carry dependencies, so it waits for a public one.
 
 ## Warm pool `[confirmed]`
 
@@ -78,7 +78,7 @@ JSON-RPC over stdin and stdout, one JSON object per line. It was chosen over HTT
 
 - Every `ctx_call` and `ctx_result` carries the `taskId`, set by the relay or the wasm bridge, **never by skill code**. The dispatcher serves a call only when it names the task in flight and that task has not returned its result; anything else is refused and logged.
 - If the channel fails between `task_result` and `task_exited`, the host reports the delivered result, since its side effects happened, and discards the worker.
-- A supervisor announcing another version, or none within 30 s, fails the worker's creation. A protocol change bumps `SUPERVISOR_PROTOCOL_VERSION` (`src/skills/protocol.ts`) and the runtime's `PROTOCOL_VERSION` together, **and so does the host coming to run something new in the image**: register's sessions have no supervisor, so an older image shows there only as `schema_import_unavailable`.
+- A supervisor announcing another version, or none within 30 s, fails the worker's creation. A protocol change bumps `SUPERVISOR_PROTOCOL_VERSION` (`src/skills/protocol.ts`) and the runtime's `PROTOCOL_VERSION` together, **and so does the host coming to run something new in the image**: register's sessions have no supervisor, so an older image shows there as a pausing refusal (`schema_import_unavailable`, or `registrar_unavailable` behind the proxy), never as a version mismatch.
 - `COGMO_SKILLS_IMAGE` defaults to the release's own tag in the release image and to `:latest` elsewhere, where a cached one may need a `docker pull`.
 
 ### Host-side worker lifecycle `[confirmed]`
@@ -121,7 +121,7 @@ supervisor   container root; subreaper, non-dumpable; holds the host channel, ne
 ```
 
 - The relay forks the task process **before it reads anything from the host**, so no process that runs skill code ever holds the host channel or inherits another task's data. The supervisor never reads host input, so the heap every later fork starts from holds none.
-- The relay stamps the task id on `ctx_call`s, delivers only `ctx_result`s that carry it, forwards one `task_result` with the id overwritten, and enforces the wall clock.
+- The relay stamps the task id on `ctx_call`s, delivers only `ctx_result`s that carry it, forwards one `task_result` with the id overwritten, and enforces the wall clock. Its expiry kills the task's processes only, so the worker stays reusable; the host's own, later deadline is what discards the worker.
 - When the relay exits, the supervisor kills and reaps everything in its subtree but the egress bridge, repeating until none is left. `PR_SET_CHILD_SUBREAPER` makes a double-forked or daemonised process findable. Then it empties what the task could write, and only then sends `task_exited`. If the subtree won't empty within 2 s it exits, and the host discards the worker.
 - The supervisor, relay and bridge are non-dumpable and run under another uid than the task, so it can't signal or trace them, or open their files through `/proc`. Task processes start a new session with `PR_SET_NO_NEW_PRIVS`.
 - The supervisor runs a GC pass before each fork: the task process reuses the numbers of the fds it closes, so inherited garbage that owns one would close the task's.
@@ -197,7 +197,7 @@ A skill declares direct Python dependencies in `SKILL.md`. Register checks the h
 
 ### Lockfile
 
-`requirements.lock` sits beside `skill.py`, in the same commit as `SKILL.md`. A coding task's `.cogmo/prepare` writes it. The manifest's `dependencies` is what the classifier reads and authors edit; the lockfile is what `uv pip sync` installs. Register proves they agree: it runs `uv pip compile --generate-hashes --no-header --only-binary :all: -` in a short-lived sandbox session, with the `uv` of the `cogmo-skills` image, and compares the bytes. Compiling by hand needs `--no-header`, since the header quotes the command line; the skills repo's `pyproject.toml` sets it.
+`requirements.lock` sits beside `skill.py`, in the same commit as `SKILL.md`. A coding task's `.cogmo/prepare` writes it. The manifest's `dependencies` is what the classifier reads and authors edit; the lockfile is what `uv pip sync` installs. Register proves they agree: it runs `uv pip compile --generate-hashes --no-header --only-binary :all: -` in a short-lived sandbox session, with the `uv` of the `cogmo-skills` image, and compares the bytes. It takes no `--constraint`: uv writes that file's path into the lockfile, so the author's bytes would not match. Compiling by hand needs `--no-header`, since the header quotes the command line; the skills repo's `pyproject.toml` sets it.
 
 #### Moving between architectures
 
@@ -234,9 +234,9 @@ The script (`src/skills/worker-container/deps.ts`): return if `.ready` exists; `
 - **A session of its own.** A populate (`populateInOwnSession`) never runs on a worker and runs no skill code. Its caller goes on once the session is deleted, or after 30 s of trying. It runs as the image's user, which owns the volume (1 CPU, 512 MiB, 256 pids, 180 s for the script). Behind the egress proxy it carries its subject's credential: the run's `populate`, or register's `verify_install`.
 - **Who may write** the volume is `SessionSpec.dependencyCache`: `readOnly: false` only for a populate session and the reaper's, `true` for every session that runs skill code. A session without the field mounts no volume. So a task activates a venv no task can change.
 - **A run** looks for `.ready` on its leased worker, as the task uid. On a miss, or a look that fails, a populate runs before the task is sent. **Register** runs one as its install session, for either tier.
-- **No code of a dependency runs before a task imports it.** The runtime's interpreter compiles the bytecode: the venv's own would run the `.pth` lines and `sitecustomize` a package brings, in the one session that can write other skills' venvs.
+- **No code of a dependency runs before a task imports it.** Bytecode is compiled at install, since tasks mount the volume read-only and would otherwise compile their dependencies at every run. The runtime's interpreter compiles it: the venv's own would run the `.pth` lines and `sitecustomize` a package brings, in the one session that can write other skills' venvs.
 - The compile, populate and reap scripts run from `/` with `UV_NO_CONFIG=1` (`DEPENDENCY_EXEC_OPTIONS`), since a `uv.toml`, `pyproject.toml` or `.python-version` in the working directory could otherwise choose the interpreter or the index.
-- **The volume's label.** The daemon creates a missing volume with `cogmo.skills_venvs=read-only`: every session that ran skill code on it mounted it read-only. A volume without the label is used, and `cogmo serve` warns at boot, since it may hold what a skill wrote.
+- **The volume's label.** The daemon creates a missing volume with `cogmo.skills_venvs=read-only`: every session that ran skill code on it mounted it read-only. A volume without the label is used, and `cogmo serve` warns at boot, since it may hold what a skill wrote. It has no `cogmo.managed` label, so the sandbox reaper leaves it alone.
 - `--only-binary=:all:` forbids source distributions, which run arbitrary code at install. A package available only as one fails at register.
 
 | Failure mode | What happens |
@@ -254,13 +254,13 @@ The task process prepends the venv's `site-packages` to `sys.path`, so a name co
 
 ### Wasm-tier packages
 
-`src/skills/pyodide-compat.ts` checks every pin of the lockfile, transitive ones included: bundled by the installed Pyodide at that exact version, or with a pure-Python wheel on PyPI. A mismatch is `wasm_incompatible_dependency`; such a skill declares `tier: container`. How the child gets them: [layer 4](#wasm-tier-boundary-confirmed). Its boot, installs included, is capped at 60 s (`worker_init_timeout`).
+`src/skills/pyodide-compat.ts` checks every pin of the lockfile, transitive ones included: bundled by the installed Pyodide at that exact version, or with a pure-Python wheel on PyPI. A mismatch is `wasm_incompatible_dependency`; such a skill declares `tier: container`. The check and its load test pass with a warning when they can't run (PyPI, Pyodide's lockfile or the cache unavailable); the schema import or the first run then surfaces a package that can't load. How the child gets them: [layer 4](#wasm-tier-boundary-confirmed). Its boot, installs included, is capped at 60 s (`worker_init_timeout`).
 
 ### Cache reachability
 
-The `skill-venvs-reaper` cron removes a `<hash>-<tag>/` directory when no `skills` row, enabled or disabled, has that `lockfile_hash` with the reaper image's own tag, after a 7-day grace. Reachability rather than LRU, since a rarely used skill would lose its venv and pay for it at the next run. A directory that becomes reachable again within a tick can be reaped once; the next invocation republishes it.
+The `skill-venvs-reaper` cron removes a `<hash>-<tag>/` directory when no `skills` row, enabled or disabled, has that `lockfile_hash` with the reaper image's own tag, once the directory was published over 7 days ago. The 7 days protect a venv a register has just installed, not one a deploy has just replaced. Reachability rather than LRU, since a rarely used skill would lose its venv and pay for it at the next run. A directory that becomes reachable again within a tick can be reaped once; the next invocation republishes it.
 
-`.uv-cache/` is pruned by `uv cache prune` on its own cadence. It outlives a uv upgrade on purpose. **Residual:** a wheel an older uv unpacked and a newer one refuses keeps installing until the cache is lost; its lockfile's next install is then refused, naming the wheel.
+`.uv-cache/` is never pruned (`todo.md`): it grows by one entry per name, version and platform. It outlives a uv upgrade on purpose. **Residual:** a wheel an older uv unpacked and a newer one refuses keeps installing until the cache is lost; its lockfile's next install is then refused, naming the wheel.
 
 ### Classifier inputs
 

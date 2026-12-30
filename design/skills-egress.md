@@ -51,7 +51,7 @@ A forward proxy that `cogmo serve` runs in a child process (`src/skills/egress/`
 mockttp answers a `CONNECT` and mints a certificate before any rule runs, and caps no connections. So Cogmo owns the listening socket and hands mockttp only what it admits:
 
 - A `CONNECT` or a plain request needs an admitted credential, and a `CONNECT` also a host and port on that credential's allowlist. An unauthenticated client gets `407` before any TLS handshake and before its body is read.
-- Connections are capped per credential (`429`, `over_limit`) and in total. One without a credential is dropped after a deadline.
+- Connections are capped at 16 per credential (`429`, `over_limit`) and in total. uv is held to 8 to stay under it, and the acceptor's and the bridge's caps sit above it, so a task meets the proxy's `429` first. One without a credential is dropped after a deadline.
 - A connection carries one request. A request inside a tunnel that carries a credential of its own is refused, so no credential reaches an upstream. An upgrade is refused `not_http`; TLS outside a tunnel and cleartext HTTP/2 are closed.
 - A response an upstream ends by closing goes out chunked, since a Unix socket has no reset and a response cut short would read as whole. **Residual:** it does for an HTTP/1.0 client.
 
@@ -64,7 +64,7 @@ No credential, no egress.
 - A credential is `<class>.<subject fields>.<mac>`: an HMAC-SHA256 under a key derived from the master key (purpose `skill-egress`). Nothing stores it. Every subject is a row, and **admission is never cached**: each request reads its subject, by the database's clock, so a transition committed by any process refuses the next request. Only the allowlist and bindings are cached, by skill and commit, which never change.
 - The task process puts it in its own environment, from `task_invoke.env`, before the skill loads; it is never in the container's environment or on a command line. A task can read its own credential, which is bounded: it opens only its own run's allowlist, while that run is in flight.
 - A request in flight when a run ends carries no further secret, and ends with its client socket, or at the class timeout at the latest.
-- **Masking** (`egressMask`). The host masks a credential's exact values, and a cut-off part of one, in everything a task or a register returns, stores or logs, since an HTTP client's error can quote its proxy URL. **Residual:** a credential the skill rewrites (reversed, in two parts) is not masked.
+- **Masking** (`egressMask`). The host masks a credential's exact values, and a cut-off part of one, in everything a task or a register returns, stores or logs, since an HTTP client's error can quote its proxy URL. A `ctx.files` path or prefix that holds one is refused, since two masked paths could name one file. **Residual:** a credential the skill rewrites (reversed, in two parts) is not masked.
 
 ### Credential classes
 
@@ -127,7 +127,7 @@ Where the proxy is on, `ctx.secrets.get` returns for a bound secret a placeholde
 
 - **A binding** names a destination (`https`, one exact host, a port or 443, optionally a path pattern) and one place: a header, a query parameter or a path segment ([SKILL.md schema](skills.md#skillmd-schema-confirmed)). A body is never one.
 - **The placeholder is replaced only there**, on a request to that destination: a header sent once and equal to its template, a parameter present once with the placeholder as its whole value, a path matching its template.
-- **Matching and the audit read what the skill sent**, never the value.
+- **Matching and the audit read what the skill sent**, never the value. For the shadow run's write rule, a path that holds a bound secret counts as templated, so to a host with `WRITE_ENDPOINTS` entries it is always a write, a `GET` included.
 - **Anywhere else** it is passed through as the opaque string it is, and audited as `misuse`.
 - **With no value to send** (not stored, unreadable, or one the place can't hold), the request is refused `502 credential_unavailable`, and a run that then fails ends with that kind, naming the secrets.
 - A secret with no binding stays raw (`raw_secret` in the [tier rules](skills-deploy.md#tiers)): the fallback for a signing key or HTTP Basic.
@@ -138,8 +138,8 @@ Where the proxy is on, `ctx.secrets.get` returns for a bound secret a placeholde
 
 `exchange: oauth_refresh`, on a `header` binding, makes the proxy trade the stored refresh token for an access token at substitution time.
 
-- The stored value holds the refresh token and what the exchange needs. It is never given to a skill raw. The access token is cached in process, keyed by the secret's name and its row's nonce, so updating the secret invalidates it, and is used until 60 s before expiry.
-- A refresh locks the secret's row across the exchange and the write-back, so it neither spends a token twice nor overwrites one the operator just stored. Only the proxy holder, in serve, runs exchanges.
+- The stored value holds the refresh token and what the exchange needs. It is never given to a skill raw, nor substituted by a binding without `exchange`. The access token is cached in process, keyed by the secret's name and its row's nonce, so updating the secret invalidates it, and is used until 60 s before expiry.
+- A refresh locks the secret's row across the exchange and the write-back, so it neither spends a token twice nor overwrites one the operator just stored. Only the proxy holder, in serve, runs exchanges. The child waits longer for this call than its usual 5 s, the exchange's own timeout bounds how long the row stays locked, and a write-back finishes even when the request that asked for it is gone.
 - A new refresh token is written back and committed **before** the access token is used.
 - Any failure refuses the request as `credential_unavailable`; a refused grant also tells the owner to authorise again.
 - **Residual:** a crash after the provider rotated the token and before the write-back commits loses it, and the owner re-authorises.
@@ -149,7 +149,7 @@ Where the proxy is on, `ctx.secrets.get` returns for a bound secret a placeholde
 Every proxied request writes one `skill_egress` row: its subject (a run or a register session), class, method, origin, path, sizes, status, `outcome` and `failure_reason`, and `bindings`, which says what became of each bound secret it named.
 
 - The path never holds the query string. A bound secret's place reads `{{value}}`, and a raw value `ctx.secrets.get` issued to the run reads `{{raw}}`. When the run is not in flight in the proxy's own process (`cogmo skills run`), the proxy can't know what it was issued, so the path is empty.
-- A forwarded request's row is inserted `pending` **before** it is sent, and a request whose insert fails is refused. So a crash leaves a row that says "sent, result unknown", which the next holder marks `failed: process_lost`.
+- A forwarded request's row is inserted `pending` **before** it is sent, and a request whose insert fails is refused. So a crash, or a completion that can't be written, leaves a row that says "sent, result unknown", which the next holder marks `failed: process_lost`.
 - Only a request with no valid credential, and one refused `unavailable`, have no row; they are logged.
 - `ctx.http` writes a `skill_context_calls` row, with the origin alone, only where nothing shows that the proxy recorded the call.
 
@@ -185,7 +185,7 @@ The holder publishes `egress_listener_status` on its `serve_heartbeats` row, bec
 
 A crash leaves `listening`, which stops counting after 90 s, so the flag fails closed.
 
-**When the proxy is down**, requests fail and the run goes on. The runner probes the listener with one unauthenticated request, healthy only on a `407 credential_missing`. A run that ends in an error of the skill's own while the proxy is down is recorded `egress_unavailable`, a pausing kind, as is a container task with a `network:` block or a dependency to install that can't be sent.
+**When the proxy is down**, requests fail and the run goes on. The runner probes the listener with one unauthenticated request, healthy only on a `407 credential_missing`. A run of a skill with a `network:` block that ends in an error of its own while the proxy is down is recorded `egress_unavailable`, a pausing kind that keeps the skill's message, as is a container task with a `network:` block or a dependency to install that can't be sent.
 
 ### The process
 

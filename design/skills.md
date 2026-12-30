@@ -74,7 +74,7 @@ The singleton `skills_repo_mirror` row says how the remote stands to local `main
 | Transition | By | Guard |
 |-|-|-|
 | insert → `behind` | the boot that initialises the repo | no row |
-| `synced`, `behind` → `behind`; `diverged` stays | a transaction that advances `main`, before its `update-ref`; and each reconcile tick and boot, which read `main` with the row locked | `local_sha` isn't already that sha |
+| `synced`, `behind` → `behind`; `diverged` stays | a transaction that advances `main`, before its `update-ref`, so a conflict on the row retries it before `main` moves; and each reconcile tick and boot, which read `main` with the row locked | `local_sha` isn't already that sha |
 | `behind`, `diverged` → `synced` | a push that lands, or a reconcile that finds the owner's forced push | the sha on the remote equals `local_sha`, read in the recording transaction |
 | `behind` → `behind` | a push that fails `unreachable`, `auth` (the remote's hook or protection declining it included) or `timeout` | records `last_failure` |
 | `behind` → `diverged` | a push `rejected` when the remote's `main` is not an ancestor of the local one | |
@@ -82,7 +82,7 @@ The singleton `skills_repo_mirror` row says how the remote stands to local `main
 
 `skills-mirror-reconcile` runs every 10 minutes and pushes when `behind`. A push and the read after a rejection give up after 60 s and never prompt.
 
-**Repairing a diverged remote.** Only a write from outside diverges it: a push to it, or a rewind of local `main`. The owner checks what the remote holds (`git -C $COGMO_SKILLS_PATH ls-remote origin main`) and pushes over it with a lease on that sha: `git -C $COGMO_SKILLS_PATH push --force-with-lease=main:<sha> origin main`. The bare repo keeps no remote-tracking ref, so a lease without a sha is refused. `[proposed]` The owner is told once instead of finding it in `/skills`.
+**Repairing a diverged remote.** Only a write from outside diverges it: a push to it, or a rewind of local `main`. The owner checks what the remote holds (`git -C $COGMO_SKILLS_PATH ls-remote origin main`) and pushes over it with a lease on that sha: `git -C $COGMO_SKILLS_PATH push --force-with-lease=main:<sha> origin main`. The bare repo keeps no remote-tracking ref, so a lease without a sha is refused. The push needs an identity the remote's protection lets force-push `main`, or the rule lifted for it. `[proposed]` The owner is told once instead of finding it in `/skills`.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -96,7 +96,7 @@ The singleton `skills_repo_mirror` row says how the remote stands to local `main
 ### Repo invariants
 
 - **Only Cogmo advances `main`**: `register`, and the commits it makes under the bootstrap lock, the [layout move](#moving-to-the-layout) and the [toolchain](skills-deploy.md#the-skills-repo-toolchain-confirmed), which deploy nothing. So "on `main`" means "classified and live". The exception is an `update-ref` whose transaction then failed ([Deploy lifecycle → Failure modes](skills-deploy.md#failure-modes)).
-  - The remote's branch protection enforces it, with Cogmo's identity allowed to bypass. The operator configures it; Cogmo doesn't check it.
+  - The remote's branch protection enforces it, with Cogmo's identity allowed to bypass. The operator configures it; Cogmo doesn't check it. `[residual]` Nothing intercepts git in a coding sandbox, so where the protection is missing, a push to the remote's `main` lands and shows as `diverged`.
   - The bare repo's `pre-receive` hook refuses a push to `main`, for a stray script or a typo. It is defence in depth: `register` writes the ref directly and never meets it.
 - **No history rewrite under a deployed sha.** `skill_deploys.git_sha` names commits, and a rewrite would leave a live skill unreadable. The hook refuses a non-fast-forward update of any branch, though not a branch's deletion. The one force push of `main` is the repair above, which replaces only commits local `main` lacks.
 - **Every move of `main` is a fast-forward**: a deploy fast-forwards the branch, and a rollback is a forward commit.
@@ -127,9 +127,9 @@ A directory per skill lets branches of different skills merge cleanly and makes 
 <a id="moving-to-the-layout"></a>**The layout commit.** Skills once lived at the repo root. `migrateSkillsLayout`, a boot step under the bootstrap lock, moves every skill whose sha is on `main` to `skills/<name>/` in one commit (on an unborn `main`, an empty one, so `main` exists before any register) and records it in the singleton `skills_repo_layout`. A sha's files are read from `skills/<name>/` when that commit is its ancestor, else from the root, so older shas still run and can be rolled back to.
 
 - **It finds its own commit again** after a crash between `update-ref` and the database's commit: the oldest commit on `main` that carries the `Cogmo-Layout: v1` trailer, Cogmo's committer identity (`Cogmo <skills@cogmo.invalid>`) and the expected tree. That is why register refuses an author's commit with that identity or a `Cogmo-` trailer (`layout_violation`). More than one passing commit among `main`'s merges fails the boot, naming them; the operator records the right one.
-- **A row that no longer matches the repo** (recreated, or `main` deleted) is dropped and the move runs again. A skill whose sha is gone stays unreadable.
+- **A row that no longer matches the repo** (recreated, or `main` deleted) is dropped and the move runs again. A skill whose sha is gone, or was registered on a deleted `main`, stays unreadable.
 - **A skill on `main` with no files at the root** fails the boot, naming it: the repo and the database disagree, and only the operator can repair that.
-- **Adopting a remote** treats a `main` that holds [only Cogmo's own commits](skills-deploy.md#the-skills-repo-toolchain-confirmed) as unborn. It fetches the remote's `main` to a side ref, drops the row, swaps `main` by compare-and-swap, and runs the move and the toolchain commit again. A crash anywhere leaves a state the boot's move resolves. Once a skill has deployed locally, an adopt is refused, `remote_diverged`. `[residual]` While the row is dropped, a running serve's register or run fails as unrecorded, until the move records it again.
+- **Adopting a remote** treats a `main` that holds [only Cogmo's own commits](skills-deploy.md#the-skills-repo-toolchain-confirmed) as unborn. It fetches the remote's `main` to a side ref, drops the row, swaps `main` by compare-and-swap, and runs the move and the toolchain commit again. A crash anywhere leaves a state the boot's move resolves. Once local `main` holds a skill, an adopt only fast-forwards it: it is refused, `remote_diverged`, when local `main` has a commit the remote lacks. `[residual]` While the row is dropped, a running serve's register or run fails as unrecorded, until the move records it again.
 
 ### SKILL.md schema `[confirmed]`
 
@@ -163,7 +163,7 @@ network:                           # absent: no network
 
 resources: { memory_mb: 512, wall_clock_s: 60, cpu_shares: 1 }
 cost_per_call_usd: 0.001           # declared, not measured
-budget: { daily_usd: 0.50, monthly_usd: 10.00, per_invocation_usd_cap: 0.05 }   # parses; nothing reads it
+budget: { daily_usd: 0.50, monthly_usd: 10.00, per_invocation_usd_cap: 0.05 }   # shown on a draft's card; nothing enforces it
 ---
 
 # Send Morning Digest
@@ -233,6 +233,8 @@ Each skill is its own entry in the model's tool list: `name`, `description` and 
 | `ctx.run()` | `{ id, key }`, with no host call. `key` is the invocation's logical key (the tool call's or the cron fire's, else the run id). Sent as `Idempotency-Key` on an external write, it keeps a repeat from acting twice where the destination honours it |
 | `ctx.log.info(msg, **fields)` | a line in Cogmo's log, tagged with the run and skill, which the skill can't overwrite |
 
+A run under a [private profile](agents.md#private-profiles-confirmed) is refused `ctx.memory.remember` and `ctx.files.write`, which other profiles read.
+
 **`ctx.http`** returns `{ status, headers, body }`, a 4xx or 5xx included. `http` and `https` only, 5 MiB, timed out under the skill's own wall clock so a hang stays catchable. A redirect comes back as a value, so the next hop is a call checked again. The destination must be in `network.allow`, and one that resolves to a non-public address is refused (`isBlockedAddress`). Through the [egress proxy](skills-egress.md#egress-proxy) the connection goes only to the checked address. `[residual]` Without the proxy the name is resolved again, so DNS rebinding between the check and the connection is open.
 
 **Records.** A `skill_context_calls` row holds a secret's name, a file's path or a request's origin, never a value; memory calls record no target. A request the proxy recorded is in `skill_egress` instead. `[residual]` A row that can't be written is only logged, for a secret too; failing closed there is planned with S12.
@@ -249,7 +251,7 @@ Each skill is its own entry in the model's tool list: `name`, `description` and 
 
 `ctx.files` is the S3-backed store the agent's own file tools use, so the model and skills see one workspace. It is deployment-wide: every skill with a file effect shares it. A per-user prefix is designed, not built (`todo.md`). It holds UTF-8 text.
 
-- `write` creates or overwrites; there is no append and no lock, and a read-modify-write race is the caller's.
+- `write` creates a file, or overwrites one that was read first, whole, and hasn't changed since; any other overwrite is refused (`write_failed`). A run outside a conversation starts with nothing read, so a scheduled skill reads its file before every overwrite; one called in a chat shares the conversation's reads. There is no append and no lock: two writes between the check and the put still race.
 - `read` returns at most 100,000 characters, as the agent's `read_file` does. A longer file comes back cut, with a line saying so in the text, and a write to it in that run is then refused. A skill that parses a large file must expect that line.
 
 #### Per-tier POSIX shim — stage + reconcile `[proposed]`
@@ -289,21 +291,21 @@ async def run(inputs: Input, ctx: Ctx) -> Output: ...
 
 **Inputs and outputs: pydantic in `skill.py`.** At register the skill is imported in its own tier's runtime, with no network, and the models' JSON Schemas become `skills.inputs` (the tool's schema and the host's ajv check) and `skills.outputs`.
 
-- Each deploy keeps its schemas, so approve and rollback run no skill code. A rollback target with none is refused, `schemas_unknown`.
+- Each deploy keeps its schemas, so approve and rollback run no skill code. A rollback target from before schemas were recorded uses its frontmatter's; with neither it is refused, `schemas_unknown`.
 - A skill that doesn't import, or whose `Input` isn't an object, is `schema_import_failed`; an import that could not run is `schema_import_unavailable`. Both reject the register. `[residual]` A timeout reads as the second even when the skill's own module code ran too long.
 - A schema has one source: frontmatter `inputs` beside an `Input` model is refused (`inputs_declared_twice`), as is `outputs`. With neither model nor `inputs` it is `missing_inputs`. Without a shared venv volume, a container-tier skill with dependencies can't be imported and keeps its frontmatter.
 - **The runner validates again** with the models: pydantic applies defaults and formats, so a cron fire's `{}` works, and what it refuses is `input_invalid` before `run` starts. An output the model refuses, or that its JSON would change, is `output_invalid`.
 - `[residual]` ajv reads draft-07 and ignores the `prefixItems` of a fixed tuple, so the model refuses such inputs instead. A nested model whose alias settings differ from its root's is described under the root's. An output Python can't dump for comparison (a set of frozen models) isn't compared.
 
-**pydantic belongs to the runtime.** Both tiers have the version Pyodide builds in, since Pyodide loads only its own `pydantic-core` (`RUNTIME_PACKAGES`, tested against Pyodide's lockfile). A lockfile that pins another, or one of pydantic's requirements below its floor, is `runtime_package_conflict` at register and approve. Rollback doesn't check, so an old version runs with its own copy.
+**pydantic belongs to the runtime.** Both tiers have the version Pyodide builds in, since Pyodide loads only its own `pydantic-core` (`RUNTIME_PACKAGES`, tested against Pyodide's lockfile). A lockfile that pins another, or one of pydantic's requirements below its floor, is `runtime_package_conflict` at register and approve. Rollback doesn't check, so an old version runs with its own copy. Declaring the runtime's `pydantic` resolves around a dependency that would bring another; `[residual]` a skill whose dependency caps one of pydantic's requirements below its floor can't register, whether or not it imports pydantic.
 
 **`ctx`: one package, `cogmo_ctx`** (`images/skills/src/cogmo_ctx/`), installed in the image and embedded in the wasm child. It calls through each tier's `Bridge`. Its types come from `src/skills/ctx-contract.ts`, the Zod source the host validates against: `pnpm --filter cogmo codegen:ctx` writes `_contract.py` and `worker-protocol.schema.json`, and tests on both sides fail on a stale or mismatched frame. `Ctx` itself is written by hand, since its Python surface isn't the wire's. `SkillError(kind, message, retryable=False)` is a skill's expected failure.
 
 ## Cost `[proposed]`
 
-Built: `skill_runs.resource_usage` has the wall clock, and the peak memory for a container-tier task that reported its own end. It is null on the wasm tier, where `getrusage` counts the process, and on any result the host made.
+Built: `skill_runs.resource_usage` has the wall clock, counted from the row's insert, so with the wait for a worker and an install, and the peak memory for a container-tier task that reported its own end. It is null on the wasm tier, where `getrusage` counts the process, and on any result the host made.
 
-Not built: metering `ctx.llm`, and any budget. `budget` and `cost_per_call_usd` parse and nothing reads them; enforcement is designed with `ctx.llm`, the first metered surface. A vendor SDK called from skill code stays invisible to Cogmo.
+Not built: metering `ctx.llm`, and any budget. `budget` and `cost_per_call_usd` parse and are shown on a draft's approval card, and nothing enforces them; enforcement is designed with `ctx.llm`, the first metered surface. A vendor SDK called from skill code stays invisible to Cogmo.
 
 ## Observability `[proposed]`
 

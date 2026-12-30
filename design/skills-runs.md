@@ -77,15 +77,15 @@ A warm-pool skill whose key has no row starts the pool before that write, so a p
 | `load_failed`, `skill_raised`, `output_invalid` (past the frame cap too), `input_invalid`, `skill_failed`, `skill_retryable` | the worker. The container tier's `load_failed` also covers a `run` that isn't `async` |
 | `memory_exceeded` | the worker, on a `MemoryError`; on the container tier also a task process killed by `SIGKILL`, the OOM killer's signal. A process that dies any other way is `skill_raised` |
 | `wall_clock_exceeded` | the container tier's relay; the host for the wasm tier |
-| `runtime_unavailable`, `dependency_unavailable`, `result_lost` | the runtime host: before the send, the first two; after it, the last |
+| `runtime_unavailable`, `dependency_unavailable`, `result_lost` | the runtime host: before the send, the first two; after it, the last. On the container tier the task's own processes also report the first two after the send: a venv that won't activate, or a protocol mismatch, which a `ctx` reply can reveal once the skill is running |
 | `output_invalid` against the skill's schema | `finishRun` |
-| `egress_unavailable` | the runner or container host: the proxy is down or has no CA before a task that needs it, or is found down behind a networked skill's own error |
+| `egress_unavailable` | the runner or container host: the proxy is down before a task that needs it, or found down behind a networked skill's own error; or it has no CA yet, which fails every container-tier task, networked or not |
 | `credential_unavailable` | the runner, when the proxy refused one of the run's requests for want of a bound secret's value |
 | `host_lost`, `result_lost` | the sweeper |
 
 `[residual]` A container-tier skill shares its task process's stdout with the runner, so it can write its own `task_result` and name any kind a worker reports. The kind is the worker's claim, as its message is. The wasm tier's frames are written by host JavaScript, and a skill that tampers with its report gets `skill_raised`.
 
-**A failed run's notice** `[proposed]` (S12). Every run that ends in an error is to owe `skills/run.failed` `{ skillId, runId, trigger, errorKind }`; a cron run's tells its run-as user the skill, the error, the last success and offers Disable, through the [delivery](#delivery) results use. Today only a tool run's failure reaches anyone, through the model; a cron run's is in `skill_runs` and the log.
+**A failed run's notice** `[proposed]` (S12). Every run that ends in an error is to emit `skills/run.failed` `{ skillId, runId, trigger, errorKind }` after the commit that finishes it, so a crash between them loses the notice, though auto-disable, which reads `skill_runs`, still counts the failure at the next one; a cron run's tells its run-as user the skill, the error, the last success and offers Disable, through the [delivery](#delivery) results use. Today only a tool run's failure reaches anyone, through the model; a cron run's is in `skill_runs` and the log.
 
 ### Stuck runs
 
@@ -206,7 +206,7 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 
 - **Secrets.** Before anything is stored, the value of every secret the manifest declares at the run's sha is masked, in each string and field name and again in the finished text, and so is what `redactSecretsInText` recognises. A secret that can't be read or decrypted fails the attempt. `[residual]` A value the skill derived from a secret passes unless it has a known shape, and so does one that changed between the run and the send.
 - **Length.** Cut at 20,000 characters, after masking; Telegram cuts to one message.
-- **Untrusted.** Every channel shows it as plain text, and no tap or command is read from it.
+- **Untrusted.** Every channel shows it as plain text, and no tap or command is read from it. A channel that makes `/command` tappable must break it up, as Telegram's adapter does with a word joiner, since a tap would send it as the user's message.
 
 **The next question.** The conversation's next chat turn carries the results not yet shown in its [turn context](prompt-caching.md#turn-context-confirmed): the skill, the time, whether it was sent or may not have arrived, and the text as [content from outside](agents.md#security-content-from-outside-confirmed). The ten newest are shown, each cut at 4,000 characters, with a count of the older ones, which are marked shown with them. A private profile's result is told only to a turn of that profile. A list of conversations previews a result by its skill's name, never its text. A placed result counts as activity on a conversation that has messages, so a skill that reports more often than the idle window keeps its conversation open. The Observer doesn't extract results into memory.
 

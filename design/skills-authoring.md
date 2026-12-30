@@ -34,7 +34,7 @@ The built version settled some points differently from this design. The step tha
 | Why it is blocked | eleven `blocked_reason` values and one `retry` | one reason, `stage_unavailable`, with a stage and a cause in `state` |
 | Revise | from `specifying` and `blocked` | from `specifying` |
 | A draft's tasks | keyed `skill-draft:<draftId>:<attempt>`; `attempt` never resets | keyed with the round too; `attempt` restarts at 0 each round |
-| Superseded pull requests | closed when the draft ends | closed as each attempt ends |
+| Superseded pull requests | closed when the draft ends | closed as each attempt ends, except one whose tip has a `pending_approval`, `live` or `rolled_back` deploy; a failed close is tried again when the draft ends |
 
 ## Two taps
 
@@ -100,19 +100,20 @@ Beyond the [built ones](skill-drafts.md#transitions):
 | `verifying`, `reviewing`, `registering` → `authoring` (r+1) | their activity, on findings: verify's `revise`, a reviewer's `revise`, or a register rejection that is [terminal for the tip](skills-deploy.md#rejections), except `blocked` and `non_fast_forward` | r < `max_rounds` | every finding of the round |
 | the same at the last round | | r = `max_rounds` | step 1b: `abandoned: rounds_exhausted`, the notice carrying the findings. From step 2 the draft parks at `blocked: rounds_exhausted` instead, so Override and later Extend can answer it |
 | `registering` → `authoring`, same round | `registerDraft` on `non_fast_forward` with the base unmoved | a retry left, else a park whose Retry starts a new attempt | another skill deployed meanwhile; nothing was judged. Costs one coding task |
-| `registering` → `live` (step 2) | `registerDraft`, in register's transaction | a reviewed attempt at `auto` or `notify`, or one the owner overrode | `deployId` |
+| `registering` → `live` (step 2) | `registerDraft`, in register's transaction | a reviewed attempt at `auto` or `notify`, or one the owner overrode | `deployId`; for a `notify` deploy, its `skills/deploy/outcome` owed in the same transaction, since nobody tapped and this message is the owner's only sight of it |
 | `registering` → `abandoned: base_moved` | `registerDraft` on `base_moved` | | the notice says the live version changed and a new draft starts from it |
 | `registering` → `blocked: risk_blocked` (step 2) | `registerDraft` on `blocked` | | the reasons, with the `blocked` deploy row |
 | `blocked` → `registering` (Override, step 2) | the owner | `reviewer_block`; `risk_blocked` without `binding_unenforced`; or `rounds_exhausted` caused by a reviewer's `revise`, the one cause whose tip passed verify and register never refused | `overriddenBy`. An attempt no panel reviewed is still filed pending |
+| `blocked: stage_unavailable` → its stage | the owner's Retry | | from `authoring`, a new attempt marked `tapped`, under the same number if the parked one never got a row; otherwise the same attempt, with `install_tries` and `review_starts` back to 0 and any [phase reset](#verify-phases) it needs |
 | `blocked: rounds_exhausted` → `authoring` (Extend, step 3) | the owner | `max_rounds` < 6 | `max_rounds + 1` and the next round |
 | a park → `abandoned` (step 5) | `expireDraftPark` at the deadline, read on the database's clock | `park_seq` | `spec_timeout`, `blocked_timeout` or `approval_timeout` |
 
 Invariants:
 
-- **A stage that can't run parks, and never fails the draft or spends a round**: a sandbox, the index or a reviewer out of reach, a pausing register outcome, a bug that used up an activity's attempts (`internal`).
+- **A stage that can't run parks, and never fails the draft or spends a round**: a sandbox, the index or a reviewer out of reach, a pausing register outcome, a bug that used up an activity's attempts (`internal`). A park from `authoring` cancels the attempt's task in its transaction, since Retry starts a new one that needs the slot.
 - **A draft never ends over an unsettled deploy.** A timeout or an Abandon reads the deploy's row in its transaction: a pending one is denied there, and one already resolved settles the draft from its status instead.
 - **One writer of a skill's deploys while its draft is open** `[confirmed]`: any other register is refused `draft_open`. A rollback stays the owner's at any time and moves an edit's base.
-- **A transition that ends an attempt** moves its `verify_phase` to `done`, so its credentials are refused, and writes its `outcome`. A park keeps the phase, since Retry and Override resume into it.
+- **A transition that ends an attempt** moves its `verify_phase` to `done`, so its credentials are refused, and writes its `outcome`. A park keeps the phase, since Retry and Override resume into it. Filing a deploy ends the attempt too (`deployed`, whatever the row becomes). `coding_retry` is a retry the draft started by itself, the only kind the two per round count; `coding_paused` is a limit's resume or an owner's Retry.
 
 ### Coding failures
 
@@ -152,7 +153,7 @@ The [built wake and workflow](skill-drafts.md#the-wake) stay. The steps add:
 
 - `starts` on the row: how many runs the draft has needed, each counted once by its run id. The check `drafts:restarting` ([liveness.md](liveness.md)) warns at four, since a draft whose runs keep ending is a bug the sweep would otherwise hide.
 - A wake on a rollback of the skill, beside approve and deny.
-- Activities: `verifyInstall`, `verifyCode` (15 min, heartbeat 1 min, 2 attempts), `reviewDraft` (12 min, 2 attempts, one per member in parallel), the settle and park transitions (30 s, 10 attempts), `postDraftStatus` (1 attempt), `closeDraftPrs`.
+- Activities: `verifyInstall`, `verifyCode` (15 min, heartbeat 1 min, 2 attempts), `reviewDraft` (12 min, 2 attempts, one per member in parallel), the settle and park transitions (30 s, 10 attempts), `postDraftStatus` (1 attempt; at the draft's end up to four tries at the final state), `postDraftNotice` (1 attempt; `[residual]` a lost one isn't repeated), `closeDraftPrs`.
 - Continue-as-new at every new attempt and at 4,000 events, and a `skillDraftStateQuery` for the pass in progress.
 - `cogmo skills drafts`, which lists, shows, approves, retries, abandons and wakes drafts.
 
@@ -179,18 +180,18 @@ Built: `SkillSpecSchema`, the card, and the comparison of the branch's manifest 
 
 Today an edit is a `delegate_coding` task on the skills repo that Cogmo registers itself, and `register_skill` is on the agent's surface. Once drafts edit live skills:
 
-- `draft_skill` on a live name opens an edit at `base_git_sha`, and its card shows what changes against the live manifest;
-- register checks in its transaction that the live sha is still the base, else `base_moved`, which ends the draft: its bounds were fixed at insert, so no tap can fix it;
+- `draft_skill` on a name that has ever gone live, disabled since or not, opens an edit at `base_git_sha`; a name whose only deploys were denied is still a create. The card shows what changes against the live manifest;
+- register checks in its transaction that the live sha is still the base, else `base_moved`, which ends the draft: its bounds were fixed at insert, so no tap can fix it. It reads the base before the fast-forward check as well, and `registerDraft` reads it again on `non_fast_forward`: a rollback also moves `main`, and would otherwise cost an attempt;
 - `delegate_coding` refuses `repo: "skills"` and `register_skill` leaves the agent's surface (the CLI keeps `cogmo skills register`), so every skill-repo coding task belongs to a draft;
 - the auto-register of a skills-repo task goes once no such task without the `skill_draft` source is open.
 
-<a id="re-merge"></a>**Re-merge** (step 4). An approve refused because `main` changed the skill's own directory records `refused_against_sha` on the pending row and owes the draft's wake. The draft then marks that deploy `superseded` (not `denied`, since the owner approved it) and starts an attempt in the same round from `main` with the tip's `skills/<name>/` laid over it, told `main`'s diff of that directory. The new tip is verified and reviewed, and a new approval card is posted; the spec approval stands. Two per draft; then, or when the diff is too large for the findings, it parks at `base_contended`, where a tap grants one more. A refusal that follows a rollback of this skill ends the draft `base_moved`.
+<a id="re-merge"></a>**Re-merge** (step 4). An approve refused because `main` changed the skill's own directory records `refused_against_sha` on the pending row and owes the draft's wake. The draft then marks that deploy `superseded` (not `denied`, since the owner approved it) and starts an attempt in the same round from `main` with the tip's `skills/<name>/` laid over it, told `main`'s diff of that directory. The new tip is verified and reviewed, and a new approval card is posted; the spec approval stands. It uses no retry, and its task counts toward the six. Two per draft; then, or when the diff is too large for the findings, it parks at `base_contended`, where a tap grants one more. A refusal that follows a rollback of this skill ends the draft `base_moved`.
 
 ## Waiting on people
 
 The built rules stay: a tap is a Postgres transition and then a wake, only the owner's counts, and only from a chat that tells its senders apart ([skill-drafts.md → Scope](skill-drafts.md#scope)). The steps add:
 
-- **A card carries no Approve when it can't show every permission**: `complete: false`, naming `cogmo skills drafts show <id>`, which prints it whole. Today such a spec is refused instead.
+- **A card carries no Approve when it can't show every permission**: `complete: false`, naming `cogmo skills drafts show <id>`, which prints it whole. `show` also prints the `park_seq`, and `approve` and `retry` take it (`--park <n>`) and are refused once it has moved, so the owner approves the text they read. Today such a spec is refused instead.
 - **The approval card** also shows each example with the output the [sample call](#verify-stage) produced, and what changed against the live version.
 - **The owner check covers a deploy's Approve and Deny too.** Today any identity the channel resolves may tap them (`todo.md`).
 - **Card posts back off**: 2 minutes, 10 minutes, then hourly, claimed on the row before each post. `[residual]` A crash between a post and its stamp posts twice; both cards carry the same `park_seq`, and one tap wins.
@@ -214,7 +215,7 @@ Most are register's own and are built: owned paths, the [register-time gates](sk
 
 The sample call is why the stage stays: it is the one check that runs the code in its own tier's runtime before it goes live and compares what it did with what the spec allows, and it produces the outputs the approval card shows.
 
-- **Where.** Static checks and `pytest` run under CPython in short-lived sandbox sessions, a wasm-tier skill's too: its lockfile is compiled under CPython, and adding pytest to the hardened Pyodide child would widen it. A wasm-tier sample call runs in the hardened child. A container-tier one runs only once container workers sit behind the egress proxy, with every request answered in shadow and none forwarded.
+- **Where.** Static checks and `pytest` run under CPython in short-lived sandbox sessions, a wasm-tier skill's too: its lockfile is compiled under CPython, and adding pytest to the hardened Pyodide child would widen it. In `verifyCode`'s session the CPython checks run and are read before any skill code does, and the session has the [test session's](skills-deploy.md#register-time-tests-confirmed) limits and cap. A wasm-tier sample call runs in the hardened child. A container-tier one runs only once container workers sit behind the egress proxy, with every request answered in shadow and none forwarded.
 - **Egress.** An install credential for the compile and the install, revoked before any skill code runs; then a code credential that answers the spec's hosts in shadow and denies the rest. Where the proxy is off, skill code runs with no network at all.
 - **The report** is `SkillVerifyReportSchema` on the attempt row: per check its status and findings, and the sample call's trace.
 
@@ -342,7 +343,7 @@ The job runs on one lane of concurrency 1. A case (one backend, one fixture; 12 
 | `auto` | live, no message; listed in `/skills` and in the daily digest |
 | `notify` | live, a notification with undo |
 | `approve` | pending until the owner taps: a class they opted into, or a draft's deploy no panel reviewed |
-| `blocked` | not deployed: a terminal deploy row, a notification with the reasons, and Override, which registers with the owner as `approved_by` |
+| `blocked` | not deployed. It is the one rejection that writes: the terminal `blocked` deploy row and, for a first deploy, the disabled `skills` row it refers to; `main` doesn't move. A notification with the reasons, and Override, which registers with the owner as `approved_by` |
 
 `approve` becomes opt-in: a `skill_approval_classes` row per class, from `SKILL_EFFECTS` plus `raw_secret`, `reads_and_egress` and `sensitive_dependency`; none by default.
 
@@ -402,12 +403,16 @@ Design intent for what isn't built. Every table also has `id` (UUIDv7) and `crea
 ```sql
 skill_drafts gains:
   base_git_sha TEXT             -- nullable: null for a new skill
+  idempotency_key               -- becomes nullable: a Repair has no call, and the open-draft name index stops a second tap
   round INT, max_rounds INT     -- 3 at insert; Extend raises it, CHECK <= 6; step 4 adds remerges INT
   starts INT, started_run_id TEXT   -- the run `starts` last counted
   spec_version INT              -- state carries approvedSpecVersion and specApproval ('owner' | 'auto' | 'repair')
   end_reason                    -- set iff abandoned: user_abandoned, spec_timeout, blocked_timeout, approval_timeout, denied,
                                 --   base_moved, rounds_exhausted; step 2 adds panel_lost
   -- status adds verifying, reviewing; blocked_reason adds stage_unavailable, reviewer_block, risk_blocked, rounds_exhausted; step 4 base_contended
+  -- stage_unavailable's state: stage; cause (repo_unconfigured, credentials, usage_limit, retries_exhausted, task_cap,
+  --   task_stalled, sandbox, parser, index, remote, schema_import, resets_exhausted, reviewer, pending_deploy,
+  --   concurrent_first_deploy, internal); resumeAt; the reviewers without a row; and what Retry restores: the findings, overriddenBy
 
 skill_draft_rounds (            -- an attempt; UNIQUE (draft_id, round, attempt)
   draft_id, round, attempt, coding_task_id UNIQUE,
@@ -433,7 +438,8 @@ calibration_runs (inputs_digest, inputs JSONB, trigger, status, failure_reason, 
 skill_shadow_fires (deploy_id UNIQUE, skill_id, git_sha, status, run_id, resolved_at)
                                 -- UNIQUE (skill_id) WHERE status IN ('owed', 'claimed')
 
-skill_deploys: status adds blocked, superseded (both terminal); refused_against_sha TEXT (step 4);
+skill_deploys: status adds blocked, superseded (both terminal); refused_against_sha TEXT (step 4):
+  CHECK only on pending_approval or superseded; written after the refused approve's transaction has rolled back;
   reviewed_git_sha becomes NOT NULL, CHECK (reviewed_git_sha = git_sha OR status = 'live'): they differ only on an approve-time merge
 skill_risk_tier adds blocked
 skills: activation (Skill activation), CHECK disabled = (activation <> 'live')

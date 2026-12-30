@@ -14,7 +14,7 @@ Commits land on a feature branch, and `register` is the only path that puts one 
 | 2. Read | before | the one skill the branch changes ([Per-skill structure](skills.md#per-skill-structure)), its files and its manifest |
 | 3. Gates and classifier | before, on the host | the [register-time gates](#register-time-gates-confirmed), then the [classifier](#classifier) |
 | 4. Lockfile | before, in a sandbox | the committed `requirements.lock` equals a fresh compile ([Lockfile](skills-runtime.md#lockfile)); a wasm-tier skill's packages exist for Pyodide (`pyodide-compat.ts`) |
-| 5. CPython checks, schemas, tests | before, each in a session of its own | [CPython checks](#register-time-cpython-checks-confirmed); the schemas of the skill's models, compiled with ajv ([Contracts](skills.md#contracts-confirmed)); the [tests](#register-time-tests-confirmed) |
+| 5. CPython checks, schemas, tests | before, each in a session of its own, but for a wasm-tier skill's schemas, which its Pyodide child reads | [CPython checks](#register-time-cpython-checks-confirmed); the schemas of the skill's models, compiled with ajv ([Contracts](skills.md#contracts-confirmed)); the [tests](#register-time-tests-confirmed) |
 | 6. Draft | in the transaction | another register of a skill with an open draft is `draft_open` |
 | 7. No-op | in the transaction | the tip is already an enabled skill's live sha: `no_op`, nothing written |
 | 8. Pending | in the transaction | a deploy of the skill awaits approval: `pending_deploy_exists` |
@@ -346,6 +346,7 @@ When the tip has a `test_skill.py`, register runs it with `pytest` in a session 
 **The session.**
 
 - It mounts no Docker socket, and the venv volume read-only. The code in it is the skill's, its dependencies' and their pytest plugins'. It runs as the task uid on a read-only root.
+- Where the egress proxy is on, a request to a declared host gets a [shadow answer](skills-egress.md#credential-classes) and is never forwarded. `.cogmo/verify` has no proxy, so a suite that calls a declared host can behave differently there.
 - **Limits:** memory and CPU are the larger of the check session's and the skill's own.
 - **Budget:** 60 s for the suite, 30 s more for the runner. **Decided:** one cap and no per-test timeout, which would be another dependency. At the cap the runner kills pytest's process group and names the test that was running.
 - The runner (`cogmo_skills_runtime.skill_tests`) runs pytest as a child with `oom_score_adj` 1000, so the OOM killer takes the suite and the reply still comes.
@@ -360,7 +361,7 @@ When the tip has a `test_skill.py`, register runs it with `pytest` in a session 
 | exit 0, with a report that holds a test and no failure | passes |
 | exit 1 or 2, naming failed tests or collection errors | a finding each, terminal |
 | exit 5, no test | one finding, terminal |
-| the cap; any other status or signal; a report that is missing, unreadable, over 4 MiB or at odds with the status | one finding, terminal, quoting the end of pytest's output |
+| the cap; any other status or signal; a report that is missing, unreadable, over 4 MiB or at odds with the status; a reply past the host's 1 MiB read | one finding, terminal, quoting the end of pytest's output |
 | exit 4, a usage error; no reply; the session failing | `registrar_unavailable: sandbox`, pausing |
 
 A reply carries 100 findings, each cut at 400 characters and masked.

@@ -365,7 +365,7 @@ export const DYNAMIC_IMPORT_NAMES: ReadonlySet<string> = new Set(["import_module
 /** A declared secret count at or above this threshold forces `approve`. */
 export const APPROVE_SECRETS_THRESHOLD = 3;
 
-/** Deps that don't bump risk tier — pure HTTP / data / template libs. See `design/skills.md`. */
+/** Deps that don't bump risk tier — pure HTTP / data / template libs. See `design/skills-runtime.md`. */
 export const DEPENDENCY_ALLOWLIST: ReadonlySet<string> = new Set<string>([
   "anyio",
   "beautifulsoup4",
@@ -396,7 +396,7 @@ export const DEPENDENCY_ALLOWLIST: ReadonlySet<string> = new Set<string>([
   "urllib3",
 ]);
 
-/** Deps that force `approve` — destructive surfaces, RCE, credentials. See `design/skills.md`. */
+/** Deps that force `approve` — destructive surfaces, RCE, credentials. See `design/skills-runtime.md`. */
 export const DEPENDENCY_APPROVE_LIST: ReadonlySet<string> = new Set<string>([
   // Cloud SDKs — broad surface, IAM-shaped credentials
   "boto3",
