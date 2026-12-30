@@ -103,18 +103,8 @@ Hindsight server creates and manages its own tables in its own database. Do not 
 
 ## Migration Conventions `[confirmed]`
 
-- **Migrations and snapshots are tool-generated.** `pnpm db:generate` produces both the SQL file and the JSON snapshot. Never hand-edit `migrations/meta/NNNN_snapshot.json`; a migration's SQL is hand-edited only to add data statements and to rearrange the generated DDL around them without changing the schema it ends in ([architecture rules](../.agents/rules/architecture-rules.md) → Data statements are the hand-written exception). The only acceptable hand-edit to `migrations/meta/_journal.json` is renaming a `tag` to match a renamed `.sql` file.
-- **Format the output through biome.** drizzle-kit emits tab-indented JSON; the project formats with 2-space indent. Run `pnpm biome check --write migrations/meta/` after every `db:generate`.
-- **Per-file transactions.** The boot path uses `migratePerFile` (`src/db/migrate-per-file.ts`), one transaction per migration file. Cross-file atomicity is not preserved — a failure in file N leaves files <N committed. Required for the `ALTER TYPE … ADD VALUE` + same-tx-use pattern below.
-- **Splitting a logical schema change across two migration files** (canonical case: `ALTER TYPE … ADD VALUE 'X'` in file N, followed by a CHECK / DEFAULT / column type referencing `'X'` in file N+1 — Postgres rejects same-tx use of a freshly-added enum value): use the **schema.ts rewind dance**, not hand-rolled intermediate snapshots.
-  1. Revert `schema.ts` to the intermediate state (value added but not yet referenced).
-  2. `pnpm db:generate` → produces N + N's snapshot.
-  3. Restore `schema.ts` to the final state.
-  4. `pnpm db:generate` → produces N+1 + N+1's snapshot.
-  5. Rename both auto-generated `NNNN_<marvel-name>.sql` files to descriptive slugs and update the matching `_journal.json` `tag` entries.
-  6. `pnpm biome check --write migrations/meta/`.
+How to write one (generated, never by hand; data statements; splitting an `ALTER TYPE … ADD VALUE` from its first use): [architecture rules](../.agents/rules/architecture-rules.md). What applying one guarantees (`migratePerFile`, `src/db/migrate-per-file.ts`):
 
-  Both snapshots are then tool-generated, biome-clean, and reflect real states the schema.ts editor went through.
-
+- **One transaction per file.** A failure in file N leaves the files before it committed.
 - **Already-applied migrations are immutable.** Editing the SQL of a committed migration is a structural error. `migratePerFile` hashes the on-disk file and compares against the recorded hash on every run; a mismatch throws rather than silently re-applying or skipping.
 - **Out-of-order `when` timestamps are rejected.** A new migration whose journal `when` is ≤ the high-water mark of applied migrations is a backdated journal entry; `migratePerFile` throws rather than apply out of order.
