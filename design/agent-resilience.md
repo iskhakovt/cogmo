@@ -33,7 +33,7 @@ After a turn fails with an arming kind, new inbounds wait out a cooldown that do
 
 | State | Predicate | Behaviour |
 |-|-|-|
-| **Closed** | `cooldown_state IS NULL` | Every wake admits a turn |
+| **Closed** | `cooldown_state IS NULL` | Admission goes on to its [other checks](turn-batching.md#admission) |
 | **Open** | `now() < lastErroredAt + cooldownSeconds` | Admission returns `cooldown`: no model call, the rows stay `pending`, and the user gets a [terse reply](#in-cooldown-reply-confirmed) |
 | Half-open | The cooldown has elapsed | Not stored: the next wake's turn is the probe. If it completes, the cooldown clears; if it fails, `cooldownSeconds` doubles. With one user there is no concurrent traffic to hold back |
 
@@ -68,7 +68,7 @@ Fail writes the cooldown, in its own transaction, from two paths: the turn's exi
 - **Sent by `notifyInCooldown`** to the conversation's sessions, built by hand from the cooldown as it stands, with no model call. The remaining time is rounded up to seconds, minutes or hours.
 - **Not persisted.** It would leave an assistant row with no user row, since the inbounds stay `pending`. The next successful turn answers them.
 - **One per window wake whose trigger, the newest inbound, is the user's.** A settlement wake, a lapse wake or a wake triggered by a scheduled fire sends none.
-- **The inbounds aren't consumed.** They pile up, and the next turn after the lapse answers them together ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)).
+- **The inbounds aren't consumed.** They pile up, and the turns after the lapse answer them, the oldest source class first ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)).
 
 ### Clear triggers `[confirmed]`
 
@@ -133,7 +133,7 @@ The turn ends with one assistant message, written by [tools-free synthesis](#too
 | | Persisted |
 |-|-|
 | Earlier iterations, with their tool calls and results | Yes: their effects happened |
-| The iteration that triggered the degrade | No: it would feed the model its own broken output. At the iteration cap there is none to drop. A Class D trip drops the iteration that tripped, results included; none of its calls had an effect |
+| The iteration that triggered the degrade | No: it would feed the model its own broken output. At the iteration cap there is none to drop. A Class D trip drops the iteration that tripped, results included. None of its calls is known to have had an effect, but one settled `unknown` (a lost `once` attempt) may have, and the transcript then doesn't show it |
 | The continuation prompt | Yes, tagged as harness-authored, but only with a kept reply after it. The reply's thinking is bound to it, so dropping it is a history edit, refused where preserved thinking is enforced ([prompt-caching.md → Validation](prompt-caching.md#validation-confirmed)). The tag keeps it out of the web history, the Observer and the turn-row lookup ([Stored shapes](prompt-caching.md#stored-shapes-confirmed)) |
 | The degraded reply | Yes, as the turn's last assistant message |
 
@@ -150,7 +150,7 @@ The turn ends with one assistant message, written by [tools-free synthesis](#too
 A fixed apology can't tell the user what the model was doing or why it stopped, so every degrade makes **one** last call that asks for one to three sentences: what was attempted, what went wrong, one next step.
 
 - **Same `system` and `tools` as the turn, with `tool_choice: none`.** The replayed thinking blocks are bound to them ([prompt-caching.md → Sources and fixes](prompt-caching.md#sources-and-fixes)). It carries the turn's clearing intent too. The OpenAI-compatible adapter, whose routes replay no reasoning, omits both tool fields.
-- **One attempt, 5 s, no repair.** A failure, a timeout, a refusal or empty text falls back to the fixed text. A provider that doesn't resolve is not such a failure: it fails the activity's attempt.
+- **One attempt, 5 s, no repair.** A failure, a timeout, a refusal that throws or empty text falls back to the fixed text. The stop reason isn't checked, so a refusal that comes with text is sent as the reply. A provider that doesn't resolve is not such a failure: it fails the activity's attempt.
 - **`temperature: 0`** where the adapter can send it ([providers.md](providers.md)).
 - **The same provider as the turn.** So an outage there also fails the synthesis: a spike of `ok: false` beside provider errors is the outage's symptom.
 - **It re-sends the whole history.** `context_overflow` therefore falls back more often. If `tokensIn` on iteration-cap degrades turns out large, compact first rather than skip the call.
@@ -197,7 +197,7 @@ hash(sorted [(tool_use.name, sha256(canonical-json(tool_use.input)))])
 - **Sorted:** parallel calls in another order are the same work.
 - **Without the assistant's text:** a new opener on the same calls would hide the repetition.
 
-It trips on **three consecutive** iterations with one fingerprint, or **five in all** in the turn (`stuck_loop`, `stuck_loop_cumulative`), when none of them had a side effect. The second catches alternation (`A, B, A, B, A`). The turn then degrades. It also bounds a model that repeats the same invalid arguments, since a rejected call has no effect.
+It trips on **three consecutive** iterations with one fingerprint, or **five in all** in the turn (`stuck_loop`, `stuck_loop_cumulative`), when none of them had a known side effect. The count in all is per fingerprint, so it catches alternation: strict `A, B, A, B, …` trips on the ninth iteration, A's fifth. The turn then degrades. It also bounds a model that repeats the same invalid arguments, since a rejected call has no effect.
 
 **`DEFAULT_MAX_ITERATIONS` (20) is the backstop**, degrading with `iteration_cap`. Every degraded turn has a reason on its row; none is silent.
 

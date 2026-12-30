@@ -142,7 +142,7 @@ else if tokens > budget * 0.95:
 if bytes(messages) > C: warn                                 # no cut fits it
 ```
 
-The attachment cutoff comes first, so no count sends a view over the request cap ([prompt-caching.md](prompt-caching.md#sources-and-fixes) → source (d)).
+The attachment cutoff comes first, so a count sends a view over the request cap only when no cut fits it ([prompt-caching.md](prompt-caching.md#sources-and-fixes) → source (d)).
 
 It runs once, before the loop. Compacting between iterations is an option (`todo.md` has compact-and-retry on `context_overflow`). Growth inside the turn is bounded by the iteration cap and the headroom; a request that still outgrows the window degrades the turn ([agent-resilience.md](agent-resilience.md#per-subtype-repair)).
 
@@ -159,7 +159,7 @@ Old `tool_result` content is replaced by a placeholder, oldest first, keeping th
 | A third-party Anthropic endpoint | The adapter, the same way, since it gets no request controls ([prompt-caching.md](prompt-caching.md#server-side-controls-confirmed)). Its cleared set moves within a turn, which is a history edit if that route enforces preserved thinking |
 
 - **`clear_at_least` is a tenth of the compaction budget.** A clearing rewrites the cache from the first result it clears, so it has to buy at least half the room between the clearing and summarization thresholds.
-- **Encoding cost.** The adapter's decision runs `cl100k` on the request's own thread. It starts only when the request's bytes pass the trigger, reads 8,192 characters at a time, stops once the sum passes the trigger, and remembers what it counted. On 16 MB in one message at a 555K trigger, about twice what the ceiling allows, it takes 0.5 s on English and up to 2.2 s on adversarial text; the count that follows, up to 3.8 s.
+- **Encoding cost.** The adapter's decision runs `cl100k` on the request's own thread. It starts only when the request's JSON bytes plus its attachments' token estimates pass the trigger, reads 8,192 characters at a time, stops once the sum passes the trigger, and remembers what it counted. On 16 MB in one message at a 555K trigger, about twice what the ceiling allows, it takes 0.5 s on English and up to 2.2 s on adversarial text; the count that follows, up to 3.8 s.
 - **A document counts as 85 tokens** in that decision. That fits the stub an OpenAI-compatible route gets, but a third-party Anthropic endpoint can receive the document itself, so clearing there can start late.
 - **Long runs are encoded 64 UTF-8 bytes at a time**, since byte-pair merging is quadratic in a piece. The drift is at most 0.3% on prose and code, and 5–12% on text made mostly of long rules or indents.
 
@@ -200,7 +200,7 @@ The server clears after the request arrives, so a request carries every result, 
 
 ### Strategy 3: Truncate `[trigger: 95%]`
 
-The emergency fallback: it drops the oldest 30% of the messages, at least two, once. Only a view past the size trigger is cut again. If the first message left is the assistant's, a synthetic user message goes before it: `[Earlier conversation history was truncated]`.
+The emergency fallback: it drops the oldest 30% of the messages, or two if that is more, once. It keeps at least two, and the cut moves back to keep pairs whole, so a view of a few messages may lose one or none. Only a view past the size trigger is cut again. If the first message left is the assistant's, a synthetic user message goes before it: `[Earlier conversation history was truncated]`.
 
 The cut isn't stored, so the next turn tries the summary again. While summarization keeps failing, every truncating turn opens an epoch, which strips the kept turns' thinking.
 
@@ -208,7 +208,7 @@ The cut isn't stored, so the next turn tries the summary again. While summarizat
 
 Anthropic requires each `tool_result` to follow the message with its `tool_use`. Both cutting strategies go through `snapToPairBoundary()`, which moves a cut back rather than orphan a result. Clearing keeps the block structure.
 
-**Consecutive user rows.** The stored continuation prompt follows another user row. `snapToPairBoundary` keeps every user row but a turn's own with what precedes it ([prompt-caching.md](prompt-caching.md#stored-shapes-confirmed) → The turn row), so a cut never separates the two. The OpenAI-compatible adapter merges consecutive user messages, since strict-alternation templates refuse them.
+**Consecutive user rows.** The stored continuation prompt follows another user row. `snapToPairBoundary` keeps every user row but a turn's own with what precedes it ([prompt-caching.md](prompt-caching.md#stored-shapes-confirmed) → The turn row), so a cut never separates the two. The OpenAI-compatible adapter merges consecutive user messages, since strict-alternation templates refuse them; dropping an assistant turn that holds only thinking leaves two adjacent as well. Where text meets text at the join, strings or parts, a blank line separates them; other parts are concatenated.
 
 ### Strategy 0, retired: same-tool supersession
 

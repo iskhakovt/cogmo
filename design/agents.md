@@ -8,17 +8,19 @@ There is no agent framework: raw SDK calls behind the `LlmProvider` interface (`
 
 ### Service
 
-Tools reach external systems only through a **`Service`** (`src/agent/service.ts`), never through a `MemoryProvider` or a `Database`. It has the namespaces `memory`, `files` and `coreMemory`, and optionally `coding`, `skills`, `scheduling` and `pipelines`. Expected refusals come back as `Result` errors.
+Tools reach the user's data and Cogmo's own subsystems through a **`Service`** (`src/agent/service.ts`), never through a `MemoryProvider` or a `Database`. It has the namespaces `memory`, `files` and `coreMemory`, and optionally `coding`, `skills`, `scheduling` and `pipelines`. Expected refusals come back as `Result` errors.
 
-**This is the ACL boundary.** `buildTurnService` (`src/agent/turn-service.ts`) builds it per tool call, scoped to the turn's user and profile, so a tool can't choose whose data it reads. It calls `createService`, which fixes the user's bank and adds the profile's memory scope to every recall and reflect as a `tag_groups` filter. Writes aren't scoped: the Observer tags them when it drains. A private profile's `Service` is then wrapped by `withoutSharedWrites`.
+**This is the ACL boundary for that data.** `buildTurnService` (`src/agent/turn-service.ts`) builds it per tool call, scoped to the turn's user and profile, so a tool can't choose whose data it reads. It calls `createService`, which fixes the user's bank and adds the profile's memory scope to every recall and reflect as a `tag_groups` filter. Writes aren't scoped: the Observer tags them when it drains. A private profile's `Service` is then wrapped by `withoutSharedWrites`.
+
+**It isn't the only way out.** Some tools hold a dependency injected when the catalog is built, so restricting `Service` doesn't restrict them. `web_search` calls its provider with its own credential, and `generate_image` reads reference images from the attachment store and sends them to the image provider.
 
 **Why an interface and not service injection:** the same contract can hold across a plugin boundary. WASM plugins `[proposed]` would get a bridge that implements `Service`, and give their input as JSON Schema ([integrations.md](integrations.md)).
 
-Binary attachments aren't exposed to tools: they sit behind `AttachmentStore` (`src/transport/attachment-store.ts`).
+`Service` has no access to binary attachments, which sit behind `AttachmentStore` (`src/transport/attachment-store.ts`).
 
 ### Tool definition
 
-A `ToolSpec` (`src/agent/tools.ts`) is the registry's entry. `defineTool` builds one from a Zod schema: `z.toJSONSchema()` gives the model its schema, and the handler gets parsed input. MCP, skill and sub-agent builders make their own.
+A `ToolSpec` (`src/agent/tools.ts`) is the registry's entry. `defineTool` builds one from a Zod schema: `z.toJSONSchema()` gives the model its schema, and the handler gets parsed input. MCP, skill and sub-agent builders make their own. An MCP tool forwards the model's input as it came, and its server validates it.
 
 | Field | |
 |-|-|
@@ -34,7 +36,7 @@ A `ToolSpec` (`src/agent/tools.ts`) is the registry's entry. `defineTool` builds
 
 ```typescript
 type ToolHandler = (
-  input: Record<string, unknown>,   // from the model, validated against inputSchema
+  input: Record<string, unknown>,   // from the model; validated by defineTool's wrapper, not by the registry
   capabilities: Service,            // pre-scoped by the orchestrator
   ctx?: ToolCallContext,            // the idempotency key, the cancel signal, the turn and conversation ids, the attempt
 ) => Promise<ToolOutcome>;
@@ -294,7 +296,7 @@ A rule's channel comes from the conversation's sessions: the Observer reads its 
 
 - **Only a `new` correction carries `channelType`;** a reinforcement or contradiction takes the matched rule's scope. A value outside the active set is coerced to null with a warning.
 - **Existing rules are listed under labels** (`R1`…`Rn`), not ids. The extractor maps a label back, and skips with a warning one that names no listed rule. Labels follow priority, then text, then id, so the prompt is byte-stable and a label is easy to copy exactly.
-- **An omitted `channelType` or `matchedExistingRuleId` parses as null:** where decoding isn't constrained to the schema, a model can drop a field that only means "absent". The JSON Schema still lists both as required.
+- **On a `new` correction, an omitted `channelType` or `matchedExistingRuleId` parses as null:** where decoding isn't constrained to the schema, a model can drop a field that only means "absent". The JSON Schema still lists both as required. A `reinforce` or `contradiction` without its `matchedExistingRuleId` fails validation.
 - **Consolidation merges within one channel scope at a time.** Learned rules, extracted or merged, apply to every profile (`profile_id` null).
 
 If a rule graduated from mixed channels ever needs per-observation precision, the extension is a `steering_rule_observations` table.
