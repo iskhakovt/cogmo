@@ -10,7 +10,7 @@ Cogmo hands multi-step coding work to a CLI that runs on the user's own subscrip
 | 4 | The verify run runs the repo's checks in a container without credentials, publishes the tree as one signed commit, pushes it and opens the PR |
 | 5 | The user reviews and merges on GitHub |
 
-Any failure ends the task `failed` with its reason, then tries to release the sandbox and salvage unpushed work ([Worktree teardown](#worktree-teardown-confirmed)).
+A failure with no fix pass left ends the task: the run tries to record it `failed` with its reason, to release the sandbox and salvage unpushed work ([Worktree teardown](#worktree-teardown-confirmed)).
 
 ## Execution Model `[confirmed]`
 
@@ -295,7 +295,7 @@ The remote is the archive and the tree a disposable checkout, so nothing is comp
 | Tree at the teardown of a failed or cancelled run | What happens |
 |-|-|
 | clean, or holding only what was published | removed, as far as the host can (step 5) |
-| dirty, or with commits no local remote-tracking ref holds, and its tree isn't the one published | what is uncommitted is committed as `wip: <task-id>`, HEAD is pushed to `refs/cogmo-wip/<task-id>`, removed |
+| dirty, or with commits no local remote-tracking ref holds, and its tree isn't the one published | what is uncommitted is committed as `wip: <task-id>`, HEAD is pushed to `refs/cogmo-wip/<task-id>`, then removed; a push that can't run or fails keeps the tree |
 | dirty, on a repo with no remote yet | kept. `[proposed]` A tar under `~/.cogmo/archives/` for 14 days (`todo.md`) |
 
 - `[residual]` A task that reaches `pr_open` is never torn down, so its clone stays on disk.
