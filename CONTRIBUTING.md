@@ -38,7 +38,7 @@ CI is strict — unmatched LLM requests fail the build.
 - Open a PR against `main`. CI must be green before merge.
 - Keep PRs reviewable — split mechanical refactors from behavioural changes when practical.
 - The PR title is what ends up in the auto-generated GitHub release notes (semantic-release reads it), so it must follow Conventional Commits — see below.
-- For non-trivial PRs, drop a longer-form fragment under [`changelog.d/`](changelog.d/) — file `YYYY-MM-DD-short-slug.md` (slug specific enough to disambiguate from parallel same-day PRs), plain Markdown body, rich rationale/side-effects/test counts welcome. One fragment per PR; never edit existing fragments.
+- A PR that changes shipped behaviour adds one fragment under [`changelog.d/`](changelog.d/): `YYYY-MM-DD-short-slug.md`, with a slug no parallel PR of the same day would pick, in plain Markdown. A docs-only PR adds none. Never edit existing fragments.
 
 ## Conventional Commits
 
@@ -79,24 +79,25 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 
 ## What CI runs
 
-`.github/workflows/ci.yml` on every PR and push to `main`:
+`.github/workflows/ci.yml` on every PR and push to `main`. A PR that changes only docs runs the job that detects it, PR Title, Schema ⇒ design doc and Required Checks:
 
 | Job | What |
 |-|-|
 | **PR Title** | Validates Conventional Commits format (PRs only) |
 | **Schema ⇒ design doc** | Fails a PR that changes a store schema, a migration or a `jsonbZod` column's Zod schema without touching `design/`. A PR body line that is exactly `[schema-only]` waives it (PRs only) |
 | **Typecheck, Lint & Knip** | `pnpm typecheck && pnpm lint && pnpm knip` |
-| **Unit Tests** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM) + Codecov upload |
-| **Unit Tests (Pyodide)** | `pnpm test:unit-pyodide`, the `unit-pyodide` project of `pnpm test`: the files that boot Pyodide, beside Unit Tests + Codecov upload |
+| **Connector contract** | `buf lint`, `buf breaking`, and that the generated code matches the `.proto` files |
+| **Unit Tests** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM) + Codecov upload on pushes to `main` |
+| **Unit Tests (Pyodide)** | `pnpm test:unit-pyodide`, the `unit-pyodide` project of `pnpm test`: the files that boot Pyodide, beside Unit Tests + Codecov upload on pushes to `main` |
 | **Integration Tests** | `pnpm test:integration` against testcontainers + llmock fixtures |
 | **Hadolint** | Lints the Dockerfiles |
 | **Skills Runtime** | ruff, pyrefly and pytest over the Python skills runtime |
 | **Web Tests** | `pnpm --filter web build` and `pnpm --filter web test` (Vitest Browser Mode on Chromium) |
-| **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. Always on pushes to `main`; on a PR, in every run while the PR carries the `e2e` label |
+| **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. Always on pushes to `main`; on a PR that changes code, in every run while it carries the `e2e` label |
 | **Container E2E** | On every push to `main` and every PR that changes code, calls `.github/workflows/container-e2e.yml`: the suites that run task containers, on amd64 and arm64 runners, under `runc` on a rootless Docker daemon, against the skills and devbase images the commit builds. A skipped test fails it |
 | **Required Checks** | Aggregates the jobs above; the merge gate |
 
-Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, which waits for the PR's newest CI run and, if it passed, reruns it; the rerun includes E2E when the PR changes code. Wait for that rerun before merging: until it starts, the earlier green run stands, and auto-merge can merge on it. If the run failed, the request reruns nothing and fails: push a fix, or use "Re-run all jobs" ("Re-run failed jobs" keeps the earlier label read).
+Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, which waits for the PR's newest CI run. If that run's latest attempt already ran E2E, passed or not, nothing more happens. Otherwise, if it passed, it is rerun; the rerun includes E2E when the PR changes code. Wait for that rerun before merging: until it starts, the earlier green run stands, and auto-merge can merge on it. If the run failed before E2E, the request reruns nothing and fails: push a fix, or use "Re-run all jobs" ("Re-run failed jobs" keeps the earlier label read).
 
 ## Release process
 
@@ -120,4 +121,4 @@ A commit whose message contains `[skip release]` (or `[release skip]`) is ignore
 
 ## Code style
 
-See [AGENTS.md](AGENTS.md) for the full style guide. The short version: idiomatic TypeScript, `function` declarations for named exports, ESM with `.js` extensions, `Result<T, E>` at boundaries, dependency injection over hard imports, strict encapsulation with `#private` fields, no dead code.
+See [.agents/rules/code-style.md](.agents/rules/code-style.md).
