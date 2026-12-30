@@ -20,6 +20,19 @@ single group:
 2. `0.x` minors — semver gives no protection here; treat each as a major.
 3. Majors, one at a time.
 4. Toolchain pins, base images, GitHub Actions, devcontainer images.
+   - Compare every pinned image with its newest release, including the ones
+     Dependabot watches: no PR doesn't mean no update.
+   - Read the log of Dependabot's latest run per ecosystem for "already
+     exists", and check each PR it names is open. A closed, unmerged one blocks
+     that version for good, and a tag such as `26-slim` is always the same
+     version:
+
+     ```sh
+     gh run list -w "Dependabot Updates" -L 100 --json databaseId,displayTitle \
+       -q 'map(select(.displayTitle | contains(" for ") | not))
+           | unique_by(.displayTitle | split(" ")[0])[].databaseId' |
+       xargs -I{} gh run view {} --log | grep "already exists"
+     ```
 5. Vendored artefacts no dependency tool watches. `apps/server/data/litellm-models.json`
    is the known one: nothing reports it stale, and a missing model silently
    falls back to `DEFAULT_LIMITS` (128k context, 4096 output) with only a
