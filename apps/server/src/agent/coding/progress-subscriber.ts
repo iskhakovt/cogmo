@@ -60,7 +60,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   const { taskId, chatId, bot, registry } = args;
   const editIntervalMs = args.editIntervalMs ?? 500;
 
-  const state: ProgressFormatInput = { goal: "", phase: "planning", body: "" };
+  const state: ProgressFormatInput = { goal: "", phase: "planning", body: "", checked: null };
   // The plan shows once, from the snapshot or the notice; a keyboard only
   // while the row's gate is open.
   const plan = { shown: false, approved: false };
@@ -109,6 +109,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   async function applySnapshot(snapshot: CodingProgressSnapshot | null): Promise<void> {
     if (snapshot === null) return;
     state.goal = snapshot.goal;
+    state.checked = snapshot.checked;
     plan.approved = snapshot.planApproved;
     await match(snapshot)
       .with({ status: "awaiting_approval", plan: P.string }, ({ plan: body }) =>
@@ -187,10 +188,13 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
         delete state.lastActivity;
         return postOrEdit();
       })
-      .with({ kind: "execute_complete" }, (e) => {
+      .with({ kind: "execute_complete" }, async (e) => {
         state.phase = setPhase(e.ok, "pending_verify", "failed");
         delete state.lastActivity;
         if (e.tokens) state.tokens = e.tokens;
+        // The repo's check may have changed since the task began.
+        const now = await args.snapshot().catch(() => null);
+        state.checked = now?.checked ?? null;
         return postOrEdit();
       })
       .with({ kind: "failed" }, (e) => {

@@ -4,6 +4,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { describeRemoteUrlRefusal, remoteUrlRefusal } from "../../agent/coding/open-pr.js";
 import type { CodingRepoRow, CodingStore } from "../../agent/coding/store/index.js";
+import { NO_CHECK_COMMAND } from "../../agent/coding/verify-command.js";
 import type { Transactor } from "../../db/index.js";
 import { runGit, withGitAskpass } from "../../secrets/git-askpass.js";
 import {
@@ -68,7 +69,7 @@ export interface ReposNamespace {
   /**
    * Clone the remote into `${reposDir}/${name}` using the default GitHub
    * identity's PAT, then register it. Used by the `/repo add` dialog
-   * (name → remoteUrl → confirm) so the operator never has to think about
+   * (name → remoteUrl → check command → confirm) so the operator never has to think about
    * paths or pre-clone manually. Returns `github_identity_unavailable`
    * when no identity is provisioned, `repo_local_path_exists` when the
    * target directory is already populated, and `repo_clone_failed` for
@@ -203,7 +204,7 @@ export function createRepos(deps: {
         remoteUrl: input.remoteUrl,
         devcontainer: null,
         allowedBackends: ["claude"],
-        verifyCommand: input.verifyCommand ?? "true",
+        verifyCommand: input.verifyCommand ?? NO_CHECK_COMMAND,
         authorRunsCode: true,
         verifyInstallCommand: null,
         taskTokenBudget: 200_000,

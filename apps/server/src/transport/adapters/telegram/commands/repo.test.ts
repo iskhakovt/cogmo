@@ -1,5 +1,6 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { expectDefined } from "../../../../test/assertions.js";
 import { mkCtx, transportWith } from "../../../../test/telegram/command-fixtures.js";
 import { RepoDialogs } from "../repo-dialog.js";
 import { handleRepo } from "./repo.js";
@@ -65,6 +66,27 @@ describe("handleRepo", () => {
       const reply = ctx.reply.mock.calls[0]?.[0] as string;
       expect(reply).toContain("cogmo — /repos/cogmo (branch: main)");
       expect(reply).toContain("notes — /repos/notes (branch: trunk)");
+      expect(reply).toMatch(/^cogmo — .*nothing is checked$/m);
+      expect(reply).toMatch(/^notes — .*check: pnpm test$/m);
+    });
+
+    it("shortens long check commands and splits a long list", async () => {
+      const repos = Array.from({ length: 12 }, (_, i) => ({
+        id: `r${i}`,
+        name: `repo${i}`,
+        localPath: `/repos/repo${i}`,
+        defaultBranch: "main",
+        remoteUrl: "git@github.com:user/x.git",
+        verifyCommand: "x".repeat(4000),
+      }));
+      const transport = transportWith({
+        repos: { list: vi.fn().mockResolvedValue(ok(repos)), add: vi.fn(), remove: vi.fn() },
+      });
+      const ctx = mkCtx("list");
+      await handleRepo(transport, ctx);
+      const texts = ctx.reply.mock.calls.map(([text]) => String(text));
+      for (const text of texts) expect(text.length).toBeLessThanOrEqual(4096);
+      expect(texts.join("\n")).toContain("repo11 — ");
     });
 
     it("propagates sandbox_disabled error", async () => {
@@ -109,7 +131,7 @@ describe("handleRepo", () => {
       const ctx = mkCtx("add");
       await handleRepo(transport, ctx, dialogs);
       expect(dialogs.has(ctx.chat.id)).toBe(true);
-      expect(ctx.reply.mock.calls[0]?.[0]).toMatch(/Step 1\/3/);
+      expect(ctx.reply.mock.calls[0]?.[0]).toMatch(/Step 1\/4/);
     });
 
     it("bare `/repo add` falls back to the usage hint when no dialog is supplied", async () => {
@@ -143,6 +165,51 @@ describe("handleRepo", () => {
         remoteUrl: "git@github.com:user/cogmo.git",
       });
       expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining('Repo "cogmo" added.'));
+      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("nothing is checked"));
+    });
+
+    it("takes the rest of the message as the check command, verbatim", async () => {
+      const verifyCommand = `pnpm test  --grep "two  spaces" && pnpm lint`;
+      const add = vi.fn().mockResolvedValue(
+        ok({
+          id: "r1",
+          name: "cogmo",
+          localPath: "/repos/cogmo",
+          defaultBranch: "main",
+          remoteUrl: "git@github.com:user/cogmo.git",
+          verifyCommand,
+        }),
+      );
+      const transport = transportWith({ repos: { list: vi.fn(), add, remove: vi.fn() } });
+      const ctx = mkCtx(`add cogmo  /repos/cogmo git@github.com:user/cogmo.git ${verifyCommand} `);
+      await handleRepo(transport, ctx);
+      expect(add).toHaveBeenCalledWith({
+        name: "cogmo",
+        localPath: "/repos/cogmo",
+        remoteUrl: "git@github.com:user/cogmo.git",
+        verifyCommand,
+      });
+      const reply = expectDefined(ctx.reply.mock.calls[0], "reply")[0];
+      expect(reply).toContain(`Check: ${verifyCommand}`);
+      expect(reply).not.toContain("nothing is checked");
+    });
+
+    it("keeps the confirmation of a long path within a message", async () => {
+      const added = {
+        id: "r1",
+        name: "r",
+        localPath: `/${"p".repeat(4000)}`,
+        defaultBranch: "main",
+        remoteUrl: "https://github.com/u/r",
+        verifyCommand: "x".repeat(400),
+      };
+      const transport = transportWith({
+        repos: { list: vi.fn(), add: vi.fn().mockResolvedValue(ok(added)), remove: vi.fn() },
+      });
+      const ctx = mkCtx(`add r ${added.localPath} ${added.remoteUrl} ${added.verifyCommand}`);
+      await handleRepo(transport, ctx);
+      const [text] = expectDefined(ctx.reply.mock.calls[0], "reply");
+      expect(String(text).length).toBeLessThanOrEqual(4096);
     });
 
     it("reports name collision via repo_name_taken", async () => {
