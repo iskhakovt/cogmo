@@ -117,7 +117,7 @@ function setup(opts: { provider: LlmProvider; row: TurnObservation; store?: Part
 }
 
 describe("observeTurnCorrections", () => {
-  it("applies the turn's corrections on the transaction that moves its row, keyed on the row", async () => {
+  it("applies the turn's corrections on the transaction that moves its row, keyed on the turn", async () => {
     const { store, run } = setup({ provider: answering([CONTRADICTION]), row: PENDING });
 
     const outcome = await run();
@@ -129,7 +129,7 @@ describe("observeTurnCorrections", () => {
     });
     expect(store.contradictLearningRule).toHaveBeenCalledWith(FAKE_TX, {
       id: "rule-1",
-      turnObservationId: "obs-1",
+      firstMessageId: "msg-1",
       saidAt: new Date("2026-05-05T10:00:00Z"),
     });
     const moved = vi.mocked(store.transitionPendingTurn).mock.invocationCallOrder[0];
