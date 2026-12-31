@@ -41,6 +41,7 @@ function bankOf(document: string[], facts: ReadonlyArray<string[]>): BankContent
         context: null,
         tags: ["network:world", ...tags],
         metadata: {},
+        entities: null,
         mentionedAt: null,
         occurredStart: null,
         occurredEnd: null,

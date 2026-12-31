@@ -36,6 +36,7 @@ export interface SeedDocument {
     context?: string;
     tags?: ReadonlyArray<string>;
     source?: string;
+    entities?: string;
   }>;
 }
 
@@ -104,6 +105,7 @@ export class FakeMemoryBank implements MemoryBank {
           context: f.context ?? null,
           tags: f.tags ?? d.tags,
           metadata: { source: f.source ?? "conversation" },
+          entities: f.entities ?? null,
           mentionedAt: "2026-06-01T00:00:00Z",
           occurredStart: null,
           occurredEnd: null,

@@ -155,6 +155,10 @@ async function moveExtracted(
     .exhaustive();
 }
 
+export function turnDocumentId(cursor: string, item: number): string {
+  return `observer:turn:${cursor}:${item}`;
+}
+
 /**
  * Item `i` of a turn's extraction retains under `observer:turn:<cursor>:<i>`,
  * dated by the turn and labelled with its recorded origin: it may be read long
@@ -168,7 +172,7 @@ function retainItems(
 ): RetainBatchItem[] {
   return extraction.items.map((m, i) => ({
     content: m.fact,
-    documentId: `observer:turn:${cursor}:${i}`,
+    documentId: turnDocumentId(cursor, i),
     ...(m.context !== undefined && { context: m.context }),
     ...memoryLabels(m, origin),
     metadata: { source: "conversation" },

@@ -895,11 +895,13 @@ docker run --rm --network cogmo … -v /srv/memory-audit:/audit ghcr.io/iskhakov
 3. **Look:** `memory review --dir /audit --group <id>` writes the group's memories, what was said beside them and the text they came from to a file in the directory, and prints only ids and dates. `--document <id>@<digest>`, as that list names it, does the same for one.
 4. **Decide**, for a group or a document: `memory decide --dir /audit --group <id> --origin unclassed`, `--origin class:<name>`, or `--origin withhold`, which keeps the memory and shows it to no profile. Decide the group first and its exceptions after it, by `--document`: the last decision counts. After another audit, a group or document that changed has another name, so look at it again. `--undecided --origin withhold` withholds the rest, and you can decide those later.
 5. **Check:** `memory repair --dir /audit` says how many documents each origin gets and changes nothing.
-6. Back up Hindsight's database.
-7. **Repair:** `memory repair --dir /audit --apply`. It corrects the labels, then has Hindsight delete and rebuild every observation of the bank, which calls its model for all your memories. An observation may have picked up text from a memory its label doesn't admit to, so none is kept. The command waits for it, up to `--timeout-minutes` (60) each time, then checks every row. If it stops or fails, run it again: it does what is left. Use the same directory until it has verified.
-8. Start `serve` only once it prints `Repaired and verified`. To give up instead, restore the backup of step 6. To try again after that, start from a new audit.
+6. Back up Hindsight's database and Cogmo's, together.
+7. **Repair:** `memory repair --dir /audit --apply`. It marks as stored what Hindsight had taken from Cogmo before `serve` stopped, corrects the labels, then has Hindsight delete and rebuild every observation of the bank, which calls its model for all your memories. An observation may have picked up text from a memory its label doesn't admit to, so none is kept. The command waits for it, up to `--timeout-minutes` (60) each time, then checks every row. If it stops or fails, run it again: it does what is left. Use the same directory until it has verified.
+8. Start `serve` only once it prints `Repaired and verified`. To give up instead, restore both backups of step 6. To try again after that, start from a new audit.
 
 If it reports `changed since the audit`, something wrote to the bank. Audit again: your decisions on unchanged documents stay. A document listed as `changed_since_decision` holds something you haven't seen under an id you decided on, so decide it anew, whatever its label says. If the repair lists observations as wrong, audit and repair again, which rebuilds them all.
+
+If it says Hindsight took some turns only in part, the facts it lacks are in the file it names, and nothing stores them: tell Cogmo again what you want kept.
 
 The directory holds memory text. Delete it once you have nothing left to decide.
 

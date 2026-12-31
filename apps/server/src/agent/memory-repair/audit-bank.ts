@@ -50,7 +50,7 @@ export function registryOf(
   }));
 }
 
-/** The cursor of the turn an Observer's document came from (`retainItems`). */
+/** The cursor of the turn an Observer's document came from (`turnDocumentId`). */
 export function turnOf(documentId: string): string | undefined {
   return documentId.match(/^observer:turn:([0-9a-f-]{36}):\d+$/)?.[1];
 }
