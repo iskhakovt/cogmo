@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { expectOk } from "../test/assertions.js";
 import type { DockerFacade } from "./docker-facade.js";
-import { assertRuntimeAvailable, rootlessFromInfo } from "./runtime.js";
+import { assertRuntimeAvailable, daemonFromInfo } from "./runtime.js";
 
 function fakeDocker(runtimes: Record<string, unknown>): DockerFacade {
   const docker = mock<DockerFacade>();
@@ -11,7 +11,7 @@ function fakeDocker(runtimes: Record<string, unknown>): DockerFacade {
   return docker;
 }
 
-describe("rootlessFromInfo", () => {
+describe("daemonFromInfo", () => {
   it.each([
     { options: ["name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"], rootless: true },
     { options: ["name=seccomp,profile=builtin", "name=cgroupns"], rootless: false },
@@ -19,7 +19,12 @@ describe("rootlessFromInfo", () => {
     // Docker sends an empty list as null; a rootless daemon always lists name=rootless.
     { options: null, rootless: false },
   ])("reads $options as rootless: $rootless", ({ options, rootless }) => {
-    expect(expectOk(rootlessFromInfo({ Runtimes: {}, SecurityOptions: options }))).toBe(rootless);
+    const info = { ID: "d-1", Runtimes: {}, SecurityOptions: options };
+    expect(expectOk(daemonFromInfo(info))).toEqual({ rootless, id: "d-1" });
+  });
+
+  it.each([{}, { ID: "" }, { ID: 7 }])("reads no id from %o", (id) => {
+    expect(expectOk(daemonFromInfo({ ...id, SecurityOptions: [] })).id).toBeNull();
   });
 
   it.each([
@@ -41,7 +46,7 @@ describe("rootlessFromInfo", () => {
     { info: null, issue: /expected object, received null$/ },
     { info: ["name=rootless"], issue: /expected object, received array$/ },
   ])("reads $info as malformed", ({ info, issue }) => {
-    expect(rootlessFromInfo(info)).toEqual(
+    expect(daemonFromInfo(info)).toEqual(
       err({
         kind: "malformed",
         message: expect.stringMatching(

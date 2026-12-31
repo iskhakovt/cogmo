@@ -62,6 +62,10 @@ function overrideEnv(values: Partial<typeof env>): void {
  */
 type DaemonMode =
   "rootless" | "rootful" | "unreadable" | "silent" | { malformed: unknown } | { body: string };
+/** The `ID` of the daemon both settings reach. */
+const DAEMON_ID = "7b0d1c3a-daemon";
+/** What the proxy's daemon gives as its `ID`; undefined leaves the key out. */
+let proxyDaemonId: unknown = DAEMON_ID;
 /** The daemon task containers run on, which `DOCKER_HOST` names. */
 let taskDaemonMode: DaemonMode = "rootless";
 let taskDaemon: FakeDockerDaemon;
@@ -77,7 +81,7 @@ let closeDb: () => Promise<void>;
 let core: Parameters<typeof bootstrapCliSandbox>[0];
 
 /** Answers `GET /info` as `mode` says, and the container list a crash reconcile reads. */
-function daemonApi(mode: () => DaemonMode) {
+function daemonApi(mode: () => DaemonMode, id: () => unknown) {
   return (
     req: { method?: string | undefined; url?: string | undefined },
     res: http.ServerResponse,
@@ -86,6 +90,7 @@ function daemonApi(mode: () => DaemonMode) {
     if (req.method === "GET" && path === "/info") {
       const info = (securityOptions: unknown) =>
         respondJson(res, 200, {
+          ID: id(),
           Runtimes: { runc: { path: "runc" } },
           SecurityOptions: securityOptions,
         });
@@ -115,13 +120,17 @@ function daemonApi(mode: () => DaemonMode) {
   };
 }
 
-function startDaemon(socket: string, mode: () => DaemonMode): Promise<FakeDockerDaemon> {
-  return startFakeDockerDaemon(join(scratch, socket), daemonApi(mode));
+function startDaemon(
+  socket: string,
+  mode: () => DaemonMode,
+  id: () => unknown,
+): Promise<FakeDockerDaemon> {
+  return startFakeDockerDaemon(join(scratch, socket), daemonApi(mode, id));
 }
 
 /** A daemon on loopback TCP, which `DOCKER_HOST=tcp://…` reaches. */
 async function startTcpDaemon(mode: () => DaemonMode) {
-  const answer = daemonApi(mode);
+  const answer = daemonApi(mode, () => DAEMON_ID);
   const paths: string[] = [];
   const server = http.createServer((req, res) => {
     paths.push(new URL(req.url ?? "/", "http://daemon").pathname);
@@ -144,8 +153,16 @@ async function startTcpDaemon(mode: () => DaemonMode) {
 
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "cogmo-boot-sandbox-"));
-  taskDaemon = await startDaemon("task.sock", () => taskDaemonMode);
-  proxyDaemon = await startDaemon("proxy.sock", () => proxyDaemonMode);
+  taskDaemon = await startDaemon(
+    "task.sock",
+    () => taskDaemonMode,
+    () => DAEMON_ID,
+  );
+  proxyDaemon = await startDaemon(
+    "proxy.sock",
+    () => proxyDaemonMode,
+    () => proxyDaemonId,
+  );
   ({ db, tx, close: closeDb } = await createTestDatabase());
   core = {
     runInTx: tx,
@@ -157,6 +174,7 @@ beforeAll(async () => {
 beforeEach(() => {
   taskDaemonMode = "rootless";
   proxyDaemonMode = "rootless";
+  proxyDaemonId = DAEMON_ID;
   // dockerode reads DOCKER_HOST when a client is constructed.
   vi.stubEnv("DOCKER_HOST", `unix://${taskDaemon.socketPath}`);
 });
@@ -462,6 +480,24 @@ describe("checkSandboxDaemons and bootstrapSandbox", () => {
       await tcpDaemon.close();
     }
   });
+
+  // A child on a second daemon is out of the reach of what cleans up after tasks.
+  it.each([
+    { other: "another daemon's", id: "another-daemon", named: /more than one Docker daemon/ },
+    { other: "no", id: undefined, named: /gives no ID/ },
+    { other: "an empty", id: "", named: /gives no ID/ },
+  ])(
+    "fails boot when the proxy's daemon answers with $other ID, whatever else is allowed",
+    async ({ id, named }) => {
+      proxyDaemonId = id;
+      overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
+
+      const boot = checkSandboxDaemons();
+
+      await expect(boot).rejects.toThrow(named);
+      await expect(boot).rejects.toThrow(/\(SANDBOX_HOST_DOCKER_SOCKET=.*Set DOCKER_HOST and/s);
+    },
+  );
 
   it("boots over a venv volume it did not create, warning once and naming it", async () => {
     overrideEnv(localDockerEnv());

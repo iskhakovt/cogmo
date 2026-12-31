@@ -13,8 +13,8 @@ import { childWrites } from "./child-writes.js";
 import { forwardCreate, underCreateDeadline } from "./create-forward.js";
 import {
   daemonLookups,
+  fetchDaemonInfo,
   fetchHostPlatform,
-  fetchRootless,
   refLookups,
   type SharedRead,
   sharedUntilFailure,
@@ -167,7 +167,9 @@ export class CogmoSocketProxy {
     const socketPath = this.#hostDockerSocket;
     const { signal } = this.#lookups;
     this.#hostPlatform = sharedUntilFailure(() => fetchHostPlatform(socketPath, signal));
-    this.#rootless = sharedUntilFailure(() => fetchRootless(socketPath, signal));
+    this.#rootless = sharedUntilFailure(async () =>
+      (await fetchDaemonInfo(socketPath, signal)).map(({ rootless }) => rootless),
+    );
     this.#httpServer = http.createServer();
     this.#httpServer.maxHeadersCount = MAX_HEADERS;
     this.#httpServer.on("request", (req, res) => this.#handleRequest(req, res));
