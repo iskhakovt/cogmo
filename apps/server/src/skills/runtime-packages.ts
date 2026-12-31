@@ -8,7 +8,7 @@ import { normalizePackageName } from "./pyodide-compat.js";
  * (design/skills.md → Contracts). `pydantic-core` is native, so a skill can
  * run only the build its tier carries. A unit test checks the pins against
  * Pyodide's `pyodide-lock.json`; the generated
- * `images/skills/contract/runtime-packages.json` carries them and
+ * `packages/skills-runtime/contract/runtime-packages.json` carries them and
  * `RUNTIME_FLOORS` to the image's pytest, which checks them against the
  * installed pydantic.
  */

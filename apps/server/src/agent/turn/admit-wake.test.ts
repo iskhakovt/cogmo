@@ -1,5 +1,5 @@
 /**
- * Admission over real stores (design/turn-batching.md → Testing): what a wake
+ * Admission over real stores (design/turn-batching.md → Admission): what a wake
  * admits, defers or skips given the rows and turns Postgres holds.
  */
 

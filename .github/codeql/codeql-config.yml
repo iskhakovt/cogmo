@@ -8,7 +8,7 @@
 #     real code guards against them. CodeQL flags the simulation, not
 #     the guard.
 #   - Test mocks (`src/test/`) and recorded fixtures (`test/fixtures/`)
-#     are not shipped — `Dockerfile` excludes them via `.dockerignore`.
+#     are not shipped — `images/cogmo/Dockerfile.dockerignore` excludes them.
 #   - Vendored OSS (`vendor/`) is not maintained here; upstream owns
 #     its security posture.
 

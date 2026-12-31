@@ -18,7 +18,7 @@ const RUN = { id: "run-1", key: "skill-tool:call-1" };
 describe("EGRESS_BRIDGE_PORT", () => {
   it("is the port the image's bridge listens on", () => {
     const bridge = readFileSync(
-      join(repoRoot(), "images/skills/src/cogmo_skills_runtime/bridge.py"),
+      join(repoRoot(), "packages/skills-runtime/src/cogmo_skills_runtime/bridge.py"),
       "utf8",
     );
     expect(bridge.match(/^EGRESS_BRIDGE_PORT = (\d+)$/m)?.[1]).toBe(String(EGRESS_BRIDGE_PORT));

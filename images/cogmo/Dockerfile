@@ -34,7 +34,7 @@ COPY apps/server/data/ apps/server/data/
 COPY packages/contracts/ packages/contracts/
 COPY packages/connector-proto/ packages/connector-proto/
 # The skills' ctx package, which the wasm child bundle embeds.
-COPY images/skills/src/cogmo_ctx/ images/skills/src/cogmo_ctx/
+COPY packages/skills-runtime/src/cogmo_ctx/ packages/skills-runtime/src/cogmo_ctx/
 # Build-time guard: the resolver's LiteLLM snapshot loader expects this
 # file at the deploy root. Failing here is louder than silently falling
 # back to the conservative default (128k/4k) for every model in prod.
@@ -116,11 +116,11 @@ COPY --from=build --chown=node:node /deploy .
 COPY --from=build --chown=node:node /app/apps/web/dist ./apps/web/dist
 
 # The skills repo toolchain the boot commits (design/skills-deploy.md → The skills
-# repo toolchain), under `images/skills/` as in the source tree, so
+# repo toolchain), under `packages/skills-runtime/` as in the source tree, so
 # `loadReleaseToolchain` finds it the same way there. Root-owned: read-only to
 # the app.
-COPY images/skills/toolchain/ ./images/skills/toolchain/
-COPY images/skills/src/cogmo_ctx/ ./images/skills/src/cogmo_ctx/
+COPY packages/skills-runtime/toolchain/ ./packages/skills-runtime/toolchain/
+COPY packages/skills-runtime/src/cogmo_ctx/ ./packages/skills-runtime/src/cogmo_ctx/
 
 ARG VERSION
 ENV VERSION=$VERSION

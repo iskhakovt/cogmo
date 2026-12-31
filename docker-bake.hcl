@@ -1,7 +1,7 @@
 // Bake definition for the three Cogmo-owned container images, plus two local
 // test images, `cogmo-e2e` and `skills-mutation`.
 //
-//   - cogmo          — the runtime app image (root Dockerfile)
+//   - cogmo          — the runtime app image
 //   - cogmo-devbase  — task base image for coding-delegation
 //   - cogmo-skills   — task base image for container-tier skills
 //
@@ -99,7 +99,7 @@ variable "LOCAL_ARCH" {
 // stays out of here.
 target "_cogmo-build" {
   context    = "."
-  dockerfile = "Dockerfile"
+  dockerfile = "images/cogmo/Dockerfile"
   args = {
     VERSION      = "${VERSION}"
     PNPM_VERSION = "${PNPM_VERSION}"
@@ -163,10 +163,11 @@ target "devbase" {
 }
 
 // Build inputs for the skills image, shared by the release target and the
-// local mutation one, as `_cogmo-build` is for cogmo.
+// local mutation one, as `_cogmo-build` is for cogmo. Bake resolves
+// `dockerfile` against the context.
 target "_skills-build" {
-  context    = "./images/skills"
-  dockerfile = "Dockerfile"
+  context    = "./packages/skills-runtime"
+  dockerfile = "../../images/skills/Dockerfile"
   args = {
     UV_VERSION = "${UV_VERSION}"
     UV_DIGEST  = "${UV_DIGEST}"
