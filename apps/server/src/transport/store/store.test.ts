@@ -912,7 +912,6 @@ describe("DrizzleTransportStore", () => {
         userId,
         channelId,
         platformHandle: "alice",
-        isWildcard: false,
         autoCreated: false,
       });
 
@@ -932,7 +931,6 @@ describe("DrizzleTransportStore", () => {
         userId: exactUser,
         channelId,
         platformHandle: "bob",
-        isWildcard: false,
         autoCreated: false,
       });
 
@@ -976,7 +974,6 @@ describe("DrizzleTransportStore", () => {
           userId,
           channelId,
           platformHandle: "carol",
-          isWildcard: false,
           autoCreated: false,
         })
         .returning({ id: userIdentities.id });
