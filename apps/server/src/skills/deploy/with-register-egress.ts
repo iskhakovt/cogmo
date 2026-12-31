@@ -26,8 +26,8 @@ export interface RegisterEgress {
 
 /**
  * Run `checks`, a register's or an approve's sessions, with their egress
- * credentials, revoked once it settles (design/skills.md → Egress proxy →
- * Draftless register phases). A proxy that cannot serve them errs with
+ * credentials, revoked once it settles (design/skills-egress.md → Egress proxy →
+ * Register phases). A proxy that cannot serve them errs with
  * `unavailable` of why, before the checks and in place of their own error: a
  * refusal it caused is no verdict on the tip.
  */

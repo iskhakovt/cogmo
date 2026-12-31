@@ -96,7 +96,7 @@ export interface SkillsNamespace {
   /**
    * Roll back the edit `deployId`, as its live message's Roll back button
    * names it: restore the version it replaced through the runner's forward
-   * rollback (design/skills.md → Notifications and undo). Once the deploy
+   * rollback (design/skills-deploy.md → Notifications and undo). Once the deploy
    * is no longer the skill's live version, `already_rolled_back` when a later
    * rollback restored that version (an earlier tap, or the CLI), else refused
    * with `skill_deploy_superseded`, so a stale button cannot undo a later

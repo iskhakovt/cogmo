@@ -34,7 +34,7 @@ One backend, **Local-Docker**: containers run as siblings on the host's Docker d
 | `dependencyCache` | the skills venv volume. Only a session that runs no skill code gets it writable |
 | `env` | the container's environment, never the host's `process.env` |
 | `dockerSocket`, `network` | required, so every caller states them. `"none"` leaves only loopback, though a task with a socket can still create a child on the bridge |
-| `egressSocket` | a socket to the [egress proxy](skills.md#egress-proxy-proposed) and its CA file. Refused with `"bridge"`, and with `dockerSocket`, whose children may have a network |
+| `egressSocket` | a socket to the [egress proxy](skills-egress.md#egress-proxy) and its CA file. Refused with `"bridge"`, and with `dockerSocket`, whose children may have a network |
 | `readOnlyRoot` | a read-only root with sized tmpfs mounts, one of them for the exec wrappers' process groups. A command run under another `user` can't record its group, so it can't be stopped |
 | `user` | the uid and gid, and which of `SETUID`, `SETGID` and `KILL` are kept. Absent: the image's user with none |
 
@@ -356,7 +356,7 @@ The supervisor anchors a registration by the socket path it was given, so a slow
 |-|-|
 | coding: plan, execute, and the verify suite of a repo with no install command | yes |
 | coding: other verify sessions, teardown's salvage | no |
-| every skills session | no, so a skill can't reach the daemon. Where the egress proxy is on, all but the deps reaper's have `network: "none"` and an [egress socket](skills.md#session-socket) |
+| every skills session | no, so a skill can't reach the daemon. Where the egress proxy is on, all but the deps reaper's have `network: "none"` and an [egress socket](skills-egress.md#session-socket) |
 
 `TESTCONTAINERS_RYUK_DISABLED=true` is set in the sessions that run the repo's own code (plan, execute and verify's suite): Ryuk needs the socket as a host bind, and the cascade does its job.
 

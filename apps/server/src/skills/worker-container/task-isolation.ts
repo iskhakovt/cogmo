@@ -11,7 +11,7 @@ const TASK_HOME = "/home/cogmo";
 const EXEC_GROUPS_BYTES = 1024 * 1024;
 
 /**
- * What the supervisor needs to keep tasks apart (design/skills.md → State
+ * What the supervisor needs to keep tasks apart (design/skills-runtime.md → State
  * reset between tasks → Inter-task wipe): it runs as container root, able to
  * drop a process to the task uid and to kill what runs under it, on a
  * read-only root. What a task can write is a tmpfs the supervisor empties

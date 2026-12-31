@@ -44,7 +44,7 @@ interface SkillRunnerOwnership {
   /**
    * True for `cogmo serve` only: the reap kills the wasm children a dead
    * Cogmo process left behind, and a CLI process must not touch those of the
-   * serve it runs beside (design/skills.md → Wasm-tier boundary, layer 1 →
+   * serve it runs beside (design/skills-runtime.md → Wasm-tier boundary, layer 1 →
    * Process-group records).
    */
   reapWasmChildren: boolean;
@@ -65,8 +65,8 @@ export async function bootstrapSkillRunner(
   opts: BootstrapOptions = {},
 ): Promise<SkillRunnerHandle> {
   // The grammar register's gates and classifier share: a broken image stops
-  // here rather than pausing every register (design/skills.md →
-  // Register-time gates → A gate that cannot run).
+  // here rather than pausing every register (design/skills-deploy.md →
+  // Register-time gates → Outcomes).
   await loadPythonParser();
   const wasmChildrenDir = `${env.COGMO_SKILLS_PATH}/.wasm-children`;
   if (ownership.reapWasmChildren) {

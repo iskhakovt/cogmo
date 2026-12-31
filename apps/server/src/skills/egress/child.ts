@@ -20,7 +20,7 @@ import type { EgressAdmission } from "./policy.js";
 import type { EgressProxy, EgressProxyOptions } from "./proxy.js";
 
 /**
- * The egress proxy's process (design/skills.md → Egress proxy → The process):
+ * The egress proxy's process (design/skills-egress.md → Egress proxy → The process):
  * the proxy, with admission and the audit asked of `cogmo serve` over IPC. It
  * ends when that channel closes, so it never outlives the `serve` that forked
  * it.

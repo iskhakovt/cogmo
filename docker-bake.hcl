@@ -171,7 +171,7 @@ target "_skills-build" {
     UV_VERSION = "${UV_VERSION}"
     UV_DIGEST  = "${UV_DIGEST}"
     // The release the image's toolchain belongs to, which register's CPython
-    // checks report (design/skills.md → Register-time CPython checks).
+    // checks report (design/skills-deploy.md → Register-time CPython checks).
     VERSION = "${VERSION}"
   }
 }

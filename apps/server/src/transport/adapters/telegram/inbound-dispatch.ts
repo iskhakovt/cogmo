@@ -62,6 +62,8 @@ function boundaryButtonLabel(prior: PriorClosedConversation): string {
  *
  * Returns `true` when the hold was created (caller should NOT emit the
  * inbound; it's buffered). Returns `false` to fall through to fresh-create.
+ * A hold whose buttons can't be shown still owns the inbound: it is resolved
+ * fresh at once, or after its timeout if that fails.
  */
 async function fireBoundaryPrompt(
   { transport, api, boundary: boundaryConfig }: InboundDispatchDeps,
@@ -72,13 +74,14 @@ async function fireBoundaryPrompt(
   firstInbound: BufferedInboundEntry,
 ): Promise<boolean> {
   let promptMessageId: number | null = null;
+  let hold: { boundaryId: string } | null = null;
   try {
     const label = boundaryButtonLabel(prior);
     const sent = await ctx.reply(
       "It's been a while since our last chat. Pick up where we left off, or start fresh?",
     );
     promptMessageId = sent.message_id;
-    const { boundaryId } = await transport.boundary.start({
+    hold = await transport.boundary.start({
       platformAddress: addr,
       platformUserHandle: handle,
       priorConversationId: prior.conversationId,
@@ -86,6 +89,7 @@ async function fireBoundaryPrompt(
       firstInbound,
       timeoutMs: boundaryConfig.promptTimeoutMs,
     });
+    const { boundaryId } = hold;
     await api.editMessageReplyMarkup(addr, sent.message_id, {
       reply_markup: {
         inline_keyboard: [
@@ -98,10 +102,13 @@ async function fireBoundaryPrompt(
     });
     return true;
   } catch (err) {
+    if (hold !== null) {
+      await resolveUnpromptedHold(transport, hold.boundaryId, err);
+      return true;
+    }
     logger.error({ err }, "telegram: failed to fire boundary prompt — falling back to fresh");
-    // If `ctx.reply` succeeded but a later step (boundary.start /
-    // editMessageReplyMarkup) threw, the user is staring at a
-    // button-less "Pick up where we left off?" prompt with no follow-up.
+    // If `ctx.reply` succeeded but `boundary.start` threw, the user is
+    // staring at a button-less "Pick up where we left off?" prompt with no follow-up.
     // Best-effort delete so the caller's createConversation+emit fallback
     // produces a clean reply thread. Failure to delete is logged at warn
     // — the user just sees a stale prompt above the agent reply.
@@ -116,6 +123,30 @@ async function fireBoundaryPrompt(
       }
     }
     return false;
+  }
+}
+
+/** Resolve a saved hold fresh, its buttons having failed; never throws. */
+async function resolveUnpromptedHold(
+  transport: Transport,
+  boundaryId: string,
+  cause: unknown,
+): Promise<void> {
+  logger.warn({ err: cause, boundaryId }, "telegram: boundary buttons failed — resolving fresh");
+  try {
+    const resolved = await transport.boundary.resolve({
+      boundaryId,
+      choice: { kind: "fresh" },
+      reason: "prompt_failed",
+    });
+    if (resolved.isErr()) {
+      logger.warn(
+        { error: resolved.error, boundaryId },
+        "telegram: hold not resolved, left to its timeout",
+      );
+    }
+  } catch (err) {
+    logger.warn({ err, boundaryId }, "telegram: hold not resolved, left to its timeout");
   }
 }
 

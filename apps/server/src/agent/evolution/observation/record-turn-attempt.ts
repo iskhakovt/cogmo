@@ -2,7 +2,7 @@
  * `pending | extracted → same | failed`: count a failure against a turn's
  * phase, guarded on the status and attempt count the caller read, and give
  * the turn up at `MAX_TURN_ATTEMPTS` or on a failure every attempt would
- * repeat (design/observation.md → Slice 1a → Transitions, Slice 2a).
+ * repeat (design/observation.md → Which failures count).
  */
 
 import { match } from "ts-pattern";

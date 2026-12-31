@@ -54,17 +54,17 @@ Tables are documented in the design doc that owns their domain:
 | `mcp_servers` | [integrations/mcp.md](integrations/mcp.md#mcp_servers-confirmed) | MCP server configs: name, config JSONB (transport inside it), enabled, approval status. |
 | `mcp_server_tools` | [integrations/mcp.md](integrations/mcp.md#mcp_server_tools-confirmed) | Per-tool schema hash and approval state. Cascades from `mcp_servers`. |
 | `skills` | [skills.md](skills.md#data-model-confirmed) | Live skill metadata, derived from the git repo on deploy: tier, risk tier, schedule, run-as identity, live `git_sha`. |
-| `skill_deploys` | [skills.md](skills.md#data-model-confirmed), [Deploy lifecycle](skills.md#deploy-lifecycle-confirmed) | One row per deploy of a commit; `status` lifecycle, classifier log, approver. |
+| `skill_deploys` | [skills.md](skills.md#data-model-confirmed), [Deploy lifecycle](skills-deploy.md#deploy-lifecycle-confirmed) | One row per deploy of a commit; `status` lifecycle, classifier log, approver. |
 | `skill_runs` | [skills.md](skills.md#data-model-confirmed) | One row per invocation: trigger, inputs, outcome, recovery point, resource usage, idempotency key. |
-| `skill_run_messages` | [skills.md](skills.md#data-model-confirmed), [Scheduled results](skills.md#scheduled-results-confirmed) | One row per scheduled run that returned something: its text, the conversation it was put in, how its send ended, and the turn that told the agent. |
+| `skill_run_messages` | [skills.md](skills.md#data-model-confirmed), [Scheduled results](skills-runs.md#scheduled-results-confirmed) | One row per scheduled run that returned something: its text, the conversation it was put in, how its send ended, and the turn that told the agent. |
 | `skill_context_calls` | [skills.md](skills.md#data-model-confirmed) | Audit of each `ctx` RPC a run made. |
 | `skills_repo_mirror` | [skills.md](skills.md#data-model-confirmed), [Repo location](skills.md#repo-location) | Singleton push state of the skills repo's mirror. |
 | `skills_repo_layout` | [skills.md](skills.md#data-model-confirmed), [Per-skill structure](skills.md#per-skill-structure) | Singleton record of the commit that moved skills to `skills/<name>/`. |
 | `skill_drafts` | [skill-drafts.md](skill-drafts.md#table) | One request for a new skill, from its spec card to its end: `status` lifecycle, the approved spec, per-state data. |
-| `skill_register_sessions` | [skills.md](skills.md#egress-proxy-proposed) → Draftless register phases | What the egress credentials of a register's, dry run's or approve's sessions name: the commit, the phase, its expiry. |
-| `skill_egress` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Audit | One row per request through the skills egress proxy: destination without its query, size, status, outcome and why it failed. Deleted 30 days after the request, unless still pending. |
-| `egress_ca_generations` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → CA rotation | The generations of the CA the egress proxy signs with; each key is in a `secrets` row. |
-| `serve_instances`, `serve_heartbeats` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Listener state | A `cogmo serve` process, or a CLI one that builds a sandbox client; and the state of a serve's egress listener with a 30 s heartbeat. |
+| `skill_register_sessions` | [skills-egress.md](skills-egress.md#register-phases) → Register phases | What the egress credentials of a register's, dry run's or approve's sessions name: the commit, the phase, its expiry. |
+| `skill_egress` | [skills-egress.md](skills-egress.md#audit) → Audit | One row per request through the skills egress proxy: destination without its query, size, status, outcome and why it failed. Deleted 30 days after the request, unless still pending. |
+| `egress_ca_generations` | [skills-egress.md](skills-egress.md#tls) → TLS | The generations of the CA the egress proxy signs with; each key is in a `secrets` row. |
+| `serve_instances`, `serve_heartbeats` | [skills-egress.md](skills-egress.md#listener-state) → Listener state | A `cogmo serve` process, or a CLI one that builds a sandbox client; and the state of a serve's egress listener with a 30 s heartbeat. |
 | `web_sessions` | [web-ui.md](web-ui.md#auth-and-bind) | Web UI sessions, keyed by the SHA-256 of the opaque cookie token. |
 | `secrets` | [infrastructure.md](infrastructure.md) | Encrypted credentials (AES-256-GCM). Name-keyed. |
 | `llm_providers` | [providers.md](providers.md) | Provider config (`pgEnum` type, base_url, secret FK, attrs) |

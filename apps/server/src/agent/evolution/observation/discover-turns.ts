@@ -1,7 +1,7 @@
 /**
  * Discovery and the plan: a row for every answered turn a phase hasn't seen,
  * then the turns a fire works through, oldest first (design/observation.md →
- * Slices 1a and 2a).
+ * State Machine).
  */
 
 import { match } from "ts-pattern";

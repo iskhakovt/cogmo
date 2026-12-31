@@ -39,7 +39,7 @@ import type { SkillManifest } from "./types.js";
 import { lintWasmCompat } from "./worker-wasm/wasm-lint.js";
 
 /**
- * The register-time gates (design/skills.md → Register-time gates): checks
+ * The register-time gates (design/skills-deploy.md → Register-time gates): checks
  * Cogmo decides on the host from `skill.py` and the parsed frontmatter, and
  * nothing else — no database, clock, network or sandbox. The gates' constants
  * live in `ast-rules.ts`; a change to a gate bumps `AST_CLASSIFIER_VERSION`.
@@ -49,7 +49,7 @@ type SkillGateId = "size" | "syntax" | "entrypoint" | "dynamic_code" | "effects"
 
 /**
  * A gate's, `wasm-lint`'s, a CPython check's or the tests' finding, terminal
- * for the tip (design/skills.md → Register-time CPython checks, Register-time
+ * for the tip (design/skills-deploy.md → Register-time CPython checks, Register-time
  * tests).
  */
 export interface SkillFinding {

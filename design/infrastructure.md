@@ -93,7 +93,7 @@ AES-256-GCM via `@noble/ciphers`, HKDF-SHA256 key derivation via `@noble/hashes`
 | `secrets-at-rest` | every `secrets` row, the skills egress CA among them |
 | `s3-objects` | attachments and workspace files under `S3_CLIENT_ENCRYPT` |
 | `web-login-token` | the web UI's login token ([web-ui.md](web-ui.md#auth-and-bind)) |
-| `skill-egress` | per-run egress credentials ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)) |
+| `skill-egress` | per-run egress credentials ([skills-egress.md → Egress proxy](skills-egress.md#egress-proxy)) |
 
 The `v1` tag allows deriving a purpose's key anew without rotating the master key.
 
@@ -104,7 +104,7 @@ The `v1` tag allows deriving a purpose's key anew without rotating the master ke
 Rotation is offline and isn't built (`todo.md`):
 
 1. Stop `cogmo serve`, so no run holds an egress credential.
-2. `cogmo rotate-master-key --new-key-file <path>` takes the bootstrap lock, then tries the writer lock exclusively (`pg_try_advisory_lock`, a fixed key beside the bootstrap lock's) and refuses while anyone holds it. Every process that writes `secrets` rows (every caller of `putSecret`: `cogmo serve` from its core stage, and for their run the CLI writers such as `cogmo setup`, `cogmo provider add` and `cogmo image-provider`) holds that lock in shared mode (`pg_advisory_lock_shared`) on a reserved connection for its whole life, as `bootstrapLock` reserves one; shared mode lets a CLI writer run beside `cogmo serve`; a second serve holds the writer lock too, but waits for the egress proxy lock at its skills stage, so deploys stop the old serve first ([skills.md → Proxy holder](skills.md#proxy-holder)). A process whose reserved connection drops exits, since Postgres has released its lock. A dead process holds nothing. So no writer can encrypt under the old key after the commit, and a writer that starts afterwards fails its key check: every secrets writer, not only serve, takes the shared lock first and then decrypts one existing `secrets` row before its first write, stopping when the key does not fit; a writer that checked before taking the lock could pass under the old key and write after the commit. The command then decrypts every `secrets` row under the current key and re-encrypts it under the new one, each with a fresh nonce, in one transaction; a row that fails to decrypt aborts it with nothing written. It refuses while `S3_CLIENT_ENCRYPT` is on, and while any object in the bucket is encrypted, which it checks by a ranged read of each object's first bytes against the blob envelope's magic prefix (`src/secrets/blob-envelope.ts`), since re-encrypting objects cannot share that transaction and has no design yet.
+2. `cogmo rotate-master-key --new-key-file <path>` takes the bootstrap lock, then tries the writer lock exclusively (`pg_try_advisory_lock`, a fixed key beside the bootstrap lock's) and refuses while anyone holds it. Every process that writes `secrets` rows (every caller of `putSecret`: `cogmo serve` from its core stage, and for their run the CLI writers such as `cogmo setup`, `cogmo provider add` and `cogmo image-provider`) holds that lock in shared mode (`pg_advisory_lock_shared`) on a reserved connection for its whole life, as `bootstrapLock` reserves one; shared mode lets a CLI writer run beside `cogmo serve`; a second serve holds the writer lock too, but waits for the egress proxy lock at its skills stage, so deploys stop the old serve first ([skills-egress.md → Proxy holder](skills-egress.md#proxy-holder)). A process whose reserved connection drops exits, since Postgres has released its lock. A dead process holds nothing. So no writer can encrypt under the old key after the commit, and a writer that starts afterwards fails its key check: every secrets writer, not only serve, takes the shared lock first and then decrypts one existing `secrets` row before its first write, stopping when the key does not fit; a writer that checked before taking the lock could pass under the old key and write after the commit. The command then decrypts every `secrets` row under the current key and re-encrypts it under the new one, each with a fresh nonce, in one transaction; a row that fails to decrypt aborts it with nothing written. It refuses while `S3_CLIENT_ENCRYPT` is on, and while any object in the bucket is encrypted, which it checks by a ranged read of each object's first bytes against the blob envelope's magic prefix (`src/secrets/blob-envelope.ts`), since re-encrypting objects cannot share that transaction and has no design yet.
 3. Point `COGMO_MASTER_KEY` (or `_FILE`) at the new key and start `cogmo serve`. Boot takes its shared writer lock, then decrypts one `secrets` row before it serves anything, and refuses to start when the key does not fit, so a wrong key writes nothing. `cogmo web-token` prints the new login token; web sessions are unaffected.
 
 | Failure mode | State left | Why it is safe, or the residual |
@@ -115,7 +115,7 @@ Rotation is offline and isn't built (`todo.md`):
 | `cogmo serve` or a CLI secrets writer is live when the command runs | the command refuses | the writer lock is held in shared mode; a dead process holds nothing, since a session lock ends with its connection |
 | A CLI secrets writer starts after the commit, before the operator switches the key | it writes nothing | its key check fails on the first existing row, as boot's does |
 | Objects were encrypted under an earlier configuration and `S3_CLIENT_ENCRYPT` is now off | the command refuses | the bucket probe finds the envelope prefix; the refusal names the objects. **Residual:** the probe reads every object's first bytes, which at personal scale is seconds |
-| A skill run the stop left at `started` or `dispatched` | its egress credential no longer verifies | the sweeper settles it ([skills.md → Run failures](skills.md#run-failures)) |
+| A skill run the stop left at `started` or `dispatched` | its egress credential no longer verifies | the sweeper settles it ([skills-runs.md → Run failures](skills-runs.md#run-failures-confirmed)) |
 
 ### `_FILE` convention for Docker secrets
 
@@ -161,7 +161,7 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 
 **Fire-and-forget at boot**:
 - `reconcileCrashedInstances` — wrapped by `scheduleReconcileCrashedInstances` in `src/boot/sandbox.ts`. Reaping orphans from prior instances is recovery work; the per-minute reaper (`src/sandbox/reaper.ts`) and per-task TTL deletes cover ongoing orphans, so the boot pass only catches what the periodic reaper would catch on its next tick.
-- The skills egress proxy, when it is on. It waits for a lock another `serve` may hold, and a skill's request fails until it listens ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)).
+- The skills egress proxy, when it is on. It waits for a lock another `serve` may hold, and a skill's request fails until it listens ([skills-egress.md → Egress proxy](skills-egress.md#egress-proxy)).
 
 **Already lazy**:
 - `mcpRegistry.start()` — declared as a no-op; MCP connections happen on first tool call via the connection pool.
@@ -184,9 +184,9 @@ The teardown runs in this order (`src/boot/shutdown.ts`), each step finishing be
 5. **Channel adapters**, concurrently. Telegram confirms the update offset past every update it handled, so none is redelivered on restart.
 6. **Coding progress streams.** Stops the sweep timer ([coding-delegation.md → Progress stream](coding-delegation.md#progress-stream-confirmed)).
 7. **MCP** connection pool.
-8. **Skills pool.** Disposes the container-tier warm pool, tearing its containers down ([skills.md → Sizing](skills.md#sizing-confirmed)).
+8. **Skills pool.** Disposes the container-tier warm pool, tearing its containers down ([skills-runtime.md → Sizing](skills-runtime.md#sizing-confirmed)).
 9. **Sandbox.** On local-Docker this closes the socket proxy, which ends every connection a task opened through it, hijacked streams included.
-10. **Skills egress proxy**, when it is on. Stops listening, cuts its connections and gives its lock up ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)). After the skills pool and the sandbox, whose skills send through it.
+10. **Skills egress proxy**, when it is on. Stops listening, cuts its connections and gives its lock up ([skills-egress.md → Egress proxy](skills-egress.md#egress-proxy)). After the skills pool and the sandbox, whose skills send through it.
 11. **Instance row.** Sets `cogmo_instances.stopped_at` ([sandbox.md → Data Model](sandbox.md#data-model-confirmed)). Skipped when the skills pool or sandbox step didn't finish: the next boot reaps the containers of instances never marked stopped, so it reaps what they left.
 12. **Temporal connection**, which the worker and the publisher share. Last, since every step before it may publish. Skipped when the worker didn't stop, which still uses it.
 

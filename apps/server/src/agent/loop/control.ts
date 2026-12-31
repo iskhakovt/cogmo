@@ -308,27 +308,34 @@ export function interceptCalls(
 }
 
 /**
- * Whether an iteration made progress: a call that didn't end in an error, to a
- * tool not declared `sideEffectful: false`. A missing flag counts as a side
- * effect, so Class D never trips on a tool that makes progress; an unknown
- * tool's call ends in an error. See design/agent-resilience.md → Class D.
+ * Whether an iteration made progress: a call that took effect, or may have
+ * ({@link mayHaveTakenEffect}), to a tool not declared `sideEffectful: false`.
+ * A missing flag counts as a side effect, so Class D never trips on a tool that
+ * makes progress; an unknown tool's call is intercepted. See
+ * design/agent-resilience.md → Class D.
  */
 function iterationHadSideEffect(
   toolUses: ReadonlyArray<ToolUseBlock>,
-  results: ReadonlyArray<ContentBlock>,
+  results: ReadonlyArray<ReplayedToolResult>,
   tools: ToolLookup,
 ): boolean {
-  const errorIds = new Set(
-    results
-      .filter(
-        (b): b is Extract<ContentBlock, { type: "tool_result" }> =>
-          b.type === "tool_result" && b.isError === true,
-      )
-      .map((b) => b.toolUseId),
-  );
+  const effective = new Set(results.filter(mayHaveTakenEffect).map(({ position }) => position));
   return toolUses.some(
-    (block) => !errorIds.has(block.id) && (tools.get(block.name)?.sideEffectful ?? true),
+    (block, position) => effective.has(position) && (tools.get(block.name)?.sideEffectful ?? true),
   );
+}
+
+/**
+ * Whether a call may have taken effect. One no attempt settled may have: a
+ * Class D trip drops the iteration from the transcript, and the model must
+ * keep reading that the effect may have happened.
+ */
+function mayHaveTakenEffect(row: ReplayedToolResult): boolean {
+  return match(row)
+    .with({ status: "synthetic" }, () => false)
+    .with({ status: "settled", outcome: { kind: P.union("ok", "unknown") } }, () => true)
+    .with({ status: "settled", outcome: { kind: P.union("rejected", "error") } }, () => false)
+    .exhaustive();
 }
 
 /** {@link closeIteration}'s verdict: go on, or a Class D trip with the counts behind it. */
@@ -350,7 +357,7 @@ export type LoopClose =
 export function closeIteration(
   control: LoopControl,
   toolUses: ReadonlyArray<ToolUseBlock>,
-  results: ReadonlyArray<ContentBlock>,
+  results: ReadonlyArray<ReplayedToolResult>,
   tools: ToolLookup,
 ): LoopClose {
   if (iterationHadSideEffect(toolUses, results, tools)) {
@@ -537,7 +544,7 @@ function pairResults(
   iteration: number,
   toolUses: ReadonlyArray<ToolUseBlock>,
   rows: ReadonlyArray<ClosedToolResult>,
-): ToolResultBlock[] {
+): ClosedToolResult[] {
   const byPosition = rows.reduce((found, row) => {
     if (row.position < 0 || row.position >= toolUses.length) {
       refuse(
@@ -548,11 +555,9 @@ function pairResults(
     if (found.has(row.position)) refuse(iteration, `has two results at position ${row.position}`);
     return found.set(row.position, row);
   }, new Map<number, ClosedToolResult>());
-  return toolUses.map((block, position) =>
-    toolResultBlock(
-      block.id,
+  return toolUses.map(
+    (_, position) =>
       byPosition.get(position) ?? refuse(iteration, `has no tool result at position ${position}`),
-    ),
   );
 }
 
@@ -576,7 +581,7 @@ function replayIteration(
   );
   const control: LoopControl = { ...sent, budgets };
   const toolUses = outcome.content.filter((b) => b.type === "tool_use");
-  const results = pairResults(iteration, toolUses, toolResults);
+  const paired = pairResults(iteration, toolUses, toolResults);
   const assistant: Message = { role: "assistant", content: outcome.content };
   const synthetic = outcome.syntheticMessages;
   // Class D closes only a tool round.
@@ -621,7 +626,8 @@ function replayIteration(
           messages: [...replay.messages, assistant, ...synthetic],
         };
       }
-      const { control: next } = closeIteration(control, toolUses, results, tools);
+      const { control: next } = closeIteration(control, toolUses, paired, tools);
+      const results = R.zip(toolUses, paired).map(([block, row]) => toolResultBlock(block.id, row));
       const pair = match(closedBy)
         .with("completed", () => [assistant, { role: "user" as const, content: results }])
         .with("stuck_loop", () => [])

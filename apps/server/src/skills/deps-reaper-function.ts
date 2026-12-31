@@ -79,7 +79,7 @@ export interface SkillEgressPurge {
  * The Schedule's overlap policy is single-flight within THIS Cogmo
  * instance's namespace -- not cross-instance. If two Cogmos with
  * disjoint reachable sets share one Docker volume (the
- * documented multi-tenant footgun: see `design/skills.md` -> Security
+ * documented multi-tenant footgun: see `design/skills-runtime.md` -> Security
  * posture), their reapers could delete each other's reachable
  * venvs. The correct mitigation is per-deployment
  * `COGMO_SKILLS_DEPS_VOLUME`, not single flight.

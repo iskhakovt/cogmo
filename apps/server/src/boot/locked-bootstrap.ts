@@ -72,7 +72,7 @@ export async function prepareDataLayer(
     await migrateSkillsLayout({ runInTx: deps.runInTx, store: deps.skillStore }, skillsRepo.path);
 
     // The release's toolchain at the repo root; a boot that finds every entry
-    // equal writes nothing (design/skills.md → The skills repo toolchain).
+    // equal writes nothing (design/skills-deploy.md → The skills repo toolchain).
     // After the layout move, which leaves main born.
     const toolchain = await commitToolchain(
       { runInTx: deps.runInTx, store: deps.skillStore },

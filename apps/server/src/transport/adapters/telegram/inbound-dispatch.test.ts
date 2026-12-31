@@ -353,6 +353,48 @@ describe("createInboundDispatch", () => {
       expect(transport.emit).toHaveBeenCalled();
     });
 
+    it.each([
+      ["resolves the hold fresh", async () => ok(undefined)],
+      [
+        "leaves the hold to its timeout when that is refused",
+        async () => err({ code: "boundary_not_found" }),
+      ],
+      [
+        "leaves the hold to its timeout when that throws",
+        async () => {
+          throw new Error("connection lost");
+        },
+      ],
+    ])(
+      "the prompt's buttons fail after the hold is saved: %s, and sends the message once",
+      async (_, resolved: () => Promise<unknown>) => {
+        const { transport } = await createAdapterWithBoundary({
+          peek: vi.fn().mockResolvedValue({
+            conversationId: "conv-prior",
+            userTurnCount: 5,
+            lastMessageAt: new Date(),
+            alias: null,
+            firstUserSnippet: "hi",
+          }),
+          resolve: vi.fn().mockImplementation(resolved),
+        });
+        mockBotApi.editMessageReplyMarkup.mockRejectedValueOnce(new Error("Bad Gateway"));
+
+        const ctx = makeCtx(111, "hey", 42);
+        ctx.reply = vi.fn().mockResolvedValue({ message_id: 9001 });
+        await handlers.get("on:message:text")!(ctx);
+
+        // The saved hold owns the message: a second copy would be answered too.
+        expect(transport.createConversation).not.toHaveBeenCalled();
+        expect(transport.emit).not.toHaveBeenCalled();
+        expect(transport.boundary.resolve).toHaveBeenCalledExactlyOnceWith({
+          boundaryId: "boundary-77",
+          choice: { kind: "fresh" },
+          reason: "prompt_failed",
+        });
+      },
+    );
+
     it("falls through to createConversation when peek returns null (one-shot prior)", async () => {
       const { transport } = await createAdapterWithBoundary({
         peek: vi.fn().mockResolvedValue(null),

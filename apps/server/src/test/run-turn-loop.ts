@@ -15,6 +15,7 @@ import {
   type InterceptedCall,
   initialLoopControl,
   type LoopControl,
+  type ReplayedToolResult,
   recordSent,
   type StreamedLedger,
 } from "../agent/loop/control.js";
@@ -194,7 +195,7 @@ export async function runTurnLoop(params: TurnLoopParams): Promise<TurnLoopResul
             ...(result.isError === true && { isError: true }),
           });
         }
-        const close = closeIteration(control, toolUses, results, tools);
+        const close = closeIteration(control, toolUses, results.map(storedResult), tools);
         control = close.control;
         // The pair that trips Class D is not kept.
         if (close.kind === "degrade") {
@@ -208,6 +209,19 @@ export async function runTurnLoop(params: TurnLoopParams): Promise<TurnLoopResul
     if (ending !== null) return finish(ending);
   }
   return finish({ kind: "degraded", reason: "iteration_cap", subtype: null });
+}
+
+/** The row a turn stores for the call at `position`, answered with `result`. */
+function storedResult(result: ToolResultBlock, position: number): ReplayedToolResult {
+  const content = extractText(result.content);
+  return {
+    position,
+    status: "settled",
+    outcome:
+      result.isError === true
+        ? { kind: "error", message: content.replace(/^Error: /, "") }
+        : { kind: "ok", content },
+  };
 }
 
 /** One result per call, in position order: an intercepted position's own, else its handler's. */

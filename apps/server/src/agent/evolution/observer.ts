@@ -4,10 +4,10 @@
  *
  *   1. extract corrections from each turn no fire has observed, one step
  *      per turn → steering rules (with optional consolidation when active
- *      rule count crosses threshold); see design/observation.md → Slice 1a
+ *      rule count crosses threshold); see design/observation.md → Corrections by Turn
  *   2. extract facts from each turn no fire has observed, one step per
  *      turn → stored on the turn's row, then Hindsight (with full network +
- *      compartment + trust tags); see design/observation.md → Slice 2a
+ *      compartment + trust tags); see design/observation.md → Memories by Turn
  *   3. drain pending memories for the user → classify each → Hindsight,
  *      withholding a row a `memory`-category rule forbids
  *
@@ -285,7 +285,7 @@ function failedPhase<T>(
 
 /**
  * The corrections phase: discover and plan the turns, then walk them, one
- * step each (design/observation.md → Slice 1a). Discovery is the phase's
+ * step each (design/observation.md → Corrections by Turn). Discovery is the phase's
  * cursor: a turn's row, written with its rule changes, keeps every later fire
  * from reading it again.
  */
@@ -340,8 +340,8 @@ async function observeCorrections(
 
 /**
  * The memories phase: release the held turns nothing binds any more, discover
- * and plan, then walk the turns, one step each (design/observation.md → Slice
- * 2a). A turn's facts are stored on its row before they are retained, so a
+ * and plan, then walk the turns, one step each (design/observation.md →
+ * Memories by Turn). A turn's facts are stored on its row before they are retained, so a
  * re-run after the extraction committed re-sends them and calls no model.
  */
 async function observeMemories(

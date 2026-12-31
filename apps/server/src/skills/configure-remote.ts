@@ -141,7 +141,7 @@ export type ConfigureSkillsRemoteError =
    * local intentionally with `git update-ref -d refs/heads/main`). */
   | { kind: "remote_diverged"; remoteUrl: string; localSha: string; remoteSha: string }
   /** `adopt` — the remote's `main` has a `.cogmo/paths` listing `entry`, which
-   * the toolchain may not own (design/skills.md → The skills repo toolchain).
+   * the toolchain may not own (design/skills-deploy.md → The skills repo toolchain).
    * Local `main` is untouched; the operator fixes the list on the remote. */
   | { kind: "remote_toolchain_invalid"; remoteUrl: string; entry: string }
   /** `publish` — fast-forward push rejected because the remote has commits
@@ -204,7 +204,7 @@ export async function configureSkillsRemote(
   // through its toolchain commit, so a boot's layout move and toolchain
   // commit never interleave with the adopt's; its fetch and list check run
   // before it, so a remote that hangs holds no lock a boot waits on. A
-  // publish only reads main and takes no lock (design/skills.md → Cogmo-only
+  // publish only reads main and takes no lock (design/skills-deploy.md → Cogmo-only
   // `main`). If the transfer fails, the bare repo's `origin` config is
   // untouched and the next boot's `ensureSkillsCodingRepo` won't sync a
   // stale URL into the DB row.
