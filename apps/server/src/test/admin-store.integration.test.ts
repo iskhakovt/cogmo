@@ -15,7 +15,8 @@
  * Every row uses a test-scoped random suffix so we never touch seeded data.
  */
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { sql as drizzleSql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { err } from "neverthrow";
 import postgres from "postgres";
@@ -230,6 +231,89 @@ describe("AgentStore admin (real Postgres)", () => {
     expect(await tx((trx) => store.findConversationByAlias(trx, userId, name("nightjob")))).toEqual(
       { conversationId: c2 },
     );
+  });
+
+  describe("a rename beside a running turn", () => {
+    async function namedConversation() {
+      const { id: userId } = await tx((trx) => store.createUser(trx));
+      const { id: profileId } = await tx((trx) =>
+        store
+          .createProfile(trx, {
+            userId,
+            name: name("rename"),
+            basePrompt: "p",
+            model: TEST_MODEL,
+            toolSet: [],
+          })
+          .then(expectOk),
+      );
+      const { id: conversationId } = await tx((trx) =>
+        store.createConversation(trx, { userId, profileId, isPrivate: true }),
+      );
+      await tx((trx) => store.setAlias(trx, userId, conversationId, name("old")).then(expectOk));
+      return { userId, profileId, conversationId };
+    }
+
+    it("lets the turn write its rows while the rename is open", async () => {
+      const { userId, profileId, conversationId } = await namedConversation();
+
+      await tx(async (rename) => {
+        await store.setAlias(rename, userId, conversationId, name("new")).then(expectOk);
+        // The turn's own transaction, on another connection.
+        await tx(async (turn) => {
+          await turn.execute(drizzleSql`SET LOCAL lock_timeout = '1s'`);
+          await store.insertMessage(turn, {
+            conversationId,
+            role: "assistant",
+            content: "reply",
+            profileId,
+            model: TEST_MODEL,
+            lastInboundMessageId: randomUUID(),
+            firstInboundMessageId: null,
+          });
+        });
+      });
+
+      expect(await tx((trx) => store.getAliasForConversation(trx, userId, conversationId))).toBe(
+        name("new"),
+      );
+    });
+
+    it("finds the conversation by name and renames it across a turn's exit write", async () => {
+      const { userId, conversationId } = await namedConversation();
+
+      const rename = await tx(async (turn) => {
+        await store.lockConversationForTurn(turn, conversationId);
+        expect(await tx((trx) => store.findConversationByAlias(trx, userId, name("old")))).toEqual({
+          conversationId,
+        });
+        // Not awaited here: it may wait for this transaction.
+        return { done: tx((trx) => store.setAlias(trx, userId, conversationId, name("new"))) };
+      });
+
+      expectOk(await rename.done);
+      expect(await tx((trx) => store.findConversationByAlias(trx, userId, name("new")))).toEqual({
+        conversationId,
+      });
+    });
+
+    it("lets a turn's exit write land after a rename that commits under its snapshot", async () => {
+      const { userId, conversationId } = await namedConversation();
+      let renamed = false;
+
+      const locked = await tx(async (turn) => {
+        await store.getConversation(turn, conversationId);
+        if (!renamed) {
+          renamed = true;
+          await tx((trx) =>
+            store.setAlias(trx, userId, conversationId, name("new")).then(expectOk),
+          );
+        }
+        return store.lockConversationForTurn(turn, conversationId);
+      });
+
+      expect(locked?.conversationId).toBe(conversationId);
+    });
   });
 
   it("commitIfOk rolls back a top-level transaction whose callback returns Err", async () => {
