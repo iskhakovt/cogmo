@@ -16,5 +16,5 @@
 - Memory writes are always additive. Hindsight consolidates each `retain()` into existing observations.
 - Sub-agents never see API keys. Orchestrator makes all external calls.
 - Every LLM call uses typed contracts (Zod schema in, Zod schema out) with retry + feedback injection.
-- Self-evolution changes are gated: steering rule corrections auto-apply (graduation model), code/skill changes require human approval.
+- Self-evolution changes are gated: steering rule corrections auto-apply (graduation model), and a change to Cogmo's code is merged by a human. A skill follows its deploy's risk tier ([design/skills-deploy.md](../../design/skills-deploy.md) → Tiers): one Cogmo drafted, or one that pairs a secret with network access, always waits for approval; a `notify` deploy goes live and is announced.
 - Secrets never in env files or git. Use host secret management in production.

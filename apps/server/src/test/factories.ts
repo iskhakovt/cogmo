@@ -288,6 +288,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     findUserMessageByInbound: vi
       .fn()
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
+    hasImage: vi.fn().mockResolvedValue(false),
     findUserMessage: vi.fn().mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     getMessageStamp: vi.fn().mockResolvedValue(undefined),
     listUnshownSkillResults: vi

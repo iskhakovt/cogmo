@@ -1,5 +1,6 @@
 import type { FalProvider } from "@ai-sdk/fal";
 import type { OpenAICompatibleProvider } from "@ai-sdk/openai-compatible";
+import { err, ok } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ImageModelWithProvider } from "../agent/store/index.js";
@@ -12,6 +13,7 @@ import { captureLogLines } from "../test/log-lines.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { RetryOptions } from "../util/with-retry.js";
 import { loadSharp } from "./attachments/image-runtime.js";
+import type { ReadConversationImage } from "./attachments/read-conversation-image.js";
 import { ImageGenerationFailedError, SUSPICIOUS_SIZE_THRESHOLD_BYTES } from "./image-failure.js";
 import {
   createImageTools,
@@ -175,12 +177,16 @@ function fakeVeniceProvider(): {
 function fakeAttachments(): AttachmentStore {
   return {
     upload: vi.fn().mockResolvedValue("inbound/test.png"),
+    put: vi.fn().mockResolvedValue("generated/test.png"),
     download: vi.fn(),
     delete: vi.fn(),
     has: vi.fn().mockResolvedValue(true),
     sign: vi.fn(),
   } as unknown as AttachmentStore;
 }
+
+/** For a call that names no reference image. */
+const noImage: ReadConversationImage = async () => err({ kind: "not_in_conversation" });
 
 // Image tools never read from `service` — they're closure-injected (like
 // createWebTools). Any sentinel value works as long as we satisfy the
@@ -231,6 +237,7 @@ describe("createImageTools", () => {
       models: [],
       providers: new Map(),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     expect(tools).toEqual([]);
   });
@@ -252,6 +259,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const schema = tool!.inputSchema as unknown as {
       properties: { model: { enum: string[] } };
@@ -278,6 +286,7 @@ describe("createImageTools", () => {
         ],
         providers: new Map([["provider-1", fakeFalProvider().provider]]),
         attachments: fakeAttachments(),
+        readImage: noImage,
       }),
     ).toThrow(/collision after slug normalisation/);
   });
@@ -288,6 +297,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers,
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     expect(tools).toHaveLength(1);
     expect(tools[0]?.name).toBe("generate_image");
@@ -312,6 +322,7 @@ describe("createImageTools", () => {
       ],
       providers,
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     expect(tools[0]?.description).toContain("(fixed size)");
   });
@@ -324,6 +335,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", provider]]),
       attachments,
+      readImage: noImage,
     });
     const outcome = await tool!.handler({ prompt: "hello", model: "flux-dev" }, FAKE_SERVICE);
     const result = outcome._unsafeUnwrap();
@@ -352,6 +364,7 @@ describe("createImageTools", () => {
       models: [model],
       providers: new Map([["provider-2", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler({ prompt: "x", model: "flux" }, FAKE_SERVICE);
 
@@ -378,6 +391,7 @@ describe("createImageTools", () => {
       models: [model],
       providers: new Map([["provider-2", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler({ prompt: "x", model: "flux" }, FAKE_SERVICE);
 
@@ -410,6 +424,7 @@ describe("createImageTools", () => {
       models: [model],
       providers: new Map([["provider-2", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler({ prompt: "x", model: "gpt-image-1" }, FAKE_SERVICE);
 
@@ -426,6 +441,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
 
@@ -443,6 +459,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
 
@@ -461,6 +478,7 @@ describe("createImageTools", () => {
         models: [falModel({ providerId: "provider-missing" })],
         providers: new Map([["provider-1", fakeFalProvider().provider]]),
         attachments: fakeAttachments(),
+        readImage: noImage,
       });
       const outcome = await expectDefined(tool, "generate_image").handler(
         { prompt: "x", model: "flux-dev" },
@@ -494,6 +512,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const outcome = await tool!.handler(
       {
@@ -527,6 +546,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const outcome = await tool!.handler(
       {
@@ -551,6 +571,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler(
       {
@@ -571,6 +592,7 @@ describe("createImageTools", () => {
       models: [falModel()], // seed: true
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler(
       {
@@ -596,6 +618,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const outcome = await tool!.handler(
       { prompt: "make it sepia", model: "flux-kontext" },
@@ -611,6 +634,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const outcome = await tool!.handler(
       {
@@ -638,6 +662,7 @@ describe("createImageTools", () => {
       models: [model],
       providers: new Map([["provider-2", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const outcome = await tool!.handler(
       {
@@ -661,7 +686,7 @@ describe("createImageTools", () => {
       .jpeg()
       .toBuffer();
     const attachments = fakeAttachments();
-    attachments.download = vi.fn().mockResolvedValue(refBytes);
+    const readImage = vi.fn<ReadConversationImage>().mockResolvedValue(ok(refBytes));
     const [tool] = createImageTools({
       models: [
         falModel({
@@ -672,6 +697,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments,
+      readImage,
     });
     await tool!.handler(
       {
@@ -680,8 +706,12 @@ describe("createImageTools", () => {
         referenceImage: "inbound/cat.png",
       },
       FAKE_SERVICE,
+      toolCallContext("k"),
     );
-    expect(attachments.download).toHaveBeenCalledWith("inbound/cat.png", {});
+    expect(readImage).toHaveBeenCalledWith(
+      { conversationId: "conversation-1", path: "inbound/cat.png" },
+      { signal: expect.any(AbortSignal) },
+    );
     const callArg = mockGenerateImage.mock.calls[0]?.[0];
     expect(callArg).toMatchObject({
       prompt: {
@@ -697,7 +727,7 @@ describe("createImageTools", () => {
   ])("rejects %s as referenceImage before calling the provider", async (_name, bytes) => {
     mockGenerateImage.mockResolvedValue({ image: healthyImage() });
     const attachments = fakeAttachments();
-    attachments.download = vi.fn().mockResolvedValue(bytes);
+    const readImage = vi.fn<ReadConversationImage>().mockResolvedValue(ok(bytes));
     const [tool] = createImageTools({
       models: [
         falModel({
@@ -708,10 +738,12 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments,
+      readImage,
     });
     const outcome = await expectDefined(tool, "generate_image").handler(
       { prompt: "x", model: "flux-kontext", referenceImage: "normalized/notes.bin" },
       FAKE_SERVICE,
+      toolCallContext("k"),
     );
     expect(outcome._unsafeUnwrapErr().message).toMatch(
       /referenceImage "normalized\/notes\.bin" isn't a JPEG, PNG, WebP or GIF image/,
@@ -729,10 +761,10 @@ describe("createImageTools", () => {
     mockGenerateImage.mockResolvedValue({ image: healthyImage() });
     const stored = Promise.withResolvers<Buffer>();
     const attachments = fakeAttachments();
-    attachments.download = vi.fn((_path: string, opts?: { signal?: AbortSignal }) => {
+    const readImage = vi.fn<ReadConversationImage>(async (_args, opts) => {
       const signal = opts?.signal;
       signal?.addEventListener("abort", () => stored.reject(signal.reason), { once: true });
-      return stored.promise;
+      return ok(await stored.promise);
     });
     const [tool] = createImageTools({
       models: [
@@ -744,6 +776,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments,
+      readImage,
     });
     const caller = new AbortController();
     const reason = new Error("call cancelled");
@@ -753,7 +786,7 @@ describe("createImageTools", () => {
       FAKE_SERVICE,
       toolCallContext("k", { signal: caller.signal }),
     );
-    await vi.waitFor(() => expect(attachments.download).toHaveBeenCalled());
+    await vi.waitFor(() => expect(readImage).toHaveBeenCalled());
     caller.abort(reason);
     stored.resolve(refBytes);
 
@@ -761,9 +794,19 @@ describe("createImageTools", () => {
     expect(mockGenerateImage).not.toHaveBeenCalled();
   });
 
-  it("rejects when the AttachmentStore download of referenceImage fails", async () => {
+  it.each([
+    ["not_in_conversation", { kind: "not_in_conversation" }, /no image of this conversation/],
+    ["missing", { kind: "missing" }, /no longer stored/],
+    ["undecryptable", { kind: "undecryptable", bytes: 3 }, /can't be decrypted/],
+  ] as const)("sends no provider a reference image that is %s", async (_kind, error, reason) => {
+    mockGenerateImage.mockResolvedValue({ image: healthyImage() });
+    const sharp = await loadSharp();
     const attachments = fakeAttachments();
-    attachments.download = vi.fn().mockRejectedValue(new Error("no such key"));
+    attachments.download = vi.fn().mockResolvedValue(
+      await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+        .png()
+        .toBuffer(),
+    );
     const [tool] = createImageTools({
       models: [
         falModel({
@@ -774,6 +817,31 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments,
+      readImage: async () => err(error),
+    });
+    const outcome = await expectDefined(tool, "generate_image").handler(
+      { prompt: "x", model: "flux-kontext", referenceImage: "inbound/other.png" },
+      FAKE_SERVICE,
+      toolCallContext("k"),
+    );
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+    expect(outcome._unsafeUnwrapErr().message).toMatch(reason);
+  });
+
+  it("rejects when reading referenceImage fails", async () => {
+    const attachments = fakeAttachments();
+    const readImage = vi.fn<ReadConversationImage>().mockRejectedValue(new Error("no such key"));
+    const [tool] = createImageTools({
+      models: [
+        falModel({
+          name: "fal/flux-kontext",
+          modelString: "fal-ai/flux-pro/kontext",
+          capabilities: { aspectRatios: ["1:1"], imageInput: "required" },
+        }),
+      ],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments,
+      readImage,
     });
     const outcome = await tool!.handler(
       {
@@ -782,6 +850,7 @@ describe("createImageTools", () => {
         referenceImage: "inbound/missing.png",
       },
       FAKE_SERVICE,
+      toolCallContext("k"),
     );
     const result = outcome._unsafeUnwrapErr().message;
     expect(result).toMatch(/couldn't load referenceImage/);
@@ -799,6 +868,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     expect(tool!.description).toMatch(/\[needs reference image\]/);
     expect(tool!.description).toMatch(/referenceImage/);
@@ -818,6 +888,7 @@ describe("createImageTools", () => {
       models: [model],
       providers: new Map([["provider-3", provider]]),
       attachments,
+      readImage: noImage,
     });
 
     const outcome = await tool!.handler(
@@ -858,6 +929,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fal.provider]]),
       attachments: falAttachments,
+      readImage: noImage,
     });
     await expectDefined(falTool, "fal tool").handler(
       { prompt: "hello", model: "flux-dev" },
@@ -877,6 +949,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-3", venice.provider]]),
       attachments: mockAttachmentStore(),
+      readImage: noImage,
     });
     await expectDefined(veniceTool, "venice tool").handler(
       { prompt: "hello", model: "flux-dev" },
@@ -902,6 +975,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: mockAttachmentStore(),
+      readImage: noImage,
     });
 
     const result = await expectDefined(tool, "the tool").handler(
@@ -929,6 +1003,7 @@ describe("createImageTools", () => {
       models: [model],
       providers: new Map([["provider-3", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const outcome = await tool!.handler(
       { prompt: "x", model: "flux-edit", referenceImage: "inbound/photo.png" },
@@ -951,6 +1026,7 @@ describe("createImageTools", () => {
       models: [model],
       providers: new Map([["provider-3", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler(
       {
@@ -988,6 +1064,7 @@ describe("createImageTools", () => {
       models: [oaiModel],
       providers: new Map([["provider-2", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler(
       {
@@ -1015,6 +1092,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     await tool!.handler(
       {
@@ -1044,6 +1122,7 @@ describe("createImageTools", () => {
       ],
       providers: new Map([["provider-3", provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     expect(tool!.description).toMatch(/\[supports negativePrompt\]/);
     expect(tool!.description).toMatch(/negativePrompt/);
@@ -1065,6 +1144,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", provider]]),
       attachments,
+      readImage: noImage,
     });
     const outcome = await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
     const result = outcome._unsafeUnwrapErr().message;
@@ -1084,6 +1164,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments,
+      readImage: noImage,
     });
     const outcome = await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
     const result = outcome._unsafeUnwrapErr().message;
@@ -1107,6 +1188,7 @@ describe("createImageTools", () => {
         models: [falModel()],
         providers: new Map([["provider-1", fakeFalProvider().provider]]),
         attachments: fakeAttachments(),
+        readImage: noImage,
       });
       await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
 
@@ -1139,6 +1221,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments,
+      readImage: noImage,
       detectImageFailure: detector,
     });
     const outcome = await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
@@ -1158,6 +1241,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments,
+      readImage: noImage,
     });
     const outcome = await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
     const result = outcome._unsafeUnwrap();
@@ -1186,6 +1270,7 @@ describe("createImageTools", () => {
       models: [falModel()],
       providers: new Map([["provider-1", fakeFalProvider().provider]]),
       attachments: fakeAttachments(),
+      readImage: noImage,
     });
     const outcome = await expectDefined(tool, "generate_image").handler(
       { prompt: "x", model: "flux-dev" },
@@ -1243,6 +1328,7 @@ describe("createImageTools", () => {
         models: [veniceModel],
         providers: new Map([["provider-3", provider]]),
         attachments: fakeAttachments(),
+        readImage: noImage,
       });
       const outcome = await tool!.handler({ prompt: "x", model: "sd35" }, FAKE_SERVICE);
       const result = outcome._unsafeUnwrapErr().message;
@@ -1281,6 +1367,7 @@ describe("createImageTools", () => {
         models: [falModel()],
         providers: new Map([["provider-1", fakeFalProvider().provider]]),
         attachments: fakeAttachments(),
+        readImage: noImage,
       });
       const outcome = await tool!.handler({ prompt: "x", model: "flux-dev" }, FAKE_SERVICE);
       const result = outcome._unsafeUnwrapErr().message;

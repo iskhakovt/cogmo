@@ -27,6 +27,7 @@
  */
 
 import { join } from "node:path";
+import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import {
   createImageTools,
@@ -131,6 +132,7 @@ describe("venice native image gen (recorded)", () => {
       models: [modelEntry],
       providers: new Map([[PROVIDER_ID, provider]]),
       attachments,
+      readImage: async () => err({ kind: "not_in_conversation" }),
       // Recorded fixture stubs the image bytes down to a 1×1 PNG (~67
       // bytes) — well under the moderation size canary. Bypass the
       // detector so the integration test exercises the recorded wire

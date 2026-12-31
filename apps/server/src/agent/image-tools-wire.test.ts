@@ -19,6 +19,7 @@
  * server emits `b64_json` regardless of what the request asked for.
  */
 
+import { err } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ImageModelWithProvider, ImageProviderRow } from "../agent/store/index.js";
@@ -116,6 +117,7 @@ async function buildCapturingTool(args: {
     ],
     providers: new Map([[PROVIDER_ID, provider]]),
     attachments,
+    readImage: async () => err({ kind: "not_in_conversation" }),
     // The 1x1 stub is far below the production size canary; this test
     // pins the request shape, not the moderation path.
     detectImageFailure: () => ({ ok: true }),

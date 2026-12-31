@@ -18,6 +18,7 @@
  */
 
 import { APICallError, RetryError } from "ai";
+import { err } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ImageModelWithProvider } from "../agent/store/index.js";
@@ -74,6 +75,7 @@ function buildTool(rejection: unknown): {
     models: [model],
     providers: new Map([[PROVIDER_ID, provider]]),
     attachments,
+    readImage: async () => err({ kind: "not_in_conversation" }),
   });
   if (!tool) throw new Error("expected createImageTools to register generate_image");
   return { generateFn: veniceMock.generate, handler: (input) => tool.handler(input, FAKE_SERVICE) };

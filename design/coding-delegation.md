@@ -285,7 +285,7 @@ A task has at most one depth-0 container at a time, with the tree mounted at `/w
 | Trigger | What goes |
 |-|-|
 | A run hands off or ends | its containers, but the plan's, which execute takes over |
-| `CODING_TASK_IDLE_TTL_MINUTES` (20) after a container's create | the reaper kills it. The next run creates another and resumes the session. **The limit is not an idle one:** nothing extends it, so it also kills a session still running then, though a session may last 30 minutes |
+| A container's life: the longest its work may take, plus 5 minutes for it to start, plus `CODING_TASK_IDLE_TTL_MINUTES` (20), from its create | the reaper kills it. The next run creates another and resumes the session. Nothing extends the limit, and work that keeps to its own timeout ends before it |
 | Cogmo restarts | the previous process's containers ([sandbox.md](sandbox.md#crash-recovery-confirmed)) |
 
 ### Worktree persistence

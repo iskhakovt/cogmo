@@ -12,7 +12,11 @@ Tools reach the user's data and Cogmo's own subsystems through a **`Service`** (
 
 **This is the ACL boundary for that data.** `buildTurnService` (`src/agent/turn-service.ts`) builds it per tool call, scoped to the turn's user and profile, so a tool can't choose whose data it reads. It calls `createService`, which fixes the user's bank and adds the profile's memory scope to every recall and reflect as a `tag_groups` filter. Writes aren't scoped: the Observer tags them when it drains. A private profile's `Service` is then wrapped by `withoutSharedWrites`.
 
-**It isn't the only way out.** Some tools hold a dependency injected when the catalog is built, so restricting `Service` doesn't restrict them. `web_search` calls its provider with its own credential, and `generate_image` reads reference images from the attachment store and sends them to the image provider.
+**What a tool may hold beside it.** Some tools hold a dependency injected when the catalog is built, and restricting `Service` doesn't restrict them. The rule for such a dependency:
+
+- **A stateless external provider** may be injected as it is, with its own credential: `web_search`'s and `generate_image`'s.
+- **Anything that reads the user's data** is bound to the calling turn, not to what the model names. `generate_image` takes a stored image's path from the model, and `readConversationImage` (`src/agent/attachments/read-conversation-image.ts`) reads it only when a user sent that image in the calling conversation or one of its turns generated it. Its other access to the store, and `send_document`'s, is to write.
+- **A sub-agent tool** holds the provider resolver and its own row. It makes one completion with no tools, from the text the turn passes in.
 
 **Why an interface and not service injection:** the same contract can hold across a plugin boundary. WASM plugins `[proposed]` would get a bridge that implements `Service`, and give their input as JSON Schema ([integrations.md](integrations.md)).
 
