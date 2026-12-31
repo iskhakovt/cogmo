@@ -1,6 +1,6 @@
 /**
  * Network ownership (design/sandbox.md → Proxy Design → Ownership). A task
- * owns its `networks` rows of this instance that are `created`, read from
+ * owns its network rows of this instance that are `created`, read from
  * the store on every request; a network id is never reused, so the row
  * alone decides. Every task may also use the default `bridge`, identified
  * by its resolved id rather than its name, since the testcontainers port

@@ -8,9 +8,9 @@ import {
   cogmoInstances,
   type containerReapedReason,
   containers,
-  networks,
+  type sandboxObjectKind,
   type sandboxObjectReapedReason,
-  volumes,
+  sandboxObjects,
 } from "./schema.js";
 
 export type ContainerRuntime = "sysbox-runc" | "runc";
@@ -41,8 +41,8 @@ export type ContainerTransitionResult =
   | { kind: "transitioned" }
   /** The row is not in `from` (for a reap: is already `reaped`); `status` is what it holds. */
   | { kind: "stale"; status: ContainerStatus };
-export type NetworkStatus = "created" | "reaped";
-export type VolumeStatus = "created" | "reaped";
+export type SandboxObjectStatus = "created" | "reaped";
+type SandboxObjectKind = (typeof sandboxObjectKind.enumValues)[number];
 
 /** What a `reaped` network or volume row records as its reason: the `sandbox_object_reaped_reason` pgEnum. */
 export type SandboxObjectReapedReason = (typeof sandboxObjectReapedReason.enumValues)[number];
@@ -101,40 +101,30 @@ export function isLiveContainer(row: ContainerRow): row is LiveContainerRow {
   return row.status === "starting" || row.status === "running";
 }
 
-export interface NetworkRow {
+/** A task's Docker network or volume; which of the two, the operation that reads it says. */
+export interface SandboxObjectRow {
   id: string;
+  /** A network's Docker id, or a volume's name. */
   dockerId: string;
   parentId: string | null;
   rootTaskId: string;
   depth: number;
   labels: ContainerLabels;
-  status: NetworkStatus;
-  /** Set exactly when `status` is `reaped` (`chk_networks_reaped_reason`). */
+  status: SandboxObjectStatus;
+  /** Set exactly when `status` is `reaped` (`chk_sandbox_objects_reaped_reason`). */
   reapedReason: SandboxObjectReapedReason | null;
   ttlExpiresAt: Date;
   instanceId: string;
   createdAt: Date;
 }
 
-export interface VolumeRow {
-  id: string;
-  dockerId: string;
-  parentId: string | null;
-  rootTaskId: string;
-  depth: number;
-  labels: ContainerLabels;
-  status: VolumeStatus;
-  /** Set exactly when `status` is `reaped` (`chk_volumes_reaped_reason`). */
-  reapedReason: SandboxObjectReapedReason | null;
-  ttlExpiresAt: Date;
-  instanceId: string;
-  createdAt: Date;
-}
+export type NetworkRow = SandboxObjectRow;
+export type VolumeRow = SandboxObjectRow;
 
 /** A network or volume row whose object the DB still expects to find on the daemon. */
-export function isCreatedObject<R extends NetworkRow | VolumeRow>(
-  row: R,
-): row is R & { status: "created" } {
+export function isCreatedObject(
+  row: SandboxObjectRow,
+): row is SandboxObjectRow & { status: "created" } {
   return row.status === "created";
 }
 
@@ -489,79 +479,33 @@ export class DrizzleSandboxStore implements SandboxStore {
   // --- Networks ---
 
   async insertNetwork(tx: Transaction, params: SandboxObjectInsert): Promise<NetworkRow> {
-    const row = single(
-      await tx
-        .insert(networks)
-        .values({
-          dockerId: params.dockerId,
-          parentId: params.parentId,
-          rootTaskId: params.rootTaskId,
-          depth: params.depth,
-          labels: params.labels,
-          status: "created",
-          ttlExpiresAt: params.ttlExpiresAt,
-          instanceId: params.instanceId,
-        })
-        .returning(),
-    );
-    return row;
+    return insertObject(tx, "network", params);
   }
 
   async transitionNetworkStatus(
     tx: Transaction,
     params: { id: string; reason: NetworkReapedReason },
   ): Promise<SandboxObjectTransitionResult> {
-    const updated = await tx
-      .update(networks)
-      .set({ status: "reaped", reapedReason: params.reason })
-      .where(and(eq(networks.id, params.id), eq(networks.status, "created")))
-      .returning({ id: networks.id });
-    if (updated.length > 0) return { kind: "transitioned" };
-    const current = await tx
-      .select({ status: networks.status })
-      .from(networks)
-      .where(eq(networks.id, params.id))
-      .limit(1);
-    return staleOrThrow("networks", params.id, current[0]?.status);
+    return reapObject(tx, "network", params);
   }
 
   async getNetwork(tx: Transaction, id: string): Promise<NetworkRow | undefined> {
-    const rows = await tx.select().from(networks).where(eq(networks.id, id)).limit(1);
-    return rows[0];
+    return getObject(tx, "network", id);
   }
 
   async getNetworkByDockerId(tx: Transaction, dockerId: string): Promise<NetworkRow | undefined> {
-    const rows = await tx
-      .select()
-      .from(networks)
-      .where(and(eq(networks.dockerId, dockerId), eq(networks.status, "created")))
-      .limit(1);
-    return rows[0];
+    return getCreatedObject(tx, "network", dockerId);
   }
 
   async listNetworksForInstance(
     tx: Transaction,
     instanceId: string,
   ): Promise<readonly NetworkRow[]> {
-    // depth DESC, then createdAt DESC: callers (the reaper) iterate the
-    // result and reap each row. If a daemon-side parent-child dependency
-    // ever shows up among networks (today none does, but `parent_id` +
-    // `depth` are in the schema for it), removing the parent first would
-    // orphan the children. Ordering matches listContainersForInstance /
-    // listNetworksForTask.
-    return tx
-      .select()
-      .from(networks)
-      .where(eq(networks.instanceId, instanceId))
-      .orderBy(desc(networks.depth), desc(networks.createdAt));
+    return listObjectsForInstance(tx, "network", instanceId);
   }
 
   async listNetworksForTask(tx: Transaction, rootTaskId: string): Promise<readonly NetworkRow[]> {
-    return tx
-      .select()
-      .from(networks)
-      .where(eq(networks.rootTaskId, rootTaskId))
-      .orderBy(desc(networks.depth));
+    return listObjectsForTask(tx, "network", rootTaskId);
   }
 
   async listCreatedNetworksForTask(
@@ -569,13 +513,14 @@ export class DrizzleSandboxStore implements SandboxStore {
     params: { rootTaskId: string; instanceId: string },
   ): Promise<readonly NetworkRow[]> {
     return tx
-      .select()
-      .from(networks)
+      .select(OBJECT_COLUMNS)
+      .from(sandboxObjects)
       .where(
         and(
-          eq(networks.rootTaskId, params.rootTaskId),
-          eq(networks.instanceId, params.instanceId),
-          eq(networks.status, "created"),
+          eq(sandboxObjects.kind, "network"),
+          eq(sandboxObjects.rootTaskId, params.rootTaskId),
+          eq(sandboxObjects.instanceId, params.instanceId),
+          eq(sandboxObjects.status, "created"),
         ),
       );
   }
@@ -583,13 +528,7 @@ export class DrizzleSandboxStore implements SandboxStore {
   // --- Volumes ---
 
   async insertVolume(tx: Transaction, params: SandboxObjectInsert): Promise<VolumeRow> {
-    const row = single(
-      await tx
-        .insert(volumes)
-        .values({ ...volumeValues(params), status: "created" })
-        .returning(),
-    );
-    return row;
+    return insertObject(tx, "volume", params);
   }
 
   async insertOrRecoverVolume(
@@ -598,14 +537,14 @@ export class DrizzleSandboxStore implements SandboxStore {
   ): Promise<{ kind: "new" | "recovered"; row: VolumeRow }> {
     // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
-      .insert(volumes)
-      .values({ ...volumeValues(params), status: "created" })
+      .insert(sandboxObjects)
+      .values(objectValues("volume", params))
       .onConflictDoUpdate({
-        target: volumes.dockerId,
+        target: sandboxObjects.dockerId,
         targetWhere: CREATED_VOLUME,
         set: { dockerId: params.dockerId },
       })
-      .returning({ ...getTableColumns(volumes), inserted: sql<boolean>`(xmax = 0)` });
+      .returning({ ...OBJECT_COLUMNS, inserted: sql<boolean>`(xmax = 0)` });
     const { inserted, ...row } = single(rows);
     return { kind: inserted ? "new" : "recovered", row };
   }
@@ -614,53 +553,134 @@ export class DrizzleSandboxStore implements SandboxStore {
     tx: Transaction,
     params: { id: string; reason: SandboxObjectReapedReason },
   ): Promise<SandboxObjectTransitionResult> {
-    const updated = await tx
-      .update(volumes)
-      .set({ status: "reaped", reapedReason: params.reason })
-      .where(and(eq(volumes.id, params.id), eq(volumes.status, "created")))
-      .returning({ id: volumes.id });
-    if (updated.length > 0) return { kind: "transitioned" };
-    const current = await tx
-      .select({ status: volumes.status })
-      .from(volumes)
-      .where(eq(volumes.id, params.id))
-      .limit(1);
-    return staleOrThrow("volumes", params.id, current[0]?.status);
+    return reapObject(tx, "volume", params);
   }
 
   async getVolume(tx: Transaction, id: string): Promise<VolumeRow | undefined> {
-    const rows = await tx.select().from(volumes).where(eq(volumes.id, id)).limit(1);
-    return rows[0];
+    return getObject(tx, "volume", id);
   }
 
   async getVolumeByDockerId(tx: Transaction, dockerId: string): Promise<VolumeRow | undefined> {
-    const rows = await tx
-      .select()
-      .from(volumes)
-      .where(and(eq(volumes.dockerId, dockerId), eq(volumes.status, "created")))
-      .limit(1);
-    return rows[0];
+    return getCreatedObject(tx, "volume", dockerId);
   }
 
   async listVolumesForInstance(tx: Transaction, instanceId: string): Promise<readonly VolumeRow[]> {
-    // depth DESC, then createdAt DESC — same reasoning as
-    // listNetworksForInstance: the reaper reaps the result in order, and
-    // a daemon-side parent-child dependency among volumes (none today, but
-    // the schema supports it) needs the leaf reaped before the root.
-    return tx
-      .select()
-      .from(volumes)
-      .where(eq(volumes.instanceId, instanceId))
-      .orderBy(desc(volumes.depth), desc(volumes.createdAt));
+    return listObjectsForInstance(tx, "volume", instanceId);
   }
 
   async listVolumesForTask(tx: Transaction, rootTaskId: string): Promise<readonly VolumeRow[]> {
-    return tx
-      .select()
-      .from(volumes)
-      .where(eq(volumes.rootTaskId, rootTaskId))
-      .orderBy(desc(volumes.depth));
+    return listObjectsForTask(tx, "volume", rootTaskId);
   }
+}
+
+// --- The `sandbox_objects` queries both kinds share ---
+
+const { kind: _kind, ...OBJECT_COLUMNS } = getTableColumns(sandboxObjects);
+
+function objectValues(kind: SandboxObjectKind, params: SandboxObjectInsert) {
+  return {
+    kind,
+    dockerId: params.dockerId,
+    parentId: params.parentId,
+    rootTaskId: params.rootTaskId,
+    depth: params.depth,
+    labels: params.labels,
+    status: "created" as const,
+    ttlExpiresAt: params.ttlExpiresAt,
+    instanceId: params.instanceId,
+  };
+}
+
+async function insertObject(
+  tx: Transaction,
+  kind: SandboxObjectKind,
+  params: SandboxObjectInsert,
+): Promise<SandboxObjectRow> {
+  return single(
+    await tx.insert(sandboxObjects).values(objectValues(kind, params)).returning(OBJECT_COLUMNS),
+  );
+}
+
+async function reapObject(
+  tx: Transaction,
+  kind: SandboxObjectKind,
+  { id, reason }: { id: string; reason: SandboxObjectReapedReason },
+): Promise<SandboxObjectTransitionResult> {
+  const object = and(eq(sandboxObjects.id, id), eq(sandboxObjects.kind, kind));
+  const updated = await tx
+    .update(sandboxObjects)
+    .set({ status: "reaped", reapedReason: reason })
+    .where(and(object, eq(sandboxObjects.status, "created")))
+    .returning({ id: sandboxObjects.id });
+  if (updated.length > 0) return { kind: "transitioned" };
+  const current = await tx
+    .select({ status: sandboxObjects.status })
+    .from(sandboxObjects)
+    .where(object)
+    .limit(1);
+  return staleOrThrow(kind, id, current[0]?.status);
+}
+
+async function getObject(
+  tx: Transaction,
+  kind: SandboxObjectKind,
+  id: string,
+): Promise<SandboxObjectRow | undefined> {
+  const rows = await tx
+    .select(OBJECT_COLUMNS)
+    .from(sandboxObjects)
+    .where(and(eq(sandboxObjects.id, id), eq(sandboxObjects.kind, kind)))
+    .limit(1);
+  return rows[0];
+}
+
+async function getCreatedObject(
+  tx: Transaction,
+  kind: SandboxObjectKind,
+  dockerId: string,
+): Promise<SandboxObjectRow | undefined> {
+  const rows = await tx
+    .select(OBJECT_COLUMNS)
+    .from(sandboxObjects)
+    .where(
+      and(
+        eq(sandboxObjects.kind, kind),
+        eq(sandboxObjects.dockerId, dockerId),
+        eq(sandboxObjects.status, "created"),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+/**
+ * Depth DESC, then createdAt DESC: the reaper reaps the rows in order, and a
+ * daemon-side parent-child dependency (none today, but `parent_id` and
+ * `depth` allow for one) needs the child reaped before the parent. As in
+ * {@link listObjectsForTask} and `listContainersForInstance`.
+ */
+async function listObjectsForInstance(
+  tx: Transaction,
+  kind: SandboxObjectKind,
+  instanceId: string,
+): Promise<readonly SandboxObjectRow[]> {
+  return tx
+    .select(OBJECT_COLUMNS)
+    .from(sandboxObjects)
+    .where(and(eq(sandboxObjects.kind, kind), eq(sandboxObjects.instanceId, instanceId)))
+    .orderBy(desc(sandboxObjects.depth), desc(sandboxObjects.createdAt));
+}
+
+async function listObjectsForTask(
+  tx: Transaction,
+  kind: SandboxObjectKind,
+  rootTaskId: string,
+): Promise<readonly SandboxObjectRow[]> {
+  return tx
+    .select(OBJECT_COLUMNS)
+    .from(sandboxObjects)
+    .where(and(eq(sandboxObjects.kind, kind), eq(sandboxObjects.rootTaskId, rootTaskId)))
+    .orderBy(desc(sandboxObjects.depth));
 }
 
 /**
@@ -668,29 +688,17 @@ export class DrizzleSandboxStore implements SandboxStore {
  * already `reaped`, or missing, which no caller can reach.
  */
 function staleOrThrow(
-  table: "networks" | "volumes",
+  kind: SandboxObjectKind,
   id: string,
-  status: NetworkStatus | VolumeStatus | undefined,
+  status: SandboxObjectStatus | undefined,
 ): SandboxObjectTransitionResult {
   return match(status)
     .with("reaped", (reaped) => ({ kind: "stale" as const, status: reaped }))
     .with(undefined, () => {
-      throw new Error(`transition: no ${table} row with id ${id}`);
+      throw new Error(`transition: no ${kind} row with id ${id}`);
     })
     .with("created", () => {
-      throw new Error(`transition: ${table} row ${id} is created but the UPDATE matched nothing`);
+      throw new Error(`transition: ${kind} row ${id} is created but the UPDATE matched nothing`);
     })
     .exhaustive();
-}
-
-function volumeValues(params: SandboxObjectInsert) {
-  return {
-    dockerId: params.dockerId,
-    parentId: params.parentId,
-    rootTaskId: params.rootTaskId,
-    depth: params.depth,
-    labels: params.labels,
-    ttlExpiresAt: params.ttlExpiresAt,
-    instanceId: params.instanceId,
-  };
 }

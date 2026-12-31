@@ -48,9 +48,9 @@ export interface ProxyOptions {
   containerRows: ContainerRows;
   /** The writes that follow a child's create, start and removal. */
   childContainers: ChildContainers;
-  /** The store's `networks` rows, which decide what networks a task owns, and their writes. */
+  /** The store's network rows, which decide what networks a task owns, and their writes. */
   taskNetworks: TaskNetworks;
-  /** The store's `volumes` rows, which decide what volumes a task owns, and their writes. */
+  /** The store's volume rows, which decide what volumes a task owns, and their writes. */
   taskVolumes: TaskVolumes;
   /** The process's volume name lock, which the reaper holds too. */
   volumeNameLock: VolumeNameLock;
@@ -170,7 +170,7 @@ export interface ChildContainers {
 }
 
 /**
- * A `networks` row the task owns: its `root_task_id` is the task's, its
+ * A network row the task owns: its `root_task_id` is the task's, its
  * `instance_id` this process's, and it is `created` (design/sandbox.md →
  * Proxy Design → Ownership).
  */
@@ -200,7 +200,7 @@ export interface NetworkRecord {
 export type NetworkRemovalCause = "removed_by_task" | "gone";
 
 /**
- * The `networks` rows a task's requests read and write, over the sandbox
+ * The network rows a task's requests read and write, over the sandbox
  * store and the daemon; the proxy never reaches either itself.
  */
 export interface TaskNetworks {
@@ -232,7 +232,7 @@ export interface TaskNetworks {
 }
 
 /**
- * A `volumes` row of the task and this instance that is `created`. The
+ * A volume row of the task and this instance that is `created`. The
  * task owns its volume only while the volume's labels name the row's task
  * and instance too, since a volume name can be reused (design/sandbox.md →
  * Proxy Design → Ownership).
@@ -276,7 +276,7 @@ export type VolumeRecordFailed =
   { kind: "foreign" } | { kind: "other_instance" } | { kind: "record_failed" };
 
 /**
- * The `volumes` rows a task's requests read and write, over the sandbox
+ * The volume rows a task's requests read and write, over the sandbox
  * store; the proxy never reaches it itself.
  */
 export interface TaskVolumes {

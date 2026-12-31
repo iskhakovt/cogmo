@@ -1,5 +1,5 @@
 {
-  "id": "075b00b1-a95f-40ec-99d5-b50e08807138",
+  "id": "adc352e0-9008-4045-a3dd-c725eef511ef",
   "prevId": "e318c3f0-210d-4cb2-b11b-4bda3f16ca92",
   "version": "7",
   "dialect": "postgresql",
@@ -2203,7 +2203,7 @@
           "name": "timezone",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "next_run_at": {
           "name": "next_run_at",
@@ -4307,8 +4307,8 @@
       },
       "isRLSEnabled": false
     },
-    "public.networks": {
-      "name": "networks",
+    "public.sandbox_objects": {
+      "name": "sandbox_objects",
       "schema": "",
       "columns": {
         "id": {
@@ -4317,6 +4317,13 @@
           "primaryKey": true,
           "notNull": true,
           "default": "uuidv7()"
+        },
+        "kind": {
+          "name": "kind",
+          "type": "sandbox_object_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
         },
         "docker_id": {
           "name": "docker_id",
@@ -4350,7 +4357,7 @@
         },
         "status": {
           "name": "status",
-          "type": "network_status",
+          "type": "sandbox_object_status",
           "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
@@ -4383,8 +4390,8 @@
         }
       },
       "indexes": {
-        "idx_networks_instance_id": {
-          "name": "idx_networks_instance_id",
+        "idx_sandbox_objects_instance_id": {
+          "name": "idx_sandbox_objects_instance_id",
           "columns": [
             {
               "expression": "instance_id",
@@ -4398,8 +4405,8 @@
           "method": "btree",
           "with": {}
         },
-        "idx_networks_root_task_id": {
-          "name": "idx_networks_root_task_id",
+        "idx_sandbox_objects_root_task_id": {
+          "name": "idx_sandbox_objects_root_task_id",
           "columns": [
             {
               "expression": "root_task_id",
@@ -4413,173 +4420,8 @@
           "method": "btree",
           "with": {}
         },
-        "idx_networks_status_ttl": {
-          "name": "idx_networks_status_ttl",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "ttl_expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "networks_parent_id_containers_id_fk": {
-          "name": "networks_parent_id_containers_id_fk",
-          "tableFrom": "networks",
-          "tableTo": "containers",
-          "columnsFrom": ["parent_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "networks_instance_id_cogmo_instances_id_fk": {
-          "name": "networks_instance_id_cogmo_instances_id_fk",
-          "tableFrom": "networks",
-          "tableTo": "cogmo_instances",
-          "columnsFrom": ["instance_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "networks_docker_id_unique": {
-          "name": "networks_docker_id_unique",
-          "nullsNotDistinct": false,
-          "columns": ["docker_id"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "chk_networks_reaped_reason": {
-          "name": "chk_networks_reaped_reason",
-          "value": "(\"networks\".\"status\" = 'reaped') = (\"networks\".\"reaped_reason\" IS NOT NULL)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.volumes": {
-      "name": "volumes",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "docker_id": {
-          "name": "docker_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "parent_id": {
-          "name": "parent_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "root_task_id": {
-          "name": "root_task_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "depth": {
-          "name": "depth",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "labels": {
-          "name": "labels",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "volume_status",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "reaped_reason": {
-          "name": "reaped_reason",
-          "type": "sandbox_object_reaped_reason",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "ttl_expires_at": {
-          "name": "ttl_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "idx_volumes_instance_id": {
-          "name": "idx_volumes_instance_id",
-          "columns": [
-            {
-              "expression": "instance_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_volumes_root_task_id": {
-          "name": "idx_volumes_root_task_id",
-          "columns": [
-            {
-              "expression": "root_task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_volumes_status_ttl": {
-          "name": "idx_volumes_status_ttl",
+        "idx_sandbox_objects_status_ttl": {
+          "name": "idx_sandbox_objects_status_ttl",
           "columns": [
             {
               "expression": "status",
@@ -4599,8 +4441,8 @@
           "method": "btree",
           "with": {}
         },
-        "uq_volumes_docker_id_created": {
-          "name": "uq_volumes_docker_id_created",
+        "uq_sandbox_objects_network": {
+          "name": "uq_sandbox_objects_network",
           "columns": [
             {
               "expression": "docker_id",
@@ -4610,25 +4452,41 @@
             }
           ],
           "isUnique": true,
-          "where": "status = 'created'",
+          "where": "kind = 'network'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "uq_sandbox_objects_created_volume": {
+          "name": "uq_sandbox_objects_created_volume",
+          "columns": [
+            {
+              "expression": "docker_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "kind = 'volume' AND status = 'created'",
           "concurrently": false,
           "method": "btree",
           "with": {}
         }
       },
       "foreignKeys": {
-        "volumes_parent_id_containers_id_fk": {
-          "name": "volumes_parent_id_containers_id_fk",
-          "tableFrom": "volumes",
+        "sandbox_objects_parent_id_containers_id_fk": {
+          "name": "sandbox_objects_parent_id_containers_id_fk",
+          "tableFrom": "sandbox_objects",
           "tableTo": "containers",
           "columnsFrom": ["parent_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "volumes_instance_id_cogmo_instances_id_fk": {
-          "name": "volumes_instance_id_cogmo_instances_id_fk",
-          "tableFrom": "volumes",
+        "sandbox_objects_instance_id_cogmo_instances_id_fk": {
+          "name": "sandbox_objects_instance_id_cogmo_instances_id_fk",
+          "tableFrom": "sandbox_objects",
           "tableTo": "cogmo_instances",
           "columnsFrom": ["instance_id"],
           "columnsTo": ["id"],
@@ -4640,9 +4498,9 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "chk_volumes_reaped_reason": {
-          "name": "chk_volumes_reaped_reason",
-          "value": "(\"volumes\".\"status\" = 'reaped') = (\"volumes\".\"reaped_reason\" IS NOT NULL)"
+        "chk_sandbox_objects_reaped_reason": {
+          "name": "chk_sandbox_objects_reaped_reason",
+          "value": "(\"sandbox_objects\".\"status\" = 'reaped') = (\"sandbox_objects\".\"reaped_reason\" IS NOT NULL)"
         }
       },
       "isRLSEnabled": false
@@ -5917,9 +5775,15 @@
           "primaryKey": false,
           "notNull": true
         },
-        "schedule_id": {
-          "name": "schedule_id",
-          "type": "uuid",
+        "schedule": {
+          "name": "schedule",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "next_run_at": {
+          "name": "next_run_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -5932,6 +5796,12 @@
         "run_as_profile_id": {
           "name": "run_as_profile_id",
           "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_fired_at": {
+          "name": "last_fired_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -5974,17 +5844,25 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "idx_skills_due": {
+          "name": "idx_skills_due",
+          "columns": [
+            {
+              "expression": "next_run_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "schedule IS NOT NULL AND disabled = false",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
-        "skills_schedule_id_schedules_id_fk": {
-          "name": "skills_schedule_id_schedules_id_fk",
-          "tableFrom": "skills",
-          "tableTo": "schedules",
-          "columnsFrom": ["schedule_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
         "skills_run_as_user_id_users_id_fk": {
           "name": "skills_run_as_user_id_users_id_fk",
           "tableFrom": "skills",
@@ -6010,18 +5888,17 @@
           "name": "skills_name_unique",
           "nullsNotDistinct": false,
           "columns": ["name"]
-        },
-        "uniq_skills_schedule": {
-          "name": "uniq_skills_schedule",
-          "nullsNotDistinct": false,
-          "columns": ["schedule_id"]
         }
       },
       "policies": {},
       "checkConstraints": {
+        "chk_skills_next_run_at_iff_schedule": {
+          "name": "chk_skills_next_run_at_iff_schedule",
+          "value": "(\"skills\".\"schedule\" IS NULL) = (\"skills\".\"next_run_at\" IS NULL)"
+        },
         "chk_skills_run_as_iff_live_schedule": {
           "name": "chk_skills_run_as_iff_live_schedule",
-          "value": "(\"skills\".\"schedule_id\" IS NOT NULL AND NOT \"skills\".\"disabled\") = (\"skills\".\"run_as_user_id\" IS NOT NULL) AND (\"skills\".\"schedule_id\" IS NOT NULL AND NOT \"skills\".\"disabled\") = (\"skills\".\"run_as_profile_id\" IS NOT NULL)"
+          "value": "(\"skills\".\"schedule\" IS NOT NULL AND NOT \"skills\".\"disabled\") = (\"skills\".\"run_as_user_id\" IS NOT NULL) AND (\"skills\".\"schedule\" IS NOT NULL AND NOT \"skills\".\"disabled\") = (\"skills\".\"run_as_profile_id\" IS NOT NULL)"
         }
       },
       "isRLSEnabled": false
@@ -7795,10 +7672,10 @@
       "schema": "public",
       "values": ["starting", "running", "exited", "reaped"]
     },
-    "public.network_status": {
-      "name": "network_status",
+    "public.sandbox_object_kind": {
+      "name": "sandbox_object_kind",
       "schema": "public",
-      "values": ["created", "reaped"]
+      "values": ["network", "volume"]
     },
     "public.sandbox_object_reaped_reason": {
       "name": "sandbox_object_reaped_reason",
@@ -7813,8 +7690,8 @@
         "crash_reconcile"
       ]
     },
-    "public.volume_status": {
-      "name": "volume_status",
+    "public.sandbox_object_status": {
+      "name": "sandbox_object_status",
       "schema": "public",
       "values": ["created", "reaped"]
     },

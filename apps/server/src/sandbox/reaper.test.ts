@@ -1219,7 +1219,7 @@ describe("runReap — network and volume transitions", () => {
     const { docker } = fakeDocker({
       onNetworkRemove: async () => {
         await db.execute(
-          sql`UPDATE networks SET status = 'reaped', reaped_reason = 'cascade' WHERE id = ${id}`,
+          sql`UPDATE sandbox_objects SET status = 'reaped', reaped_reason = 'cascade' WHERE id = ${id}`,
         );
       },
     });

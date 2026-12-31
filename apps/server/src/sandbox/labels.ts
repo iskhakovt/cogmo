@@ -1,6 +1,6 @@
 /**
  * Docker labels Cogmo stamps on every object it manages — mirror the lineage
- * tracking in the `containers`, `networks` and `volumes` rows (design/sandbox.md
+ * tracking in the `containers` and `sandbox_objects` rows (design/sandbox.md
  * → Label Schema).
  */
 export const LABEL_MANAGED = "cogmo.managed";
