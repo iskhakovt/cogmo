@@ -292,14 +292,14 @@ A schedule supplies dated slots and says how late one may start. A fire records 
 **Kept separate:**
 
 - **The two dispatch handlers and their lanes.** A prompt's admission is one short transaction that picks a chat. A skill's dispatch prepares a runtime and waits for the run, minutes at a time, so it holds only its own skill's lane.
-- **The rule for an [unreadable schedule](#unreadable-schedules).** A prompt has no use without its schedule, so it is disabled. A skill can still be called, and its schedule belongs to a registered version, so it stays due and fires at the first tick that can read it.
+- **The rule for an [unreadable schedule](#unreadable-schedules).** A skill's schedule belongs to a registered version, and the skill can still be called without it.
 
 **Open until S12 starts:**
 
-- **The shape.** Starting point: a target on `scheduled_tasks`, a prompt or a skill, exactly one, which adds no table. The alternative is a common schedule table that both point at. It wins if skills need exceptions throughout what a task row carries today: a required owner (a disabled skill has no run-as), the per-user cap, `list_tasks` and `/schedules`.
+- **The shape.** Starting point: a common schedule table that prompts and skills both point at. A target on `scheduled_tasks` adds no table, but its reference to `skills` is an import cycle, a disabled skill has no owner to fill the row's, and `remove_task` would delete a skill's schedule; it is the alternative if those fall away. Either way, `fires retry` and the rebuild's re-arm must tell a skill's fire from a prompt's.
 - **A fire nothing claims, or whose dispatch fails for good.** A prompt's stays `owed` for the [operator](#unresolved-fires); the workflow of a skill's failed dispatch tries to close it, as `handler_failed` when no run holds its key. One answer for both, or a redelivery for skills, under a new event id, since the engine drops a repeated one within its retention.
 - **Where a skill's own skip reasons live**, on the fire or on the run's tombstone. One skip has one record.
-- **The claim's reads.** Decide how the transaction claiming a fire and inserting a new run will verify that the schedule is still live and that the prepared version and run-as identity still match the same deployment. Record the verified SHA, user and profile on `skill_runs`.
+- **The claim's reads.** Decide how the transaction claiming a fire and inserting a new run will verify that the schedule is still live and that the prepared version and run-as identity still match the same deployment.
 - **A slot due at a deploy.** A deploy, approval or rollback moves `next_run_at` past a slot that is due but not yet ticked, which drops it. Whether S12 keeps that is open.
 - **A changed `USER_TIMEZONE`.** A task stores its zone; a skill keeps its `next_run_at` and takes every later slot from the setting.
 - **One tick or two.** Neither kind's failure may hold up the other's slots.
