@@ -13,8 +13,9 @@ export default {
       "@semantic-release/release-notes-generator",
       {
         preset: "conventionalcommits",
+        presetConfig: { formatIssueUrl: pullRequestUrl },
         parserOpts: { referenceActions: [] },
-        writerOpts: { finalizeContext: withoutReferences },
+        writerOpts: { finalizeContext: (context) => withTidyNotes(withoutReferences(context)) },
       },
     ],
     // No comment or label on each released PR. The plugin sends them 3 s apart,
@@ -23,6 +24,16 @@ export default {
     ["@semantic-release/github", { successCommentCondition: false }],
   ],
 };
+
+/**
+ * The link for a `#1`. In a subject it is the squash-merged PR's number, which
+ * the preset would link as an issue; GitHub redirects an issue's number.
+ */
+function pullRequestUrl(context, reference) {
+  const owner = reference.owner ?? context.owner;
+  const repository = reference.repository ?? context.repository;
+  return `${context.host}/${owner}/${repository}/pull/${reference.issue}`;
+}
 
 /**
  * The notes' context without each commit's references, which the preset would
@@ -35,6 +46,33 @@ function withoutReferences(context) {
     commitGroups: context.commitGroups.map((group) => ({
       ...group,
       commits: group.commits.map((commit) => ({ ...commit, references: [] })),
+    })),
+  };
+}
+
+/**
+ * The notes' context with each breaking change as one entry: its `BREAKING
+ * CHANGE:` text without the trailers a squashed body ends in or the line breaks
+ * it was wrapped at, and the PR's link. A `!` alone has the subject as its text.
+ */
+function withTidyNotes(context) {
+  const tidy = ({ text, commit }) => {
+    const body = text
+      .replace(/\n+(?:🤖 Generated with |Co-authored-by: |Claude-Session: )[\s\S]*$/i, "")
+      .trim();
+    // GitHub shows a line break as one. Joined only when every line is prose, so
+    // a list, a table or a code block stays as written.
+    const isProse = body.split("\n").every((line) => /^(?:$|[\p{L}(]|`(?!``))/u.test(line));
+    const entry = isProse ? body.replace(/(?<!\n)\n(?!\n)/g, " ") : body;
+    const link = /\(\[#\d+\]\([^)]*\)\)$/.exec(commit.subject ?? "")?.[0];
+    if (!link || entry.includes(link)) return entry;
+    return entry + (entry.includes("\n") ? "\n\n" : " ") + link;
+  };
+  return {
+    ...context,
+    noteGroups: context.noteGroups.map((group) => ({
+      ...group,
+      notes: group.notes.map((note) => ({ ...note, text: tidy(note) })),
     })),
   };
 }

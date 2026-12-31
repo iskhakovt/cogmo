@@ -103,7 +103,7 @@ Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, w
 
 Releases are cut on demand, not on every merge. The version is never bumped by hand: semantic-release computes it from the Conventional Commit titles merged since the last tag (the `conventionalcommits` preset, so a `!` after the type or scope marks a breaking change as well as a `BREAKING CHANGE:` footer).
 
-1. Merge PRs with Conventional Commit titles. A breaking change needs `!` (`feat(infra)!: …`) or a `BREAKING CHANGE:` footer to produce a major.
+1. Merge PRs with Conventional Commit titles. A breaking change needs `!` (`feat(infra)!: …`) or a `BREAKING CHANGE:` footer to produce a major. Write the footer, in a commit message: the release notes show its text, and a `!` alone only repeats the title.
 2. Dispatch `.github/workflows/release.yml` from `main` — Actions → Release → Run workflow, or `gh workflow run release.yml --ref main`. The run:
    - Waits for every check on `main` HEAD to be green (the `skip_ci_check` input bypasses this when an external check is stuck).
    - Runs `semantic-release`: reads commits since the last tag, computes the next version, generates release notes, and creates the GitHub release and `vX.Y.Z` tag.
