@@ -14,6 +14,7 @@ import { mayRead, type PolicyClass, type Reader } from "../test/memory-policy.js
 import { drainItem, observerItem, type WrittenFact } from "../test/written-facts.js";
 import { MemoryNetworkSchema, MemoryTrustSchema } from "./evolution/memory-extraction-schema.js";
 import { createService, type Service } from "./service.js";
+import { pendingMemorySource } from "./store/schema.js";
 
 const CLASSES: ReadonlyArray<PolicyClass> = [
   { name: "open", restricted: false },
@@ -102,7 +103,10 @@ async function sentFilter(
 }
 
 describe.each([
-  { writer: "the drain", write: async (fact: WrittenFact) => drainItem(fact) },
+  ...pendingMemorySource.enumValues.map((source) => ({
+    writer: `the drain (${source})`,
+    write: async (fact: WrittenFact) => drainItem(fact, source),
+  })),
   { writer: "the Observer", write: observerItem },
 ])("facts $writer writes", ({ write }) => {
   let rows: ReadonlyArray<{
@@ -126,9 +130,12 @@ describe.each([
     );
   });
 
-  it("carry one origin tag and ask for observations with every tag", () => {
+  it("carry exactly their labels and ask for observations with every tag", () => {
     for (const { fact, tags, scopes } of rows) {
-      expect(tags.filter((t) => /^(profile_class|origin):/.test(t))).toEqual([
+      expect(tags).toEqual([
+        `network:${fact.network}`,
+        `compartment:${fact.compartment}`,
+        `trust:${fact.trust}`,
         fact.profileClass === null ? "origin:unclassed" : `profile_class:${fact.profileClass}`,
       ]);
       expect(scopes).toBe("combined");

@@ -315,7 +315,7 @@ The facts are stored on the turn's row before any is retained, under document id
 
 ### Observation Scoping `[confirmed]`
 
-Retains use `observation_scopes: "combined"`: Hindsight consolidates a fact only with facts of exactly the same tags, and the observation carries them all. A filter that hides a fact therefore hides every observation built from it. The cost is that facts of different networks, compartments, trust or origins are never synthesized into one observation; a recall still returns them side by side.
+Retains use `observation_scopes: "combined"`: Hindsight consolidates a fact only with facts of exactly the same tags, and the observation carries them all. Before 1.3.3 it merged facts whose tags only overlapped, so `cogmo.hindsightCompat` starts there. A filter that hides a fact therefore hides every observation built from it. The cost is that facts of different networks, compartments, trust or origins are never synthesized into one observation; a recall still returns them side by side.
 
 `src/agent/memory-isolation.test.ts` checks every fact the writers can write against every kind of reader, over a model of the two Hindsight behaviours this rests on. `memory-isolation.integration.test.ts` checks seven readers against a real server.
 

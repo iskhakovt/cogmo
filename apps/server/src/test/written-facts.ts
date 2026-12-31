@@ -5,6 +5,7 @@ import { buildRetainItems } from "../agent/evolution/drain-pending-memories.js";
 import type { ClassifiedMemory } from "../agent/evolution/memory-extraction-schema.js";
 import { retainTurnMemories } from "../agent/evolution/observation/retain-turn-memories.js";
 import type { TurnObservation } from "../agent/store/index.js";
+import type { PendingMemorySource } from "../agent/store/pending-memories.js";
 import type { RetainBatchItem } from "../memory/provider.js";
 import { expectDefined } from "./assertions.js";
 import { mockAgentStore } from "./factories.js";
@@ -17,17 +18,17 @@ export interface WrittenFact extends ClassifiedMemory {
   profileClass: string | null;
 }
 
-/** The drain's item for a fact a tool or a skill staged. */
-export function drainItem(fact: WrittenFact): RetainBatchItem {
+/** The drain's item for a staged fact. */
+export function drainItem(fact: WrittenFact, source: PendingMemorySource): RetainBatchItem {
   const { id, text, profileClass, network, compartment, trust } = fact;
   const items = buildRetainItems([
     {
       id,
       content: text,
       context: null,
-      source: "live_retain",
+      source,
       profileClass,
-      skillName: null,
+      skillName: source === "skill" ? "notes" : null,
       tags: { network, compartment, trust },
     },
   ]);
