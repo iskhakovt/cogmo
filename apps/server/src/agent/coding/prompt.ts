@@ -3,6 +3,7 @@ import { ENTRYPOINT_RULE, ENTRYPOINT_SIGNATURE } from "../../skills/ast-rules.js
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { FixCause, FixContext } from "./backend.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
+import { hasCheck, NOTHING_CHECKED } from "./verify-command.js";
 
 /**
  * Repo-specific guidance for the skills library. `register` reads a skill
@@ -122,19 +123,43 @@ function repoConvention(repo: CodingRepoRow): string {
  * verify command (design/coding-delegation.md → A repo whose author runs no
  * code). It loads no `CLAUDE.md` of its own.
  */
-const NO_SHELL = [
+const NO_SHELL_RULES = [
   "# How this repo is worked on",
   "- You have no shell and no network. You read, search, edit and write files under",
   "  /workspace, and run nothing: no tests, no formatter, no git.",
   "- Read /workspace/CLAUDE.md first. It holds the repo's conventions and the checks the",
   "  work must pass, and is not loaded for you.",
+];
+
+const NO_SHELL = [
+  ...NO_SHELL_RULES,
   "- Cogmo commits your changes and runs those checks. When one fails, a new session gets",
   "  the output and fixes it, twice at most, so check your work by reading it.",
 ].join("\n");
 
+const NO_SHELL_NO_CHECK = [
+  ...NO_SHELL_RULES,
+  `- Cogmo commits your changes. This repo has no check command, so ${NOTHING_CHECKED} after`,
+  "  you: check your work by reading it.",
+].join("\n");
+
+/** What an author with a shell is told of a repo without a check command. */
+const NO_CHECK = [
+  "# Checks",
+  `This repo has no check command, so ${NOTHING_CHECKED} after you. Test the work with what`,
+  "the repo offers, and say plainly what you did not test.",
+].join("\n");
+
 /** How the work is checked: the verify command for an author with a shell, else what replaces it. */
 function verification(repo: CodingRepoRow, heading: string): string[] {
-  return repo.authorRunsCode ? [heading, repo.verifyCommand] : [NO_SHELL];
+  const checked = hasCheck(repo.verifyCommand);
+  if (!repo.authorRunsCode) return [checked ? NO_SHELL : NO_SHELL_NO_CHECK];
+  return checked ? [heading, repo.verifyCommand] : [NO_CHECK];
+}
+
+/** Whether the author has a verify command to run itself. */
+function authorRunsCheck(repo: CodingRepoRow): boolean {
+  return repo.authorRunsCode && hasCheck(repo.verifyCommand);
 }
 
 /**
@@ -209,8 +234,10 @@ export function buildExecutePrompt(repo: CodingRepoRow): string {
     "# Reminders",
     "- Stay on the current branch and inside /workspace.",
     "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
-    "  Cogmo handles push and PR opening after verifying your work.",
-    ...(repo.authorRunsCode
+    hasCheck(repo.verifyCommand)
+      ? "  Cogmo handles push and PR opening after verifying your work."
+      : "  Cogmo handles push and PR opening.",
+    ...(authorRunsCheck(repo)
       ? [
           "- When you believe the task is done, run the verify command and report",
           "  the result. If it fails, iterate.",
@@ -284,9 +311,9 @@ export function buildFixPrompt(task: CodingTaskRow, repo: CodingRepoRow, fix: Fi
       ? [
           "- Commit on top of the branch. Do not amend, rebase or reset the commits already on it.",
           "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
-          "- Run the verify command and iterate until it passes.",
         ]
       : []),
+    ...(authorRunsCheck(repo) ? ["- Run the verify command and iterate until it passes."] : []),
     ...earlierFindings(task, "Bring none of them back while you fix what failed."),
     repoConvention(repo),
     ...verification(repo, "# Verify command"),

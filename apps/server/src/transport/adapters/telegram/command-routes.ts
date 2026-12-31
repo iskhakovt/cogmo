@@ -54,7 +54,7 @@ export function registerCommands(
         "  /cancel — abort interactive /profile new|edit flow",
         "",
         "Coding delegation:",
-        "  /repo [list|add <name> <local_path> <remote_url>|remove <name>]",
+        "  /repo [list|add <name> <local_path> <remote_url> [<check command>]|remove <name>]",
         "",
         "MCP integrations:",
         "  /mcp [list|pending|add <name> <config-json>|remove <name>|approve <name> [<tool>]|reject <name> <tool>]",

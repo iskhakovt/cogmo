@@ -58,6 +58,7 @@ const PLANNING: CodingProgressSnapshot = {
   plan: null,
   planApproved: false,
   failure: null,
+  checked: true,
 };
 
 function start(args?: { editIntervalMs?: number; snapshot?: CodingProgressSnapshot | null }): {
@@ -112,6 +113,60 @@ describe("startCodingProgressSubscriber", () => {
     await tick();
     expect(bot.edits).toHaveLength(1);
     expect(expectDefined(bot.edits[0], "first edit").text).toContain("Hello world");
+  });
+
+  it.each([
+    { checked: true, says: "awaiting verify" },
+    { checked: false, says: "nothing is checked" },
+  ])(
+    "a finished execute says $says when the repo's check is $checked",
+    async ({ checked, says }) => {
+      const { execute, bot } = start({ snapshot: { ...PLANNING, status: "executing", checked } });
+
+      await execute.complete(true);
+      await tick();
+
+      expect(expectDefined(bot.sent[0], "message").text).toContain(says);
+    },
+  );
+
+  it("a finished execute reads the repo's check again", async () => {
+    const read = { ...PLANNING, status: "executing" as const, checked: false };
+    const { execute, bot } = start({ snapshot: read });
+    await execute.started();
+    await tick();
+    read.checked = true;
+
+    await execute.complete(true);
+    await tick();
+
+    expect(expectDefined(bot.edits.at(-1), "last edit").text).toContain("awaiting verify");
+  });
+
+  it("a finished execute claims no check when the task couldn't be read", async () => {
+    const registry = CodingStreamingRegistry.create({
+      endedTasks: async () => new Set(),
+      sweepIntervalMs: 60_000,
+    });
+    registries.push(registry);
+    const bot = fakeBot();
+    startCodingProgressSubscriber({
+      taskId: TASK_ID,
+      chatId: 42,
+      snapshot: async () => {
+        throw new Error("connection lost");
+      },
+      bot: bot.bot,
+      registry,
+      editIntervalMs: 0,
+    });
+
+    await registry.executeStream(TASK_ID).complete(true);
+    await tick();
+
+    const { text } = expectDefined(bot.sent[0], "message");
+    expect(text).toContain("Execute done");
+    expect(text).not.toMatch(/awaiting verify|nothing is checked/);
   });
 
   it("plan_finalized attaches the inline keyboard with Approve / Revise / Cancel", async () => {

@@ -9,6 +9,7 @@ const SNAPSHOT: CodingProgressSnapshot = {
   plan: "## Plan",
   planApproved: false,
   failure: null,
+  checked: true,
 };
 
 function harness() {
