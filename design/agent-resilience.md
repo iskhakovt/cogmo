@@ -150,7 +150,7 @@ The turn ends with one assistant message, written by [tools-free synthesis](#too
 A fixed apology can't tell the user what the model was doing or why it stopped, so every degrade makes **one** last call that asks for one to three sentences: what was attempted, what went wrong, one next step.
 
 - **Same `system` and `tools` as the turn, with `tool_choice: none`.** The replayed thinking blocks are bound to them ([prompt-caching.md → Sources and fixes](prompt-caching.md#sources-and-fixes)). It carries the turn's clearing intent too. The OpenAI-compatible adapter, whose routes replay no reasoning, omits both tool fields.
-- **One attempt, 5 s, no repair.** A failure, a timeout, a refusal that throws or empty text falls back to the fixed text. The stop reason isn't checked, so a refusal that comes with text is sent as the reply. A provider that doesn't resolve is not such a failure: it fails the activity's attempt.
+- **One attempt, 5 s, no repair.** A failure, a timeout, a refusal, with text or without, or empty text falls back to the fixed text. A provider that doesn't resolve is not such a failure: it fails the activity's attempt.
 - **`temperature: 0`** where the adapter can send it ([providers.md](providers.md)).
 - **The same provider as the turn.** So an outage there also fails the synthesis: a spike of `ok: false` beside provider errors is the outage's symptom.
 - **It re-sends the whole history.** `context_overflow` therefore falls back more often. If `tokensIn` on iteration-cap degrades turns out large, compact first rather than skip the call.
@@ -235,7 +235,7 @@ Structured log lines at warn, with the turn's ids bound to the activity's logger
 ```
 
 - `batchCount` is what the budget was compared with, `callCount` what the nudge shows.
-- **An iteration-cap degrade logs only the synthesis event**, not `agent.degrade`; its row still says `iteration_cap`.
+- **An iteration-cap degrade logs `agent.degrade`** when it inserts the cap's row, with `reason: "iteration_cap"`. Two overlapping attempts can both log it.
 - **A cooldown logs no event of its own:** its cause is `turns.failure_kind`, its streak `cooldown_state`.
 - **The durable record is the rows:** `turn_iterations.degrade_reason` and the outcome, which says when a replay was used, until the [retention](turn-workflow.md#retention) sweep; `turns.failure_kind` for an errored turn. The proposed failure-reflector ([evolution.md](evolution.md)) would read them and join the logs by `turnId`.
 

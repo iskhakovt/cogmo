@@ -411,7 +411,7 @@ The Temporal cron `sandbox-reaper`, every minute, one attempt, `SKIP` on overlap
 2. **Orphans:** every `cogmo.managed` object on the daemon whose instance isn't open, at once; and one of an open instance with no row, once it is **2 minutes** old. That grace covers the gap between a create and its row. The pass also removes a closed instance's egress socket directory, and leaves alone one with no row in this database.
 3. **Stale rows:** this instance's live rows whose container the daemon no longer lists move to `exited`.
 
-Networks and volumes are reaped by the first two passes, after the containers, so endpoints and mounts are gone first. `[residual]` `ttl_expires_at` is fixed at the create and nothing extends it, so the TTL pass can end a session that is still working. A coding container's is 20 minutes by default (`CODING_TASK_IDLE_TTL_MINUTES`), less than the 30 one CLI session may take. A skills session's is set past its own wall clock, less what an image pull took on the paths that compute it first.
+Networks and volumes are reaped by the first two passes, after the containers, so endpoints and mounts are gone first. `[residual]` `ttl_expires_at` is fixed at the create and nothing extends it, so the TTL pass would end a session that outlived it while still working. A coding container's is set past the longest its work may take, plus `CODING_TASK_IDLE_TTL_MINUTES` (20). A skills session's is set past its own wall clock, less what an image pull took on the paths that compute it first.
 
 **The cascade** (`deleteByTaskId`) isn't on the cron: it reaps the task's recorded objects when the task's run releases it.
 

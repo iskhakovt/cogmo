@@ -335,7 +335,6 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 - [ ] `p3` Read `DATABASE_URL_FILE` in `cogmo seed` (`src/seed.ts`), which reads `DATABASE_URL` alone and falls back to a local database when only the file is set.
 - [ ] `p3` Give `cogmo model` a way to turn `user_selectable` off. Setup and `cogmo model add` create every route selectable, so hiding an internal model from `/model` takes SQL (design/providers.md → Model policy).
 - [ ] `p3` Suggest a Venice model name the wizard can store. Its prompt (`src/setup/wizard/image-providers.ts`) suggests `venice/flux-dev`, whose slug the seeded `fal/flux-dev` already has, so it is refused as `image_model_slug_collision`.
-- [ ] `p3` Rename `CODING_TASK_IDLE_TTL_MINUTES` or its comment (`src/env.ts`): it is a container's whole lifetime, not an idle limit.
 - [ ] `p3` Check at boot that the repos and worktrees directories can be written, as the skills repo is. A bad mount shows up only when a coding task fails.
 
 ### Scheduling
