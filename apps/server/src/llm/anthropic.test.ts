@@ -417,6 +417,27 @@ describe("AnthropicProvider", () => {
     expect(result.stopReason).toBe("max_tokens");
   });
 
+  // The API stopped the request at its time limit: the reply is cut off
+  // wherever it had got to, so it must not read as a finished `end_turn`.
+  it("maps server_timeout to max_tokens, keeping the text", async () => {
+    const provider = createProvider();
+    mockCreate.mockResolvedValueOnce({
+      content: [{ type: "text", text: "Half a rep", citations: null }],
+      stop_reason: "server_timeout",
+      model: "claude-sonnet-4-6",
+      usage: { input_tokens: 10, output_tokens: 100 },
+    });
+
+    const result = await provider.chat({
+      model: "claude-sonnet-4-6",
+      system: "sys",
+      messages: [{ role: "user", content: "write a novel" }],
+    });
+
+    expect(result.stopReason).toBe("max_tokens");
+    expect(result.content).toEqual([{ type: "text", text: "Half a rep" }]);
+  });
+
   it("maps model_context_window_exceeded to context_overflow, not max_tokens", async () => {
     // The overflow has to stay distinguishable from every other stop reason
     // downstream. `end_turn` would match `classifyPostStream`'s empty-turn
@@ -492,6 +513,18 @@ describe("AnthropicProvider", () => {
       const { meta } = await drainFrames(provider.chatStream(params));
 
       expect(meta.stopReason).toBe("end_turn");
+    });
+
+    it("takes server_timeout for a cut-off reply, keeping the text", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(
+        mockStream([start, half, delta("server_timeout"), { type: "message_stop" }]),
+      );
+
+      const { frames, meta } = await drainFrames(provider.chatStream(params));
+
+      expect(meta.stopReason).toBe("max_tokens");
+      expect(frames).toContainEqual({ type: "text_delta", text: "Half a rep" });
     });
   });
 
@@ -897,6 +930,17 @@ describe("AnthropicProvider", () => {
           {
             type: "message_delta",
             delta: { stop_reason: "max_tokens" },
+            usage: { output_tokens: 12 },
+          },
+        ],
+        cutOff: true,
+      },
+      {
+        label: "stops at server_timeout right after the failed block",
+        tail: [
+          {
+            type: "message_delta",
+            delta: { stop_reason: "server_timeout" },
             usage: { output_tokens: 12 },
           },
         ],

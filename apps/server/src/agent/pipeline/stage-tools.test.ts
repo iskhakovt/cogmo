@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { expectDefined } from "../../test/assertions.js";
 import { defineTool, ToolRegistry } from "../tools.js";
-import { restrictToStage, stageToolNames } from "./stage-tools.js";
+import { restrictToStage, stageToolsOf } from "./stage-tools.js";
 
 function registryOf(...names: string[]): ToolRegistry {
   const registry = new ToolRegistry();
@@ -22,20 +22,56 @@ function registryOf(...names: string[]): ToolRegistry {
   return registry;
 }
 
+function external(registry: ToolRegistry, name: string, source: "mcp" | "skill"): void {
+  registry.register({ ...expectDefined(registryOf(name).get(name), name), source });
+}
+
 const names = (registry: ToolRegistry) => registry.snapshot().map((t) => t.name);
 
 describe("restrictToStage", () => {
-  it("keeps every profile tool except the pipeline tools when the stage declares no allowlist", () => {
+  it("offers a stage without a list Cogmo's reading tools alone", () => {
     const profileTools = registryOf(
       "memory_recall",
+      "memory_retain",
+      "read_file",
+      "write_file",
       "web_search",
+      "subagent__critic",
       "start_pipeline",
-      "define_pipeline",
     );
-    expect(names(restrictToStage(profileTools, undefined))).toEqual([
-      "memory_recall",
-      "web_search",
-    ]);
+    external(profileTools, "mcp__github__create_issue", "mcp");
+    external(profileTools, "publish_post", "skill");
+
+    expect(names(restrictToStage(profileTools, undefined))).toEqual(["memory_recall", "read_file"]);
+  });
+
+  it("offers a stage without a list no skill that has a reading tool's name", () => {
+    const profileTools = registryOf("memory_recall");
+    external(profileTools, "core_memory_read", "skill");
+    expect(names(restrictToStage(profileTools, undefined))).toEqual(["memory_recall"]);
+  });
+
+  it.each(["*", "mcp__*", "mcp__github__*", "publish_*", "!web_search"])(
+    "%s covers no tool server's tool and no skill",
+    (pattern) => {
+      const profileTools = registryOf("web_search");
+      external(profileTools, "mcp__github__create_issue", "mcp");
+      external(profileTools, "publish_post", "skill");
+      expect(names(restrictToStage(profileTools, [pattern]))).not.toContain(
+        "mcp__github__create_issue",
+      );
+      expect(names(restrictToStage(profileTools, [pattern]))).not.toContain("publish_post");
+    },
+  );
+
+  it("offers a tool server's tool and a skill named exactly", () => {
+    const profileTools = registryOf("web_search");
+    external(profileTools, "mcp__github__create_issue", "mcp");
+    external(profileTools, "mcp__github__delete_repo", "mcp");
+    external(profileTools, "publish_post", "skill");
+    expect(
+      names(restrictToStage(profileTools, ["mcp__github__create_issue", "publish_post"])),
+    ).toEqual(["mcp__github__create_issue", "publish_post"]);
   });
 
   it("narrows to the stage's exact names and globs", () => {
@@ -68,7 +104,7 @@ describe("restrictToStage", () => {
   });
 });
 
-describe("stageToolNames", () => {
+describe("stageToolsOf", () => {
   it("leaves out pipeline tools, tools a stage would be refused and tools with no live spec", () => {
     const turnTools = registryOf("web_search", "list_pipelines", "schedule_task", "generate_image");
     const live = registryOf("web_search", "list_pipelines", "not_offered");
@@ -77,6 +113,6 @@ describe("stageToolNames", () => {
       requires: "user_turn",
     });
 
-    expect(stageToolNames(turnTools, live)).toEqual(["web_search"]);
+    expect(stageToolsOf(turnTools, live)).toEqual([{ name: "web_search", source: "cogmo" }]);
   });
 });

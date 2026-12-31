@@ -150,12 +150,14 @@ export interface EvolutionEventPayload {
   /**
    * `withheld`: staged rows a `memory`-category rule forbade, deleted unretained.
    * `deferredToFirstParty`: rows a third-party fire left pending for a first-party one.
+   * `unclassified`: rows whose classification failed, left pending.
    */
   drained: {
     drained: number;
     byNetwork: Record<string, number>;
     withheld: number;
     deferredToFirstParty: number;
+    unclassified: number;
   };
   messageCount: number;
   profileId: string;

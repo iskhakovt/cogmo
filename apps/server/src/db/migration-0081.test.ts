@@ -192,7 +192,7 @@ async function fire(
       },
       consolidation: null,
       memories: { extracted: 0, byNetwork: {}, skippedForUnseenRules: 0 },
-      drained: { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0 },
+      drained: { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0, unclassified: 0 },
       messageCount,
       profileId: conv.profileId,
       ...(opts.failedPhases !== undefined && { failedPhases: opts.failedPhases }),

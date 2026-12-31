@@ -44,7 +44,10 @@ function compile(sourceText: string) {
     {
       provider,
       model: COMPILER_MODEL,
-      validation: { availableTools: AVAILABLE_TOOLS, knownEventSources: [] },
+      validation: {
+        availableTools: AVAILABLE_TOOLS.map((name) => ({ name, source: "cogmo" as const })),
+        knownEventSources: [],
+      },
     },
     { sourceText },
   );

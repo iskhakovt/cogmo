@@ -11,7 +11,9 @@ import type { TransportStore } from "../../transport/store/index.js";
 import type { CodingService } from "../coding/service.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
 import type { FileWorkspace } from "../files.js";
-import { createPipelinesService } from "../pipeline/pipelines-service.js";
+import type { PipelineActivationRequest } from "../pipeline/activation-request.js";
+import { createPipelinesService, type PostActivation } from "../pipeline/pipelines-service.js";
+import type { StageTool } from "../pipeline/stage-tool-list.js";
 import type { PipelineRunStore, PipelineStore } from "../pipeline/store/index.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import type { Service } from "../service.js";
@@ -39,6 +41,11 @@ export interface ChatTurnServiceDeps {
   pipelineStore?: PipelineStore;
   pipelineRunStore?: PipelineRunStore;
   pipelineGateChannelTypes?: ReadonlySet<string>;
+  /** Shows a conversation's chats the preview `activate_pipeline` asks about; `no_channel` where absent. */
+  postPipelineActivation?: (args: {
+    conversationId: string;
+    request: PipelineActivationRequest;
+  }) => ReturnType<PostActivation>;
 }
 
 export interface ChatTurnServiceArgs {
@@ -51,8 +58,8 @@ export interface ChatTurnServiceArgs {
   coreMemoryScope: CoreMemoryScope;
   /** The turn snapshot's model, which the pipeline compiler runs on. */
   model: string;
-  /** The turn's tools a pipeline stage may use, which a stage's tool-globs are validated against. */
-  stageTools: ReadonlyArray<string>;
+  /** The turn's tools a pipeline stage may use, which a stage's tool list is validated against. */
+  stageTools: ReadonlyArray<StageTool>;
   /** Where `memory.stageRetain` writes its row (`RetainWriter`). */
   retainWriter: RetainWriter;
 }
@@ -92,7 +99,7 @@ export async function buildChatTurnService(
     defaultTimezone: deps.userTimezone,
   });
   // Pipelines service compiles on the conversation's current model and
-  // validates stage tool-globs against the tools of this turn a stage may
+  // validates stage tool lists against the tools of this turn a stage may
   // use, so a definition can't allowlist a tool the profile can't see or a
   // stage would be refused.
   const pipelineStore = match(args.batchSource)
@@ -110,6 +117,8 @@ export async function buildChatTurnService(
           availableTools: args.stageTools,
           knownEventSources: [],
         },
+        postActivation: async (request) =>
+          deps.postPipelineActivation?.({ conversationId, request }) ?? "no_channel",
         ...(deps.pipelineRunStore !== undefined && {
           run: {
             deps: {

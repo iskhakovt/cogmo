@@ -51,6 +51,8 @@ describe("compilePipeline", () => {
     // System prompt carries the tool catalog so the model can't invent allowlists.
     const call = expectDefined(chat.mock.calls[0]?.[0], "chat call args");
     expect(call.system).toContain("delegate_coding");
+    // And what a stage gets when it names none, so it names what the work needs.
+    expect(call.system).toMatch(/no `tools` can only read \(get_current_time, memory_recall/);
   });
 
   it("passes the caller's signal to the compile's request", async () => {

@@ -236,7 +236,7 @@ async function fire(
         byNetwork: opts.extracted > 0 ? { world: opts.extracted } : {},
         skippedForUnseenRules: 0,
       },
-      drained: { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0 },
+      drained: { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0, unclassified: 0 },
       messageCount,
       profileId: conv.profileId,
       ...(opts.failedPhases !== undefined && { failedPhases: opts.failedPhases }),
