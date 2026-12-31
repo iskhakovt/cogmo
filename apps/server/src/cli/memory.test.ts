@@ -107,6 +107,20 @@ describe("cogmo memory audit", () => {
     expect(err).toContain("Stop `cogmo serve`");
   });
 
+  it("refuses a bank that a write changed as it was read", async () => {
+    const count = bank.countOpenOperations.bind(bank);
+    bank.countOpenOperations = async () => {
+      // Began and ended since the read, so no operation is left open.
+      bank.retain({ id: "late", tags: LABELS, facts: [] });
+      bank.tick();
+      return count();
+    };
+    const { code, err } = await run("audit", "--dir", dir);
+    expect(code).toBe(1);
+    expect(err).toContain("something writes to it");
+    expect(await readdir(dir)).toEqual([]);
+  });
+
   it("asks which user where there are several", async () => {
     vi.mocked(store.listUsers).mockResolvedValue([{ id: USER }, { id: OTHER }]);
     expect(await run("audit", "--dir", dir)).toMatchObject({
