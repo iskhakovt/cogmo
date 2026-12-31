@@ -16,7 +16,12 @@ import { observationTags, passesFilter, type TagFilter } from "../test/hindsight
 import { mayRead, type PolicyClass, type Reader } from "../test/memory-policy.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { drainItem, observerItem, type WrittenFact } from "../test/written-facts.js";
-import { drainPendingMemories } from "./evolution/drain-pending-memories.js";
+import {
+  classifyPendingIds,
+  loadPendingBatch,
+  type ObserverFire,
+  retainClassifiedPending,
+} from "./evolution/drain-pending-memories.js";
 import { MemoryNetworkSchema, MemoryTrustSchema } from "./evolution/memory-extraction-schema.js";
 import { createService, type Service } from "./service.js";
 import { DrizzleAgentStore } from "./store/index.js";
@@ -268,29 +273,43 @@ describe("a staged fact whose origin nothing records any more", () => {
     });
   }
 
-  /** Drain what the user has staged; the tags each fact reached Hindsight with, by its text. */
+  /**
+   * Drain what the user has staged, by the Observer's own steps; the tags each
+   * fact reached Hindsight with, by its text.
+   */
   async function drained(userId: string, profileId: string) {
     const retained = new Map<string, ReadonlyArray<string>>();
-    await drainPendingMemories({
-      provider: mockProvider({
-        chat: async () => ({
-          content: [{ type: "text", text: JSON.stringify(labels) }],
-          stopReason: "end_turn",
-          model: "m",
-          usage: { inputTokens: 1, outputTokens: 1 },
+    const fire: ObserverFire = {
+      conversationId: "conversation",
+      userId,
+      profileId,
+      seesUserRules: true,
+    };
+    const { pending } = await loadPendingBatch(fire, undefined, { runInTx: tx, store });
+    const { classified } = await classifyPendingIds(
+      {
+        provider: mockProvider({
+          chat: async () => ({
+            content: [{ type: "text", text: JSON.stringify(labels) }],
+            stopReason: "end_turn",
+            model: "m",
+            usage: { inputTokens: 1, outputTokens: 1 },
+          }),
         }),
-      }),
-      model: "m",
-      customCompartments: [],
-      fire: { conversationId: "conversation", userId, profileId, seesUserRules: true },
-      runInTx: tx,
-      store,
-      memory: {
-        retainBatch: async (_bankId, items) => {
-          for (const item of items) retained.set(item.content, item.tags ?? []);
-        },
+        model: "m",
+        customCompartments: [],
+        fire,
+        runInTx: tx,
+        store,
       },
-    });
+      { ids: pending.map((p) => p.id) },
+    );
+    const memory: Pick<MemoryProvider, "retainBatch"> = {
+      retainBatch: async (_bankId, items) => {
+        for (const item of items) retained.set(item.content, item.tags ?? []);
+      },
+    };
+    await retainClassifiedPending({ runInTx: tx, store, memory }, { userId, rows: classified });
     return retained;
   }
 

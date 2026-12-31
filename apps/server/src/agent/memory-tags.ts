@@ -33,7 +33,7 @@ export function originOf(profileClass: string | null): MemoryOrigin {
 
 /**
  * A fact's tags and observation scope. A fact of unknown origin gets no origin
- * tag, so no reader is cleared for it until the owner has said whose it is. `combined` builds an observation only
+ * tag, so no reader is cleared for it. `combined` builds an observation only
  * from facts with the same whole tag set and gives it that set, so a filter
  * that hides a fact hides every observation built from it.
  */

@@ -11,8 +11,13 @@ import type { Transactor } from "../../../db/index.js";
 import { logger } from "../../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../../memory/provider.js";
 import { loggableError } from "../../../util/loggable-error.js";
-import { memoryLabels, originOf } from "../../memory-tags.js";
-import { type AgentStore, bindsUnseenUserRule, type OpenTurn } from "../../store/index.js";
+import { type MemoryOrigin, memoryLabels, originOf } from "../../memory-tags.js";
+import {
+  type AgentStore,
+  bindsUnseenUserRule,
+  type OpenTurn,
+  type Profile,
+} from "../../store/index.js";
 import type { ObservationStatusValue } from "../../store/schema.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
 import type { ObserverStepError } from "./step-error.js";
@@ -23,7 +28,11 @@ export interface RetainTurnMemoriesDeps {
   runInTx: Transactor;
   store: Pick<
     AgentStore,
-    "getTurnObservation" | "getMemoryRules" | "getMessageCreatedAt" | "transitionExtractedTurn"
+    | "getTurnObservation"
+    | "getMemoryRules"
+    | "getMessageCreatedAt"
+    | "getProfile"
+    | "transitionExtractedTurn"
   >;
   memory: Pick<MemoryProvider, "retainBatch">;
 }
@@ -40,7 +49,7 @@ export type RetainUnavailable = Extract<ObserverStepError, { kind: "retain_unava
 type RetainRead =
   | { kind: "moved"; status: ObservationStatusValue }
   | { kind: "hold" }
-  | { kind: "retain"; extraction: TurnExtraction; saidAt: Date };
+  | { kind: "retain"; extraction: TurnExtraction; origin: MemoryOrigin; saidAt: Date };
 
 export async function retainTurnMemories(
   deps: RetainTurnMemoriesDeps,
@@ -65,7 +74,8 @@ export async function retainTurnMemories(
       return { kind: "hold" };
     }
     const saidAt = await deps.store.getMessageCreatedAt(tx, turn.firstMessageId);
-    return { kind: "retain", extraction, saidAt };
+    const speaker = await deps.store.getProfile(tx, extraction.profileId);
+    return { kind: "retain", extraction, origin: turnOrigin(extraction, speaker, fire), saidAt };
   });
   return match(read)
     .returnType<Promise<Result<MemoryTurnOutcome, RetainUnavailable>>>()
@@ -78,7 +88,7 @@ export async function retainTurnMemories(
         })),
       ),
     )
-    .with({ kind: "retain" }, ({ extraction, saidAt }) => retain(deps, args, extraction, saidAt))
+    .with({ kind: "retain" }, (found) => retain(deps, args, found))
     .exhaustive();
 }
 
@@ -105,13 +115,12 @@ async function beforeDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
 async function retain(
   deps: RetainTurnMemoriesDeps,
   args: RetainTurnMemoriesArgs,
-  extraction: TurnExtraction,
-  saidAt: Date,
+  { extraction, origin, saidAt }: Extract<RetainRead, { kind: "retain" }>,
 ): Promise<Result<MemoryTurnOutcome, RetainUnavailable>> {
   const { fire, turn } = args;
   const { items, dropped } = extraction;
   // Built before the call, so only the call's own throw reads as unavailable.
-  const batch = retainItems(extraction, turn.cursor, saidAt);
+  const batch = retainItems(extraction, origin, turn.cursor, saidAt);
   if (batch.length > 0) {
     try {
       await beforeDeadline(deps.memory.retainBatch(fire.userId, batch), RETAIN_DEADLINE_MS);
@@ -151,16 +160,34 @@ async function moveExtracted(
 }
 
 /**
+ * The origin of what a turn said: the class the extraction recorded, unless its
+ * profile is another user's. That user's classes say nothing about this bank's.
+ */
+function turnOrigin(
+  extraction: TurnExtraction,
+  speaker: Pick<Profile, "userId"> | undefined,
+  fire: ObserverFire,
+): MemoryOrigin {
+  const foreign =
+    speaker !== undefined && speaker.userId !== null && speaker.userId !== fire.userId;
+  return foreign ? { kind: "unknown" } : originOf(extraction.profileClass);
+}
+
+/**
  * Item `i` of a turn's extraction retains under `observer:turn:<cursor>:<i>`,
  * dated by the turn: it may be read long after it was said.
  */
-function retainItems(extraction: TurnExtraction, cursor: string, saidAt: Date): RetainBatchItem[] {
-  const { profileClass } = extraction;
+function retainItems(
+  extraction: TurnExtraction,
+  origin: MemoryOrigin,
+  cursor: string,
+  saidAt: Date,
+): RetainBatchItem[] {
   return extraction.items.map((m, i) => ({
     content: m.fact,
     documentId: `observer:turn:${cursor}:${i}`,
     ...(m.context !== undefined && { context: m.context }),
-    ...memoryLabels(m, originOf(profileClass)),
+    ...memoryLabels(m, origin),
     metadata: { source: "conversation" },
     timestamp: saidAt,
   }));
