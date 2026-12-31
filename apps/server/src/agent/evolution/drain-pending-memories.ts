@@ -105,7 +105,7 @@ export interface DrainPendingResult {
   withheld: number;
   /** Rows left pending for a first-party fire: see `ObserverFire.seesUserRules`. */
   deferredToFirstParty: number;
-  /** Rows whose classification failed. They stay pending, and the next drain tries them again. */
+  /** Rows whose classification failed. They stay pending for a later drain that may classify them. */
   unclassified: number;
 }
 
@@ -133,7 +133,7 @@ export interface ClassifyPendingResult {
   byNetwork: Record<string, number>;
   /** Rows of the batch left pending for a first-party fire, no classification tried. */
   deferredToFirstParty: number;
-  /** Rows whose classification failed. They stay pending, and the next drain tries them again. */
+  /** Rows whose classification failed. They stay pending for a later drain that may classify them. */
   unclassified: number;
 }
 

@@ -306,6 +306,35 @@ describe("handleReflect", () => {
     );
   });
 
+  it("reports memories it could not classify when nothing else happened", async () => {
+    const transport = transportWith({
+      evolution: {
+        triggerReflection: vi.fn().mockResolvedValue(
+          ok({
+            status: "processed",
+            eventId: "019e2900-0000-7000-8000-0000000000ff",
+            ruleChanges: { extracted: 0, reinforced: 0, promoted: 0, retired: 0, reset: 0 },
+            memoryCount: 0,
+            drained: 0,
+            withheld: 0,
+            skippedForUnseenRules: 0,
+            deferredToFirstParty: 0,
+            unclassified: 3,
+            turnsLeft: 0,
+            followUp: "none",
+            followUpSent: true,
+          }),
+        ),
+      },
+    });
+    const ctx = mkCtx();
+    await handleReflect(transport, ctx);
+    const digest = (ctx.reply.mock.calls[1]?.[0] ?? "") as string;
+    expect(digest).toContain(
+      "Memories: 0 extracted, 0 drained, 3 not classified (they stay pending).",
+    );
+  });
+
   it.each([
     {
       turnsLeft: 7,
