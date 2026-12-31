@@ -8,7 +8,7 @@ An adapter passes the `platformUserHandle`, and the transport resolves it. A cha
 
 | Mode | Lookup in `user_identities` | On a miss | `user_identities` rows allowed | Used by |
 |-|-|-|-|-|
-| `fixed` | The channel's wildcard row | Can't happen | Exactly one wildcard (`is_wildcard`, no handle) | Direct, web |
+| `fixed` | The channel's wildcard row | Can't happen | Exactly one wildcard (no handle) | Direct, web |
 | `mapped` | The handle's row | Reject | One per handle | Telegram |
 | `create` `[proposed]` | The handle's row | Create the user and identity. **Not built**: it rejects, and setup makes no such channel | One per handle | Open access |
 
@@ -26,12 +26,10 @@ user_identities (
   id               UUID v7 PK,
   user_id          UUID FK → users NOT NULL,
   channel_id       UUID FK → channels NOT NULL,
-  platform_handle  TEXT,                        -- NULL for the wildcard
-  is_wildcard      BOOLEAN NOT NULL,
+  platform_handle  TEXT,                        -- NULL is the wildcard
   auto_created     BOOLEAN NOT NULL,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE NULLS NOT DISTINCT (channel_id, platform_handle), -- one wildcard per channel
-  CHECK (is_wildcard = (platform_handle IS NULL))
+  UNIQUE NULLS NOT DISTINCT (channel_id, platform_handle) -- one wildcard per channel
 );
 ```
 
@@ -68,6 +66,6 @@ So a group channel needs a memory rule before it ships: what a user told the age
 The adapter sets `isPrivate` when it creates a conversation. No adapter serves groups today, but the transport already holds a non-private conversation to its own thread:
 
 - Only source routing: a broadcast throws ([response-routing.md](response-routing.md)).
-- No alias or resume (`access_denied`).
-- Not listed in `/sessions` or the web UI. Known gap: the web UI's history read checks only the owner, so its owner can still load one by opening `/chat/<conversation id>`. Close it before an adapter serves groups.
+- No alias, resume or history read (`access_denied`).
+- Not listed in `/sessions` or the web UI.
 - Owned by the user who invoked the agent. Other people's messages would be context, not separate users.

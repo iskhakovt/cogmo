@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { CompactConversationResult } from "../../agent/conversation/compact-conversation.js";
+import { findPrivateConversation } from "../../agent/conversation/find-private-conversation.js";
 import { toChatHistory, withSkillResults } from "../../agent/conversation/to-chat-history.js";
 import { admitsFirstParty } from "../../agent/core-memory/scope.js";
 import { mayBeShown } from "../../agent/memory-access.js";
@@ -257,20 +258,12 @@ export function createConversations(
       return runInTx(async (tx) => {
         const identity = await transportStore.resolveUser(tx, channelId, platformUserHandle);
         if (!identity) return err({ code: "identity_rejected" as const });
-        const conv = await agentStore.getConversation(tx, conversationId);
-        if (!conv) return err({ code: "conversation_not_found" as const });
-        if (conv.userId !== identity.userId) {
-          return err({
-            code: "access_denied" as const,
-            reason: "conversation not owned by caller",
-          });
-        }
-        if (!conv.isPrivate) {
-          return err({
-            code: "access_denied" as const,
-            reason: "history of a non-private conversation stays in its own thread",
-          });
-        }
+        const conv = await findPrivateConversation({ agentStore }, tx, {
+          conversationId,
+          userId: identity.userId,
+          notPrivateReason: "history of a non-private conversation stays in its own thread",
+        });
+        if (conv.isErr()) return err(conv.error);
         const history = toChatHistory(
           await agentStore.listMessages(tx, conversationId),
           await agentStore.listTurnRequests(tx, conversationId),
@@ -390,20 +383,12 @@ export function createConversations(
       return runInTx(async (tx) => {
         const identity = await transportStore.resolveUser(tx, channelId, platformUserHandle);
         if (!identity) return err({ code: "identity_rejected" as const });
-        const conv = await agentStore.getConversation(tx, conversationId);
-        if (!conv) return err({ code: "conversation_not_found" as const });
-        if (conv.userId !== identity.userId) {
-          return err({
-            code: "access_denied" as const,
-            reason: "conversation not owned by caller",
-          });
-        }
-        if (!conv.isPrivate) {
-          return err({
-            code: "access_denied" as const,
-            reason: "aliases are not allowed on non-private conversations",
-          });
-        }
+        const conv = await findPrivateConversation({ agentStore }, tx, {
+          conversationId,
+          userId: identity.userId,
+          notPrivateReason: "aliases are not allowed on non-private conversations",
+        });
+        if (conv.isErr()) return err(conv.error);
         const set = await agentStore.setAlias(tx, identity.userId, conversationId, alias);
         if (set.isErr()) return err({ code: "alias_taken" as const });
         return ok(undefined);
@@ -439,8 +424,11 @@ export function createConversations(
             return err({ code: "private_profile_conversation" as const });
           }
           const spoken = [...(await agentStore.listSpokenOrigins(tx, conversationId))];
-          // A turn still held may write more under the present profile's class.
-          if (await agentStore.findHeldTurn(tx, conversationId)) {
+          // What a held turn writes and what still waits count as the present profile's.
+          if (
+            (await agentStore.findHeldTurn(tx, conversationId)) ||
+            (await agentStore.hasWaitingInbound(tx, conversationId))
+          ) {
             const speaker = await agentStore.getProfile(tx, conv.profileId);
             spoken.push(speakerOrigin(speaker, conv.userId));
           }

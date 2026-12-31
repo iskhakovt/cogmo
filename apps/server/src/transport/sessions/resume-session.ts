@@ -1,4 +1,8 @@
 import { err, ok, type Result } from "neverthrow";
+import {
+  findPrivateConversation,
+  type PrivateConversationError,
+} from "../../agent/conversation/find-private-conversation.js";
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transaction } from "../../db/index.js";
 import { logger } from "../../logger.js";
@@ -19,9 +23,6 @@ export interface ResumeSessionArgs {
   receive: ChannelSessionReceive;
 }
 
-export type ResumeSessionError =
-  { code: "conversation_not_found" } | { code: "access_denied"; reason: string };
-
 /**
  * The `resume` transition (design/transport/sessions.md → Lifecycle): swap
  * the address onto an existing private conversation of the caller's,
@@ -32,17 +33,15 @@ export async function resumeSession(
   deps: ResumeSessionDeps,
   tx: Transaction,
   args: ResumeSessionArgs,
-): Promise<Result<Session, ResumeSessionError>> {
-  const conv = await deps.agentStore.getConversation(tx, args.conversationId);
-  if (!conv) return err({ code: "conversation_not_found" });
-  if (conv.userId !== args.userId) {
-    return err({ code: "access_denied", reason: "conversation not owned by caller" });
-  }
-  if (!conv.isPrivate) {
-    return err({ code: "access_denied", reason: "cannot resume non-private conversation" });
-  }
+): Promise<Result<Session, PrivateConversationError>> {
+  const conv = await findPrivateConversation(deps, tx, {
+    conversationId: args.conversationId,
+    userId: args.userId,
+    notPrivateReason: "cannot resume non-private conversation",
+  });
+  if (conv.isErr()) return err(conv.error);
   const swapped = await deps.transportStore.swapSession(tx, args.channelId, args.platformAddress, {
-    conversationId: conv.id,
+    conversationId: conv.value.id,
     receive: args.receive,
   });
   if (swapped.closedIds.length > 0) {

@@ -333,14 +333,12 @@ export const userIdentities = pgTable(
     channelId: uuid("channel_id")
       .notNull()
       .references(() => channels.id),
-    platformHandle: text("platform_handle"), // NULL for wildcard entries
-    isWildcard: boolean("is_wildcard").notNull(), // true ⟺ platform_handle IS NULL
+    platformHandle: text("platform_handle"), // NULL: the channel's wildcard
     autoCreated: boolean("auto_created").notNull(),
     createdAt: ts(),
   },
   (t) => [
     unique("uq_identities_channel_handle").on(t.channelId, t.platformHandle).nullsNotDistinct(),
-    check("chk_wildcard_handle", sql`is_wildcard = (platform_handle IS NULL)`),
   ],
 );
 

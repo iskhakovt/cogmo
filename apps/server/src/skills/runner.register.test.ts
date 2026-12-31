@@ -2528,7 +2528,6 @@ ${effects}
           userId,
           channelId: expectDefined(channel, "channel").id,
           platformHandle: `tg-${userId}`,
-          isWildcard: false,
           autoCreated: false,
         })
         .returning({ id: userIdentities.id });

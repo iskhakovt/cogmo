@@ -157,6 +157,7 @@ async function observeLoaded(
   return ok(
     await applyTurnCorrections(deps, {
       observationId,
+      firstMessageId: turn.firstMessageId,
       saidAt: loaded.saidAt,
       corrections: { items: evidenced, rulesByLabel: corrections.rulesByLabel },
       droppedNoEvidence,

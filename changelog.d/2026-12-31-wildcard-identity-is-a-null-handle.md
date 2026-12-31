@@ -1,0 +1,1 @@
+**A channel's wildcard identity is its null handle.** `user_identities.is_wildcard` repeated what `platform_handle IS NULL` says, held to it by a CHECK, and is dropped. Every handle resolves as before: a wildcard still counts on a `fixed` channel only, and a channel still has at most one.

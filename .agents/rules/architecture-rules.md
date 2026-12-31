@@ -1,6 +1,7 @@
 # Architecture Rules
 
 - No frameworks — raw SDK only.
+- **Imports point inwards.** `pnpm depcruise` checks it: no runtime import loops, `drizzle-orm` only in stores and `db/`, a vendor library only in its adapter, no feature importing an entry point or a channel adapter, a schema file's tables only in stores. Fix a new violation rather than recording it. When you remove a recorded one, run `pnpm depcruise --baseline --baseline-mode shrink-only`.
 - **All DB operations use transactions.** Stores enforce this at the type level — every store method takes `tx: Transaction` as its first parameter (see `src/db/index.ts`). Callers wrap calls in `runInTx(async (tx) => store.method(tx, args))` from a `Transactor` they hold. Bootstrap probes that hit the DB once before stores are wired (e.g. `checkUuidv7`) take `Database` directly and stay outside this rule.
 - **Every table gets a UUIDv7 primary key (`id`, DB-generated) and `created_at TIMESTAMPTZ DEFAULT now()`.** No exceptions.
 - **Columns are NOT NULL unless explicitly nullable.** Drizzle defaults to nullable — always add `.notNull()`. Nullable columns must be justified (e.g., `expires_at` = never expires, `steering_rules.profile_id` = null means applies to all profiles, `steering_rules.channel_type` = null means applies to all channels).
