@@ -7,8 +7,8 @@
  * therefore runs no git in it. The WIP salvage runs in two salvage
  * containers: the commit in one with no credential, the push in a second
  * with only the PAT mounted, created only when there is something to push.
- * The tree stays: the daily clean-up is the only code that deletes one, no
- * sooner than two weeks on (`cleanCodingLeftover`).
+ * The tree stays: the daily clean-up is the only code that deletes one a
+ * session worked in, no sooner than two weeks on (`cleanCodingLeftover`).
  *
  * Resume reverses: re-materialize the clone, `git fetch origin
  * refs/cogmo-wip/<id>:wip-<id>` → `git checkout wip-<id>` →

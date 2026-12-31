@@ -7,7 +7,8 @@
  * directories of Cogmo's borrow the clone's objects: `tree.git` holds copies
  * of its HEAD, refs and index, and `remote.git` only the refs fetched from the
  * remote in this run. So nothing the sandbox wrote runs beside the PAT, and
- * nothing it configured hides a difference.
+ * nothing it configured hides a difference. The PAT is mounted in the whole
+ * container; only the fetch is told to use it.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -50,6 +51,8 @@ export const BUILD_OUTPUT_DIRS: ReadonlySet<string> = new Set([
 /** What a plain clone holds in `.git`. An LFS store, a lock, a merge or a rebase adds another entry. */
 const PLAIN_GIT_ENTRIES: ReadonlySet<string> = new Set([
   "HEAD",
+  // Empty, from the template of an older git.
+  "branches",
   "config",
   "description",
   "hooks",
@@ -107,17 +110,31 @@ cd "$1"
 test -d .git
 test ! -L .git
 find .git/HEAD .git/index .git/refs .git/logs ! -type f ! -type d -print0
-find .git -maxdepth 1 -name packed-refs ! -type f -print0
+for file in packed-refs ORIG_HEAD FETCH_HEAD COMMIT_EDITMSG; do
+  find .git -maxdepth 1 -name "$file" ! -type f -print0
+done
+if [ -e .git/branches ]; then find .git/branches -mindepth 1 -print0; fi
 find .git/refs -name '*.lock' -print0
 find .git/hooks -mindepth 1 ! -name '*.sample' -print0
 find .git/info -mindepth 1 ! -name exclude -print0
 find . -mindepth 2 -name .git -print0
 `;
 
-/** The shas the reflogs of HEAD and of the clone's own refs name, two a line. */
-const READ_REFLOGS = `set -eu
-cd "$1/.git/logs"
-find . -type f ! -path './refs/remotes/*' -exec cut -d ' ' -f 1,2 {} +
+/** The shas named by the reflogs of HEAD and of the clone's own refs, and by ORIG_HEAD. */
+const READ_LOGGED = `set -eu
+cd "$1/.git"
+find logs -type f ! -path 'logs/refs/remotes/*' -exec cut -d ' ' -f 1,2 {} +
+if [ -e ORIG_HEAD ]; then cat ORIG_HEAD; fi
+`;
+
+/** The shas the last fetch brought in. */
+const READ_FETCHED = `set -eu
+if [ -e "$1/.git/FETCH_HEAD" ]; then cut -f 1 "$1/.git/FETCH_HEAD"; fi
+`;
+
+/** The message git last had in hand: a commit that failed leaves its own here alone. */
+const READ_LAST_MESSAGE = `set -eu
+if [ -e "$1/.git/COMMIT_EDITMSG" ]; then cat "$1/.git/COMMIT_EDITMSG"; fi
 `;
 
 export interface ProveLeftoverParams {
@@ -312,10 +329,20 @@ async function refsOf(p: ProveLeftoverParams, gitDir: string): Step<ReadonlyArra
   );
 }
 
-/** The clone's own refs; its remote-tracking ones record what a clone or a fetch brought in. */
+/** The clone's remote-tracking refs record what a clone or a fetch brought in; the others are its own. */
+const isTracking = ({ name }: Ref) => name.startsWith("refs/remotes/");
+
 async function ownRefs(p: ProveLeftoverParams): Step<ReadonlyArray<Ref>> {
-  return (await refsOf(p, treeGit(p))).map((refs) =>
-    refs.filter(({ name }) => !name.startsWith("refs/remotes/")),
+  return (await refsOf(p, treeGit(p))).map((refs) => refs.filter((ref) => !isTracking(ref)));
+}
+
+/** What the last fetch brought in under no remote-tracking ref, as a fetch by URL does. */
+async function fetchedAside(p: ProveLeftoverParams): Step<ReadonlyArray<string>> {
+  const refs = await refsOf(p, treeGit(p));
+  if (refs.isErr()) return err(refs.error);
+  const tracked = new Set(refs.value.filter(isTracking).map(({ sha }) => sha));
+  return (await shell(p, READ_FETCHED, [p.worktreeDir])).map((shas) =>
+    fields(shas, "\n").filter((sha) => !tracked.has(sha)),
   );
 }
 
@@ -340,7 +367,7 @@ async function checkTags(p: ProveLeftoverParams): Step<void> {
 }
 
 /**
- * Every commit HEAD, a branch or a reflog names is reachable from a ref just
+ * Every commit HEAD, a branch, a reflog or ORIG_HEAD names, or a fetch left aside, is reachable from a ref just
  * fetched, or is Cogmo's own staging commit over a tree that is: publishing
  * signs a new commit on that tree (`publishStaged`).
  */
@@ -349,12 +376,15 @@ async function checkCommits(p: ProveLeftoverParams): Step<void> {
   if (own.isErr()) return err(own.error);
   const head = await local(p, treeGit(p), ["rev-parse", "--verify", "HEAD^{commit}"]);
   if (head.isErr()) return err(head.error);
-  const reflogs = await shell(p, READ_REFLOGS, [p.worktreeDir]);
-  if (reflogs.isErr()) return err(reflogs.error);
+  const logged = await shell(p, READ_LOGGED, [p.worktreeDir]);
+  if (logged.isErr()) return err(logged.error);
+  const aside = await fetchedAside(p);
+  if (aside.isErr()) return err(aside.error);
   const tips = R.unique([
     head.value.trim(),
+    ...aside.value,
     ...own.value.filter(({ name }) => !name.startsWith("refs/tags/")).map(({ sha }) => sha),
-    ...reflogs.value.split(/\s+/).filter((sha) => sha !== "" && !/^0+$/.test(sha)),
+    ...logged.value.split(/\s+/).filter((sha) => sha !== "" && !/^0+$/.test(sha)),
   ]);
   if (!tips.every((sha) => /^[0-9a-f]{40}$/.test(sha))) return err(kept("git_state"));
   const missing = await local(p, remoteGit(p), [
@@ -365,7 +395,15 @@ async function checkCommits(p: ProveLeftoverParams): Step<void> {
     `--glob=${REMOTE_REFS}/*`,
   ]);
   if (missing.isErr()) return err(missing.error);
-  const unpublished = fields(missing.value, "\n");
+  const excused = await checkUnpublished(p, fields(missing.value, "\n"));
+  return excused.isErr() ? err(excused.error) : checkLastMessage(p, tips);
+}
+
+/** Each commit the remote lacks is Cogmo's staging commit over a published tree. */
+async function checkUnpublished(
+  p: ProveLeftoverParams,
+  unpublished: ReadonlyArray<string>,
+): Step<void> {
   if (unpublished.length === 0) return ok();
   if (unpublished.length >= MAX_COMMITS) return err(kept("commits"));
   const trees = await taskTrees(p);
@@ -377,6 +415,18 @@ async function checkCommits(p: ProveLeftoverParams): Step<void> {
     if (tree === null || !trees.value.has(tree)) return err(kept("commits"));
   }
   return ok();
+}
+
+/** The last message written is one of these commits', so none is left of a commit that failed. */
+async function checkLastMessage(p: ProveLeftoverParams, tips: ReadonlyArray<string>): Step<void> {
+  const last = await shell(p, READ_LAST_MESSAGE, [p.worktreeDir]);
+  if (last.isErr()) return err(last.error);
+  const text = last.value.trim();
+  if (text === "") return ok();
+  const messages = await local(p, remoteGit(p), ["log", "--no-walk", "-z", "--format=%B", ...tips]);
+  return messages.andThen((listed) =>
+    listed.split("\0").some((message) => message.trim() === text) ? ok() : err(kept("git_state")),
+  );
 }
 
 /** The trees the task's branch and its pull request hold on the remote. */

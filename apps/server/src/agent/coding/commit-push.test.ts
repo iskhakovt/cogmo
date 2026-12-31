@@ -242,6 +242,27 @@ describe("the WIP salvage against a real clone", () => {
     expect((await execGit("show", "HEAD~1:README.md")).stdout).toBe("staged\n");
   });
 
+  it("leaves the index as it is when a merge beside a staged version is unresolved", async () => {
+    const execGit = (...args: string[]) =>
+      execFileP("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+    const base = (await execGit("rev-parse", "HEAD")).stdout.trim();
+    writeFileSync(join(clone, "README.md"), "theirs\n");
+    await execGit("commit", "--quiet", "-am", "theirs");
+    const theirs = (await execGit("rev-parse", "HEAD")).stdout.trim();
+    await execGit("reset", "--quiet", "--hard", base);
+    writeFileSync(join(clone, "README.md"), "ours\n");
+    await execGit("commit", "--quiet", "-am", "ours");
+    await execGit("merge", theirs).catch(() => undefined);
+    writeFileSync(join(clone, "notes.md"), "staged\n");
+    await execGit("add", "notes.md");
+    writeFileSync(join(clone, "notes.md"), "edited since\n");
+    const before = (await execGit("ls-files", "--stage")).stdout;
+
+    assertKind(await commit(), "failed");
+    expect((await execGit("ls-files", "--stage")).stdout).toBe(before);
+    expect((await execGit("show", ":notes.md")).stdout).toBe("staged\n");
+  });
+
   it("runs none of the tree's hooks or its fsmonitor", async () => {
     const marker = join(dir, "ran");
     const hook = `#!/bin/sh\necho "$0" >> '${marker}'\nexit 0\n`;

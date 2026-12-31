@@ -309,7 +309,7 @@ The unit is the task. No row records progress: each teardown reads where it stan
 
 1. Tree absent: `no_worktree`.
 2. Remove the task's containers and the verify scratch directory, so nothing shares the tree with the salvage.
-3. **The commit container**, with no credential, no home volume and a 15-minute TTL (`runWipCommit`): commit a dirty tree, unsigned and with a fixed author. A version staged and then edited again gets a commit of its own first, unless a merge is unresolved. Its `git status` passes `--untracked-files=normal`, so the tree's config can't hide an untracked file. An ignored file is not salvaged. A clean tree that is `published_commit`'s, or whose every commit a remote-tracking ref in the clone holds, is `clean`; the remote itself isn't asked. Anything else needs a push.
+3. **The commit container**, with no credential, no home volume and a 15-minute TTL (`runWipCommit`): commit a dirty tree, unsigned and with a fixed author. A version staged and then edited again gets a commit of its own first. Beside an unresolved merge it can't, so nothing is committed or pushed, and the index stays as it is. Its `git status` passes `--untracked-files=normal`, so the tree's config can't hide an untracked file. An ignored file is not salvaged. A clean tree that is `published_commit`'s, or whose every commit a remote-tracking ref in the clone holds, is `clean`; the remote itself isn't asked. Anything else needs a push.
 4. **The push container**, created only then, with the PAT and no signing key (`runWipPush`): fetch the tree's HEAD into a scratch bare repo, refuse a sha other than step 3's, and push it with `--force` to the task's WIP ref at `coding_repos.remote_url`. The ref is the task's own, so a repeat is harmless.
 
 | `TeardownResult.kind` | When |
@@ -343,7 +343,7 @@ The unit is the task. No row records progress: each teardown reads where it stan
 
 **The rule: a clone goes only if every commit, tag, staged change and file in it is on the remote, except ignored directories with a known build-output name.** Anything else stays, and so does a clone the check can't read. The owner is told of each.
 
-The Schedule `coding-leftovers` (daily, `codingLeftoversWorkflow`) is the only code that deletes a clone. The unit is the task, with one `coding_leftovers` row: `status`, `kept_reason` (set exactly when `kept`), `ended_seen_at`, `checked_at`, `told_at`, and `failing_since` with `failing_reason` (both or neither, only while `waiting`).
+The Schedule `coding-leftovers` (daily, `codingLeftoversWorkflow`) is the only code that deletes a clone a session has worked in. The unit is the task, with one `coding_leftovers` row: `status`, `kept_reason` (set exactly when `kept`), `ended_seen_at`, `checked_at`, `told_at`, and `failing_since` with `failing_reason` (both or neither, only while `waiting`).
 
 ```text
 ended task ──▶ waiting ──▶ removed, gone or kept
@@ -365,21 +365,21 @@ ended task ──▶ waiting ──▶ removed, gone or kept
 
 **The pull request** is the recorded one. A task that published and has none recorded is looked up by its branch, and any open one counts. One that can't be read is no verdict, never "none".
 
-**The proof** (`proveLeftover`) runs in one salvage container, once the task's own are gone, with the clone mounted read-only. No git command in it reads the clone's config or attributes: two git directories of Cogmo's borrow its objects, one with copies of its HEAD, refs and index, the other with only the refs fetched in this run. So a filter, `core.worktree` or `hideRefs` set in the clone hides nothing, and nothing of the clone's runs beside the PAT, which only the fetch gets. In this order, the first that fails decides:
+**The proof** (`proveLeftover`) runs in one salvage container, once the task's own are gone, with the clone mounted read-only. No git command in it reads the clone's config or attributes: two git directories of Cogmo's borrow its objects, one with copies of its HEAD, refs and index, the other with only the refs fetched in this run. So a filter, `core.worktree` or `hideRefs` set in the clone hides nothing, and nothing of the clone's runs beside the PAT. That is mounted in the container for its whole life, and only the fetch is told to use it. In this order, the first that fails decides:
 
 | Kept as | When |
 |-|-|
-| `git_state` | `.git` has an entry a plain clone lacks (an LFS store, a lock, a merge or rebase in progress), a hook, or an `info` file besides `exclude`; a second repository or a submodule is in the tree; a ref names something other than a commit or a tag; or a local git command fails or prints a warning. One that was killed is no verdict |
+| `git_state` | `.git` has an entry a plain clone lacks (an LFS store, a lock, a merge or rebase in progress), a hook, an `info` file besides `exclude`, or a commit message that is none of the checked commits', as a failed commit leaves one; a second repository or a submodule is in the tree; a ref names something other than a commit or a tag; or a local git command fails or prints a warning. One that was killed is no verdict |
 | `staged` | the index isn't HEAD |
 | `stash` | `refs/stash` exists |
 | `tag` | a tag isn't on the remote under its name with the same object |
-| `commits` | a commit that HEAD, a branch or one of their reflogs names is on none of the remote's branches or tags, the task's WIP ref or its pull request's head |
+| `commits` | a commit that HEAD, a branch, one of their reflogs or `ORIG_HEAD` names, or the last fetch brought in under no remote-tracking ref, is on none of the remote's branches or tags, the task's WIP ref or its pull request's head |
 | `files` | a file differs from HEAD or is untracked. Every file is hashed, with no attributes |
 | `ignored_files` | git ignores a file outside a build-output directory. `.env` is one |
 
 - **Build output** is a directory named `node_modules`, `.venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.turbo`, `.next`, `dist`, `build`, `target` or `coverage`. That is the whole list, and only its ignored contents are exempt.
 - **One commit is excused:** verify's staging commit, matched on its whole text, when its tree is one the task's branch or pull request holds. Publishing signs a new commit over that tree, so nothing is lost. `[residual]` A draft's [seed commit](#the-seed-confirmed) isn't excused, so the clone of a later attempt that published is kept.
-- **Not looked at:** `.git/config`; `refs/remotes/*`, which record what the parent clone had; and objects no ref or reflog names. `[residual]` The result of a `git stash create` that was never stored is such an object.
+- **Not looked at:** `.git/config`, `description`, `info/exclude` and the text of git's `*.sample` hooks; `refs/remotes/*`, which record what the parent clone had; and objects no ref or reflog names. `[residual]` The result of a `git stash create` that was never stored is such an object.
 - **The delete** follows the proof in the same activity. The host removes the clone, `<path>.partial` and `<path>.verify` with `fs.rm`, only at the path the task's id gives and never through a symlink, and writes `removed` only once they are gone.
 
 **Home volumes stay.** `cogmo-task-home-<task-id>` holds the session's transcript, which exists nowhere else, so the rule never lets one go. The message says so.

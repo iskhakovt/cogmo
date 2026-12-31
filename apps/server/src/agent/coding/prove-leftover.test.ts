@@ -111,6 +111,31 @@ describe("a clone that may go", () => {
     expect(await prove()).toEqual({ kind: "proven" });
   });
 
+  it("has its last commit on another branch, which was pushed", async () => {
+    await git(clone, "checkout", "--quiet", "-b", "idea");
+    write("idea.md", "x\n");
+    await commit("idea");
+    await git(clone, "push", "--quiet", remote, "HEAD:refs/heads/idea");
+    await git(clone, "checkout", "--quiet", branch);
+
+    expect(await prove()).toEqual({ kind: "proven" });
+  });
+
+  it("last fetched a branch the remote has since deleted", async () => {
+    const other = await git(clone, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other");
+    await git(clone, "push", "--quiet", remote, `${other}:refs/heads/other`);
+    await git(clone, "fetch", "--quiet", "origin");
+    await git(remote, "update-ref", "-d", "refs/heads/other");
+
+    expect(await prove()).toEqual({ kind: "proven" });
+  });
+
+  it("was cut by a git whose template has a branches directory", async () => {
+    mkdirSync(join(clone, ".git/branches"), { recursive: true });
+
+    expect(await prove()).toEqual({ kind: "proven" });
+  });
+
   it("holds Cogmo's staging commit over the tree the task's branch has", async () => {
     write("src/a.ts", "export {};\n");
     await commitStaged();
@@ -223,6 +248,41 @@ describe("a clone that stays", () => {
         await commit("idea");
         await git(clone, "checkout", "--quiet", branch);
       },
+    ],
+    [
+      "a commit only a branch names",
+      "commits",
+      async () => {
+        const idea = await git(clone, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "idea");
+        await git(clone, "branch", "idea", idea);
+        rmSync(join(clone, ".git/logs/refs/heads/idea"));
+      },
+    ],
+    [
+      "a commit only ORIG_HEAD names",
+      "commits",
+      async () => {
+        const idea = await git(clone, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "idea");
+        write(".git/ORIG_HEAD", `${idea}\n`);
+      },
+    ],
+    [
+      "a commit fetched from elsewhere",
+      "commits",
+      async () => {
+        const idea = await git(clone, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "idea");
+        write(".git/FETCH_HEAD", `${idea}\t\tbranch 'idea' of ../fork\n`);
+      },
+    ],
+    [
+      "the message of a commit that failed",
+      "git_state",
+      async () => write(".git/COMMIT_EDITMSG", "why the other approach failed\n"),
+    ],
+    [
+      "a file in git's old branches directory",
+      "git_state",
+      async () => write(".git/branches/notes", "x\n"),
     ],
     [
       "a branch its config hides from a fetch",
@@ -365,7 +425,7 @@ it("runs no git in the clone while it fetches", async () => {
   expect(ran).not.toContain(`--git-dir=${clone}`);
 });
 
-it("gives the askpass env to the fetch alone", async () => {
+it("tells the fetch alone where the credential is", async () => {
   const host = hostSession({});
   const seen: Array<{ cmd: ReadonlyArray<string>; opts: ExecOptions | undefined }> = [];
   await proveLeftover({

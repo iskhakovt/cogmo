@@ -69,8 +69,8 @@ const UNMERGED = /^(?:DD|AU|UD|UA|DU|AA|UU) /m;
 /**
  * Commits whatever the worktree holds, unsigned under a fixed author, with
  * `--no-verify` so a hook cannot block it. A version staged and then edited
- * again is committed first, on its own, unless a merge is unresolved. A clean
- * tree keeps its HEAD; the status asks for untracked files whatever the tree's
+ * again is committed first, on its own; beside an unresolved merge it can't
+ * be, so nothing is committed and the index stays as it is. A clean tree keeps its HEAD; the status asks for untracked files whatever the tree's
  * config says of them. `git` must carry {@link HARDENED_CONFIG_FLAGS}, and its
  * container no credential: the tree's own filters run.
  */
@@ -104,7 +104,11 @@ export async function commitWorktree<E>(
   const status = await run("status", ["status", "--porcelain", "--untracked-files=normal"]);
   if (status.isErr()) return err(status.error);
   if (status.value !== "") {
-    if (STAGED_THEN_CHANGED.test(status.value) && !UNMERGED.test(status.value)) {
+    if (STAGED_THEN_CHANGED.test(status.value)) {
+      if (UNMERGED.test(status.value)) {
+        const output = "a staged version edited again, beside an unresolved merge";
+        return err({ kind: "failed", stage: "status", output });
+      }
       const staged = await commitIndex();
       if (staged.isErr()) return err(staged.error);
     }
