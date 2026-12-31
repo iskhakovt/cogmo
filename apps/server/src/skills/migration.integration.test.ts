@@ -50,10 +50,12 @@ describe("skills schema as migrated (tables, enums, constraints)", () => {
     expect(rows.map((r) => r.enumlabel)).toEqual([...expected]);
   });
 
-  it("skills.name has an exact-column UNIQUE constraint", async () => {
-    // Verify a UNIQUE constraint that targets exactly the `name` column —
-    // not a multi-column UNIQUE that happens to include `name`.
-    const rows = await sql<{ constraint_name: string }[]>`
+  it.each(["name", "schedule_id"])(
+    "skills.%s has an exact-column UNIQUE constraint",
+    async (column) => {
+      // Verify a UNIQUE constraint that targets exactly this column —
+      // not a multi-column UNIQUE that happens to include it.
+      const rows = await sql<{ constraint_name: string }[]>`
       SELECT tc.constraint_name
       FROM information_schema.table_constraints tc
       JOIN information_schema.constraint_column_usage ccu
@@ -61,14 +63,15 @@ describe("skills schema as migrated (tables, enums, constraints)", () => {
         AND tc.table_name = ccu.table_name
       WHERE tc.table_name = 'skills'
         AND tc.constraint_type = 'UNIQUE'
-        AND ccu.column_name = 'name'
+        AND ccu.column_name = ${column}
         AND (
           SELECT count(*) FROM information_schema.constraint_column_usage
           WHERE constraint_name = tc.constraint_name AND table_name = tc.table_name
         ) = 1
     `;
-    expect(rows.length).toBe(1);
-  });
+      expect(rows.length).toBe(1);
+    },
+  );
 
   it.each([
     ["skill_deploys", "skill_id", "skills", "id"],
@@ -77,6 +80,7 @@ describe("skills schema as migrated (tables, enums, constraints)", () => {
     ["skill_deploys", "approved_by", "user_identities", "id"],
     ["skills", "run_as_user_id", "users", "id"],
     ["skills", "run_as_profile_id", "profiles", "id"],
+    ["skills", "schedule_id", "schedules", "id"],
   ] as const)("%s.%s → %s.%s FK", async (fromTable, fromCol, toTable, toCol) => {
     // Verify the FK actually points where it should — column AND target,
     // not just "an FK exists somewhere on this column".
@@ -121,6 +125,10 @@ describe("skills schema as migrated (tables, enums, constraints)", () => {
     ["skills", "inputs"],
     ["skills", "disabled"],
     ["skills", "created_at"],
+    ["schedules", "kind"],
+    ["schedules", "next_run_at"],
+    ["schedules", "enabled"],
+    ["schedules", "lateness"],
     ["skill_deploys", "id"],
     ["skill_deploys", "skill_id"],
     ["skill_deploys", "git_sha"],
@@ -147,7 +155,12 @@ describe("skills schema as migrated (tables, enums, constraints)", () => {
   });
 
   it.each([
-    ["skills", "schedule"],
+    ["skills", "schedule_id"],
+    ["skills", "run_as_user_id"],
+    ["skills", "run_as_profile_id"],
+    ["schedules", "timezone"],
+    ["schedules", "last_run_at"],
+    ["schedules", "last_dispatched_for"],
     ["skills", "outputs"],
     ["skill_deploys", "prior_git_sha"],
     ["skill_deploys", "approved_by"],
@@ -163,5 +176,23 @@ describe("skills schema as migrated (tables, enums, constraints)", () => {
       WHERE table_name = ${table} AND column_name = ${column}
     `;
     expect(rows[0]?.is_nullable).toBe("YES");
+  });
+
+  it("keeps when a skill fires on its schedule alone", async () => {
+    const rows = await sql<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'skills'
+        AND column_name IN ('schedule', 'next_run_at', 'last_fired_at')
+    `;
+    expect(rows).toEqual([]);
+  });
+
+  it("ties a skill's run-as identity to a live schedule by a CHECK", async () => {
+    const rows = await sql<{ definition: string }[]>`
+      SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+      WHERE conrelid = 'skills'::regclass AND conname = 'chk_skills_run_as_iff_live_schedule'
+    `;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.definition).toContain("schedule_id IS NOT NULL");
   });
 });

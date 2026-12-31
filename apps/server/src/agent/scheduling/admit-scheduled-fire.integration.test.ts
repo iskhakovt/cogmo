@@ -10,15 +10,13 @@
 
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import * as schema from "../../db/schemas.js";
-import { type Transactor, transactor } from "../../db/transactor.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
+import { openRacingConnections, type RacingConnections } from "../../test/racing-connections.js";
 import { someoneThere } from "../../test/someone-there.js";
 import { createSession } from "../../transport/sessions/create-session.js";
 import { supersedeSession } from "../../transport/sessions/supersede-session.js";
@@ -34,25 +32,14 @@ const transportStore = new DrizzleTransportStore();
 const owedStore = new DrizzleOwedEventStore();
 const NOW = new Date("2026-05-14T09:30:00.000Z");
 
-let winnerSql: ReturnType<typeof postgres>;
-let loserSql: ReturnType<typeof postgres>;
-let observerSql: ReturnType<typeof postgres>;
-let loserPid: number;
 let observer: Transactor;
+let race: RacingConnections["race"];
+let close: RacingConnections["close"];
 
 beforeAll(async () => {
-  // One backend per client, so the loser's transaction runs on the pid polled below.
-  winnerSql = postgres(fileDatabaseUrl(), { max: 1 });
-  loserSql = postgres(fileDatabaseUrl(), { max: 1 });
-  observerSql = postgres(fileDatabaseUrl(), { max: 1 });
-  const [row] = await loserSql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
-  loserPid = expectDefined(row, "loser pid").pid;
-  observer = transactor(drizzle(observerSql, { schema }));
+  ({ observer, race, close } = await openRacingConnections(fileDatabaseUrl()));
 });
-
-afterAll(async () => {
-  await Promise.all([winnerSql.end(), loserSql.end(), observerSql.end()]);
-});
+afterAll(() => close());
 
 function deps(runInTx: Transactor, now: Date): AdmitScheduledFireDeps {
   return {
@@ -190,49 +177,6 @@ async function seed(slots: ReadonlyArray<Date>) {
     }
     return { taskId: task.id, fireIds };
   });
-}
-
-/**
- * The winner runs in a transaction it commits once the loser, run through
- * the transactor, waits on a lock.
- */
-async function race<W, L>(
-  winner: (runInTx: Transactor) => Promise<W>,
-  loser: (runInTx: Transactor) => Promise<L>,
-) {
-  let attempts = 0;
-  const counted: Transactor = (cb) =>
-    transactor(drizzle(loserSql, { schema }))((t) => {
-      attempts += 1;
-      return cb(t);
-    });
-  const { won, outcome } = await drizzle(winnerSql, { schema }).transaction(
-    async (trx) => {
-      const won = await winner((cb) => cb(trx));
-      let settled = false;
-      const outcome = loser(counted)
-        .then(
-          (value) => ({ kind: "fulfilled" as const, value }),
-          (error: unknown) => ({ kind: "rejected" as const, error }),
-        )
-        .finally(() => {
-          settled = true;
-        });
-      await vi.waitFor(
-        async () => {
-          // A loser that waits for nothing has decided on its stale snapshot; its verdict shows it.
-          if (settled) return;
-          const [activity] = await observerSql<{ wait: string | null }[]>`
-            SELECT wait_event_type AS wait FROM pg_stat_activity WHERE pid = ${loserPid}`;
-          expect(activity?.wait).toBe("Lock");
-        },
-        { timeout: 5_000, interval: 10 },
-      );
-      return { won, outcome };
-    },
-    { isolationLevel: "repeatable read" },
-  );
-  return { won, lost: await outcome, attempts };
 }
 
 const SLOT = new Date("2026-05-14T09:00:00.000Z");

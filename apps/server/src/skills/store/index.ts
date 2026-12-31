@@ -16,6 +16,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { isMatching, match, P } from "ts-pattern";
+import { type Lateness, schedules } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type {
@@ -49,7 +50,7 @@ import {
 /**
  * Throws if `schedule` and `scheduleNextRunAt` aren't both null or both
  * non-null. Surfaces as a TypeError before the SQL round-trip, instead of
- * letting the `chk_skills_next_run_at_iff_schedule` CHECK constraint fail
+ * letting the schedule's row fail
  * with an opaque Postgres error.
  */
 function assertScheduleInvariant(schedule: string | null, scheduleNextRunAt: Date | null): void {
@@ -113,11 +114,13 @@ export interface SkillRow {
   tier: SkillTier;
   riskTier: SkillRiskTier;
   effects: SkillEffects;
+  /** Its `schedules` row, which holds when it fires; null = not scheduled. */
+  scheduleId: string | null;
+  /** The schedule's cron expression. */
   schedule: string | null;
   /**
-   * Next scheduled fire time in UTC. Set whenever `schedule` is non-null
-   * (enforced by `chk_skills_next_run_at_iff_schedule`); null otherwise.
-   * The ticker queries this column.
+   * Next scheduled fire time in UTC. Set iff `schedule` is; both, and
+   * `lastFiredAt`, come from the skill's `schedules` row.
    */
   nextRunAt: Date | null;
   /** Who a cron fire runs as. Both set iff the schedule is live (`chk_skills_run_as_iff_live_schedule`). */
@@ -137,6 +140,20 @@ export interface SkillRow {
   outputs: SkillIo | null;
   disabled: boolean;
   createdAt: Date;
+}
+
+/** A skill with its schedule. */
+export interface ScheduledSkill {
+  skill: SkillRow;
+  schedule: {
+    id: string;
+    cron: string;
+    nextRunAt: Date;
+    lastRunAt: Date | null;
+    /** The highest slot a claim dispatched; null until the first. */
+    lastDispatchedFor: Date | null;
+    lateness: Lateness;
+  };
 }
 
 export interface SkillDeployRow {
@@ -221,8 +238,8 @@ export interface InsertSkillParams {
   effects: SkillEffects;
   schedule: string | null;
   /**
-   * Required to be non-null iff `schedule` is non-null — enforced by the
-   * `chk_skills_next_run_at_iff_schedule` constraint at the DB boundary. The
+   * Required to be non-null iff `schedule` is non-null, which the store
+   * checks. The
    * store layer additionally asserts the invariant pre-write to surface the
    * mismatch as a clear TypeError instead of a Postgres CHECK violation.
    */
@@ -551,14 +568,13 @@ export interface SkillStore {
   enableSkill(tx: Transaction, params: { id: string; runAs: SkillRunIdentity }): Promise<void>;
 
   /**
-   * Lock and return up to `limit` rows whose `next_run_at <= now`, are not
-   * disabled, and have a non-null `schedule`, passing over the ids in
-   * `except`. Ordered by `next_run_at` ASC.
-   * Uses `FOR UPDATE SKIP LOCKED` so concurrent ticker invocations don't
-   * double-pick the same row.
+   * Up to `limit` skills that are not disabled and whose schedule is enabled
+   * with `next_run_at <= now`, passing over the ids in `except`, in
+   * `next_run_at` order. Locks both rows `FOR NO KEY UPDATE SKIP LOCKED`,
+   * so concurrent ticker invocations don't double-pick a row.
    *
-   * Caller MUST advance every row it fires in the same transaction via
-   * {@link advanceSkillSchedule}; a row left alone is due again on the next
+   * Caller MUST advance the schedule of every skill it fires in the same
+   * transaction (`advanceSchedule`); one left alone is due again on the next
    * tick.
    *
    * Replay-safety: the return value is the ticker's activity result,
@@ -567,20 +583,14 @@ export interface SkillStore {
   lockDueScheduledSkills(
     tx: Transaction,
     params: { now: Date; limit: number; except: readonly string[] },
-  ): Promise<readonly SkillRow[]>;
+  ): Promise<readonly ScheduledSkill[]>;
 
   /**
-   * Stamp `last_fired_at` to the timestamp that just fired and advance
-   * `next_run_at` to the next occurrence. Caller computes `nextRunAt` from
-   * croner. Both columns are written together to maintain the
-   * `chk_skills_next_run_at_iff_schedule` invariant — this method is only
-   * valid for rows with a non-null `schedule`.
+   * Lock a scheduled skill's schedule `FOR UPDATE`: the claims of its fires
+   * decide one after another. Undefined when the skill has no schedule.
    */
-  advanceSkillSchedule(
-    tx: Transaction,
-    id: string,
-    params: { lastFiredAt: Date; nextRunAt: Date },
-  ): Promise<void>;
+  lockSkillSchedule(tx: Transaction, skillId: string): Promise<ScheduledSkill | undefined>;
+
   /** P3.3: atomic register flow — see {@link ExecuteRegisterParams}. */
   executeRegister(tx: Transaction, params: ExecuteRegisterParams): Promise<ExecuteRegisterResult>;
   /** P3.3: atomic approve flow for an `approve`-tier pending deploy. */
@@ -848,6 +858,107 @@ function newRunColumns(params: NewRunParams) {
   };
 }
 
+/** A skill's columns, with those of the schedule it points at. */
+const SKILL_COLUMNS = {
+  ...getTableColumns(skills),
+  schedule: schedules.cron,
+  nextRunAt: schedules.nextRunAt,
+  lastFiredAt: schedules.lastRunAt,
+};
+
+/** Every skill, with its schedule when it has one. */
+function selectSkills(tx: Transaction) {
+  return tx
+    .select(SKILL_COLUMNS)
+    .from(skills)
+    .leftJoin(schedules, eq(schedules.id, skills.scheduleId));
+}
+
+/** Every scheduled skill. */
+function selectScheduledSkills(tx: Transaction) {
+  return tx
+    .select({ skill: SKILL_COLUMNS, schedule: schedules })
+    .from(skills)
+    .innerJoin(schedules, eq(schedules.id, skills.scheduleId));
+}
+
+type ScheduledSkillRow = Awaited<ReturnType<typeof selectScheduledSkills>>[number];
+
+function rowToScheduledSkill({ skill, schedule }: ScheduledSkillRow): ScheduledSkill {
+  const { id, cron, nextRunAt, lastRunAt, lastDispatchedFor, lateness } = schedule;
+  // `scheduleSkill` writes a recurring row, whose cron `chk_schedules_cron` requires.
+  if (cron === null) throw new Error(`skill ${skill.id}: its schedule ${id} has no cron`);
+  return { skill, schedule: { id, cron, nextRunAt, lastRunAt, lastDispatchedFor, lateness } };
+}
+
+/** The version a deploy puts live, as its manifest declares it. */
+type LiveVersion = Pick<
+  ExecuteApproveParams,
+  | "tier"
+  | "riskTier"
+  | "effects"
+  | "schedule"
+  | "scheduleNextRunAt"
+  | "lockfileHash"
+  | "inputs"
+  | "outputs"
+  | "runAs"
+>;
+
+/** What a deploy says of when its skill runs. */
+interface DeployedSchedule {
+  schedule: string | null;
+  scheduleNextRunAt: Date | null;
+}
+
+/**
+ * Write the schedule a deploy gives its skill, in place where the skill has
+ * one, so its fires and its highest dispatched slot stay. Resolves to the id
+ * the skill's row takes. A schedule the deploy drops is locked here and
+ * deleted by {@link dropSchedule}, once no skill points at it.
+ */
+async function scheduleSkill(
+  tx: Transaction,
+  current: string | null,
+  { schedule, scheduleNextRunAt }: DeployedSchedule,
+): Promise<string | null> {
+  if (schedule === null || scheduleNextRunAt === null) {
+    if (current !== null) {
+      // Before the skill's row, as a claim takes the two.
+      await tx
+        .select({ id: schedules.id })
+        .from(schedules)
+        .where(eq(schedules.id, current))
+        .for("update");
+    }
+    return null;
+  }
+  if (current !== null) {
+    await tx
+      .update(schedules)
+      .set({ cron: schedule, nextRunAt: scheduleNextRunAt, enabled: true })
+      .where(eq(schedules.id, current));
+    return current;
+  }
+  const inserted = await tx
+    .insert(schedules)
+    .values({
+      kind: "recurring",
+      cron: schedule,
+      timezone: null,
+      nextRunAt: scheduleNextRunAt,
+      enabled: true,
+      lateness: { kind: "next_occurrence" },
+    })
+    .returning({ id: schedules.id });
+  return single(inserted).id;
+}
+
+/** Delete the schedule a deploy dropped, with its fires. */
+async function dropSchedule(tx: Transaction, id: string): Promise<void> {
+  await tx.delete(schedules).where(eq(schedules.id, id));
+}
+
 export class DrizzleSkillStore implements SkillStore {
   // --- skills ---
 
@@ -856,7 +967,7 @@ export class DrizzleSkillStore implements SkillStore {
     if ((params.schedule === null) !== (params.scheduleRunAs === null)) {
       throw new TypeError("schedule and scheduleRunAs must agree on null-ness");
     }
-    return single(
+    const inserted = single(
       await tx
         .insert(skills)
         .values({
@@ -864,8 +975,7 @@ export class DrizzleSkillStore implements SkillStore {
           tier: params.tier,
           riskTier: params.riskTier,
           effects: params.effects,
-          schedule: params.schedule,
-          nextRunAt: params.scheduleNextRunAt,
+          scheduleId: await scheduleSkill(tx, null, params),
           runAsUserId: params.scheduleRunAs?.userId ?? null,
           runAsProfileId: params.scheduleRunAs?.profileId ?? null,
           gitSha: params.gitSha,
@@ -873,26 +983,27 @@ export class DrizzleSkillStore implements SkillStore {
           inputs: params.inputs,
           outputs: params.outputs,
         })
-        .returning(),
+        .returning({ id: skills.id }),
     );
+    return single(await selectSkills(tx).where(eq(skills.id, inserted.id)));
   }
 
   async getSkillByName(tx: Transaction, name: string): Promise<SkillRow | undefined> {
-    const rows = await tx.select().from(skills).where(eq(skills.name, name)).limit(1);
+    const rows = await selectSkills(tx).where(eq(skills.name, name)).limit(1);
     return rows[0];
   }
 
   async getSkillById(tx: Transaction, id: string): Promise<SkillRow | undefined> {
-    const rows = await tx.select().from(skills).where(eq(skills.id, id)).limit(1);
+    const rows = await selectSkills(tx).where(eq(skills.id, id)).limit(1);
     return rows[0];
   }
 
   async listEnabledSkills(tx: Transaction): Promise<readonly SkillRow[]> {
-    return tx.select().from(skills).where(eq(skills.disabled, false)).orderBy(asc(skills.name));
+    return selectSkills(tx).where(eq(skills.disabled, false)).orderBy(asc(skills.name));
   }
 
   async listAllSkills(tx: Transaction): Promise<readonly SkillRow[]> {
-    return tx.select().from(skills).orderBy(asc(skills.name));
+    return selectSkills(tx).orderBy(asc(skills.name));
   }
 
   async listReachableLockfileHashes(tx: Transaction): Promise<ReadonlySet<string>> {
@@ -971,7 +1082,7 @@ export class DrizzleSkillStore implements SkillStore {
     params: { id: string; runAs: SkillRunIdentity },
   ): Promise<void> {
     const rows = await tx
-      .select({ schedule: skills.schedule })
+      .select({ scheduleId: skills.scheduleId })
       .from(skills)
       .where(eq(skills.id, params.id))
       .limit(1);
@@ -979,40 +1090,67 @@ export class DrizzleSkillStore implements SkillStore {
     if (!row) return;
     await tx
       .update(skills)
-      .set({ disabled: false, ...runAsColumns(row.schedule, params.runAs) })
+      .set({ disabled: false, ...runAsColumns(row.scheduleId, params.runAs) })
       .where(eq(skills.id, params.id));
   }
 
   async lockDueScheduledSkills(
     tx: Transaction,
     params: { now: Date; limit: number; except: readonly string[] },
-  ): Promise<readonly SkillRow[]> {
-    return tx
-      .select()
-      .from(skills)
+  ): Promise<readonly ScheduledSkill[]> {
+    const rows = await selectScheduledSkills(tx)
       .where(
         and(
           eq(skills.disabled, false),
-          isNotNull(skills.schedule),
-          isNotNull(skills.nextRunAt),
-          lte(skills.nextRunAt, params.now),
+          eq(schedules.enabled, true),
+          lte(schedules.nextRunAt, params.now),
           notInArray(skills.id, [...params.except]),
         ),
       )
-      .orderBy(asc(skills.nextRunAt))
+      .orderBy(asc(schedules.nextRunAt))
       .limit(params.limit)
-      .for("update", { skipLocked: true });
+      // The skill's row too, so one being disabled keeps its slot; not against a run's foreign key.
+      .for("no key update", { of: [schedules, skills], skipLocked: true });
+    return rows.map(rowToScheduledSkill);
   }
 
-  async advanceSkillSchedule(
+  async lockSkillSchedule(tx: Transaction, skillId: string): Promise<ScheduledSkill | undefined> {
+    const [row] = await selectScheduledSkills(tx)
+      .where(eq(skills.id, skillId))
+      .for("update", { of: schedules });
+    if (row === undefined) return undefined;
+    // A disable writes the skill's row alone: one committed since the snapshot raises 40001 here.
+    await tx.select({ id: skills.id }).from(skills).where(eq(skills.id, skillId)).for("share");
+    return rowToScheduledSkill(row);
+  }
+
+  /** Put a deploy's version live on its skill's row, with the schedule it declares. */
+  async #putLive(
     tx: Transaction,
-    id: string,
-    params: { lastFiredAt: Date; nextRunAt: Date },
-  ): Promise<void> {
+    existing: SkillRow,
+    gitSha: string,
+    params: LiveVersion,
+  ): Promise<SkillRow> {
+    const scheduleId = await scheduleSkill(tx, existing.scheduleId, params);
     await tx
       .update(skills)
-      .set({ lastFiredAt: params.lastFiredAt, nextRunAt: params.nextRunAt })
-      .where(eq(skills.id, id));
+      .set({
+        tier: params.tier,
+        riskTier: params.riskTier,
+        effects: params.effects,
+        scheduleId,
+        ...runAsColumns(params.schedule, params.runAs),
+        gitSha,
+        lockfileHash: params.lockfileHash,
+        inputs: params.inputs,
+        outputs: params.outputs,
+        disabled: false,
+      })
+      .where(eq(skills.id, existing.id));
+    if (existing.scheduleId !== null && scheduleId === null) {
+      await dropSchedule(tx, existing.scheduleId);
+    }
+    return single(await selectSkills(tx).where(eq(skills.id, existing.id)));
   }
 
   async executeRegister(
@@ -1026,11 +1164,7 @@ export class DrizzleSkillStore implements SkillStore {
       sql`SELECT pg_advisory_xact_lock(hashtext(${`skill_register:${params.name}`})::bigint)`,
     );
 
-    const existingRows = await tx
-      .select()
-      .from(skills)
-      .where(eq(skills.name, params.name))
-      .limit(1);
+    const existingRows = await selectSkills(tx).where(eq(skills.name, params.name)).limit(1);
     const existing = existingRows[0];
 
     // No-op: branch tip already matches main AND the row is currently live.
@@ -1091,24 +1225,7 @@ export class DrizzleSkillStore implements SkillStore {
     let skillRow: SkillRow;
     if (existing) {
       if (goesLive) {
-        const updatedRows = await tx
-          .update(skills)
-          .set({
-            tier: params.tier,
-            riskTier: params.riskTier,
-            effects: params.effects,
-            schedule: params.schedule,
-            nextRunAt: params.scheduleNextRunAt,
-            ...runAsColumns(params.schedule, params.runAs),
-            gitSha: params.branchTipSha,
-            lockfileHash: params.lockfileHash,
-            inputs: params.inputs,
-            outputs: params.outputs,
-            disabled: false,
-          })
-          .where(eq(skills.id, existing.id))
-          .returning();
-        skillRow = single(updatedRows);
+        skillRow = await this.#putLive(tx, existing, params.branchTipSha, params);
       } else {
         // Pending-approval re-deploy on a live skill — leave the existing
         // row untouched. The pending state lives on skill_deploys.
@@ -1126,8 +1243,7 @@ export class DrizzleSkillStore implements SkillStore {
           tier: params.tier,
           riskTier: params.riskTier,
           effects: params.effects,
-          schedule: params.schedule,
-          nextRunAt: params.scheduleNextRunAt,
+          scheduleId: await scheduleSkill(tx, null, params),
           ...runAsColumns(params.schedule, goesLive ? params.runAs : null),
           gitSha: params.branchTipSha,
           lockfileHash: params.lockfileHash,
@@ -1135,8 +1251,8 @@ export class DrizzleSkillStore implements SkillStore {
           outputs: params.outputs,
           disabled: !goesLive,
         })
-        .returning();
-      skillRow = single(insertedRows);
+        .returning({ id: skills.id });
+      skillRow = single(await selectSkills(tx).where(eq(skills.id, single(insertedRows).id)));
     }
 
     const deployRows = await tx
@@ -1188,7 +1304,7 @@ export class DrizzleSkillStore implements SkillStore {
       } as const;
     }
 
-    const skillRows = await tx.select().from(skills).where(eq(skills.id, deploy.skillId)).limit(1);
+    const skillRows = await selectSkills(tx).where(eq(skills.id, deploy.skillId)).limit(1);
     const skill = skillRows[0];
     if (!skill) {
       return { kind: "rejected", reason: "skill_not_found" } as const;
@@ -1241,24 +1357,7 @@ export class DrizzleSkillStore implements SkillStore {
     //
     // Ordering matches executeRegister: DB writes first, applyFilesystem
     // last. See the comment in executeRegister.
-    const updatedSkillRows = await tx
-      .update(skills)
-      .set({
-        gitSha: deploy.gitSha,
-        lockfileHash: params.lockfileHash,
-        disabled: false,
-        tier: params.tier,
-        riskTier: params.riskTier,
-        effects: params.effects,
-        schedule: params.schedule,
-        nextRunAt: params.scheduleNextRunAt,
-        ...runAsColumns(params.schedule, params.runAs),
-        inputs: params.inputs,
-        outputs: params.outputs,
-      })
-      .where(eq(skills.id, skill.id))
-      .returning();
-    const updatedSkill = single(updatedSkillRows);
+    const updatedSkill = await this.#putLive(tx, skill, deploy.gitSha, params);
 
     await params.applyFilesystem();
 
@@ -1296,7 +1395,7 @@ export class DrizzleSkillStore implements SkillStore {
       sql`SELECT pg_advisory_xact_lock(hashtext(${`skill_register:${params.name}`})::bigint)`,
     );
 
-    const skillRows = await tx.select().from(skills).where(eq(skills.name, params.name)).limit(1);
+    const skillRows = await selectSkills(tx).where(eq(skills.name, params.name)).limit(1);
     const skillRowRaw = skillRows[0];
     if (!skillRowRaw) {
       return { kind: "rejected", reason: "skill_not_found" } as const;
@@ -1315,24 +1414,7 @@ export class DrizzleSkillStore implements SkillStore {
     // as executeApprove — the prior code likely had a different `inputs`
     // schema / different declared effects, and the row has to follow.
     // DB-first ordering matches executeRegister.
-    const updatedRows = await tx
-      .update(skills)
-      .set({
-        gitSha: params.restoringGitSha,
-        lockfileHash: params.lockfileHash,
-        disabled: false,
-        tier: params.tier,
-        riskTier: params.riskTier,
-        effects: params.effects,
-        schedule: params.schedule,
-        nextRunAt: params.scheduleNextRunAt,
-        ...runAsColumns(params.schedule, params.runAs),
-        inputs: params.inputs,
-        outputs: params.outputs,
-      })
-      .where(eq(skills.id, existing.id))
-      .returning();
-    const updated = single(updatedRows);
+    const updated = await this.#putLive(tx, existing, params.restoringGitSha, params);
 
     const deployRows = await tx
       .insert(skillDeploys)

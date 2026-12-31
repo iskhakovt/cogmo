@@ -9,6 +9,7 @@ import { DrizzleConversationStore } from "./conversations.js";
 import { DrizzlePendingMemoryStore } from "./pending-memories.js";
 import { DrizzleProfileStore, type Profile } from "./profiles.js";
 import { DrizzleScheduledTaskStore } from "./scheduled-tasks.js";
+import { schedules } from "./schema.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
 
 let db: Database;
@@ -687,13 +688,23 @@ describe("DrizzleProfileStore", () => {
     it("deleteProfile refuses while a scheduled skill runs as it", async () => {
       const userId = await seedUser(tx);
       const profileId = await seedProfile(tx);
+      const [schedule] = await db
+        .insert(schedules)
+        .values({
+          kind: "recurring",
+          cron: "0 9 * * *",
+          timezone: null,
+          nextRunAt: new Date("2026-06-01T09:00:00Z"),
+          enabled: true,
+          lateness: { kind: "next_occurrence" },
+        })
+        .returning({ id: schedules.id });
       await db.insert(skills).values({
         name: "briefing",
         tier: "wasm",
         riskTier: "notify",
         effects: [],
-        schedule: "0 9 * * *",
-        nextRunAt: new Date("2026-06-01T09:00:00Z"),
+        scheduleId: expectDefined(schedule, "schedule").id,
         runAsUserId: userId,
         runAsProfileId: profileId,
         gitSha: "sha",

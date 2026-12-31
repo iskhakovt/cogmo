@@ -1,6 +1,6 @@
 import { ok, type Result } from "neverthrow";
-import { buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
+import { fireEvent } from "../scheduling/fire-event.js";
 import type { AgentStore } from "../store/index.js";
 import type { Handover } from "./handover.js";
 import { type OweInBatchesDeps, oweInBatches } from "./owe-again.js";
@@ -10,9 +10,9 @@ export interface RearmScheduledFiresDeps extends OweInBatchesDeps {
 }
 
 /**
- * The scheduled fires' re-arm: every fire still `owed` owes its
- * `agent/scheduled-task.fire` again, under the slot's id. Admission skips one
- * past its deadline. Resolves to the number of fires owed.
+ * The scheduled fires' re-arm: every task's or skill's fire still `owed` owes
+ * its event again, under the slot's id. Admission, or the skill's claim, skips
+ * one past its deadline. Resolves to the number of fires owed.
  */
 export async function rearmScheduledFires(
   deps: RearmScheduledFiresDeps,
@@ -21,8 +21,5 @@ export async function rearmScheduledFires(
   const fires = await deps.runInTx((tx) =>
     deps.agentStore.listOwedFires(tx, { createdBefore: handover.createdAt }),
   );
-  const events = fires.map(({ taskId, scheduledFor }) =>
-    buildScheduledTaskFireEvent({ taskId, scheduledFor: scheduledFor.toISOString() }),
-  );
-  return ok(await oweInBatches(deps, "scheduled-task-fire", events));
+  return ok(await oweInBatches(deps, "scheduled-task-fire", fires.map(fireEvent)));
 }

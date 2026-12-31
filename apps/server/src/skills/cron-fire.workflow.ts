@@ -90,8 +90,8 @@ async function dispatch(args: SkillCronFireArgs): Promise<SkillCronFireResult> {
 export async function skillCronFireWorkflow(
   event: FlowEventOf<"skills/cron.fire">,
 ): Promise<SkillCronFireResult> {
-  const { skillId, scheduledFor } = event.data;
-  const context = { skillId, scheduledFor };
+  const { skillId, scheduledFor, fireId } = event.data;
+  const context = { skillId, scheduledFor, ...(fireId !== undefined && { fireId }) };
   const result = await dispatch(context);
   match(result)
     .with({ status: "skipped" }, ({ reason }) =>

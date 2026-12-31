@@ -44,6 +44,7 @@ import { type InvokeDeps, invokeSkill } from "./invoke/invoke.js";
 import { type LoadedRunResult, loadRunResult } from "./invoke/load-run-result.js";
 import type { SkillRunResult } from "./invoke/run-result.js";
 import { mapManifestResourceLimits } from "./invoke/runtime.js";
+import type { ClaimRun } from "./invoke/start-run.js";
 import { LazyWarmPool, type WarmPoolSizing } from "./invoke/warm-pool.js";
 import type { SkillInvokeRejection } from "./invoke-rejection.js";
 import {
@@ -235,6 +236,8 @@ export interface SkillRunner {
     idempotencyKey?: string;
     /** Who the run acts for: `ctx.user()`, and the services `ctx.memory` / `ctx.files` reach. */
     runAs: SkillRunAs;
+    /** Claims the cron fire the run is for, in the transaction that writes its row. */
+    claim?: ClaimRun;
     /** Aborted before the run row is written: the invocation throws its reason and writes no row. */
     signal?: AbortSignal;
   }): Promise<Result<SkillRunResult, SkillInvokeRejection>>;
@@ -689,6 +692,7 @@ export class SkillRunnerImpl implements SkillRunner {
     trigger?: SkillRunTrigger;
     idempotencyKey?: string;
     runAs: SkillRunAs;
+    claim?: ClaimRun;
     signal?: AbortSignal;
   }): Promise<Result<SkillRunResult, SkillInvokeRejection>> {
     return invokeSkill(this.#invoke, opts);

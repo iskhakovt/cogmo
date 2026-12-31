@@ -599,10 +599,10 @@ export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
 
 /**
  * One fire of a skill whose manifest declared a `schedule:` cron expression.
- * Emitted by the `skill-cron-ticker` (1-min cron) for each row whose
- * `next_run_at` has passed and that is not disabled. The fire handler resolves
- * the skill by id, no-ops if it has been disabled/deregistered since the tick
- * locked the row, and otherwise invokes the skill with empty inputs.
+ * Owed by the `skill-cron-ticker` (1-min cron) with each `schedule_fires` row
+ * it writes for a skill. The fire handler resolves the skill by id, skips if
+ * it has been disabled/deregistered since the tick locked the row, and
+ * otherwise invokes the skill with empty inputs.
  *
  * The event `id` is `${skillId}:${scheduledFor}`, from the row
  * (`buildSkillCronFireEvent`): the ticker owes it with the advance
@@ -613,16 +613,14 @@ export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
  * whatever sha `main` points at, which is the same semantics as a manual
  * agent invocation. A rollback between tick and fire is observable in the
  * `skill_runs` row (different sha than the event payload).
- *
- * Skills carry no `lateness` policy: a cron skill always skips ahead to the
- * first occurrence after `now()` after a missed fire. Scheduled tasks have
- * one because the user sees the lateness; skills have no equivalent surface.
  */
 export const skillCronFire = eventType("skills/cron.fire", {
   schema: z.object({
     skillId: z.string(),
     gitSha: z.string(),
     scheduledFor: z.string(), // ISO 8601 UTC
+    /** The slot's `schedule_fires` row; absent on an event owed before fires had rows. */
+    fireId: z.string().optional(),
   }),
 });
 
@@ -630,6 +628,16 @@ export type SkillCronFireData = z.infer<typeof skillCronFire.schema>;
 
 export function buildSkillCronFireEvent(data: SkillCronFireData) {
   return { ...skillCronFire.create(data), id: `${data.skillId}:${data.scheduledFor}` };
+}
+
+/**
+ * The operator's retry of a skill's fire, under an id of its own: the engine
+ * drops a repeated one within its retention. `requestId` is minted once per
+ * command; the run's key is the slot's, so however many retries deliver one run.
+ */
+export function buildSkillCronFireRetry(data: SkillCronFireData, requestId: string) {
+  const event = buildSkillCronFireEvent(data);
+  return { ...event, id: `${event.id}:retry:${requestId}` };
 }
 
 /**

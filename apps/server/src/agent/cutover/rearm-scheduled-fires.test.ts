@@ -6,6 +6,7 @@ import { expectDefined } from "../../test/assertions.js";
 import { handoverWork } from "../../test/handover-work.js";
 import { HANDOVER_ID, handoverAfter, rebuildAt } from "../../test/handovers.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { SKILL_SHA, seedScheduledSkill, seedSkillFire } from "../../test/skill-fires.js";
 import { rearmScheduledFires } from "./rearm-scheduled-fires.js";
 
 let db: Database;
@@ -48,6 +49,23 @@ describe("rearmScheduledFires", () => {
         name: "agent/scheduled-task.fire",
         id: `${owed}:2026-12-08T09:00:00.000Z`,
         data: { taskId: owed, scheduledFor: "2026-12-08T09:00:00.000Z" },
+      },
+    ]);
+  });
+
+  it("owes a skill's owed fire its own event", async () => {
+    const { userId, profileId } = await seedConversation(tx);
+    const skill = await seedScheduledSkill(tx, { userId, profileId });
+    const { id: fireId } = await seedSkillFire(tx, skill, SLOT, null);
+
+    expect(await rearmScheduledFires(deps(), AFTER)).toEqual(ok(1));
+
+    const scheduledFor = "2026-12-08T09:00:00.000Z";
+    expect(await work.h.owed()).toEqual([
+      {
+        name: "skills/cron.fire",
+        id: `${skill.id}:${scheduledFor}`,
+        data: { skillId: skill.id, gitSha: SKILL_SHA, scheduledFor, fireId },
       },
     ]);
   });

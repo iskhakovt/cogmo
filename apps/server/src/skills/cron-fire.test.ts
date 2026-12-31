@@ -11,6 +11,7 @@ import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { DrizzleAgentStore } from "../agent/store/index.js";
 import { profiles, users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
 import { assertKind, expectDefined } from "../test/assertions.js";
@@ -54,6 +55,7 @@ function skillRow(overrides: Partial<SkillRow> = {}): SkillRow {
     tier: "wasm",
     riskTier: "auto",
     effects: [],
+    scheduleId: "schedule-1",
     schedule: "0 9 * * *",
     nextRunAt: new Date("2026-06-02T09:00:00Z"),
     runAsUserId: RUN_AS_USER,
@@ -75,14 +77,18 @@ const RUN_AS: SkillRunAs = {
   service: { memory: mock<SkillRunServices["memory"]>(), files: mockFilesService() },
 };
 
+const clock = () => new Date("2026-06-01T09:00:30Z");
+
 /** Deps around `runner`, with the skill row stored as `row` (absent when null). */
 function deps(runner: SkillRunner, row: SkillRow | null = skillRow()) {
   const store = mock<SkillStore>();
   store.getSkillById.mockResolvedValue(row ?? undefined);
   store.skipKeyedRun.mockResolvedValue({ kind: "inserted" });
+  store.lockSkillSchedule.mockResolvedValue(undefined);
   const resolveRunAs = vi.fn<SkillCronFireDeps["resolveRunAs"]>().mockResolvedValue(RUN_AS);
   const sleep = vi.fn<SkillCronFireDeps["sleep"]>().mockResolvedValue(undefined);
-  return { runner, runInTx: fakeRunInTx, store, resolveRunAs, sleep };
+  const agentStore = mock<SkillCronFireDeps["agentStore"]>();
+  return { runner, runInTx: fakeRunInTx, store, agentStore, clock, resolveRunAs, sleep };
 }
 
 /** A runner whose `invoke` resolves to `result`. */
@@ -111,6 +117,7 @@ describe("dispatchSkillCronFire", () => {
       // row in `runner.invoke`'s recovery_point branch.
       idempotencyKey: `skill-cron:${FIRE.skillId}:${FIRE.scheduledFor}`,
       runAs: RUN_AS,
+      claim: expect.any(Function),
       // Checked before the run row is written: a cancelled attempt starts no run.
       signal: SIGNAL,
     });
@@ -154,7 +161,7 @@ describe("dispatchSkillCronFire", () => {
       idempotencyKey: KEY,
       skipReason: "skill_disabled",
       message: "skill_disabled",
-      finishedAt: expect.any(Date),
+      finishedAt: clock(),
     });
   });
 
@@ -184,6 +191,54 @@ describe("dispatchSkillCronFire", () => {
     expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "not_scheduled" });
     expect(d.resolveRunAs).not.toHaveBeenCalled();
     expect(runner.invoke).not.toHaveBeenCalled();
+  });
+
+  it("skips with the fire's own reason when its claim finds it too late", async () => {
+    const d = deps(
+      runnerReturning(
+        err({
+          kind: "fire_refused",
+          name: "morning-brief",
+          refusal: { kind: "skipped", reason: "expired" },
+        }),
+      ),
+    );
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "expired" });
+    expect(d.store.skipKeyedRun).not.toHaveBeenCalled();
+  });
+
+  it("skips as not scheduled when the fire's row is gone", async () => {
+    const d = deps(
+      runnerReturning(
+        err({ kind: "fire_refused", name: "morning-brief", refusal: { kind: "fire_gone" } }),
+      ),
+    );
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "not_scheduled" });
+    expect(d.store.skipKeyedRun).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ skipReason: "not_scheduled" }),
+    );
+  });
+
+  it("starts over on the skill as it is now when it changed before the claim", async () => {
+    const runner = runnerReturning(
+      err({ kind: "fire_refused", name: "morning-brief", refusal: { kind: "skill_changed" } }),
+    );
+    const d = deps(runner);
+    d.store.getSkillById
+      .mockResolvedValueOnce(skillRow())
+      .mockResolvedValue(skillRow({ disabled: true, runAsUserId: null, runAsProfileId: null }));
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "skill_disabled" });
+    expect(runner.invoke).toHaveBeenCalledOnce();
   });
 
   it("propagates a failure to build the run-as services without invoking", async () => {
@@ -634,6 +689,8 @@ describe("dispatchSkillCronFire over the store", () => {
         runner,
         runInTx: tx,
         store,
+        agentStore: new DrizzleAgentStore(),
+        clock,
         resolveRunAs: vi.fn(),
         sleep: vi.fn(),
       },
@@ -699,7 +756,15 @@ describe("dispatchSkillCronFire over the store", () => {
     assertKind(start, "execute");
 
     const fenced = await fenceSkillCronFire(
-      { runner: mock<SkillRunner>(), runInTx: tx, store, resolveRunAs: vi.fn(), sleep: vi.fn() },
+      {
+        runner: mock<SkillRunner>(),
+        runInTx: tx,
+        store,
+        agentStore: new DrizzleAgentStore(),
+        clock,
+        resolveRunAs: vi.fn(),
+        sleep: vi.fn(),
+      },
       { ...fire, reason: "handler_failed" },
       SIGNAL,
     );

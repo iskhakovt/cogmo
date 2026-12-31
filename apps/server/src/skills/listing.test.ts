@@ -16,6 +16,7 @@ function skillRow(overrides: Partial<SkillRow> = {}): SkillRow {
     tier: "wasm",
     riskTier: "notify",
     effects: [],
+    scheduleId: null,
     schedule: null,
     nextRunAt: null,
     runAsUserId: null,

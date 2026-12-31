@@ -1,6 +1,6 @@
 /**
  * The `fires:unresolved` entry (design/scheduling.md → Unresolved fires): a
- * scheduled-task fire nothing claims stays `owed`, and nothing re-drives it,
+ * task's or skill's fire nothing claims stays `owed`, and nothing re-drives it,
  * so its age is the signal. Reads the oldest `owed` fire under `CachedRead`'s
  * rules and warns `stale` when it has waited past the threshold, or when no
  * read has succeeded for longer than the read threshold.
@@ -55,7 +55,7 @@ class FiresCheck implements LivenessCheck {
       read: async () => ({ at: await deps.oldestOwedFireAt() }),
       deadlineMs: deps.bounds.readDeadlineMs,
       wall: deps.wall,
-      subject: "scheduled-task fires",
+      subject: "scheduled fires",
     });
   }
 
@@ -68,7 +68,7 @@ class FiresCheck implements LivenessCheck {
       return {
         status: "warn",
         reason: "stale",
-        output: "stale: scheduled-task fires could not be read for too long",
+        output: "stale: scheduled fires could not be read for too long",
         observedValue: Math.floor(unreadMs / 1000),
         detail: null,
       };
@@ -80,7 +80,7 @@ class FiresCheck implements LivenessCheck {
       return {
         status: "warn",
         reason: "stale",
-        output: "stale: a scheduled-task fire has waited too long for its admission",
+        output: "stale: a scheduled fire has waited too long to start",
         observedValue: age,
         detail: null,
       };

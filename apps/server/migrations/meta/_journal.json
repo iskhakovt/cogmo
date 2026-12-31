@@ -1079,6 +1079,13 @@
       "when": 1798746329461,
       "tag": "0153_sandbox_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1798747357364,
+      "tag": "0154_skills_on_schedules",
+      "breakpoints": true
     }
   ]
 }

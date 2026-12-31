@@ -318,7 +318,7 @@ The rows exist; the commands and pages that read them don't (S12, `todo.md`):
 | Which secrets, and where they went | `skill_context_calls`, `skill_egress.bindings` |
 | What it wrote | `skill_context_calls` for memory and files, `skill_egress` for requests |
 | How it got here | `skill_deploys` with its `classifier_log`, `skill_drafts` |
-| Why a fire didn't run | the tombstone's `skip_reason`; later the [fire's row](skills-runs.md#fires-as-rows-proposed) too |
+| Why a fire didn't run | the `skip_reason` of its `schedule_fires` row, or of its tombstone |
 
 Planned: `cogmo skills runs <name>`, `run-log <runId>`, `activity <name>`, `drafts`; the same reads on the web UI's Skills page; drafts' buttons in `/skills`.
 
@@ -329,9 +329,8 @@ Planned: `cogmo skills runs <name>`, `run-log <runId>`, `activity <name>`, `draf
 ```sql
 skills (                          -- derived from git; written in the deploy's transaction
   name TEXT UNIQUE, tier, risk_tier, effects JSONB,
-  schedule TEXT,                  -- nullable: null = not scheduled
-  next_run_at, last_fired_at,     -- nullable: next_run_at set iff schedule is; last_fired_at null until the first fire
-  run_as_user_id, run_as_profile_id,   -- nullable: set iff schedule is set and the row enabled
+  schedule_id UUID UNIQUE,        -- nullable: null = not scheduled; its `schedules` row (scheduling.md)
+  run_as_user_id, run_as_profile_id,   -- nullable: set iff schedule_id is set and the row enabled
   git_sha TEXT,                   -- the live version, a disabled skill's last one included; else a first deploy still pending or denied
   lockfile_hash TEXT,             -- nullable: null with no dependencies; keys the venv cache
   inputs JSONB, outputs JSONB,    -- outputs nullable: a side-effect-only skill

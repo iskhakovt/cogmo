@@ -21,7 +21,7 @@ import { executeRun } from "./execute-run.js";
 import { finishRun } from "./finish-run.js";
 import { finishedVerdictOf, reconstructFinishedResult, type SkillRunResult } from "./run-result.js";
 import { planRuntime, type RuntimeConfig, type RuntimePlan, type SkillRuntime } from "./runtime.js";
-import { startRun } from "./start-run.js";
+import { type ClaimRun, startRun } from "./start-run.js";
 import type { LazyWarmPool } from "./warm-pool.js";
 
 const log = logger.child({ component: "skills.runner" });
@@ -54,6 +54,8 @@ export interface InvokeArgs {
   trigger?: SkillRunTrigger;
   idempotencyKey?: string;
   runAs: SkillRunAs;
+  /** Claims the cron fire a keyed run is for; a refusal rejects the invocation. */
+  claim?: ClaimRun;
   /**
    * The caller's cancellation, checked immediately before the run row is
    * written: an aborted attempt throws its reason and writes no row.
@@ -121,6 +123,7 @@ export async function invokeSkill(
     gitSha: skill.gitSha,
     runAs: { userId: opts.runAs.userId, profileId: opts.runAs.profileId },
     ...(idempotencyKey !== undefined && { idempotencyKey }),
+    ...(opts.claim !== undefined && { claim: opts.claim }),
   });
   const logFields = {
     skillName: name,
@@ -138,6 +141,7 @@ export async function invokeSkill(
       );
       return ok(result);
     })
+    .with({ kind: "refused" }, async ({ refusal }) => err({ kind: "fire_refused", name, refusal }))
     .with({ kind: "inflight" }, async ({ runId }) => err({ kind: "inflight", name, runId }))
     .with({ kind: "finish" }, async ({ runId, executed }) => {
       log.info(

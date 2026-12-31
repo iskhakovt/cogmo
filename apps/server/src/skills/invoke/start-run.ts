@@ -1,5 +1,6 @@
 import { match, P } from "ts-pattern";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
+import type { FireClaim, FireRefusal } from "../claim-fire.js";
 import type { ExecutedOutcome, NewRunParams, SkillRunRow, SkillStore } from "../store/index.js";
 import {
   finishedVerdictOf,
@@ -20,7 +21,15 @@ export type RunStart =
   /** A recovered row at `finished`: the result it settled on. */
   | { kind: "replay"; result: SkillRunResult }
   /** A recovered row at `started` or `dispatched`: another attempt's, crashed or still running. */
-  | { kind: "inflight"; runId: string };
+  | { kind: "inflight"; runId: string }
+  /** No row, and `claim` refused one. */
+  | { kind: "refused"; refusal: FireRefusal };
+
+/** Claims what the run is for, in the transaction that inserts it. */
+export type ClaimRun = (
+  tx: Transaction,
+  run: Pick<NewRunParams, "gitSha" | "runAs">,
+) => Promise<FireClaim>;
 
 /** The outcome an `executed` or `finished` row holds. */
 export function executedOutcomeOf(
@@ -33,21 +42,31 @@ export function executedOutcomeOf(
 /**
  * Insert the run row, or with an idempotency key recover the row a prior
  * attempt under it left. Without a key every call gets a fresh row and no
- * cross-attempt deduplication.
+ * cross-attempt deduplication. `claim` is asked only when the key has no row,
+ * and its writes commit with the new one.
  */
 export async function startRun(
   deps: { store: SkillStore; runInTx: Transactor },
-  args: NewRunParams & { idempotencyKey?: string },
+  args: NewRunParams & { idempotencyKey?: string; claim?: ClaimRun },
 ): Promise<RunStart> {
-  const { idempotencyKey, ...run } = args;
+  const { idempotencyKey, claim, ...run } = args;
   if (idempotencyKey === undefined) {
     const inserted = await deps.runInTx((tx) => deps.store.insertRun(tx, run));
     return { kind: "execute", runId: inserted.id, createdAt: inserted.createdAt };
   }
 
-  const { kind, row } = await deps.runInTx((tx) =>
-    deps.store.startOrRecoverRun(tx, { ...run, idempotencyKey }),
-  );
+  const started = await deps.runInTx(async (tx) => {
+    if (claim !== undefined) {
+      const held = await deps.store.getRunByIdempotencyKey(tx, idempotencyKey);
+      const claimed = held === undefined ? await claim(tx, run) : null;
+      if (claimed !== null && claimed.kind !== "claimed") {
+        return { kind: "refused" as const, refusal: claimed };
+      }
+    }
+    return deps.store.startOrRecoverRun(tx, { ...run, idempotencyKey });
+  });
+  if (started.kind === "refused") return started;
+  const { kind, row } = started;
   if (kind === "new") return { kind: "execute", runId: row.id, createdAt: row.createdAt };
   return match(row.recoveryPoint)
     .returnType<RunStart>()

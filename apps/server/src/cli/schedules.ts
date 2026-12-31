@@ -1,9 +1,10 @@
 /**
- * `cogmo schedules fires <command>` — the operator's view of scheduled-task
- * fires nothing claimed, and their retry or discard. See
+ * `cogmo schedules fires <command>` — the operator's view of the fires
+ * of scheduled tasks and skills nothing claimed, and their retry or discard. See
  * design/scheduling.md → Fires → Unresolved fires.
  */
 
+import { randomUUID } from "node:crypto";
 import { command, positional, subcommands } from "cmd-ts";
 import { match } from "ts-pattern";
 import {
@@ -15,8 +16,9 @@ import {
   type DiscardOutcome,
   discardScheduledFire,
 } from "../agent/scheduling/discard-scheduled-fire.js";
-import type { AgentStore, ScheduleFire } from "../agent/store/index.js";
+import type { AgentStore, FireTarget, ScheduleFire, TargetedFire } from "../agent/store/index.js";
 import { findPgErrorByCode } from "../db/pg-errors.js";
+import { buildSkillCronFireRetry } from "../temporal/events.js";
 import { uuid } from "./args.js";
 import { formatAge } from "./format.js";
 import type { CliIo, LoadDeps } from "./run.js";
@@ -38,11 +40,11 @@ const fireId = positional({
 export function schedulesCli(io: CliIo, loadDeps: LoadDeps<SchedulesCliDeps>) {
   return subcommands({
     name: "schedules",
-    description: "Inspect scheduled tasks.",
+    description: "Inspect the schedules of tasks and skills.",
     cmds: {
       fires: subcommands({
         name: "fires",
-        description: "Fires: one slot of one scheduled task, admitted by `cogmo serve`.",
+        description: "Fires: one slot of one scheduled task or skill, started by `cogmo serve`.",
         cmds: {
           list: command({
             name: "list",
@@ -53,7 +55,7 @@ export function schedulesCli(io: CliIo, loadDeps: LoadDeps<SchedulesCliDeps>) {
           retry: command({
             name: "retry",
             description:
-              "Admit an owed fire now; a running `cogmo serve` publishes the turn it starts.",
+              "Start an owed fire now; a running `cogmo serve` publishes the turn or runs the skill.",
             args: { fireId },
             handler: async (args) => retry(args, await loadDeps(), io),
           }),
@@ -80,12 +82,12 @@ async function list(deps: SchedulesCliDeps, io: CliIo): Promise<number> {
     io.out("Owed: none.");
   } else {
     io.out(`Owed: ${view.owed.length}.`);
-    io.out("id\ttask id\tslot\tage");
+    io.out("id\tof\tslot\tage");
     for (const fire of view.owed) {
       io.out(
         [
           fire.id,
-          fire.taskId,
+          targetLabel(fire.target),
           fire.scheduledFor.toISOString(),
           formatAge(now, fire.createdAt),
         ].join("\t"),
@@ -97,12 +99,12 @@ async function list(deps: SchedulesCliDeps, io: CliIo): Promise<number> {
     return 0;
   }
   io.out(`Skipped in the last 24 hours: ${view.skipped.length}.`);
-  io.out("id\ttask id\tslot\treason\tskipped");
+  io.out("id\tof\tslot\treason\tskipped");
   for (const fire of view.skipped) {
     io.out(
       [
         fire.id,
-        fire.taskId,
+        targetLabel(fire.target),
         fire.scheduledFor.toISOString(),
         fire.skipReason,
         `${formatAge(now, fire.resolvedAt)} ago`,
@@ -113,15 +115,58 @@ async function list(deps: SchedulesCliDeps, io: CliIo): Promise<number> {
 }
 
 async function retry(args: { fireId: string }, deps: SchedulesCliDeps, io: CliIo): Promise<number> {
+  const requestId = randomUUID();
   return contended(args.fireId, io, async () => {
     const fire = await deps.runInTx((tx) => deps.agentStore.getFire(tx, args.fireId));
     if (fire === undefined) return notFound(args.fireId, io);
-    const verdict = await admitScheduledFire(deps, {
-      taskId: fire.taskId,
-      scheduledFor: fire.scheduledFor.toISOString(),
-    });
-    return reportAdmission(fire, verdict, io);
+    return match(fire.target)
+      .with({ kind: "task" }, async ({ taskId }) => {
+        const verdict = await admitScheduledFire(deps, {
+          taskId,
+          scheduledFor: fire.scheduledFor.toISOString(),
+        });
+        return reportAdmission(fire, verdict, io);
+      })
+      .with({ kind: "skill" }, (skill) => retrySkill(fire, skill, requestId, deps, io))
+      .exhaustive();
   });
+}
+
+/** A skill runs in `cogmo serve` alone, so its fire is delivered again rather than claimed here. */
+async function retrySkill(
+  fire: TargetedFire,
+  { skillId, gitSha }: Extract<FireTarget, { kind: "skill" }>,
+  requestId: string,
+  deps: SchedulesCliDeps,
+  io: CliIo,
+): Promise<number> {
+  return match(fire)
+    .with({ status: "owed" }, async ({ id, scheduledFor }) => {
+      const event = buildSkillCronFireRetry(
+        { skillId, gitSha, scheduledFor: scheduledFor.toISOString(), fireId: id },
+        requestId,
+      );
+      await deps.runInTx((tx) => deps.owedEvents.record(tx, [event]));
+      io.out(`Fire ${id} is owed again; a running \`cogmo serve\` runs the skill.`);
+      return 0;
+    })
+    .with({ status: "dispatched" }, async ({ id }) => {
+      io.out(`Fire ${id} was already dispatched; its result is on the skill's run.`);
+      return 0;
+    })
+    .with({ status: "skipped" }, async ({ id, skipReason }) => {
+      io.err(`Fire ${id} is skipped (${skipReason}), not run.`);
+      return 1;
+    })
+    .exhaustive();
+}
+
+/** What a fire starts, as `list` prints it. */
+function targetLabel(target: FireTarget): string {
+  return match(target)
+    .with({ kind: "task" }, ({ taskId }) => `task ${taskId}`)
+    .with({ kind: "skill" }, ({ skillId }) => `skill ${skillId}`)
+    .exhaustive();
 }
 
 function reportAdmission(fire: ScheduleFire, verdict: AdmissionVerdict, io: CliIo): number {

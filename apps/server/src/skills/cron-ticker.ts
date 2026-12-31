@@ -2,55 +2,49 @@
  * Skill cron ticker. A one-minute Temporal Schedule runs
  * `skillCronTickerWorkflow` (`cron-ticker.workflow.ts`), whose one activity:
  *
- *   1. Locks every non-disabled `skills` row whose `schedule IS NOT NULL`
- *      and `next_run_at <= now()` via `FOR UPDATE SKIP LOCKED`, so a tick
- *      that overlaps another transaction doesn't double-pick a row.
- *   2. For each row: stamps `last_fired_at` to the row's stale fire time
- *      and advances `next_run_at` to the first occurrence after `now()` in
- *      the configured timezone.
- *   3. Records one `skills/cron.fire` per advanced row as an owed event, id
- *      `${skillId}:${scheduledFor}` from the row, in the same transaction
+ *   1. Locks every due schedule of a skill that is not disabled, and the
+ *      skill, via `FOR NO KEY UPDATE SKIP LOCKED`, so a tick that overlaps
+ *      another transaction doesn't double-pick a row.
+ *   2. For each, as the scheduled tasks' ticker does (`planFire`,
+ *      `advanceWithFire`): writes the fire of its latest slot at or before
+ *      `now`, with the earlier ones it stands for as `missed_slots` and the
+ *      next one as its deadline, and advances the schedule.
+ *   3. Owes one `skills/cron.fire` per fire written, id
+ *      `${skillId}:${scheduledFor}`, in the same transaction
  *      (design/owed-events.md), and wakes the relay after the commit.
  *
- * An advanced row is no longer due and no later tick re-locks it, so the
- * owed event is what delivers its fire: the relay publishes it whatever
- * happens to the activity after the commit, and a retry finds the row
- * advanced and records nothing.
+ * An advanced row is no longer due, so the owed event is what delivers its
+ * fire: the relay publishes it whatever happens to the activity after the
+ * commit, and a retry finds the row advanced and records nothing. The
+ * scheduled tasks' ticker sweeps the fires of both.
  *
- * Skills don't have a `lateness` policy — a row whose `next_run_at`
- * is multiple days in the past fires once with that stale timestamp and
- * the row's `next_run_at` then skips forward to the first occurrence after
- * `now()`. Operators can observe the latency via `last_fired_at` if needed;
- * the fire-handler doesn't surface lateness to any user-facing channel.
+ * A row is planned alone, so one schedule never holds up another. One croner
+ * can't read, or whose date never comes, fires nothing and keeps its
+ * `next_run_at`, so it fires at the first tick that can read it. A one-off
+ * scheduled task tells the owner, once per registered version
+ * (design/scheduling.md → Unreadable schedules).
  *
- * A row is planned alone, so one schedule never holds up another:
- *   - One croner can't read, or whose date never comes, fires nothing and keeps its `next_run_at`, so it
- *     fires at the first tick that can read it. A one-off scheduled task tells
- *     the owner, once per registered version (design/scheduling.md →
- *     Unreadable schedules).
- *   - One with no occurrence after `now()` fires its last one and keeps it as
- *     `next_run_at`. With that one fired, it is passed over.
- *
- * Parallel to `src/agent/scheduling/ticker.ts` which serves the
- * `scheduled_tasks` table. Shared design: same FOR UPDATE SKIP LOCKED
- * pattern, same per-event id shape, same owed fires. Separate tables and
- * events because the dispatch semantics differ (skills are host-scoped,
- * `runner.invoke` instead of synthetic-inbound rotation). See
- * design/skills.md → Invocation.
+ * A tick of its own beside `src/agent/scheduling/ticker.ts`, so neither
+ * kind's failure holds up the other's slots.
  */
 
-import { Result } from "neverthrow";
-import { match } from "ts-pattern";
-import { latestRun, nextOccurrence } from "../agent/scheduling/cron.js";
+import { err, ok, type Result } from "neverthrow";
+import {
+  advanceWithFire,
+  type PlannedFire,
+  planFire,
+  type UnreadableCron,
+} from "../agent/scheduling/advance-schedule.js";
+import { latestRun } from "../agent/scheduling/cron.js";
 import { tellUnreadableSchedule } from "../agent/scheduling/unreadable-schedule.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import { buildSkillCronFireEvent, type SkillCronFireData } from "../temporal/events.js";
+import { buildSkillCronFireEvent } from "../temporal/events.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../temporal/store/index.js";
-import type { SkillRow, SkillStore } from "./store/index.js";
+import type { ScheduledSkill, SkillRow, SkillRunIdentity, SkillStore } from "./store/index.js";
 
 /**
  * Hard cap on fires per tick; rows that can't fire are passed over on top of it.
@@ -68,13 +62,19 @@ export const skillCronTickerFunction = defineFunction({
 
 export interface SkillCronTickerDeps {
   runInTx: Transactor;
-  store: Pick<SkillStore, "lockDueScheduledSkills" | "advanceSkillSchedule">;
-  agentStore: Pick<AgentStore, "getScheduledTaskByIdempotencyKey" | "createOrRecoverScheduledTask">;
+  store: Pick<SkillStore, "lockDueScheduledSkills">;
+  agentStore: Pick<
+    AgentStore,
+    | "insertOrRecoverFire"
+    | "advanceSchedule"
+    | "getScheduledTaskByIdempotencyKey"
+    | "createOrRecoverScheduledTask"
+  >;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
   /**
    * IANA timezone used to evaluate `manifest.schedule` cron expressions
-   * when advancing `next_run_at`. Wired from `env.USER_TIMEZONE`.
+   * when advancing a schedule. Wired from `env.USER_TIMEZONE`.
    */
   userTimezone: string;
   /** Override for tests. Defaults to `() => new Date()`. */
@@ -84,7 +84,7 @@ export interface SkillCronTickerDeps {
 }
 
 export interface SkillCronTickerActivities {
-  /** How many rows the tick advanced, each fire owed. */
+  /** How many rows the tick advanced, each with its fire. */
   advanceDueSkillSchedules(): Promise<{ picked: number }>;
 }
 
@@ -94,71 +94,78 @@ export function createSkillCronTickerActivities(
   return { advanceDueSkillSchedules: () => advanceDueSkillSchedules(deps) };
 }
 
-/** What the advance does with one due row. */
-type RowPlan =
-  | { kind: "fire"; slot: Date; nextRunAt: Date }
-  | { kind: "exhausted" }
-  | { kind: "unparseable"; message: string };
-
 /**
- * Lock the due rows, advance each, and owe their fires in lock order: one
- * transaction, so a failure leaves every row due and nothing owed.
+ * Lock the due rows, write and owe their fires in lock order and advance
+ * them: one transaction, so a failure leaves every row due and nothing owed.
  */
 async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ picked: number }> {
   const now = (deps.now ?? (() => new Date()))();
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
   const { picked, refused, unreadable } = await deps.runInTx(async (tx) => {
-    const fires: SkillCronFireData[] = [];
+    const owed: ReturnType<typeof buildSkillCronFireEvent>[] = [];
     const unreadable: Array<{ skillId: string; message: string }> = [];
     // Rows that can't fire stay due, so the pick goes past them until the batch is full.
     const passedOver: string[] = [];
-    let due: readonly SkillRow[];
+    let picked = 0;
+    let due: readonly ScheduledSkill[];
     do {
       due = await deps.store.lockDueScheduledSkills(tx, {
         now,
-        limit: batchSize - fires.length,
+        limit: batchSize - picked,
         except: passedOver,
       });
       for (const row of due) {
-        assertScheduledRow(row);
-        await match(planRow(row, now, deps.userTimezone))
-          .with({ kind: "fire" }, async ({ slot, nextRunAt }) => {
-            fires.push(firePayload(row, slot));
-            await deps.store.advanceSkillSchedule(tx, row.id, {
-              lastFiredAt: slot,
-              nextRunAt,
+        const { skill, schedule } = row;
+        const plan = planSkillFire(row, deps.userTimezone, now);
+        if (plan.isOk()) {
+          // A final slot that fired before the upgrade to schedules left its schedule on.
+          if (
+            plan.value.disable &&
+            schedule.lastRunAt?.getTime() === schedule.nextRunAt.getTime()
+          ) {
+            await deps.agentStore.advanceSchedule(tx, schedule.id, {
+              lastRunAt: schedule.lastRunAt,
+              nextRunAt: schedule.nextRunAt,
+              disable: true,
             });
-          })
-          .with({ kind: "exhausted" }, async () => {
-            passedOver.push(row.id);
-          })
-          .with({ kind: "unparseable" }, async ({ message }) => {
-            passedOver.push(row.id);
-            const told = await tellUnreadableSchedule(
-              deps.agentStore,
-              tx,
-              {
-                subject: { kind: "skill", id: row.id, name: row.name, gitSha: row.gitSha },
-                owner: { userId: row.runAsUserId, profileId: row.runAsProfileId },
-                cron: row.schedule,
-                timezone: deps.userTimezone,
-                reason: message,
-              },
-              now,
+            continue;
+          }
+          picked += 1;
+          const fire = await advanceWithFire(tx, deps.agentStore, schedule.id, plan.value, now);
+          if (fire !== null) {
+            // The slot, not now(): `skill_runs` shows how late the run is.
+            const scheduledFor = plan.value.slot.toISOString();
+            owed.push(
+              buildSkillCronFireEvent({
+                skillId: skill.id,
+                gitSha: skill.gitSha,
+                scheduledFor,
+                fireId: fire.id,
+              }),
             );
-            if (told) {
-              unreadable.push({ skillId: row.id, message });
-            }
-          })
-          .exhaustive();
+          }
+          continue;
+        }
+        const { cron, message } = plan.error;
+        passedOver.push(skill.id);
+        const told = await tellUnreadableSchedule(
+          deps.agentStore,
+          tx,
+          {
+            subject: { kind: "skill", id: skill.id, name: skill.name, gitSha: skill.gitSha },
+            owner: runAsOf(skill),
+            cron,
+            timezone: deps.userTimezone,
+            reason: message,
+          },
+          now,
+        );
+        if (told) unreadable.push({ skillId: skill.id, message });
       }
-    } while (due.length > 0 && fires.length < batchSize);
-    const recorded =
-      fires.length === 0
-        ? []
-        : await deps.owedEvents.record(tx, fires.map(buildSkillCronFireEvent));
-    return { picked: fires.length, refused: refusedOf(recorded), unreadable };
+    } while (due.length > 0 && picked < batchSize);
+    const recorded = owed.length === 0 ? [] : await deps.owedEvents.record(tx, owed);
+    return { picked, refused: refusedOf(recorded), unreadable };
   });
 
   for (const { skillId, message } of unreadable) {
@@ -172,64 +179,25 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
   return { picked };
 }
 
-/** A locked row, with what its CHECKs guarantee a live schedule holds. */
-type ScheduledSkillRow = SkillRow & {
-  schedule: string;
-  nextRunAt: Date;
-  runAsUserId: string;
-  runAsProfileId: string;
-};
-
-/**
- * Narrow a locked row down to the type the downstream helpers expect.
- * The due pick's predicate and the `chk_skills_next_run_at_iff_schedule` and
- * `chk_skills_run_as_iff_live_schedule` CHECKs make a null in any of the four
- * unreachable for a row the ticker locked; this asserts the invariant once.
- */
-function assertScheduledRow(row: SkillRow): asserts row is ScheduledSkillRow {
-  if (
-    row.schedule === null ||
-    row.nextRunAt === null ||
-    row.runAsUserId === null ||
-    row.runAsProfileId === null
-  ) {
-    throw new Error(
-      `skill ${row.id}: schedule, nextRunAt or run-as null on a locked row — invariant violated`,
-    );
-  }
-}
-
-function firePayload(row: SkillRow, slot: Date): SkillCronFireData {
-  return {
-    skillId: row.id,
-    gitSha: row.gitSha,
-    // The scheduled-for ts is the slot's, not now() — operators reading
-    // skill_runs can see "this fire was 3 days late" by comparing
-    // scheduledFor against the run's created_at.
-    scheduledFor: slot.toISOString(),
-  };
-}
-
-/**
- * Skip-ahead policy: advance to the first occurrence strictly after `now`.
- * One fire per outage window, no backfill.
- */
-function planRow(row: ScheduledSkillRow, now: Date, userTimezone: string): RowPlan {
-  return Result.combine([
-    nextOccurrence(row.schedule, userTimezone, now),
-    latestRun(row.schedule, userTimezone, now),
-  ]).match(
-    ([next, latest]): RowPlan => {
-      if (next !== null) return { kind: "fire", slot: row.nextRunAt, nextRunAt: next };
-      if (latest === null)
-        return { kind: "unparseable", message: "it names a date that never comes" };
-      // The last occurrence fires once and stays as the cursor, so a changed
-      // timezone, which moves `latest`, doesn't fire it again.
-      const fired = row.lastFiredAt?.getTime() ?? Number.NEGATIVE_INFINITY;
-      return fired >= latest.getTime() || fired === row.nextRunAt.getTime()
-        ? { kind: "exhausted" }
-        : { kind: "fire", slot: latest, nextRunAt: latest };
+/** The fire of a due skill; a schedule whose date never comes is one to correct. */
+function planSkillFire(
+  { schedule }: ScheduledSkill,
+  timezone: string,
+  now: Date,
+): Result<PlannedFire, UnreadableCron> {
+  const { cron, nextRunAt, lateness } = schedule;
+  return planFire({ kind: "recurring", cron, timezone, nextRunAt, lateness }, now).andThen(
+    (fire): Result<PlannedFire, UnreadableCron> => {
+      const occurs = !fire.disable || latestRun(cron, timezone, now).unwrapOr(null) !== null;
+      return occurs ? ok(fire) : err({ cron, message: "it names a date that never comes" });
     },
-    ({ message }) => ({ kind: "unparseable", message }),
   );
+}
+
+/** Who an enabled, scheduled skill runs as; `chk_skills_run_as_iff_live_schedule` requires both. */
+function runAsOf(skill: SkillRow): SkillRunIdentity {
+  if (skill.runAsUserId === null || skill.runAsProfileId === null) {
+    throw new Error(`skill ${skill.id}: scheduled and enabled, with no run-as identity`);
+  }
+  return { userId: skill.runAsUserId, profileId: skill.runAsProfileId };
 }

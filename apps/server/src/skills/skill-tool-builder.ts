@@ -48,7 +48,15 @@ function toolRejection(name: string, rejection: SkillInvokeRejection): ToolRejec
       message: `skill '${name}' cannot run: wasm packages unavailable: ${summarizeWasmPackagesError(error)}`,
     }))
     .with(
-      { kind: P.union("not_found", "disabled", "invalid_inputs", "sandbox_unavailable") },
+      {
+        kind: P.union(
+          "not_found",
+          "disabled",
+          "invalid_inputs",
+          "sandbox_unavailable",
+          "fire_refused",
+        ),
+      },
       (r) => ({ message: describeInvokeRejection(r) }),
     )
     .exhaustive();

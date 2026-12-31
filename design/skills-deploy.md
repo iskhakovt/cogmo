@@ -213,7 +213,7 @@ live, disabled_operator, disabled_error_rate ──deregister──▶ deregiste
 any disabled state ──enable, rollback, a Repair's deploy──▶ live
 ```
 
-`disabled` stays as a projection under a CHECK (`disabled = (activation <> 'live')`), for `idx_skills_due` and the listings.
+`disabled` stays as a projection under a CHECK (`disabled = (activation <> 'live')`), for the due pick and the listings.
 
 | Transition | Guard | Writes |
 |-|-|-|

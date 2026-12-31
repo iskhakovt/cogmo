@@ -6,11 +6,13 @@
  */
 
 import { z } from "zod";
+import type { ScheduleFireSkipReason } from "../agent/store/index.js";
 import type { SkillCronSkipReason } from "./store/index.js";
 
 export type SkillCronFireResult =
   | { status: "completed"; runId: string; runStatus: "success" | "error" }
-  | { status: "skipped"; reason: SkillCronSkipReason };
+  /** Its tombstone's reason, or the fire's own. */
+  | { status: "skipped"; reason: SkillCronSkipReason | ScheduleFireSkipReason };
 
 /** The wasm package failures a retry may clear: the packages are fetched again. */
 export const RETRYABLE_WASM_FAILURES = [

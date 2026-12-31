@@ -1,4 +1,5 @@
 import { match } from "ts-pattern";
+import type { FireRefusal } from "./claim-fire.js";
 import { describeWasmPackagesError, type WasmPackagesError } from "./worker-wasm/wasm.js";
 
 /**
@@ -20,6 +21,8 @@ export type SkillInvokeRejection =
   | { kind: "sandbox_unavailable"; name: string }
   /** A `tier: wasm` skill whose lockfile's packages the host could not make available. */
   | { kind: "wasm_packages_unavailable"; name: string; error: WasmPackagesError }
+  /** A cron fire whose claim refused the run. */
+  | { kind: "fire_refused"; name: string; refusal: FireRefusal }
   | { kind: "inflight"; name: string; runId: string };
 
 /** One line naming the rejection, for logs and operator-facing output. */
@@ -41,6 +44,19 @@ export function describeInvokeRejection(rejection: SkillInvokeRejection): string
       { kind: "wasm_packages_unavailable" },
       ({ name, error }) =>
         `skill '${name}' cannot run: its wasm packages are unavailable (${describeWasmPackagesError(error)})`,
+    )
+    .with({ kind: "fire_refused" }, ({ name, refusal }) =>
+      match(refusal)
+        .with(
+          { kind: "skipped" },
+          ({ reason }) => `skill '${name}': its fire is skipped: ${reason}`,
+        )
+        .with({ kind: "fire_gone" }, () => `skill '${name}': its fire's row is gone`)
+        .with(
+          { kind: "skill_changed" },
+          () => `skill '${name}' changed since its fire was prepared`,
+        )
+        .exhaustive(),
     )
     .with(
       { kind: "inflight" },

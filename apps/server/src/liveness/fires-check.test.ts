@@ -34,7 +34,7 @@ describe("firesCheck", () => {
     return check.evaluate(0);
   }
 
-  it("is the scheduled-task fires entry", () => {
+  it("is the scheduled fires entry", () => {
     const { check } = start(async () => null);
     expect([check.check, check.componentId]).toEqual(["fires:unresolved", "scheduled-task-fires"]);
   });
@@ -50,7 +50,7 @@ describe("firesCheck", () => {
     expect(await readingOver(secondsAgo(901))).toEqual({
       status: "warn",
       reason: "stale",
-      output: "stale: a scheduled-task fire has waited too long for its admission",
+      output: "stale: a scheduled fire has waited too long to start",
       observedValue: 901,
       detail: null,
     });
@@ -82,7 +82,7 @@ describe("firesCheck", () => {
     expect(check.evaluate(0)).toEqual({
       status: "warn",
       reason: "stale",
-      output: "stale: scheduled-task fires could not be read for too long",
+      output: "stale: scheduled fires could not be read for too long",
       observedValue: 301,
       detail: null,
     });
@@ -101,7 +101,7 @@ describe("firesCheck", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
       expect.anything(),
-      "liveness: reading scheduled-task fires failed",
+      "liveness: reading scheduled fires failed",
     );
   });
 });
