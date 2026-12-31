@@ -1,7 +1,6 @@
-import Anthropic from "@anthropic-ai/sdk";
-import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
+import { AnthropicProvider } from "../../../llm/anthropic.js";
 import {
   MissingToolCallError,
   OutputCutOffError,
@@ -9,15 +8,36 @@ import {
   ToolArgsCutOffError,
 } from "../../../llm/errors.js";
 import { AllProvidersFailedError, RefusalError } from "../../../llm/fallback.js";
+import { OpenAICompatibleProvider } from "../../../llm/openai-compat.js";
+import type { LlmProvider } from "../../../llm/provider.js";
 import { classifyTurnFailure, isTerminalTurnFailure } from "./failure.js";
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { status });
 }
 
-/** The error the OpenAI SDK makes of a response. */
-function apiError(status: number, body: object): Error {
-  return OpenAI.APIError.generate(status, body, undefined, new Headers());
+/** What each provider client throws for a response of `status` with `body`, as its SDK reads it. */
+function clients(status: number, body: object) {
+  const fetch = async () => Response.json(body, { status });
+  const thrown = (provider: LlmProvider): Promise<unknown> =>
+    provider.chat({ model: "m", system: "", messages: [{ role: "user", content: "hi" }] }).then(
+      () => {
+        throw new Error("expected the call to fail");
+      },
+      (error: unknown) => error,
+    );
+  return {
+    openai: () =>
+      thrown(
+        new OpenAICompatibleProvider("acme", {
+          apiKey: "k",
+          baseURL: "https://provider.test/v1",
+          cacheDialect: "none",
+          fetch,
+        }),
+      ),
+    anthropic: () => thrown(new AnthropicProvider("k", "https://provider.test", { fetch })),
+  };
 }
 
 describe("classifyTurnFailure", () => {
@@ -55,17 +75,6 @@ describe("classifyTurnFailure", () => {
       httpError(400, "context_length_exceeded: reduce the length"),
       "context_overflow",
     ],
-    ["a request too large", apiError(413, { error: { message: "too large" } }), "rejected"],
-    [
-      "a content-policy code on a 422",
-      apiError(422, { error: { message: "refused", code: "content_policy_violation" } }),
-      "rejected",
-    ],
-    [
-      "a 422 without a code",
-      apiError(422, { error: "Your prompt violates the content policy" }),
-      "rejected",
-    ],
   ])("counts %s against the turn", (_label, err, kind) => {
     expect(classifyTurnFailure(err)).toMatchObject({ kind });
   });
@@ -81,34 +90,6 @@ describe("classifyTurnFailure", () => {
     ["a missing model", httpError(404, "model not found")],
     ["a 400 naming billing", httpError(400, "Your credit balance is too low")],
     [
-      "a workspace's spend limit",
-      Anthropic.APIError.generate(
-        400,
-        {
-          type: "error",
-          error: {
-            type: "invalid_request_error",
-            message: "You have reached your specified workspace API usage limits.",
-          },
-        },
-        undefined,
-        new Headers(),
-      ),
-    ],
-    [
-      "a retired model",
-      apiError(400, {
-        error: { message: "gone", type: "invalid_request_error", code: "model_decommissioned" },
-      }),
-    ],
-    ["a capacity error sent as 498", apiError(498, { error: { message: "at capacity" } })],
-    ["a wrong key sent as 400", apiError(400, { error: "Incorrect API key provided" })],
-    [
-      "an unknown code on a 422",
-      apiError(422, { error: { message: "no", code: "unknown_setting" } }),
-    ],
-    ["a 422 whose body has no error", apiError(422, { detail: [{ msg: "Field required" }] })],
-    [
       "a 400 about a context_management parameter",
       httpError(400, "context_management.edits.0: unknown field"),
     ],
@@ -117,6 +98,60 @@ describe("classifyTurnFailure", () => {
     ["a non-error throw", "boom"],
   ])("leaves %s for the step to retry", (_label, err) => {
     expect(classifyTurnFailure(err)).toBeNull();
+  });
+
+  it.each([
+    [
+      "a 422 whose error is plain text",
+      clients(422, { error: "Your prompt violates the content policy", x_request_id: "r1" }).openai,
+    ],
+    [
+      "a content-policy code on a 422",
+      clients(422, { error: { message: "refused", code: "content_policy_violation" } }).openai,
+    ],
+    ["OpenAI's 413", clients(413, { error: { message: "too large" } }).openai],
+    ["Anthropic's 413", clients(413, { error: { type: "request_too_large" } }).anthropic],
+  ])("counts %s, as its client throws it", async (_label, thrown) => {
+    expect(classifyTurnFailure(await thrown())).toMatchObject({ kind: "rejected" });
+  });
+
+  const VALIDATION = clients(422, { detail: [{ msg: "Field required" }] });
+  const CODELESS = clients(422, { error: { message: "refused" } });
+  it.each([
+    ["OpenAI's 422 for a request that doesn't validate", VALIDATION.openai],
+    ["Anthropic's 422 for a request that doesn't validate", VALIDATION.anthropic],
+    ["OpenAI's 422 with an error object and no code", CODELESS.openai],
+    ["Anthropic's 422 with an error object and no code", CODELESS.anthropic],
+    [
+      "OpenAI's 422 with an unknown code",
+      clients(422, { error: { message: "no", code: "unknown_setting" } }).openai,
+    ],
+    [
+      "Anthropic's 422 with a code",
+      clients(422, { error: { message: "quota spent", code: "insufficient_quota" } }).anthropic,
+    ],
+    [
+      "a workspace's spend limit",
+      clients(400, {
+        type: "error",
+        error: {
+          type: "invalid_request_error",
+          message: "You have reached your specified workspace API usage limits.",
+        },
+      }).anthropic,
+    ],
+    [
+      "a retired model",
+      clients(400, {
+        error: { message: "gone", type: "invalid_request_error", code: "model_decommissioned" },
+      }).openai,
+    ],
+    ["a capacity error sent as 498", clients(498, { error: { message: "at capacity" } }).openai],
+    ["a wrong key sent as 400", clients(400, { error: "Incorrect API key provided" }).openai],
+  ])("leaves %s for the step to retry, as its client throws it", async (_label, thrown) => {
+    const error = await thrown();
+    expect(error).toHaveProperty("status");
+    expect(classifyTurnFailure(error)).toBeNull();
   });
 });
 

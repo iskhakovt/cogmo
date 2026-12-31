@@ -7,10 +7,10 @@
 
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import OpenAI from "openai";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { RefusalError } from "../../llm/fallback.js";
+import { OpenAICompatibleProvider } from "../../llm/openai-compat.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { ChatParams, LlmResponse } from "../../llm/types.js";
 import type { MemoryProvider, RetainBatchItem } from "../../memory/provider.js";
@@ -392,11 +392,20 @@ describe("a turn the provider always refuses", () => {
   it("fails after three fires, and the next fire reads the turns after it", async () => {
     const { conversationId, ruleId } = await seed();
     const inner = reinforcingProvider();
+    const refusal = new OpenAICompatibleProvider("acme", {
+      apiKey: "k",
+      baseURL: "https://provider.test/v1",
+      cacheDialect: "none",
+      fetch: async () =>
+        Response.json(
+          { error: "Your prompt violates the content policy", x_request_id: "r1" },
+          { status: 422 },
+        ),
+    });
     const refusing = mockProvider({
       chat: vi.fn(async (params: ChatParams) => {
         if (observedTurn(params).includes(LISBON_FACT.evidence)) {
-          const body = { error: "Your prompt violates the content policy" };
-          throw OpenAI.APIError.generate(422, body, undefined, new Headers());
+          return refusal.chat(params);
         }
         return inner.chat(params);
       }),

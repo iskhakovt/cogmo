@@ -42,8 +42,8 @@ const REQUEST_CODES: ReadonlySet<unknown> = new Set([
 
 /**
  * Whether the provider clearly refused this request: a code or a 413 that says
- * so, or a 422 whose error has no code. A failed turn has no retry and a paused
- * one only waits, so anything else, an unknown code included, isn't counted.
+ * so, or a 422 whose error is plain text. A failed turn has no retry and a
+ * paused one only waits, so anything else, an unknown code included, isn't counted.
  */
 function isRejectedRequest(err: Error): boolean {
   const field = (key: string): unknown => Reflect.get(err, key);
@@ -51,8 +51,8 @@ function isRejectedRequest(err: Error): boolean {
   const code = field("code") ?? field("type");
   const status = extractStatus(err);
   if (status === 413 || REQUEST_CODES.has(code)) return true;
-  // Without the response's error there is no telling whether it had a code.
-  return status === 422 && code == null && field("error") != null;
+  // Any other body is an object here: both SDKs keep or wrap one that has no `error`.
+  return status === 422 && typeof field("error") === "string";
 }
 
 /**
