@@ -6,7 +6,7 @@
 
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type MemoryItem, sdk } from "@vectorize-io/hindsight-client";
+import { type RetainRequest, sdk } from "@vectorize-io/hindsight-client";
 import { afterAll, beforeAll, describe, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { HindsightMemoryProvider } from "../../memory/hindsight.js";
@@ -57,7 +57,7 @@ beforeAll(async () => {
 
 afterAll(() => hindsight?.stop());
 
-async function retain(bankId: string, items: MemoryItem[]): Promise<void> {
+async function retain(bankId: string, items: RetainRequest["items"]): Promise<void> {
   const { sdkClient } = createHindsightClients(hindsight.url, hindsight.apiKey);
   await sdk.retainMemories({
     client: sdkClient,

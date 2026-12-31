@@ -157,11 +157,41 @@ A memory keeps its class tag after the class is gone, so a class made again unde
 | `/classes add c` | a memory scope names `c` already |
 | Saving a scope | it names a class the user doesn't have. The save holds the classes it names (`holdProfileClasses`), so one racing a delete sees its outcome, or the delete sees the scope |
 
-**Known gap: memories older than the one-origin rule** (`todo.md`, the repair):
+**Known gap:** Hindsight's `reflect_source_facts_max_tokens`, off by default, adds an observation's source facts to a reflect by id, without the filter. That is safe where the observation carries every tag of its facts, which a [repaired bank](#repairing-older-memories-confirmed) does.
 
-- An observation made under `observation_scopes: "per_tag"` carries one tag of its fact. Without an origin it reaches nobody. From a fact of two classes, the observation tagged with the open one reaches that class's readers.
-- A fact of a deleted class and a readable one is readable, since the registry can't name the deleted class.
-- Hindsight's `reflect_source_facts_max_tokens`, off by default, adds an observation's source facts to a reflect by id, without the filter. That is safe where the observation carries every tag of its facts.
+### Repairing older memories `[confirmed]`
+
+Facts retained before the one-origin rule need the owner:
+
+- **A fact without an origin** reaches nobody. It may come from a profile without a class, from one deleted since, or from before classes existed, and nothing stored says which.
+- **A fact of several origins** carries tags of more than its writer. If one of them is a deleted class, the registry can't name it, and the fact is as readable as the others allow.
+- **An observation made under `observation_scopes: "per_tag"`** carries one tag of its fact. From a fact of two classes, the observation tagged with the open one reaches that class's readers.
+
+`cogmo memory` (`src/cli/memory.ts`, `src/agent/memory-repair/`) audits a user's bank, records the owner's decisions and repairs the bank to match, with `cogmo serve` stopped (deploy.md → Repairing memories older than 4.0). It works on **documents**, since Hindsight takes tags by document: a document is one turn's fact or one staged row.
+
+- **No origin is ever inferred.** The audit groups documents that look alike: the problem, the origins they name, how they were written, which profiles spoke in the turn, and whether they are older than every class. The owner decides a group at once or a document alone: `unclassed`, `class:<name>` or `withhold`.
+- **A decision holds for the facts it was made on.** It is stored with a digest of the document's fact ids, so a document with other facts needs a new one.
+- **The bank is the only progress record.** A document is `undecided`, `to relabel` or `labelled`, computed from the audit, the decisions and what the bank holds now, so a second run does only what is left. A column in Postgres could disagree with the bank after a crash.
+- **Memory text stays in the audit's directory** (mode 0700). The terminal shows ids, tags, counts and dates.
+
+| Document | Guard | Step |
+|-|-|-|
+| `undecided` | one live origin, shared by all its facts | none needed: its target is that origin |
+| `undecided` | a decision | its target is the decided origin, or none for `withhold` |
+| `to relabel` | the bank is quiet and, beside origins, equal to the audited one; no document `undecided`; every target a class that exists | `PATCH` the document's tags and `combined` scope. Hindsight moves the change to its facts, deletes their observations and queues them again. If a fact's origins differ from its document's, a first `PATCH` puts them all on the document, and every restricted class with them, so the next can take them off every fact |
+| `labelled` | no operation open, every fact consolidated | verify |
+
+The repair is done only when the settled bank verifies: the same documents and facts as audited, with the same text and dates; each document and fact with its target as its only origin; every observation with exactly the tags of each of its sources. An observation that fails is deleted through one of its facts and rebuilt, three times at most.
+
+| Crash or fault | Leaves | Why it is safe |
+|-|-|-|
+| Between two `PATCH`es, or the two of one document | some documents relabelled, one halfway | Halfway, a fact is as readable as it was or as decided, or it carries every restricted class. The next run finishes |
+| Hindsight accepts a `PATCH` and loses the consolidation | facts that wait | The wait asks for them again, and gives up with counts after five rounds without progress |
+| A write during the repair (`serve` left running, another client) | a document or fact the audit doesn't have | Planning or verifying refuses it by id. Audit again: decisions on unchanged documents stay |
+| A decision for a class deleted since | an origin nobody could be cleared for | Planning refuses it |
+| An observation whose sources are all gone | an observation no request can rebuild | Verifying names it. The owner removes it in Hindsight |
+
+**Residual:** a fact Hindsight has invalidated is neither audited nor checked. Recall doesn't return one.
 
 ### What the labels don't cover
 

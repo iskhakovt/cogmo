@@ -30,6 +30,16 @@ export interface SeedDocument {
   }>;
 }
 
+/** A fact's tags once its document's went from `before` to `after`. */
+export function relabelledTags(
+  fact: ReadonlyArray<string>,
+  before: ReadonlyArray<string>,
+  after: ReadonlyArray<string>,
+): string[] {
+  const gained = after.filter((t) => !before.includes(t));
+  return R.unique([...fact.filter((t) => !before.includes(t) || after.includes(t)), ...gained]);
+}
+
 export class FakeMemoryBank implements MemoryBank {
   documents: BankDocument[] = [];
   facts: BankFact[] = [];
@@ -113,10 +123,7 @@ export class FakeMemoryBank implements MemoryBank {
     this.#called(`relabel ${documentId}`);
     const document = this.documents.find((d) => d.id === documentId);
     if (document === undefined) throw new Error(`update document 404: ${documentId}`);
-    const dropped = document.tags.filter((t) => !tags.includes(t));
-    const gained = tags.filter((t) => !document.tags.includes(t));
-    const relabelled = (f: BankFact) =>
-      R.unique([...f.tags.filter((t) => !dropped.includes(t)), ...gained]);
+    const relabelled = (f: BankFact) => relabelledTags(f.tags, document.tags, tags);
     const moved = this.facts.filter(
       (f) =>
         f.documentId === documentId &&

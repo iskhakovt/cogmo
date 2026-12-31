@@ -4,6 +4,7 @@ import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { BankContents, BankFact } from "../../memory/memory-bank.js";
+import { originTag } from "../memory-tags.js";
 import { type Decision, type DocumentDecision, decisionOn } from "./decisions.js";
 import type { Inventory } from "./inventory.js";
 import { isOrigin, liveOrigins, originsOf, sameTags, withOrigin } from "./origins.js";
@@ -66,9 +67,10 @@ export function planRepair(input: RepairInput): Result<RepairPlan, PlanError> {
 
   const targets = new Map(decided.map(({ document, target }) => [document.id, target ?? null]));
   const facts = R.groupBy(current.facts, (f) => f.documentId ?? undefined);
+  const restricted = input.classes.filter((c) => c.restricted).map((c) => originTag(c.name));
   const relabel = current.documents
     .map(({ id, tags, observationScopes }): Relabel => {
-      const steps = relabelSteps(tags, facts[id] ?? [], targets.get(id) ?? null);
+      const steps = relabelSteps(tags, facts[id] ?? [], targets.get(id) ?? null, restricted);
       const rescope = steps.length === 0 && observationScopes !== "combined";
       return { documentId: id, steps: rescope ? [tags] : steps };
     })
@@ -91,21 +93,28 @@ function targetOf(
 /**
  * Hindsight changes a fact's tags by what its document's tags lost and gained.
  * Where a fact's origins aren't its document's, the document first takes all of
- * them but the target, so that the second change drops each and adds the target
- * to every fact.
+ * them, so that dropping them reaches every fact, and then drops the target too
+ * if it had it, so that every fact gains it.
+ *
+ * With its facts' origins the document takes every restricted class. So no step
+ * shows a reader a fact that neither the facts as they were nor the target does,
+ * and a run that dies between two leaves none open.
  */
 function relabelSteps(
   tags: ReadonlyArray<string>,
   facts: ReadonlyArray<BankFact>,
   target: string | null,
+  restricted: ReadonlyArray<string>,
 ): ReadonlyArray<ReadonlyArray<string>> {
   const final = withOrigin(tags, target);
   const own = originsOf(tags);
   if (facts.every((f) => sameTags(originsOf(f.tags), own))) {
     return sameTags(final, tags) ? [] : [final];
   }
-  const strays = R.unique([...own, ...facts.flatMap((f) => originsOf(f.tags))]);
-  return [[...withOrigin(tags, null), ...strays.filter((o) => o !== target)], final];
+  const labels = withOrigin(tags, null);
+  const all = R.unique([...own, ...facts.flatMap((f) => originsOf(f.tags)), ...restricted]);
+  const hadTarget = target !== null && own.includes(target);
+  return [[...labels, ...all], ...(hadTarget ? [labels] : []), final];
 }
 
 /**
