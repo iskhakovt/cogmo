@@ -143,6 +143,7 @@ describe("drainPendingMemories — memory rules", () => {
       byNetwork: { world: 1 },
       withheld: 1,
       deferredToFirstParty: 0,
+      unclassified: 0,
     });
     const items = expectDefined(vi.mocked(deps.memory.retainBatch).mock.calls[0], "retain")[1];
     expect(items.map((i) => i.documentId)).toEqual(["pm-ip"]);
@@ -170,7 +171,13 @@ describe("drainPendingMemories — memory rules", () => {
 
     const result = await drainPendingMemories(deps);
 
-    expect(result).toEqual({ drained: 0, byNetwork: {}, withheld: 1, deferredToFirstParty: 0 });
+    expect(result).toEqual({
+      drained: 0,
+      byNetwork: {},
+      withheld: 1,
+      deferredToFirstParty: 0,
+      unclassified: 0,
+    });
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
     expect(deps.store.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), ["pm-health"]);
   });
@@ -217,6 +224,7 @@ describe("drainPendingMemories — memory rules", () => {
       byNetwork: { world: 1 },
       withheld: 0,
       deferredToFirstParty: 0,
+      unclassified: 0,
     });
     expect(deps.store.getMemoryRules).not.toHaveBeenCalled();
     expect(systemPrompts(deps)[0]).not.toContain("withhold");
@@ -246,6 +254,7 @@ describe("drainPendingMemories — memory rules", () => {
         byNetwork: { world: 1 },
         withheld: 0,
         deferredToFirstParty: 2,
+        unclassified: 0,
       });
       expect(deps.provider.chat).toHaveBeenCalledOnce();
       expect(deps.store.getPendingMemories).toHaveBeenCalledWith(
@@ -270,7 +279,13 @@ describe("drainPendingMemories — memory rules", () => {
 
       const result = await drainPendingMemories(deps);
 
-      expect(result).toEqual({ drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 1 });
+      expect(result).toEqual({
+        drained: 0,
+        byNetwork: {},
+        withheld: 0,
+        deferredToFirstParty: 1,
+        unclassified: 0,
+      });
       expect(deps.provider.chat).not.toHaveBeenCalled();
       expect(deps.store.deletePendingMemories).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
@@ -314,7 +329,13 @@ describe("drainPendingMemories", () => {
 
     const result = await drainPendingMemories(deps);
 
-    expect(result).toEqual({ drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0 });
+    expect(result).toEqual({
+      drained: 0,
+      byNetwork: {},
+      withheld: 0,
+      deferredToFirstParty: 0,
+      unclassified: 0,
+    });
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
     expect(deps.store.deletePendingMemories).not.toHaveBeenCalled();
     expect(deps.provider.chat).not.toHaveBeenCalled();
@@ -446,14 +467,14 @@ describe("drainPendingMemories", () => {
 
     const result = await drainPendingMemories(deps);
 
-    expect(result.drained).toBe(1);
+    expect(result).toMatchObject({ drained: 1, unclassified: 1 });
     expect(deps.memory.retainBatch).toHaveBeenCalledWith("user-1", [
       expect.objectContaining({ content: "fact A" }),
     ]);
     expect(deps.store.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), ["pm-good"]);
   });
 
-  it("returns zeros and skips IO when every classification fails", async () => {
+  it("counts the rows and skips IO when every classification fails", async () => {
     const rows = [pending({ id: "pm-1" }), pending({ id: "pm-2" })];
     const deps: DrainPendingDeps = {
       provider: mockProvider({
@@ -473,7 +494,13 @@ describe("drainPendingMemories", () => {
 
     const result = await drainPendingMemories(deps);
 
-    expect(result).toEqual({ drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0 });
+    expect(result).toEqual({
+      drained: 0,
+      byNetwork: {},
+      withheld: 0,
+      deferredToFirstParty: 0,
+      unclassified: 2,
+    });
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
     expect(deps.store.deletePendingMemories).not.toHaveBeenCalled();
   });
@@ -693,6 +720,7 @@ describe("classifyPendingIds", () => {
       ],
       withheld: ["pm-3"],
       deferredToFirstParty: 0,
+      unclassified: 0,
     });
   });
 
@@ -732,6 +760,7 @@ describe("classifyPendingIds", () => {
       classified: [],
       withheld: [],
       deferredToFirstParty: 0,
+      unclassified: 0,
     });
     expect(deps.provider.chat).not.toHaveBeenCalled();
   });

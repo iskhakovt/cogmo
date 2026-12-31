@@ -1,4 +1,4 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, and the plan, pipeline-gate, skill deploy and skill draft keyboards. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, and the plan, pipeline-gate, skill deploy, skill draft and changed-tool keyboards. */
 
 import type { Bot, Context } from "grammy";
 import { PLAN_CALLBACK_REGEX, parsePlanCallback } from "../../../agent/coding/plan-keyboard.js";
@@ -7,6 +7,7 @@ import {
   parsePipelineGateCallback,
 } from "../../../agent/pipeline/gate-keyboard.js";
 import { logger } from "../../../logger.js";
+import { MCP_TOOL_CALLBACK_REGEX, parseMcpToolTap } from "../../../mcp/tool-keyboard.js";
 import {
   DRAFT_CARD_CALLBACK_REGEX,
   parseDraftCardTap,
@@ -19,6 +20,7 @@ import { loggableError } from "../../../util/loggable-error.js";
 import type { Transport } from "../../transport.js";
 import {
   handleDraftCardTap,
+  handleMcpToolTap,
   handlePipelineGateCallback,
   handlePlanCallback,
   handleSkillsDeployCallback,
@@ -30,7 +32,7 @@ import { fitTelegramToast } from "./message-limit.js";
 /**
  * Regex matched against `callback_data` for boundary prompt taps. UUIDv7
  * format (`[0-9a-f-]{36}`) keeps the pattern unambiguous against other
- * `…:…` callback shapes (`resume:`, `plan:`, `pipe:`, `skill:`).
+ * `…:…` callback shapes (`resume:`, `plan:`, `pipe:`, `skill:`, `mcp:`).
  *
  * **Budget:** Telegram caps `callback_data` at 64 bytes. The longest shape
  * here is `boundary:<36-char-uuid>:resume` = 51 bytes, leaving ~13 bytes
@@ -182,6 +184,22 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
       );
     }
     await answerTap(ctx, outcome.toast);
+  });
+
+  // What changed in an MCP tool — callback_data = "mcp:<pinId>:<definition>"
+  bot.callbackQuery(MCP_TOOL_CALLBACK_REGEX, async (ctx) => {
+    const tap = parseMcpToolTap(ctx.callbackQuery.data);
+    if (!tap) return;
+
+    const outcome = await handleMcpToolTap(transport, tap, String(ctx.from.id));
+    if (outcome.clearKeyboard) {
+      await editTappedMessage(
+        () => ctx.editMessageReplyMarkup({ reply_markup: clearedKeyboard() }),
+        "clear MCP tool keyboard",
+      );
+    }
+    await answerTap(ctx, outcome.toast);
+    if (outcome.clearKeyboard) await ctx.reply(outcome.toast);
   });
 
   // A skill draft's cards — callback_data = "draft:<draftId>:<approve|retry|abandon>:<parkSeq>"

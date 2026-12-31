@@ -1,6 +1,10 @@
-import { err, ok } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import type { McpToolPin } from "../../../../mcp/config.js";
+import { parseMcpToolTap } from "../../../../mcp/tool-keyboard.js";
+import { expectDefined } from "../../../../test/assertions.js";
 import { mkCtx, transportWith } from "../../../../test/telegram/command-fixtures.js";
+import type { TransportError } from "../../../transport-error.js";
 import { handleMcp } from "./mcp.js";
 
 describe("handleMcp", () => {
@@ -11,6 +15,8 @@ describe("handleMcp", () => {
     approvedToolCount?: number;
     enabled?: boolean;
     private?: boolean;
+    trusted?: boolean;
+    changedTools?: ReadonlyArray<string>;
     lastError?: string | null;
   }) {
     return {
@@ -24,12 +30,14 @@ describe("handleMcp", () => {
       },
       enabled: overrides.enabled ?? true,
       private: overrides.private ?? false,
+      trusted: overrides.trusted ?? false,
       approvalStatus: overrides.approvalStatus ?? "pending",
       lastConnectedAt: null,
       lastError: overrides.lastError ?? null,
       createdAt: new Date(),
       toolCount: overrides.toolCount ?? 0,
       approvedToolCount: overrides.approvedToolCount ?? 0,
+      changedTools: overrides.changedTools ?? [],
     };
   }
 
@@ -47,6 +55,7 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn().mockResolvedValue(ok([])),
         approveServer: vi.fn(),
+        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -81,6 +90,7 @@ describe("handleMcp", () => {
           ]),
         ),
         approveServer: vi.fn(),
+        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -99,6 +109,7 @@ describe("handleMcp", () => {
         id: "id-1",
         name: "github",
         approvalStatus: "pending",
+        config: { transport: "http", url: "https://github.example/mcp", headers: {} },
       }),
     );
     const transport = transportWith({
@@ -108,6 +119,7 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn(),
         approveServer: vi.fn(),
+        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -139,6 +151,7 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })])),
         approveServer,
+        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -148,50 +161,170 @@ describe("handleMcp", () => {
     expect(approveServer).toHaveBeenCalledWith("1", "id-github");
   });
 
-  it("approve <name> <tool> flips a single tool", async () => {
-    const approveTool = vi.fn().mockResolvedValue(ok(undefined));
-    const transport = transportWith({
-      mcp: {
-        toolBudget: vi.fn().mockReturnValue(25),
-        addServer: vi.fn(),
-        removeServer: vi.fn(),
-        listServers: vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })])),
-        approveServer: vi.fn(),
-        approveTool,
-        rejectTool: vi.fn(),
-      },
+  function pinned(overrides: Partial<McpToolPin>): McpToolPin {
+    return {
+      id: "019d0000-0000-7000-8000-000000000060",
+      serverId: "id-github",
+      toolName: "create_pr",
+      schemaHash: "ab".repeat(32),
+      schemaSnapshot: { description: "Open a PR", inputSchema: {} },
+      approvalStatus: "pending",
+      approvedSnapshot: null,
+      createdAt: new Date(0),
+      ...overrides,
+    };
+  }
+
+  async function approveTool(tool: Result<McpToolPin, TransportError>, server = "github") {
+    const approve = vi.fn().mockResolvedValue(ok({ toolName: "create_pr" }));
+    const getTool = vi.fn().mockResolvedValue(tool);
+    const listServers = vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: server })]));
+    const ctx = mkCtx(`approve ${server} create_pr`);
+    await handleMcp(transportWith({ mcp: { listServers, getTool, approveTool: approve } }), ctx);
+    return { approve, reply: ctx.reply };
+  }
+
+  it("approve <name> <tool> approves the definition it read", async () => {
+    const { approve, reply } = await approveTool(ok(pinned({})));
+    expect(approve).toHaveBeenCalledWith("1", {
+      pinId: pinned({}).id,
+      revision: pinned({}).schemaHash,
     });
-    const ctx = mkCtx("approve github create_pr");
-    await handleMcp(transport, ctx);
-    expect(approveTool).toHaveBeenCalledWith("1", "id-github", "create_pr");
-    expect(ctx.reply).toHaveBeenCalledWith(
-      expect.stringMatching(/Tool "github\.create_pr" approved/),
+    expect(reply).toHaveBeenCalledWith(expect.stringMatching(/Tool "github\.create_pr" approved/));
+  });
+
+  it("approve <name> <tool> only shows what changed in a tool approved before", async () => {
+    const { approve, reply } = await approveTool(
+      ok(pinned({ approvedSnapshot: { description: "Open a pull request", inputSchema: {} } })),
+    );
+
+    expect(approve).not.toHaveBeenCalled();
+    const [text, options] = expectDefined(reply.mock.calls[0], "reply");
+    expect(text).toContain('was: "Open a pull request"\n  now: "Open a PR"');
+    const data = options.reply_markup.inline_keyboard[0][0].callback_data;
+    expect(parseMcpToolTap(data)).toEqual({ pinId: pinned({}).id, revision: "ab".repeat(20) });
+  });
+
+  it("approve <name> <tool> approves at once what is as it was approved before", async () => {
+    const { approve } = await approveTool(
+      ok(pinned({ approvalStatus: "rejected", approvedSnapshot: pinned({}).schemaSnapshot })),
+    );
+    expect(approve).toHaveBeenCalledOnce();
+  });
+
+  it("pending lists more changed tools than one message holds", async () => {
+    const changedTools = Array.from({ length: 120 }, (_, i) => `${"x".repeat(50)}_${i}`);
+    const server = mcpServerStatus({ name: "github", toolCount: 120, changedTools });
+    const ctx = mkCtx("pending");
+    await handleMcp(
+      transportWith({ mcp: { listServers: vi.fn().mockResolvedValue(ok([server])) } }),
+      ctx,
+    );
+    const sent = ctx.reply.mock.calls.map(([text]) => String(text));
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent.every((text) => text.length <= 4096)).toBe(true);
+    expect(sent.join("")).toContain("_119");
+  });
+
+  it("shows a long change whole, with the button under its last part", async () => {
+    const description = `${"x".repeat(9_000)}END`;
+    const { reply } = await approveTool(
+      ok(
+        pinned({
+          schemaSnapshot: { description, inputSchema: {} },
+          approvedSnapshot: { description: "short", inputSchema: {} },
+        }),
+      ),
+    );
+    const sent = reply.mock.calls.map(([text]) => String(text));
+    expect(sent.every((text) => text.length <= 4096)).toBe(true);
+    expect(sent.join("").replaceAll("\n", "")).toContain(description);
+    expect(reply.mock.calls.map(([, options]) => options !== undefined)).toEqual(
+      sent.map((_, i) => i === sent.length - 1),
     );
   });
 
-  it("approve <name> <typo> surfaces mcp_tool_not_found instead of false-positive success", async () => {
-    const approveTool = vi
-      .fn()
-      .mockResolvedValue(
-        err({ code: "mcp_tool_not_found" as const, serverId: "id-github", toolName: "typo" }),
+  it.each([
+    ["github", "report$year", "\ncogmo mcp approve -- github 'report$year'"],
+    ["github", "'".repeat(1_018), "on the server, `cogmo mcp approve` takes it."],
+    ["a".repeat(3_900), "create_pr", "on the server, `cogmo mcp approve` takes it."],
+  ])(
+    "names the server's command for a change too long to show: %.12s %.12s",
+    async (server, toolName, ending) => {
+      const { reply } = await approveTool(
+        ok(
+          pinned({
+            toolName,
+            schemaSnapshot: { description: "x".repeat(50_000), inputSchema: {} },
+            approvedSnapshot: { description: "short", inputSchema: {} },
+          }),
+        ),
+        server,
       );
-    const transport = transportWith({
-      mcp: {
-        toolBudget: vi.fn().mockReturnValue(25),
-        addServer: vi.fn(),
-        removeServer: vi.fn(),
-        listServers: vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })])),
-        approveServer: vi.fn(),
-        approveTool,
-        rejectTool: vi.fn(),
-      },
-    });
-    const ctx = mkCtx("approve github typo");
-    await handleMcp(transport, ctx);
-    expect(approveTool).toHaveBeenCalledWith("1", "id-github", "typo");
-    expect(ctx.reply).toHaveBeenCalledWith(
-      expect.stringMatching(/Tool "typo" not found on server/),
+      const sent = reply.mock.calls.map(([text]) => String(text));
+      expect(sent).toEqual([expect.stringMatching(/can't be approved here/)]);
+      expect(sent[0]?.endsWith(ending)).toBe(true);
+      expect(sent.every((text) => text.length <= 4096)).toBe(true);
+      expect(reply.mock.calls.every(([, options]) => options === undefined)).toBe(true);
+    },
+  );
+
+  it("approve <name> <typo> says there is no such tool", async () => {
+    const { approve, reply } = await approveTool(
+      err({ code: "mcp_tool_not_found", serverId: "id-github", toolName: "create_pr" }),
     );
+    expect(approve).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith(
+      expect.stringMatching(/Tool "create_pr" not found on server/),
+    );
+  });
+
+  it("confirms a server whose name repeats past one message", async () => {
+    const name = "a".repeat(1_100);
+    const ctx = mkCtx(`add ${name} {"transport":"stdio","command":"x"}`);
+    const addServer = vi.fn().mockResolvedValue(ok(mcpServerStatus({ name })));
+    await handleMcp(transportWith({ mcp: { addServer } }), ctx);
+    const sent = ctx.reply.mock.calls.map(([text]) => String(text));
+    expect(sent.every((text) => text.length <= 4096)).toBe(true);
+    expect(sent.join("")).toContain(`Then run /mcp approve ${name}.`);
+  });
+
+  it("list and add say that a stdio server must be trusted first", async () => {
+    const servers = [
+      mcpServerStatus({ name: "local" }),
+      mcpServerStatus({ name: "known", trusted: true }),
+    ];
+    const list = mkCtx("list");
+    await handleMcp(
+      transportWith({ mcp: { listServers: vi.fn().mockResolvedValue(ok(servers)) } }),
+      list,
+    );
+    const listed = String(list.reply.mock.calls[0]?.[0]);
+    expect(listed).toContain("cogmo mcp trust local");
+    expect(listed).not.toContain("cogmo mcp trust known");
+
+    const add = mkCtx('add local {"transport":"stdio","command":"x","args":[],"env":{}}');
+    await handleMcp(
+      transportWith({ mcp: { addServer: vi.fn().mockResolvedValue(ok(servers[0])) } }),
+      add,
+    );
+    expect(add.reply).toHaveBeenCalledWith(expect.stringContaining("cogmo mcp trust local"));
+  });
+
+  it("pending names the tools that changed", async () => {
+    const server = mcpServerStatus({
+      name: "github",
+      approvalStatus: "approved",
+      toolCount: 2,
+      approvedToolCount: 1,
+      changedTools: ["create_pr"],
+    });
+    const ctx = mkCtx("pending");
+    await handleMcp(
+      transportWith({ mcp: { listServers: vi.fn().mockResolvedValue(ok([server])) } }),
+      ctx,
+    );
+    expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("approved: create_pr"));
   });
 
   it("reject requires both name and tool", async () => {
@@ -209,6 +342,7 @@ describe("handleMcp", () => {
         removeServer,
         listServers: vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })])),
         approveServer: vi.fn(),
+        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -242,6 +376,7 @@ describe("handleMcp", () => {
           ]),
         ),
         approveServer: vi.fn(),
+        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -262,6 +397,7 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn().mockResolvedValue(err({ code: "mcp_disabled" as const })),
         approveServer: vi.fn(),
+        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },

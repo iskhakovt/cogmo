@@ -20,6 +20,7 @@ function stdioServer(command: string, args: string[]): McpServer {
     enabled: true,
     approvalStatus: "approved",
     private: false,
+    trusted: false,
     lastConnectedAt: null,
     lastError: null,
     createdAt: new Date(),

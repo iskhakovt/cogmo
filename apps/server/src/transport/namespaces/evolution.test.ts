@@ -159,7 +159,7 @@ describe("evolution namespace", () => {
       eventId: "evt-99",
       corrections: { extracted: 1, reinforced: 2, promoted: 3, retired: 6, reset: 9 },
       memories: { extracted: 4, skippedForUnseenRules: 1 },
-      drained: { drained: 5, withheld: 7, deferredToFirstParty: 8 },
+      drained: { drained: 5, withheld: 7, deferredToFirstParty: 8, unclassified: 9 },
       turns: {
         corrections: { remaining: 4, modelCalls: 3 },
         memories: { remaining: 6, modelCalls: 3 },
@@ -182,6 +182,7 @@ describe("evolution namespace", () => {
       withheld: 7,
       skippedForUnseenRules: 1,
       deferredToFirstParty: 8,
+      unclassified: 9,
       ruleChanges: { extracted: 1, reinforced: 2, promoted: 3, retired: 6, reset: 9 },
       // The two phases read the same turns, so the larger count is the turns left.
       turnsLeft: 6,

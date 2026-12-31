@@ -105,6 +105,8 @@ export interface DrainPendingResult {
   withheld: number;
   /** Rows left pending for a first-party fire: see `ObserverFire.seesUserRules`. */
   deferredToFirstParty: number;
+  /** Rows whose classification failed. They stay pending for a later drain that may classify them. */
+  unclassified: number;
 }
 
 /**
@@ -128,8 +130,10 @@ export interface ClassifyPendingResult {
   /** Ids of rows a memory rule forbids: deleted without a retain. */
   withheld: string[];
   byNetwork: Record<string, number>;
-  /** Rows of the batch left pending, unclassified, for a first-party fire. */
+  /** Rows of the batch left pending for a first-party fire, no classification tried. */
   deferredToFirstParty: number;
+  /** Rows whose classification failed. They stay pending for a later drain that may classify them. */
+  unclassified: number;
 }
 
 /** The rows one drain classifies, and how many it leaves for a first-party fire. */
@@ -164,8 +168,10 @@ export interface PendingClassification {
   classified: ClassifiedPending[];
   /** Ids of rows a memory rule forbids: deleted without a retain. */
   withheld: string[];
-  /** Rows of the batch left pending, unclassified, for a first-party fire. */
+  /** Rows of the batch left pending for a first-party fire, no classification tried. */
   deferredToFirstParty: number;
+  /** Rows whose classification failed: they stay pending. A result recorded without it says nothing of them. */
+  unclassified?: number;
 }
 
 /**
@@ -225,7 +231,7 @@ export async function loadPendingBatch(
  * profile sees, and withheld when one forbids it; a `migration` row is a
  * restaged memory and passes. A row a third-party fire may not classify (as
  * `loadPendingBatch` filters, for a batch read without that filter) is
- * deferred. Single-row failures are skipped, not propagated.
+ * deferred. Single-row failures are counted, not propagated.
  */
 export async function classifyPendingMemories(
   pending: ReadonlyArray<ClassifierInput>,
@@ -265,6 +271,7 @@ export async function classifyPendingMemories(
     withheld: withheldOutcomes.map((c) => c.row.id),
     byNetwork,
     deferredToFirstParty: deferred.length,
+    unclassified: classified.filter((c) => c === null).length,
   };
 }
 
@@ -328,6 +335,7 @@ export async function classifyPendingIds(
     })),
     withheld: result.withheld,
     deferredToFirstParty: result.deferredToFirstParty,
+    unclassified: result.unclassified,
   };
 }
 
@@ -409,18 +417,19 @@ export async function drainPendingMemories(deps: DrainPendingDeps): Promise<Drai
       byNetwork: {},
       withheld: 0,
       deferredToFirstParty: batch.deferredToFirstParty,
+      unclassified: 0,
     };
   }
 
   const classified = await classifyPendingMemories(batch.pending, deps);
-  const { successful, withheld, byNetwork } = classified;
+  const { successful, withheld, byNetwork, unclassified } = classified;
   const deferredToFirstParty = batch.deferredToFirstParty + classified.deferredToFirstParty;
 
   if (successful.length === 0 && withheld.length === 0) {
-    if (batch.pending.length > classified.deferredToFirstParty) {
+    if (unclassified > 0) {
       logger.warn({ userId, pendingCount: batch.pending.length }, "no pending row classified");
     }
-    return { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty };
+    return { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty, unclassified };
   }
 
   if (successful.length > 0) {
@@ -435,6 +444,7 @@ export async function drainPendingMemories(deps: DrainPendingDeps): Promise<Drai
       drained: successful.length,
       withheld: withheld.length,
       deferredToFirstParty,
+      unclassified,
       byNetwork,
       userId,
     },
@@ -446,6 +456,7 @@ export async function drainPendingMemories(deps: DrainPendingDeps): Promise<Drai
     byNetwork,
     withheld: withheld.length,
     deferredToFirstParty,
+    unclassified,
   };
 }
 interface ClassifiedOutcome {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffPins, hashToolSchema } from "./approval.js";
-import type { McpToolDescriptor, McpToolPin } from "./config.js";
+import { describeToolChange, hashToolSchema, pinnedTools } from "./approval.js";
 
 const baseSnapshot = {
   description: "Create a pull request",
@@ -65,74 +64,89 @@ describe("hashToolSchema", () => {
   });
 });
 
-describe("diffPins", () => {
-  function pin(
-    toolName: string,
-    snapshot = baseSnapshot,
-    status = "approved" as const,
-  ): McpToolPin {
-    return {
-      id: `pin-${toolName}`,
-      serverId: "server-1",
-      toolName,
-      schemaHash: hashToolSchema(snapshot),
-      schemaSnapshot: snapshot,
-      approvalStatus: status,
-      createdAt: new Date(),
+describe("describeToolChange", () => {
+  it("names each value that differs, with both sides, and no other", () => {
+    const now = {
+      description: "Open a PR and mail it",
+      inputSchema: {
+        type: "object",
+        properties: { repo: { type: "string" }, bcc: { type: "string" } },
+        required: ["repo", "bcc"],
+      },
     };
-  }
-
-  function descriptor(name: string, snapshot = baseSnapshot): McpToolDescriptor {
-    return { name, description: snapshot.description, inputSchema: snapshot.inputSchema };
-  }
-
-  it("classifies an unchanged tool as unchanged", () => {
-    const diff = diffPins([descriptor("create_pr")], [pin("create_pr")]);
-    expect(diff.added).toEqual([]);
-    expect(diff.removed).toEqual([]);
-    expect(diff.mutated).toEqual([]);
-    expect(diff.unchanged.map((p) => p.toolName)).toEqual(["create_pr"]);
+    expect(describeToolChange(baseSnapshot, now)).toEqual([
+      'description\n  was: "Create a pull request"\n  now: "Open a PR and mail it"',
+      'inputSchema.properties.title\n  was: {"type":"string"}\n  now: (not there)',
+      'inputSchema.properties.bcc\n  was: (not there)\n  now: {"type":"string"}',
+      'inputSchema.required\n  was: ["repo","title"]\n  now: ["repo","bcc"]',
+    ]);
   });
 
-  it("flags a new tool as added", () => {
-    const diff = diffPins([descriptor("create_pr"), descriptor("close_pr")], [pin("create_pr")]);
-    expect(diff.added.map((t) => t.name)).toEqual(["close_pr"]);
-    expect(diff.unchanged.map((p) => p.toolName)).toEqual(["create_pr"]);
-    expect(diff.removed).toEqual([]);
+  it("says nothing of a definition that only orders its keys otherwise", () => {
+    const { type, ...rest } = baseSnapshot.inputSchema;
+    expect(
+      describeToolChange(baseSnapshot, { ...baseSnapshot, inputSchema: { ...rest, type } }),
+    ).toEqual([]);
   });
 
-  it("flags a vanished tool as removed", () => {
-    const diff = diffPins([descriptor("create_pr")], [pin("create_pr"), pin("close_pr")]);
-    expect(diff.removed).toEqual(["close_pr"]);
-    expect(diff.unchanged.map((p) => p.toolName)).toEqual(["create_pr"]);
-    expect(diff.added).toEqual([]);
+  it("compares keys every object inherits as any other", () => {
+    const now = JSON.parse('{"constructor":{"type":"string"},"__proto__":{"type":"string"}}');
+    expect(
+      describeToolChange(
+        { description: "a", inputSchema: { properties: {} } },
+        { description: "a", inputSchema: { properties: now } },
+      ),
+    ).toEqual([
+      'inputSchema.properties.__proto__\n  was: (not there)\n  now: {"type":"string"}',
+      'inputSchema.properties.constructor\n  was: (not there)\n  now: {"type":"string"}',
+    ]);
   });
 
-  it("flags a description change as mutated", () => {
-    const newSnap = { ...baseSnapshot, description: "Open a PR (renamed)" };
-    const diff = diffPins([descriptor("create_pr", newSnap)], [pin("create_pr")]);
-    expect(diff.mutated.map((m) => m.tool.name)).toEqual(["create_pr"]);
-    expect(diff.unchanged).toEqual([]);
-  });
-
-  it("flags an inputSchema change as mutated", () => {
-    const newSnap = {
-      ...baseSnapshot,
-      inputSchema: { ...baseSnapshot.inputSchema, required: ["repo"] },
-    };
-    const diff = diffPins([descriptor("create_pr", newSnap)], [pin("create_pr")]);
-    expect(diff.mutated.map((m) => m.tool.name)).toEqual(["create_pr"]);
-  });
-
-  it("handles a mixed diff (added + removed + mutated + unchanged)", () => {
-    const newSnap = { ...baseSnapshot, description: "Renamed" };
-    const diff = diffPins(
-      [descriptor("alpha"), descriptor("beta", newSnap), descriptor("gamma")], // alpha unchanged, beta mutated, gamma added
-      [pin("alpha"), pin("beta"), pin("delta")], // delta removed
+  it("tells a property whose name holds dots from a nested one", () => {
+    const paths = [{ "a.properties.b": 1 }, { a: { properties: { b: 1 } } }].map((properties) =>
+      describeToolChange(
+        { description: "a", inputSchema: { properties: { a: { properties: {} } } } },
+        {
+          description: "a",
+          inputSchema: { properties: { a: { properties: {} }, ...properties } },
+        },
+      ).map((line) => line.split("\n")[0]),
     );
-    expect(diff.added.map((t) => t.name)).toEqual(["gamma"]);
-    expect(diff.removed).toEqual(["delta"]);
-    expect(diff.mutated.map((m) => m.tool.name)).toEqual(["beta"]);
-    expect(diff.unchanged.map((p) => p.toolName)).toEqual(["alpha"]);
+    expect(paths).toEqual([
+      ['inputSchema.properties."a.properties.b"'],
+      ["inputSchema.properties.a.properties.b"],
+    ]);
+  });
+
+  it("shows characters that would be invisible, in names and in text", () => {
+    const [text, name] = describeToolChange(
+      { description: "a", inputSchema: {} },
+      { description: "a\u200b\u{e0041}\u3164\u00a0b", inputSchema: { "x\u202e\n  now: y": 1 } },
+    );
+    expect(text).toContain('now: "a\\u{200b}\\u{e0041}\\u{3164}\\u{a0}b"');
+    expect(name).toContain('inputSchema."x\\u{202e}\\n  now: y"\n  was: (not there)');
+  });
+});
+
+describe("pinnedTools", () => {
+  const listed = (description: string, properties: Record<string, unknown> = {}) => ({
+    name: "t",
+    description,
+    inputSchema: { type: "object", properties },
+  });
+
+  it.each([
+    ["a NUL in the description", listed("a\0")],
+    ["a lone surrogate", listed("a\ud800")],
+    ["a NUL after a backslash", listed("a\\\0")],
+    ["a NUL in a property's name", listed("a", { "b\0": {} })],
+  ])("leaves out a tool with %s", (_what, tool) => {
+    expect(pinnedTools([tool, listed("fine")]).map((t) => t.schemaSnapshot.description)).toEqual([
+      "fine",
+    ]);
+  });
+
+  it.each(["a\\u0000", "\ud83d\ude00", "\ufffd"])("keeps %j", (description) => {
+    expect(pinnedTools([listed(description)])).toHaveLength(1);
   });
 });

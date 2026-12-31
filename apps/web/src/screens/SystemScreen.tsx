@@ -119,11 +119,12 @@ function EvolutionPanel({ onSelect }: { onSelect: (event: EvolutionEventEntry) =
   );
 }
 
-/** The staged rows a fire withheld or deferred, as the `/learned` digest notes them. */
+/** The staged rows a fire withheld, deferred or couldn't classify, as the `/learned` digest notes them. */
 function memoryNotes(drained: EvolutionEventEntry["payload"]["drained"]): string | null {
   const notes = [
     ...(drained.withheld > 0 ? [`${drained.withheld} withheld`] : []),
     ...(drained.deferredToFirstParty > 0 ? [`${drained.deferredToFirstParty} deferred`] : []),
+    ...(drained.unclassified > 0 ? [`${drained.unclassified} not classified`] : []),
   ];
   return notes.length > 0 ? ` (${notes.join(", ")})` : null;
 }
@@ -193,6 +194,7 @@ function EvolutionDetail({ event }: { event: EvolutionEventEntry }) {
             <Field label="drained" value={drained.drained} />
             <Field label="withheld" value={drained.withheld} />
             <Field label="deferred to a first-party fire" value={drained.deferredToFirstParty} />
+            <Field label="classification failed, still pending" value={drained.unclassified} />
             <NetworkField byNetwork={drained.byNetwork} />
           </>
         )}
