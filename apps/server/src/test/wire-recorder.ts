@@ -18,9 +18,17 @@
 
 import * as R from "remeda";
 import { z } from "zod";
-import { redactHeaders } from "../llm/logging-fetch.js";
 
 type JsonObject = Record<string, unknown>;
+
+const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
+  "authorization",
+  "x-api-key",
+  "anthropic-api-key",
+  "openrouter-api-key",
+  "proxy-authorization",
+  "cookie",
+]);
 
 export interface WireRequest {
   url: string;
@@ -175,7 +183,12 @@ export function createWireRecorder(inner?: typeof fetch, opts?: WireRecorderOpti
       request: {
         url: original.url,
         method: original.method,
-        headers: redactHeaders(headers),
+        headers: Object.fromEntries(
+          [...headers].map(([name, value]) => [
+            name,
+            CREDENTIAL_HEADERS.has(name) ? "[REDACTED]" : value,
+          ]),
+        ),
         body: sentBody,
       },
       response,
