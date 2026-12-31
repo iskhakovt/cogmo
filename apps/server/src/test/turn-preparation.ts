@@ -39,7 +39,7 @@ import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { inboundMessages } from "../transport/store/schema.js";
 import { seedConversation, seedSession, TEST_MODEL } from "./agent-store-fixtures.js";
-import { expectDefined } from "./assertions.js";
+import { expectDefined, expectOk } from "./assertions.js";
 import {
   mockAttachmentStore,
   mockDeliveryRouter,
@@ -322,6 +322,27 @@ export async function offerEveryTool(db: Database, prep: Pick<TurnPreparation, "
     .update(profiles)
     .set({ toolSet: ["*"] })
     .where(eq(profiles.id, prep.stamp.profileId));
+}
+
+/** Move the seeded profile to a class of its own user's, as `/profile class` does. */
+export async function moveToClass(
+  tx: Transactor,
+  prep: Pick<TurnPreparation, "conversationId" | "stamp">,
+  profileClass: string,
+): Promise<void> {
+  const store = new DrizzleAgentStore();
+  const { profileId } = prep.stamp;
+  await tx(async (trx) => {
+    const { userId } = expectDefined(
+      await store.getConversation(trx, prep.conversationId),
+      "conversation",
+    );
+    // An org profile has no class.
+    await trx.update(profiles).set({ userId }).where(eq(profiles.id, profileId));
+    const params = { userId, name: profileClass, description: "a class" };
+    expectOk(await store.createProfileClass(trx, params));
+    expectOk(await store.setProfileClass(trx, profileId, profileClass));
+  });
 }
 
 /** How many rows each table `prepareTurn` writes holds. */

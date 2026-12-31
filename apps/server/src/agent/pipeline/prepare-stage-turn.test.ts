@@ -8,6 +8,7 @@ import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { J, O, type SeededRun, stageRunHarness } from "../../test/stage-runs.js";
 import {
+  moveToClass,
   OVER_BUDGET,
   offerEveryTool,
   preparationRowCounts,
@@ -213,6 +214,19 @@ describe("prepareStageTurn", () => {
       turnContexts: 1,
       turnInputs: 1,
     });
+  });
+
+  it("records the class the stage speaks as", async () => {
+    const { deps, turnId, prep } = await openStage();
+    await moveToClass(tx, prep, "sealed");
+
+    expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));
+
+    const { userMessageId } = await readOpenTurn(tx, turnId);
+    const origin = await tx((trx) =>
+      store.getTurnOriginByMessage(trx, expectDefined(userMessageId, "user row")),
+    );
+    expect(origin).toEqual({ kind: "class", name: "sealed" });
   });
 
   it("recalls no memory, and pushes nothing", async () => {

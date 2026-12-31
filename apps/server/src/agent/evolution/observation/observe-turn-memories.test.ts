@@ -51,15 +51,15 @@ const OPERATOR_RULE: MemoryRule = { rule: "Keep facts short.", profileId: null, 
 
 const SAID = "My homelab IP is 10.0.10.10, and where is the NAS?";
 
-/** The turn: the user's question, a tool round, and the reply. */
-function turnRows(earlier: ReadonlyArray<TurnMessage>): TurnMessage[] {
+/** The turn: the user's question, a round of `tool`, and the reply. */
+function turnRows(earlier: ReadonlyArray<TurnMessage>, tool = "dns_lookup"): TurnMessage[] {
   return [
     ...earlier,
     { id: "msg-1", role: "user", content: SAID, cursor: CURSOR },
     {
       id: "msg-2",
       role: "assistant",
-      content: [{ type: "tool_use", id: "t1", name: "dns_lookup", input: { q: "nas" } }],
+      content: [{ type: "tool_use", id: "t1", name: tool, input: { q: "nas" } }],
       cursor: CURSOR,
     },
     {
@@ -320,6 +320,20 @@ describe("observeTurnMemories", () => {
     expect(await run()).toMatchObject({ kind: "applied", droppedNoEvidence: 0 });
     expect(storedExtraction(store).items).toEqual([NAS]);
   });
+
+  it.each(["memory_recall", "memory_reflect"])(
+    "neither shows the model what %s returned nor keeps a fact that quotes it",
+    async (tool) => {
+      const { provider, store, run } = setup({
+        provider: answering([HOMELAB, NAS]),
+        store: { listTurnMessages: vi.fn().mockResolvedValue(turnRows([], tool)) },
+      });
+
+      expect(await run()).toMatchObject({ kind: "applied", droppedNoEvidence: 1 });
+      expect(sentTurn(provider)).not.toContain("nas.lan");
+      expect(storedExtraction(store).items).toEqual([HOMELAB]);
+    },
+  );
 
   it("sends the turn alone when no turn was answered before it", async () => {
     const { store, provider, run } = setup({ provider: answering([]) });

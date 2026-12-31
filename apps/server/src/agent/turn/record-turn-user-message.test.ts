@@ -6,7 +6,7 @@ import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { messages, turns } from "../store/schema.js";
+import { messages, turnOrigins, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 
@@ -69,7 +69,7 @@ function record(conv: Seeded, turnId: string, cursor: string, generation = 0) {
       conversationId: conv.conversationId,
       turnId,
       generation,
-      origin: { kind: "unclassed" },
+      origin: { kind: "class", name: "sealed" },
       row: { ...conv.stamp, content: "fire", lastInboundMessageId: cursor },
     },
   );
@@ -94,6 +94,14 @@ describe("recordTurnUserMessage", () => {
     });
     const [turn] = await db.select().from(turns);
     expect(turn?.userMessageId).toBe(first.userMessageId);
+    expect(await db.select().from(turnOrigins)).toEqual([
+      expect.objectContaining({
+        conversationId: conv.conversationId,
+        turnCursor: row,
+        origin: "class",
+        profileClass: "sealed",
+      }),
+    ]);
   });
 
   it("writes nothing for a turn that failed before its user row", async () => {
@@ -110,6 +118,7 @@ describe("recordTurnUserMessage", () => {
     const outcome = await record(conv, turnId, row);
 
     expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "turn_settled" });
+    expect(await db.select().from(turnOrigins)).toEqual([]);
     expect(await db.select().from(messages)).toEqual([]);
   });
 

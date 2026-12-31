@@ -14,6 +14,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import {
   admitScheduledTurn,
+  moveToClass,
   OVER_BUDGET,
   offerEveryTool,
   preparationRowCounts,
@@ -294,6 +295,27 @@ describe("prepareTurn", () => {
     await expect(tx((trx) => store.getTurnInputs(trx, turnId))).resolves.toMatchObject({
       pins: { compactionCutoff: ids[2], viewRewrite: null },
     });
+  });
+
+  it.each([
+    { rerun: "under the same class", moved: null, origin: { kind: "class", name: "sealed" } },
+    // Its view holds the class it began under and the one it was built under.
+    { rerun: "once the profile changed class", moved: "open", origin: { kind: "unknown" } },
+  ])("has one origin when re-run $rerun: $origin.kind", async ({ moved, origin }) => {
+    const prep = await turnPreparation(tx);
+    await moveToClass(tx, prep, "sealed");
+    prep.countTokens.mockRejectedValueOnce(httpError(503));
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question");
+    await prepareTurn(prep.deps, { turnId, generation: 0 });
+    if (moved !== null) await moveToClass(tx, prep, moved);
+
+    expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+
+    const { userMessageId } = await readOpenTurn(tx, turnId);
+    const read = await tx((trx) =>
+      store.getTurnOriginByMessage(trx, expectDefined(userMessageId, "user row")),
+    );
+    expect(read).toEqual(origin);
   });
 
   it("skips transcription on a re-run once the user row is written", async () => {

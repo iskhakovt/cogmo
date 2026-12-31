@@ -47,6 +47,40 @@ describe("renderTurn", () => {
     expect(turn.userText).toBe("second write");
   });
 
+  it("leaves out what the turn read back from memory, and keeps another tool's result", () => {
+    const call = (id: string, name: string) => ({
+      type: "tool_use" as const,
+      id,
+      name,
+      input: { query: "tea" },
+    });
+    const result = (toolUseId: string, content: string) => ({
+      type: "tool_result" as const,
+      toolUseId,
+      content,
+    });
+    const turn = renderTurn(
+      [
+        row("user", "What do I drink?"),
+        row("assistant", [
+          call("t1", "memory_recall"),
+          call("t2", "web_search"),
+          call("t3", "memory_reflect"),
+        ]),
+        row("user", [
+          result("t1", "drinks green tea"),
+          result("t2", "tea is a drink"),
+          result("t3", "prefers tea to coffee"),
+        ]),
+      ],
+      CURSOR,
+    );
+
+    expect(quotes("tea is a drink", turn.transcript)).toBe(true);
+    expect(quotes("drinks green tea", turn.transcript)).toBe(false);
+    expect(quotes("prefers tea to coffee", turn.transcript)).toBe(false);
+  });
+
   it("leaves forwarded text, image labels and attachment notes out of the user's text", () => {
     const rows = [
       row("user", [

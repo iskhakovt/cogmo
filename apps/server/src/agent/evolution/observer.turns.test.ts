@@ -18,7 +18,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { MemoryOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { messages, steeringRules } from "../store/schema.js";
+import { messages, steeringRules, turnOrigins } from "../store/schema.js";
 import { type ObserverRun, observerSteps, runObserver } from "./observer.js";
 import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
 
@@ -429,6 +429,55 @@ describe("runObserver over the facts it has already retained", () => {
       ["profile_class:sealed"],
       ["origin:unclassed"],
       [],
+    ]);
+  });
+
+  it("retains a stored extraction under its turn's class once the profile has another", async () => {
+    const seeded = await seedConversation();
+    const event = { data: { conversationId: seeded.conversationId } };
+    const sealed: MemoryOrigin = { kind: "class", name: "sealed" };
+    await seedTurn(seeded, "My homelab IP is 10.0.10.10.", "Noted.", undefined, undefined, sealed);
+    const memory = {
+      retainBatch: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("unreachable"))
+        .mockResolvedValue(undefined),
+    };
+    const observerDeps = deps(
+      scriptedProvider([], () => [HOMELAB_FACT]),
+      memory,
+    );
+    const run = (runId: string) => fire(event, observerDeps, { triggeredBy: "idle", runId });
+
+    // The model answered, and Hindsight took nothing. The profile has no class by the next fire.
+    await run("run-1").catch(() => undefined);
+    await run("run-2");
+
+    expect(memory.retainBatch).toHaveBeenCalledTimes(2);
+    expect(retained(memory).map((i) => i.tags?.slice(3))).toEqual([
+      ["profile_class:sealed"],
+      ["profile_class:sealed"],
+    ]);
+  });
+
+  it("leaves the facts of a turn older than the record without an origin", async () => {
+    const seeded = await seedConversation();
+    const event = { data: { conversationId: seeded.conversationId } };
+    await seedTurn(seeded, "My homelab IP is 10.0.10.10.", "Noted.");
+    await db.delete(turnOrigins);
+    const memory = { retainBatch: vi.fn().mockResolvedValue(undefined) };
+
+    await fire(
+      event,
+      deps(
+        scriptedProvider([], () => [HOMELAB_FACT]),
+        memory,
+      ),
+      { triggeredBy: "idle", runId: "run-1" },
+    );
+
+    expect(retained(memory).map((i) => i.tags)).toEqual([
+      ["network:world", "compartment:technical", "trust:first-party"],
     ]);
   });
 

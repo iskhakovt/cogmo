@@ -11,6 +11,7 @@ import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
   makePipelineTurn,
+  moveToClass,
   offerEveryTool,
   preparedTurn,
   type TurnPreparation,
@@ -759,6 +760,17 @@ describe("toolCall", () => {
 
       expect(drained + (await pendingRows(userId)).length).toBe(1);
       expect(await row(turnId)).toMatchObject({ status: "settled", lease: 12 });
+    });
+
+    it("stages the origin the turn was prepared under, not the class its profile has by then", async () => {
+      const { prep, turnId, deps } = await awaitingRetain(async () => {});
+      await moveToClass(tx, prep, "sealed");
+
+      expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+
+      expect(await pendingRows(await userOf(prep))).toEqual([
+        expect.objectContaining({ content: "the user likes tea", origin: { kind: "unclassed" } }),
+      ]);
     });
 
     it("stages nothing from a late attempt whose call a larger lease settled", async () => {
