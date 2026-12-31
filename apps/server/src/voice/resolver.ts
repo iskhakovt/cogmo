@@ -18,7 +18,7 @@
 
 import { createHash } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
-import type { AgentStore } from "../agent/store/index.js";
+import type { VoiceConfigStore } from "../agent/store/index.js";
 import type { SttProviderTypeValue, TtsProviderTypeValue } from "../agent/store/schema.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
@@ -38,8 +38,8 @@ export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promis
 
 export interface DbVoiceResolverDeps {
   runInTx: Transactor;
-  agentStore: AgentStore;
-  secretsStore: SecretsStore;
+  agentStore: Pick<VoiceConfigStore, "getVoiceConfig">;
+  secretsStore: Pick<SecretsStore, "getSecretById">;
   /** Custom fetch propagated to providers — used by integration tests. */
   fetch?: FetchLike;
 }

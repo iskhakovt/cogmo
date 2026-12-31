@@ -1051,6 +1051,20 @@
       "when": 1798724887933,
       "tag": "0149_observation_rejected",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1798741247342,
+      "tag": "0150_contradicted_by_message",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1798742724900,
+      "tag": "0151_wildcard_is_null_handle",
+      "breakpoints": true
     }
   ]
 }

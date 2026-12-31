@@ -43,7 +43,7 @@ dependency-cruiser runs in CI beside the other linters, with four rules:
 
 A generated baseline records the violations that exist, so only new ones fail. It keeps the Drizzle uses outside stores that have a reason, such as checks that run before migration.
 
-The check doesn't cover type-only imports, one feature importing another, `agent/` importing `transport/` (until step P), adapters importing features (until step J), or whether a caller applies a rule, which only tests show. The workflow bundle and replay tests cover Temporal.
+The check doesn't cover test files, type-only imports, one feature importing another, `agent/` importing `transport/` (until step P), adapters importing features (until step J), or whether a caller applies a rule, which only tests show. The workflow bundle and replay tests cover Temporal.
 
 ## Steps A to H `[confirmed]`
 

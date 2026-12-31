@@ -123,7 +123,7 @@ stateDiagram-v2
 
 **Keys.** A turn's rule writes commit with its row's move to `applied`, so a correction counts once per turn that carries it, however many fires read the conversation. One extraction moves a rule once: a contradiction wins over a reinforcement, and repeats collapse.
 
-`steering_rules.contradicted_in_turn_id` keys a contradiction on the turn. The first contradiction of a rule still learning resets it and records the turn. One from any other turn, in this conversation or another, retires it, unless the rule was stated since. One from the recorded turn changes nothing. A turn read late is weighed by its own date ([Read late](#read-late)).
+`steering_rules.contradicted_in_turn_id` keys a contradiction on the turn, by its first message, so a rule doesn't depend on the Observer's rows. The first contradiction of a rule still learning resets it and records the turn. One from any other turn, in this conversation or another, retires it, unless the rule was stated since. One from the recorded turn changes nothing. A turn read late is weighed by its own date ([Read late](#read-late)).
 
 <a id="slice-2a"></a>
 
