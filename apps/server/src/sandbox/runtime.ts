@@ -9,23 +9,34 @@ import type { DockerFacade } from "./docker-facade.js";
  */
 export const OCI_RUNTIME = "runc";
 
-const SecurityOptionsSchema = z.object({
+const DaemonInfoSchema = z.object({
   SecurityOptions: z.array(z.string()).nullable(),
+  ID: z.string().min(1).nullable().catch(null),
 });
 
+/** What boot and the proxy read of a daemon. */
+export interface DaemonInfo {
+  rootless: boolean;
+  /** The daemon's own id, the same over any address it answers on; null when it gives none. */
+  id: string | null;
+}
+
 /**
- * Whether a daemon runs rootless, from its `GET /info` body: `name=rootless`
+ * A daemon's id, and whether it runs rootless, from its `GET /info` body: `name=rootless`
  * among its `SecurityOptions`. Docker always sends the key, as `null` for an
  * empty list, and a rootless daemon's list always holds `name=rootless`, so
  * `null` reads as rootful. A body without the key as a list of strings or
  * `null` says neither, so it is `malformed`: that includes the `Buffer`
  * dockerode answers with for a body that isn't JSON, or is JSON `null`.
  */
-export function rootlessFromInfo(
+export function daemonFromInfo(
   info: unknown,
-): Result<boolean, { kind: "malformed"; message: string }> {
-  const parsed = SecurityOptionsSchema.safeParse(info);
-  if (parsed.success) return ok((parsed.data.SecurityOptions ?? []).includes("name=rootless"));
+): Result<DaemonInfo, { kind: "malformed"; message: string }> {
+  const parsed = DaemonInfoSchema.safeParse(info);
+  if (parsed.success) {
+    const { SecurityOptions, ID } = parsed.data;
+    return ok({ rootless: (SecurityOptions ?? []).includes("name=rootless"), id: ID });
+  }
   const issues = parsed.error.issues.map((issue) =>
     issue.path.length === 0 ? issue.message : `${issue.message} at ${issue.path.join(".")}`,
   );

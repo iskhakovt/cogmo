@@ -1,6 +1,5 @@
 import { and, asc, count, eq, inArray, isNull, notExists, or, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { pendingMemories, profiles } from "./schema.js";
@@ -9,7 +8,7 @@ import { pendingMemories, profiles } from "./schema.js";
 export type PendingMemorySource = "live_retain" | "migration" | "skill";
 
 /** The sources that name no skill. */
-export type UnnamedMemorySource = Exclude<PendingMemorySource, "skill">;
+type UnnamedMemorySource = Exclude<PendingMemorySource, "skill">;
 
 /** A skill's write: a `skill` row names its skill. */
 export interface SkillMemoryOrigin {
@@ -30,7 +29,7 @@ export type PendingMemoryOrigin = { source: UnnamedMemorySource } | SkillMemoryO
  * `profile_class:<class>` tag without having to look up the profile per
  * row (or worse, per-row group). `null` when either the staging profile
  * was unclassed or the lineage isn't available — pre-feature live
- * retains, migration backfill, or rows whose staging profile was deleted
+ * retains, `migration` rows, or rows whose staging profile was deleted
  * (`profile_id` SET NULL). `profileId` is the staging profile, whose
  * `memory`-category rules the drain applies; null where it has none or it
  * belongs to another user.
@@ -90,8 +89,7 @@ export interface PendingMemoryStore {
    *
    * `profileId` snapshots which profile staged the row so the Observer
    * drain stamps the correct `profile_class:<class>` tag at retain
-   * time. Pass `null` for non-conversational stages (the migration
-   * backfill loop) where there's no staging profile. A `skill` row names
+   * time. Pass `null` where there's no staging profile. A `skill` row names
    * its skill in `skillName`, and no other source carries one
    * (`chk_pending_memories_skill_name`).
    */
@@ -104,21 +102,6 @@ export interface PendingMemoryStore {
       context?: string;
     } & PendingMemoryOrigin,
   ): Promise<{ id: string }>;
-
-  /**
-   * Bulk insert via a single statement. Used by the migration script to
-   * stage thousands of rows in one round-trip. `profileId` is null on
-   * every row — the migration script has no per-row profile lineage.
-   */
-  bulkStagePendingMemories(
-    tx: Transaction,
-    rows: ReadonlyArray<{
-      userId: string;
-      content: string;
-      context?: string;
-      source: UnnamedMemorySource;
-    }>,
-  ): Promise<void>;
 
   /**
    * Read pending rows for a user, oldest first (FIFO drain order). A row a
@@ -171,34 +154,6 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
     );
   }
 
-  async bulkStagePendingMemories(
-    tx: Transaction,
-    rows: ReadonlyArray<{
-      userId: string;
-      content: string;
-      context?: string;
-      source: UnnamedMemorySource;
-    }>,
-  ): Promise<void> {
-    if (rows.length === 0) return;
-    // Postgres caps a single statement at 65,535 placeholders. Each row
-    // binds 5 columns (profile_id is always null on this path — the
-    // migration script has no per-row profile lineage); chunking at 5,000
-    // stays well under the cap (and atomicity is preserved by the
-    // surrounding transaction).
-    for (const chunk of R.chunk([...rows], 5000)) {
-      await tx.insert(pendingMemories).values(
-        chunk.map((r) => ({
-          userId: r.userId,
-          profileId: null,
-          content: r.content,
-          context: r.context ?? null,
-          source: r.source,
-        })),
-      );
-    }
-  }
-
   async countPendingMemories(
     tx: Transaction,
     userId: string,
@@ -218,13 +173,8 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
     filter?: PendingMemoryFilter,
   ): Promise<ReadonlyArray<PendingMemory>> {
     const stagingProfiles = alias(profiles, "staging_profiles");
-    // LEFT JOIN onto profiles so we surface the staging profile's CURRENT
-    // class on each row at drain time. LEFT (not INNER) so rows whose
-    // profile was deleted (`profile_id` SET NULL) or never had one
-    // (migration backfill) still drain — they just stamp untagged on the
-    // class dimension. Reading the profile's current class (rather than
-    // a staging-time snapshot) means renaming a class re-flows all of
-    // the user's pending rows under the new name without a backfill.
+    // Joined for the staging profile's current class. LEFT, so a row whose
+    // profile was deleted, or that never had one, still drains, as unclassed.
     const base = tx
       .select({
         id: pendingMemories.id,
@@ -255,8 +205,8 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
       // points to another user's profile, we'd otherwise surface that
       // user's `profile_class` here and leak across the speaker
       // boundary at retain time. With the second predicate, a
-      // mismatched row falls back to NULL on the join and stamps
-      // untagged on the class dimension.
+      // mismatched row falls back to NULL on the join and is retained as
+      // unclassed.
       .leftJoin(
         profiles,
         and(

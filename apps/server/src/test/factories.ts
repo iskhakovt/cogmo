@@ -465,7 +465,6 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .mockResolvedValue({ retired: [], alreadyRetired: [], notRemovable: [] }),
     listRules: vi.fn().mockResolvedValue({ live: [], learning: [], retired: [] }),
     stagePendingMemory: vi.fn().mockResolvedValue({ id: "pending-1" }),
-    bulkStagePendingMemories: vi.fn().mockResolvedValue(undefined),
     getPendingMemories: vi.fn().mockResolvedValue([]),
     countPendingMemories: vi.fn().mockResolvedValue(0),
     deletePendingMemories: vi.fn().mockResolvedValue(undefined),

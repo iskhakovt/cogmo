@@ -403,9 +403,9 @@ async function observeMemories(
 }
 
 /**
- * The drain: staged live retains, skill writes and any migration backfill,
- * through the classifier prompt, one step each to load the batch's ids,
- * classify, retain and delete. A step that fails for good ends the drain
+ * The drain: every staged memory write (`pendingMemorySource`), through the
+ * classifier prompt, one step each to load the batch's ids, classify, retain
+ * and delete. A step that fails for good ends the drain
  * there, and every row it has not deleted stays pending for the next fire;
  * each row is retained under its id as the document id, so re-draining a row
  * whose delete failed replaces its document. `staged` is the batch's size.

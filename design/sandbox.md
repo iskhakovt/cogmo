@@ -89,7 +89,7 @@ A private `dockerd` inside the task container is deferred until something needs 
 
 `runc` on a **rootless Docker daemon**.
 
-**Boot refuses anything else** (`boot/sandbox.ts`, before the instance row): every daemon it runs containers on must list `name=rootless` in `GET /info`. `cogmo serve` checks the daemon its containers run on (`DOCKER_HOST`) and the one the proxy forwards to (`SANDBOX_HOST_DOCKER_SOCKET`). **Both must reach the same daemon, and boot doesn't check that they do:** cleanup, the reaper and cap reconciliation use the first only, so a child on another daemon would keep running after its row is closed. A `cogmo skills` command checks the first when it first builds its client.
+**Boot refuses anything else** (`boot/sandbox.ts`, before the instance row): every daemon it runs containers on must list `name=rootless` in `GET /info`. `cogmo serve` checks the daemon its containers run on (`DOCKER_HOST`) and the one the proxy forwards to (`SANDBOX_HOST_DOCKER_SOCKET`). Both must be the same daemon, or boot refuses: cleanup, the reaper and cap reconciliation use the first only, so a child on another would keep running after its row is closed. Boot compares the `ID`s in the two answers, and refuses a daemon that gives none. A `cogmo skills` command checks that the first is rootless when it first builds its client.
 
 - `SANDBOX_ALLOW_ROOTFUL_DAEMON=true` accepts a daemon known to be rootful, with a warning. It doesn't accept one whose mode is unknown: a read that fails, takes over 60 s or has the wrong shape is refused all the same. `SecurityOptions: null` is Docker's empty list and reads as rootful.
 - The proxy reads `/info` by the same rule, and publishes no port on a daemon whose answer breaks it.
