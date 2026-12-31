@@ -229,9 +229,9 @@ describe("DrizzleScheduleFireStore", () => {
 
   it("deleting the task removes its fires", async () => {
     const { id, scheduleId } = await seedTask();
-    const { fire } = await insert(scheduleId, SLOT, null);
+    await insert(scheduleId, SLOT, null);
     await tx((trx) => tasks.deleteScheduledTask(trx, id));
-    expect(await tx((trx) => fires.getFire(trx, fire.id))).toBeUndefined();
+    expect(await tx((trx) => fires.findFire(trx, scheduleId, SLOT))).toBeUndefined();
   });
 
   it("expires owed fires at or past their deadline only, up to its limit", async () => {
