@@ -1,10 +1,10 @@
-import { originTag, UNCLASSED_ORIGIN } from "../memory-tags.js";
+import { originTag, UNCLASSED_ORIGIN, UNDER_REPAIR } from "../memory-tags.js";
 
 const CLASS_PREFIX = originTag("");
 
-/** Whether a tag says who a fact comes from. */
+/** Whether a tag says who a fact comes from, or that a repair is still settling it. */
 export function isOrigin(tag: string): boolean {
-  return tag === UNCLASSED_ORIGIN || tag.startsWith(CLASS_PREFIX);
+  return tag === UNCLASSED_ORIGIN || tag === UNDER_REPAIR || tag.startsWith(CLASS_PREFIX);
 }
 
 /** The origins readers can be cleared for: unclassed, and the classes that exist. */

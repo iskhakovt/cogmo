@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { expectDefined } from "../../test/assertions.js";
 import { FakeMemoryBank, type SeedDocument } from "../../test/fake-memory-bank.js";
+import { decide } from "./decisions.js";
 import type { Inventory } from "./inventory.js";
 import { groupDocuments, reviewDocuments } from "./review.js";
 
@@ -12,9 +14,10 @@ const CLASSES = [
 async function review(
   seed: ReadonlyArray<SeedDocument>,
   opts: Partial<Pick<Inventory, "classes" | "speakers">> = {},
+  decisions: Parameters<typeof reviewDocuments>[1] = [],
 ) {
   const contents = new FakeMemoryBank(seed).contents();
-  return reviewDocuments({ classes: CLASSES, speakers: {}, ...opts, ...contents });
+  return reviewDocuments({ classes: CLASSES, speakers: {}, ...opts, ...contents }, decisions);
 }
 
 describe("reviewDocuments", () => {
@@ -75,6 +78,34 @@ describe("reviewDocuments", () => {
   });
 });
 
+describe("a decision", () => {
+  const seed = {
+    id: "d",
+    tags: [...TAGS, "profile_class:open"],
+    text: "the source",
+    facts: [{ id: "f", text: "a fact", context: "beside it" }],
+  };
+  const NOW = new Date("2026-07-01T00:00:00Z");
+
+  it.each([
+    { change: "nothing", to: seed, problem: null },
+    { change: "its origin", to: { ...seed, tags: [...TAGS, "origin:unclassed"] }, problem: null },
+    {
+      change: "a fact's text",
+      to: { ...seed, facts: [{ id: "f", text: "x", context: "beside it" }] },
+    },
+    { change: "a fact's context", to: { ...seed, facts: [{ id: "f", text: "a fact" }] } },
+    { change: "a fact's id", to: { ...seed, facts: [{ ...seed.facts[0], id: "g" }] } },
+    { change: "its source text", to: { ...seed, text: "another" } },
+  ])("is asked for again after a change of $change: $problem", async ({ to, ...expected }) => {
+    const decided = decide(await review([seed]), "profile_class:open", NOW);
+
+    const [document] = await review([to], {}, [decided]);
+
+    expect(document?.problem).toBe("problem" in expected ? null : "changed_since_decision");
+  });
+});
+
 describe("groupDocuments", () => {
   const seed: ReadonlyArray<SeedDocument> = [
     { id: "a", tags: TAGS, facts: [{ id: "a1", source: "conversation" }] },
@@ -102,5 +133,14 @@ describe("groupDocuments", () => {
     const idOf = async (documents: ReadonlyArray<SeedDocument>) =>
       groupDocuments(await review(documents)).find((g) => g.source === "skill")?.id;
     expect(await idOf(seed.slice(2))).toBe(await idOf(seed));
+  });
+
+  it("names a group anew once it holds a document its review didn't show", async () => {
+    const idOf = async (documents: ReadonlyArray<SeedDocument>) =>
+      groupDocuments(await review(documents)).find((g) => g.source === "conversation")?.id;
+    const [a, b] = seed;
+    expect(await idOf([expectDefined(a, "a")])).not.toBe(await idOf(seed));
+    const edited = { ...expectDefined(b, "b"), facts: [{ id: "b1", text: "edited" }] };
+    expect(await idOf([expectDefined(a, "a"), edited])).not.toBe(await idOf(seed));
   });
 });

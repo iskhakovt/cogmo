@@ -41,9 +41,20 @@ const LEGACY = {
   both: { origins: ["profile_class:open", SEALED], decided: SEALED },
   gone: { origins: ["profile_class:gone"], decided: null },
   misread: { origins: [], decided: SEALED },
+  // Two facts of one document with an origin each, so the document has both.
+  split: { origins: [UNCLASSED], second: [SEALED], decided: SEALED },
+  hidden: { origins: [UNCLASSED], second: [SEALED], decided: null },
 } as const;
 type Case = keyof typeof LEGACY;
-const CASES: ReadonlyArray<Case> = ["plain", "sealed", "both", "gone", "misread"];
+const CASES: ReadonlyArray<Case> = [
+  "plain",
+  "sealed",
+  "both",
+  "gone",
+  "misread",
+  "split",
+  "hidden",
+];
 
 let hindsight: MockHindsight;
 let bank: HindsightMemoryBank;
@@ -58,11 +69,13 @@ beforeAll(async () => {
 afterAll(() => hindsight?.stop());
 
 async function retain(bankId: string, items: RetainRequest["items"]): Promise<void> {
+  // A document of several items is taken only in a synchronous call.
+  const isOneEach = new Set(items.map((i) => i.document_id)).size === items.length;
   const { sdkClient } = createHindsightClients(hindsight.url, hindsight.apiKey);
   await sdk.retainMemories({
     client: sdkClient,
     path: { bank_id: bankId },
-    body: { items, async: true },
+    body: { items, async: isOneEach },
     throwOnError: true,
   });
 }
@@ -74,14 +87,27 @@ async function legacyBank(): Promise<{ bankId: string; args: RepairArgs; before:
   const bankId = `repair-${randomUUID()}`;
   await retain(
     bankId,
-    CASES.map((name) => ({
-      content: sentence(name),
-      document_id: name,
-      tags: [...LABELS, ...LEGACY[name].origins],
-      metadata: { source: "conversation" },
-      observation_scopes: "per_tag" as const,
-      timestamp: "2026-02-03T10:00:00Z",
-    })),
+    CASES.flatMap((name) => {
+      const legacy = LEGACY[name];
+      const item = {
+        content: sentence(name),
+        document_id: name,
+        tags: [...LABELS, ...legacy.origins],
+        metadata: { source: "conversation" },
+        observation_scopes: "per_tag" as const,
+        timestamp: "2026-02-03T10:00:00Z",
+      };
+      return "second" in legacy
+        ? [
+            item,
+            {
+              ...item,
+              content: sentence(`${name} again`),
+              tags: [...LABELS, ...legacy.second],
+            },
+          ]
+        : [item];
+    }),
   );
   await hindsight.settledRows(bankId, CASES.length);
   const before = expectOk(await bank.read(bankId));
@@ -93,7 +119,7 @@ async function legacyBank(): Promise<{ bankId: string; args: RepairArgs; before:
     speakers: {},
     ...before,
   };
-  const documents = reviewDocuments(audited);
+  const documents = reviewDocuments(audited, []);
   const decisions = CASES.flatMap((name) => {
     const { decided } = LEGACY[name];
     return decided === undefined
@@ -111,7 +137,21 @@ async function legacyBank(): Promise<{ bankId: string; args: RepairArgs; before:
 }
 
 function deps(over: Partial<RepairDeps> = {}): RepairDeps {
-  return { bank, sleep: (ms) => sleep(ms), now: () => Date.now(), progress: () => {}, ...over };
+  let cleared = false;
+  return {
+    bank,
+    journal: {
+      recordDecision: async () => {},
+      areObservationsCleared: async () => cleared,
+      setObservationsCleared: async (value) => {
+        cleared = value;
+      },
+    },
+    sleep: (ms) => sleep(ms),
+    now: () => new Date(),
+    progress: () => {},
+    ...over,
+  };
 }
 
 /** The cases a reader recalls, by kind of row. */
@@ -152,21 +192,27 @@ describe.concurrent("repairing a bank older than the one-origin rule", () => {
     // As stored: the outsider gets the open half of the fact of two classes.
     expect((await seen(bankId, OUTSIDER)).observations).toContain("both");
 
-    const repaired = expectOk(await repairBank(deps(), args));
+    const run = deps();
+    const repaired = expectOk(await repairBank(run, args));
 
     expect(repaired.relabelled).toBe(CASES.length);
     expect(await seen(bankId, OUTSIDER)).toEqual({ facts: ["plain"], observations: ["plain"] });
-    const inside = ["plain", "sealed", "both", "misread"];
+    const inside = ["plain", "sealed", "both", "misread", "split"];
     expect(await seen(bankId, INSIDER)).toEqual({ facts: inside, observations: inside });
 
     const after = expectOk(await bank.read(bankId));
     expect(identities(after)).toEqual(identities(before));
-    const withheld = after.facts.filter((f) => f.documentId === "gone").map((f) => f.id);
+    expect(
+      after.observations.filter((o) => before.observations.some((b) => b.id === o.id)),
+    ).toEqual([]);
+    const withheld = after.facts
+      .filter((f) => f.documentId === "gone" || f.documentId === "hidden")
+      .map((f) => f.id);
     expect(withheld).not.toHaveLength(0);
     expect([...repaired.withheldFactIds].sort()).toEqual(withheld.sort());
 
     // The second run finds nothing to do and verifies the same bank.
-    expect(expectOk(await repairBank(deps(), args)).relabelled).toBe(0);
+    expect(expectOk(await repairBank(run, args)).relabelled).toBe(0);
     expect(expectOk(await bank.read(bankId))).toEqual(after);
   });
 

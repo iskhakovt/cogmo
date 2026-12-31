@@ -12,6 +12,7 @@ import type {
   BankObservation,
   BankUnavailable,
   Consolidation,
+  DocumentText,
   MemoryBank,
 } from "./memory-bank.js";
 
@@ -63,6 +64,7 @@ export class HindsightMemoryBank implements MemoryBank {
           tags: d.tags ?? [],
           observationScopes:
             RetainParamsSchema.parse(d.retain_params ?? {}).observation_scopes ?? null,
+          contentHash: d.content_hash ?? null,
           createdAt: d.created_at ?? null,
         }),
       ),
@@ -76,6 +78,19 @@ export class HindsightMemoryBank implements MemoryBank {
         }),
       ),
     });
+  }
+
+  async readDocument(
+    bankId: string,
+    documentId: string,
+  ): Promise<Result<DocumentText, BankUnavailable>> {
+    return dataOf(
+      "read document",
+      await sdk.getDocument({
+        client: this.#client,
+        path: { bank_id: bankId, document_id: documentId },
+      }),
+    ).map((d) => ({ text: d.original_text, contentHash: d.content_hash }));
   }
 
   async countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>> {
@@ -108,13 +123,10 @@ export class HindsightMemoryBank implements MemoryBank {
     ).map(() => undefined);
   }
 
-  async clearObservations(bankId: string, factId: string): Promise<Result<void, BankUnavailable>> {
+  async clearObservations(bankId: string): Promise<Result<void, BankUnavailable>> {
     return dataOf(
       "clear observations",
-      await sdk.clearMemoryObservations({
-        client: this.#client,
-        path: { bank_id: bankId, memory_id: factId },
-      }),
+      await sdk.clearObservations({ client: this.#client, path: { bank_id: bankId } }),
     ).map(() => undefined);
   }
 
@@ -135,6 +147,7 @@ function toFact(row: MemoryRow): BankFact {
     documentId: row.document_id ?? null,
     kind: row.fact_type ?? "unknown",
     text: row.text ?? "",
+    context: row.context ? row.context : null,
     tags: row.tags ?? [],
     source: typeof source === "string" ? source : null,
     mentionedAt: row.mentioned_at ?? null,

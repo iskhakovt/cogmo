@@ -6,7 +6,8 @@
 
 import { createHash } from "node:crypto";
 import * as R from "remeda";
-import type { BankFact } from "../../memory/memory-bank.js";
+import type { BankDocument, BankFact } from "../../memory/memory-bank.js";
+import { type Decision, decisionOn } from "./decisions.js";
 import type { Inventory } from "./inventory.js";
 import { liveOrigins, originsOf } from "./origins.js";
 
@@ -15,12 +16,18 @@ import { liveOrigins, originsOf } from "./origins.js";
  * - `unknown_class`: an origin names a class that doesn't exist.
  * - `several_origins`: a document or a fact names more than one.
  * - `facts_differ`: a fact names another origin than its document.
+ * - `changed_since_decision`: something else was written under the id of a
+ *   document already decided on. Its origin may be the decided one, which the
+ *   repair gave it, so it says nothing of the new content.
  */
-export type OriginProblem = "no_origin" | "unknown_class" | "several_origins" | "facts_differ";
+export type OriginProblem =
+  "no_origin" | "unknown_class" | "several_origins" | "facts_differ" | "changed_since_decision";
 
 export interface ReviewedDocument {
   id: string;
   facts: ReadonlyArray<BankFact>;
+  contentHash: string | null;
+  digest: string;
   /** The origins the document or a fact of it names. */
   origins: ReadonlyArray<string>;
   /** Null for a document with one live origin that its facts share. */
@@ -44,6 +51,7 @@ export interface ReviewGroup {
 
 export function reviewDocuments(
   inventory: Pick<Inventory, "documents" | "facts" | "classes" | "speakers">,
+  decisions: ReadonlyArray<Decision>,
 ): ReadonlyArray<ReviewedDocument> {
   const live = liveOrigins(inventory.classes);
   const facts = R.groupBy(inventory.facts, (f) => f.documentId ?? undefined);
@@ -52,11 +60,15 @@ export function reviewDocuments(
     const own = facts[d.id] ?? [];
     const named = [originsOf(d.tags), ...own.map((f) => originsOf(f.tags))];
     const origins = R.unique(named.flat()).sort();
+    const digest = contentDigest(d, own);
+    const outdated = decisionOn({ id: d.id, digest }, decisions).kind === "outdated";
     return {
       id: d.id,
       facts: own,
+      contentHash: d.contentHash,
+      digest,
       origins,
-      problem: problemOf(named, origins, live),
+      problem: outdated ? "changed_since_decision" : problemOf(named, origins, live),
       source: R.unique(own.map((f) => f.source ?? "unknown"))
         .sort()
         .join("+"),
@@ -67,6 +79,29 @@ export function reviewDocuments(
         (d.createdAt !== null && Date.parse(d.createdAt) < Date.parse(oldest.createdAt)),
     };
   });
+}
+
+/** All a reader could be told of a fact. Its tags are what a repair corrects, so they stay out. */
+export function factContent(f: BankFact): ReadonlyArray<string | null> {
+  return [
+    f.documentId,
+    f.kind,
+    f.text,
+    f.context,
+    f.source,
+    f.mentionedAt,
+    f.occurredStart,
+    f.occurredEnd,
+  ];
+}
+
+function contentDigest(d: BankDocument, facts: ReadonlyArray<BankFact>): string {
+  const rows = R.sortBy(facts, (f) => f.id).map((f) => [f.id, ...factContent(f)]);
+  return sha256([d.contentHash, d.createdAt, rows]);
+}
+
+function sha256(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 function problemOf(
@@ -86,11 +121,11 @@ export function groupDocuments(
 ): ReadonlyArray<ReviewGroup> {
   return R.pipe(
     documents,
-    R.groupBy(groupId),
+    R.groupBy((d) => JSON.stringify([d.problem, d.source, d.origins, d.speakers, d.beforeClasses])),
     R.entries(),
     R.map(
-      ([id, [first, ...rest]]): ReviewGroup => ({
-        id,
+      ([alike, [first, ...rest]]): ReviewGroup => ({
+        id: groupId(alike, [first, ...rest]),
         problem: first.problem,
         source: first.source,
         origins: first.origins,
@@ -108,8 +143,12 @@ export function groupDocuments(
   );
 }
 
-/** The same documents group under the same id in a later audit. */
-function groupId(d: ReviewedDocument): string {
-  const alike = [d.problem, d.source, d.origins, d.speakers, d.beforeClasses];
-  return createHash("sha256").update(JSON.stringify(alike)).digest("hex").slice(0, 8);
+/**
+ * A group is its documents as they are: a later audit that finds another one
+ * like them, or one changed, gives it another id. So a decision by id never
+ * covers what a review of that id didn't show.
+ */
+function groupId(alike: string, documents: ReadonlyArray<ReviewedDocument>): string {
+  const members = R.sortBy(documents, (d) => d.id).map((d) => [d.id, d.digest]);
+  return sha256([alike, members]).slice(0, 8);
 }

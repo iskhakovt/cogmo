@@ -28,6 +28,7 @@ function bankOf(document: string[], facts: ReadonlyArray<string[]>): BankContent
         id: "d",
         tags: ["network:world", ...document],
         observationScopes: "per_tag",
+        contentHash: null,
         createdAt: null,
       },
     ],
@@ -37,6 +38,7 @@ function bankOf(document: string[], facts: ReadonlyArray<string[]>): BankContent
         documentId: "d",
         kind: "world",
         text: "a fact",
+        context: null,
         tags: ["network:world", ...tags],
         source: null,
         mentionedAt: null,
@@ -51,14 +53,16 @@ function bankOf(document: string[], facts: ReadonlyArray<string[]>): BankContent
 
 describe("planRepair", () => {
   // Every document of two facts, each with any origins, given every target.
-  it("gives each fact the target alone, and opens none on the way that has every restricted class its document has", () => {
-    const filter = originFilter({ scope: null, speakerClass: null }, CLASSES);
+  it("gives each fact the target alone, and shows none to anyone on the way", () => {
+    // The insider is cleared for every live origin.
+    const filter = originFilter({ scope: null, speakerClass: "sealed" }, CLASSES);
     const reads = (tags: ReadonlyArray<string>) => passesFilter({ tagGroups: filter }, tags);
+    expect(ORIGINS.slice(0, 3).every((o) => reads([o]))).toBe(true);
     const wrong: string[] = [];
     for (const document of SUBSETS) {
       for (const [a, b] of SUBSETS.flatMap((x) => SUBSETS.map((y) => [x, y] as const))) {
         const bank = bankOf(document, [a, b]);
-        const reviewed = reviewDocuments({ ...bank, classes: CLASSES, speakers: {} });
+        const reviewed = reviewDocuments({ ...bank, classes: CLASSES, speakers: {} }, []);
         for (const target of TARGETS) {
           const plan = planRepair({
             audited: {
@@ -76,17 +80,14 @@ describe("planRepair", () => {
           const steps = expectOk(plan).relabel[0]?.steps ?? [];
           for (const { tags } of bank.facts) {
             let [doc, fact] = [expectDefined(bank.documents[0], "document").tags, tags];
+            const [, ...early] = steps;
             const shown = steps.map((next) => {
               fact = relabelledTags(fact, doc, next);
               doc = next;
               return reads(fact);
             });
-            // A class the document has reaches no fact that lacks it before the
-            // document drops it, which would open the facts it alone hides.
-            const unshielded = document.includes(SEALED) && !tags.includes(SEALED);
-            const allowed = unshielded || reads(tags) || (target !== null && reads([target]));
             const isTarget = R.isDeepEqual([...originsOf(fact)], target === null ? [] : [target]);
-            if (!isTarget || (shown.includes(true) && !allowed)) {
+            if (!isTarget || shown.slice(0, early.length).includes(true)) {
               wrong.push(JSON.stringify({ document, a, b, target }));
             }
           }

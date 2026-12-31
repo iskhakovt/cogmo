@@ -1,7 +1,6 @@
 /** Whether a settled bank is what its audit and the owner's decisions make it. */
 
-import * as R from "remeda";
-import type { BankContents, BankObservation } from "../../memory/memory-bank.js";
+import type { BankContents } from "../../memory/memory-bank.js";
 import type { Inventory } from "./inventory.js";
 import { originsOf, sameTags } from "./origins.js";
 import { changedSince } from "./plan-repair.js";
@@ -60,21 +59,4 @@ export function staleObservations(
       ? []
       : [{ kind: "observation_tags", id: o.id }];
   });
-}
-
-/**
- * The facts to clear so that every stale observation is deleted: one the bank
- * holds for each. An observation none of whose sources exist has none.
- */
-export function factsToClear(
-  bank: Pick<BankContents, "facts" | "observations">,
-): ReadonlyArray<string> {
-  const held = new Set(bank.facts.map((f) => f.id));
-  const stale = new Set(staleObservations(bank).map((o) => o.id));
-  return R.pipe(
-    bank.observations.filter((o) => stale.has(o.id)),
-    R.map((o: BankObservation) => o.sourceIds.find((id) => held.has(id))),
-    R.filter(R.isNonNullish),
-    R.unique(),
-  );
 }

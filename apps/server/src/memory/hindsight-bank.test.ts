@@ -48,7 +48,12 @@ describe("HindsightMemoryBank.read", () => {
     const bank = await serve(
       lists({
         documents: [
-          { id: "d", tags: ["t"], retain_params: { observation_scopes: "per_tag", context: "x" } },
+          {
+            id: "d",
+            tags: ["t"],
+            content_hash: "h",
+            retain_params: { observation_scopes: "per_tag", context: "x" },
+          },
           { id: "e" },
         ],
         memories: [
@@ -61,8 +66,8 @@ describe("HindsightMemoryBank.read", () => {
     const contents = expectOk(await bank.read("bank"));
 
     expect(contents.documents).toEqual([
-      { id: "d", tags: ["t"], observationScopes: "per_tag", createdAt: null },
-      { id: "e", tags: [], observationScopes: null, createdAt: null },
+      { id: "d", tags: ["t"], observationScopes: "per_tag", contentHash: "h", createdAt: null },
+      { id: "e", tags: [], observationScopes: null, contentHash: null, createdAt: null },
     ]);
     expect(contents.facts.map((f) => f.id)).toEqual(facts.map((f) => f.id));
     expect(contents.observations).toEqual([
@@ -105,6 +110,18 @@ describe("HindsightMemoryBank.read", () => {
   });
 });
 
+describe("HindsightMemoryBank.readDocument", () => {
+  it("reads a document's text with the hash that says which text it is", async () => {
+    const bank = await serve((url) => ({
+      body: { id: url.pathname, original_text: "said", content_hash: "h" },
+    }));
+    expect(expectOk(await bank.readDocument("bank", "d"))).toEqual({
+      text: "said",
+      contentHash: "h",
+    });
+  });
+});
+
 describe("HindsightMemoryBank.countOpenOperations", () => {
   it("counts what waits and what runs", async () => {
     const totals: Record<string, number> = { pending: 2, processing: 1, failed: 7 };
@@ -118,9 +135,9 @@ describe("HindsightMemoryBank.countOpenOperations", () => {
 describe("HindsightMemoryBank's changes", () => {
   it.each([
     {
-      change: "clears a fact's observations",
-      make: (bank: HindsightMemoryBank) => bank.clearObservations("bank", "fact"),
-      requests: ["DELETE /v1/default/banks/bank/memories/fact/observations"],
+      change: "clears every observation",
+      make: (bank: HindsightMemoryBank) => bank.clearObservations("bank"),
+      requests: ["DELETE /v1/default/banks/bank/observations"],
     },
     {
       change: "recovers failed facts, then consolidates",

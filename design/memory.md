@@ -133,7 +133,7 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
     { tags: ["compartment:work"], match: "any_strict" },
     { tags: ["trust:first-party"], match: "any_strict" },
     { tags: ["origin:unclassed", "profile_class:<each open class>"], match: "any_strict" },
-    { not: { tags: ["profile_class:<restricted>"], match: "any" } }
+    { not: { tags: ["origin:under-repair", "profile_class:<restricted>"], match: "any" } }
 ] }
 ```
 
@@ -147,7 +147,7 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 
 ### Restricted classes
 
-`profile_classes.restricted` hides a class's memories from every profile that neither lists the class in `memory_scope.profileClasses` nor speaks as it. The `not` leaf also hides a memory that carries an open origin beside the restricted one. `/classes restrict|unrestrict <name>` sets the flag, and existing memories follow it, since the filter reads tags already there. So unrestricting opens what the class has remembered, and needs a confirmation.
+`profile_classes.restricted` hides a class's memories from every profile that neither lists the class in `memory_scope.profileClasses` nor speaks as it. The `not` leaf also hides a memory that carries an open origin beside the restricted one, and one a [repair](#repairing-older-memories-confirmed) is halfway through. `/classes restrict|unrestrict <name>` sets the flag, and existing memories follow it, since the filter reads tags already there. So unrestricting opens what the class has remembered, and needs a confirmation.
 
 A memory keeps its class tag after the class is gone, so a class made again under the name takes the old memories with it. The registry therefore keeps names and grants together:
 
@@ -170,28 +170,32 @@ Facts retained before the one-origin rule need the owner:
 `cogmo memory` (`src/cli/memory.ts`, `src/agent/memory-repair/`) audits a user's bank, records the owner's decisions and repairs the bank to match, with `cogmo serve` stopped (deploy.md → Repairing older memories). It works on **documents**, since Hindsight takes tags by document: a document is one turn's fact or one staged row.
 
 - **No origin is ever inferred.** The audit groups documents that look alike: the problem, the origins they name, how they were written, which profiles spoke in the turn, and whether they are older than every class. The owner decides a group at once or a document alone: `unclassed`, `class:<name>` or `withhold`.
-- **A decision holds for the facts it was made on.** It is stored with a digest of the document's fact ids, so a document with other facts needs a new one.
-- **The bank is the only progress record.** A document is `undecided`, `to relabel` or `labelled`, computed from the audit, the decisions and what the bank holds now, so a second run does only what is left. A column in Postgres could disagree with the bank after a crash.
+- **A decision holds for the content it was made on.** It is stored with a digest of everything a reader could be told of the document: its text, and each fact's id, text, context and dates. A later audit that finds other content under a decided id reports it as `changed_since_decision`, whatever its label: a repair gives a document's label to whatever the document holds by then. So a repair also records the origin of each document it relabels without a decision. For the same reason a group's id covers its documents as they are, so one found later is never decided by the id of a group that didn't show it.
+- **The bank is the record of which labels are right.** A document is `undecided`, `to relabel` or `labelled`, computed from the audit, the decisions and what the bank holds now, so a second run relabels only what is left. A column in Postgres could disagree with the bank after a crash. One fact the bank can't show, that every observation was deleted since the last relabel, is a flag in the audit's directory, taken back before a relabel and valid for one audit.
 - **Memory text stays in the audit's directory** (mode 0700). The terminal shows ids, tags, counts and dates.
 
 | Document | Guard | Step |
 |-|-|-|
 | `undecided` | one live origin, shared by all its facts | none needed: its target is that origin |
 | `undecided` | a decision | its target is the decided origin, or none for `withhold` |
-| `to relabel` | the bank is quiet and, beside origins, equal to the audited one; no document `undecided`; every target a class that exists | `PATCH` the document's tags and `combined` scope. Hindsight moves the change to its facts, deletes their observations and queues them again. If a fact's origins differ from its document's, a first `PATCH` puts them all on the document, and every restricted class with them, so the next can take them off every fact. If the document had the target already, a `PATCH` in between leaves it no origin, so that the last gives the target to every fact |
-| `labelled` | no operation open, every fact consolidated | verify |
+| `to relabel` | the bank is quiet and, beside origins, equal to the audited one; no document `undecided`; every target a class that exists | `PATCH` the document's tags and `combined` scope. Hindsight moves the change to its facts, deletes their observations and queues them again. If a fact's origins differ from its document's, a first `PATCH` puts them all on the document, and `origin:under-repair` with them, so the next can take them off every fact. Every reader's filter excludes that tag. If the document had the target already, a `PATCH` in between leaves it only `origin:under-repair`, so that the last gives the target to every fact |
+| `labelled`, every document | no operation open | delete every observation, once, and consolidate every fact again |
+| `labelled`, every document | no operation open, every fact consolidated | verify |
 
-The repair is done only when the settled bank verifies: the same documents and facts as audited, with the same text and dates; each document and fact with its target as its only origin; every observation with exactly the tags of each of its sources. An observation that fails is deleted through one of its facts and rebuilt, three times at most.
+The repair is done only when the settled bank verifies: the same documents and facts as audited, with the same text and dates; each document and fact with its target as its only origin; every observation with exactly the tags of each of its sources; and a second read, with no operation open in between, that finds the same rows.
+
+**All observations are rebuilt, not only those with wrong tags.** Hindsight gives the model that writes an observation the earlier ones of the same scope, with the text of their sources. So an observation that named a source of another origin can have passed that text on to one that names none, and nothing stored shows it.
 
 | Crash or fault | Leaves | Why it is safe |
 |-|-|-|
-| Between two `PATCH`es, or the two of one document | some documents relabelled, one halfway | Halfway, a fact is as readable as it was or as decided, carries every restricted class, or has no origin and reaches nobody. The next run finishes. Exception: in a document whose restricted class one of its facts lacks, that fact can carry another fact's origin until then. No writer makes one, and `cogmo serve` stays stopped until the bank verifies |
+| Between two `PATCH`es, or the two of one document | some documents relabelled, one halfway | Halfway, every fact of the document carries `origin:under-repair` and reaches nobody. The next run finishes |
+| Between the last `PATCH` and the end of the rebuilding | right facts beside old observations, or fewer observations | `cogmo serve` stays stopped until the bank verifies. The next run deletes the observations unless the flag says one did |
 | Hindsight accepts a `PATCH` and loses the consolidation | facts that wait | The wait asks for them again, and gives up with counts after five rounds without progress |
-| A write during the repair (`serve` left running, another client) | a document or fact the audit doesn't have | Planning or verifying refuses it by id. Audit again: decisions on unchanged documents stay |
+| A write during the repair (`serve` left running, another client) | a document or fact the audit doesn't have | Planning or verifying refuses it by id, or by the second read. Audit again: decisions on unchanged documents stay, and a document replaced as it was relabelled needs a new one |
 | Hindsight stops answering | what was relabelled so far | A wait asks again until its time is up; a change that fails ends the run. The next run finishes |
 | Two repairs at once | documents one run is halfway through as the other verifies | Both work to the same decisions, and the later one plans from what it finds. Residual: only the run that ends last has checked the final bank |
 | A decision for a class deleted since | an origin nobody could be cleared for | Planning refuses it |
-| An observation whose sources are all gone | an observation no request can rebuild | Verifying names it. The owner removes it in Hindsight |
+| An observation that still has other tags than its sources, or no source | a bank that isn't as decided | Verifying names it. A new audit has the next repair delete every observation again |
 
 **Residual:** a fact Hindsight has invalidated is neither audited nor checked. Recall doesn't return one.
 

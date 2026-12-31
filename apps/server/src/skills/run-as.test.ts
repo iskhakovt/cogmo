@@ -106,6 +106,7 @@ describe("resolveSkillRunAs", () => {
             { tags: ["compartment:work"], match: "any_strict" },
             { tags: ["trust:first-party"], match: "any_strict" },
             { tags: ["origin:unclassed"], match: "any_strict" },
+            { not: { tags: ["origin:under-repair"], match: "any" } },
           ],
         },
       ],
@@ -124,7 +125,7 @@ describe("resolveSkillRunAs", () => {
         {
           and: [
             { tags: ["origin:unclassed"], match: "any_strict" },
-            { not: { tags: ["profile_class:intimate"], match: "any" } },
+            { not: { tags: ["origin:under-repair", "profile_class:intimate"], match: "any" } },
           ],
         },
       ],
