@@ -10,7 +10,7 @@ import type { DockerContainer, DockerFacade, DockerVolume } from "../../sandbox/
 import { LocalDockerSandboxClient } from "../../sandbox/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "../../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
-import { containers, networks, volumes } from "../../sandbox/store/schema.js";
+import { containers, sandboxObjects } from "../../sandbox/store/schema.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import { handoverWork } from "../../test/handover-work.js";
 import { handoverAfter } from "../../test/handovers.js";
@@ -149,16 +149,17 @@ async function rearmUntil(last: Effect | null) {
         handoverAfter(handoverId),
       ),
   );
-  const statusOf = async (table: typeof containers | typeof networks | typeof volumes) =>
-    (await db.select({ status: table.status }).from(table)).map(({ status }) => status);
+  const objects = await db.select().from(sandboxObjects);
+  const statusOf = (kind: "network" | "volume") =>
+    objects.filter((row) => row.kind === kind).map(({ status }) => status);
   return {
     rearmed,
     ran,
     askpassKept: existsSync(askpass),
     rows: {
-      container: await statusOf(containers),
-      network: await statusOf(networks),
-      volume: await statusOf(volumes),
+      container: (await db.select().from(containers)).map(({ status }) => status),
+      network: statusOf("network"),
+      volume: statusOf("volume"),
     },
     stamped: coding.setTaskSandboxDeletedAt.mock.calls.length,
     sent: work.dispatcher.emit.mock.calls.length,

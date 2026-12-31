@@ -37,10 +37,10 @@ export const containerReapedReason = pgEnum("container_reaped_reason", [
   "start_failed",
   "unknown",
 ]);
-export const networkStatus = pgEnum("network_status", ["created", "reaped"]);
-export const volumeStatus = pgEnum("volume_status", ["created", "reaped"]);
+export const sandboxObjectKind = pgEnum("sandbox_object_kind", ["network", "volume"]);
+export const sandboxObjectStatus = pgEnum("sandbox_object_status", ["created", "reaped"]);
 /**
- * Why a `networks` or `volumes` row is `reaped` (design/sandbox.md → Network
+ * Why a `sandbox_objects` row is `reaped` (design/sandbox.md → Network
  * and volume state machine). `superseded` occurs on volumes only.
  */
 export const sandboxObjectReapedReason = pgEnum("sandbox_object_reaped_reason", [
@@ -117,64 +117,35 @@ export const containers = pgTable(
 );
 
 /**
- * Docker networks the proxy creates for a task. Same lineage shape as
- * `containers`: parent is the task's depth-0 row (lineage only),
+ * Predicate of `uq_sandbox_objects_created_volume`, spelled as Postgres
+ * stores it. An `ON CONFLICT` inferring that partial index repeats it as
+ * `targetWhere`, a literal rather than a bound parameter, which a generic plan
+ * cannot match against the index's predicate.
+ */
+export const CREATED_VOLUME = sql`kind = 'volume'::sandbox_object_kind AND status = 'created'::sandbox_object_status`;
+
+/**
+ * The Docker networks and volumes the proxy creates for a task. Same lineage
+ * shape as `containers`: parent is the task's depth-0 row (lineage only),
  * `root_task_id` is the cascade scope, `instance_id` ties the row to a Cogmo
  * process for orphan reconcile. `created | reaped`, with `reaped_reason` set
- * exactly when `reaped`. A network id is never reused, so `docker_id` is
- * unique across every row.
+ * exactly when `reaped`.
+ *
+ * `docker_id` is a network's id, never reused, so unique across every network
+ * row; or a volume's name, reusable once the volume is removed, so unique
+ * among `created` volumes only.
  */
-export const networks = pgTable(
-  "networks",
+export const sandboxObjects = pgTable(
+  "sandbox_objects",
   {
     id: pk(),
-    dockerId: text("docker_id").notNull().unique(),
-    parentId: uuid("parent_id").references(() => containers.id),
-    rootTaskId: uuid("root_task_id").notNull(),
-    depth: integer("depth").notNull(),
-    labels: jsonbZod("labels", ContainerLabelsSchema).notNull(),
-    status: networkStatus("status").notNull(),
-    reapedReason: sandboxObjectReapedReason("reaped_reason"),
-    ttlExpiresAt: timestamp("ttl_expires_at", { withTimezone: true }).notNull(),
-    instanceId: uuid("instance_id")
-      .notNull()
-      .references(() => cogmoInstances.id),
-    createdAt: ts(),
-  },
-  (t) => [
-    index("idx_networks_instance_id").on(t.instanceId),
-    index("idx_networks_root_task_id").on(t.rootTaskId),
-    index("idx_networks_status_ttl").on(t.status, t.ttlExpiresAt),
-    check(
-      "chk_networks_reaped_reason",
-      sql`(${t.status} = 'reaped') = (${t.reapedReason} IS NOT NULL)`,
-    ),
-  ],
-);
-
-/**
- * Predicate of `uq_volumes_docker_id_created`, spelled as Postgres stores it.
- * An `ON CONFLICT` inferring that partial index repeats it as `targetWhere`,
- * a literal rather than a bound parameter, which a generic plan cannot match
- * against the index's predicate.
- */
-export const CREATED_VOLUME = sql`status = 'created'::volume_status`;
-
-/**
- * Docker volumes — same shape as `networks`. `docker_id` holds the volume
- * name, which can be reused once the volume is removed, so it is unique
- * among `created` rows only.
- */
-export const volumes = pgTable(
-  "volumes",
-  {
-    id: pk(),
+    kind: sandboxObjectKind("kind").notNull(),
     dockerId: text("docker_id").notNull(),
     parentId: uuid("parent_id").references(() => containers.id),
     rootTaskId: uuid("root_task_id").notNull(),
     depth: integer("depth").notNull(),
     labels: jsonbZod("labels", ContainerLabelsSchema).notNull(),
-    status: volumeStatus("status").notNull(),
+    status: sandboxObjectStatus("status").notNull(),
     reapedReason: sandboxObjectReapedReason("reaped_reason"),
     ttlExpiresAt: timestamp("ttl_expires_at", { withTimezone: true }).notNull(),
     instanceId: uuid("instance_id")
@@ -183,13 +154,16 @@ export const volumes = pgTable(
     createdAt: ts(),
   },
   (t) => [
-    index("idx_volumes_instance_id").on(t.instanceId),
-    index("idx_volumes_root_task_id").on(t.rootTaskId),
-    index("idx_volumes_status_ttl").on(t.status, t.ttlExpiresAt),
-    // Declared unqualified, as migration 0095 built it; Postgres stores it as `CREATED_VOLUME`.
-    uniqueIndex("uq_volumes_docker_id_created").on(t.dockerId).where(sql`status = 'created'`),
+    index("idx_sandbox_objects_instance_id").on(t.instanceId),
+    index("idx_sandbox_objects_root_task_id").on(t.rootTaskId),
+    index("idx_sandbox_objects_status_ttl").on(t.status, t.ttlExpiresAt),
+    uniqueIndex("uq_sandbox_objects_network").on(t.dockerId).where(sql`kind = 'network'`),
+    // Declared unqualified; Postgres stores it as `CREATED_VOLUME`.
+    uniqueIndex("uq_sandbox_objects_created_volume")
+      .on(t.dockerId)
+      .where(sql`kind = 'volume' AND status = 'created'`),
     check(
-      "chk_volumes_reaped_reason",
+      "chk_sandbox_objects_reaped_reason",
       sql`(${t.status} = 'reaped') = (${t.reapedReason} IS NOT NULL)`,
     ),
   ],

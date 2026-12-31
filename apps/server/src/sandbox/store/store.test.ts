@@ -292,7 +292,7 @@ describe("DrizzleSandboxStore", () => {
           tx((trx) => store.insertNetwork(trx, params)),
           "23505",
         ),
-      ).toBe("networks_docker_id_unique");
+      ).toBe("uq_sandbox_objects_network");
     });
 
     describe("transitionContainerStatus", () => {
@@ -567,7 +567,6 @@ describe("DrizzleSandboxStore", () => {
       getByDockerId: (id: string) => tx((trx) => store.getNetworkByDockerId(trx, id)),
       listForTask: (id: string) => tx((trx) => store.listNetworksForTask(trx, id)),
       listForInstance: (id: string) => tx((trx) => store.listNetworksForInstance(trx, id)),
-      table: sql`networks`,
     },
     {
       kind: "volume",
@@ -578,9 +577,8 @@ describe("DrizzleSandboxStore", () => {
       getByDockerId: (id: string) => tx((trx) => store.getVolumeByDockerId(trx, id)),
       listForTask: (id: string) => tx((trx) => store.listVolumesForTask(trx, id)),
       listForInstance: (id: string) => tx((trx) => store.listVolumesForInstance(trx, id)),
-      table: sql`volumes`,
     },
-  ])("a $kind row", ({ insert, reap, get, getByDockerId, listForTask, listForInstance, table }) => {
+  ])("a $kind row", ({ insert, reap, get, getByDockerId, listForTask, listForInstance }) => {
     it("is inserted created, with its labels parsed and no reason", async () => {
       const params = objectInsert(await seedInstance(), "abc");
 
@@ -596,7 +594,7 @@ describe("DrizzleSandboxStore", () => {
 
       const row = await insert(params);
       await db.execute(
-        sql`UPDATE ${table} SET labels = '{"junk":true}'::jsonb WHERE id = ${row.id}`,
+        sql`UPDATE sandbox_objects SET labels = '{"junk":true}'::jsonb WHERE id = ${row.id}`,
       );
       await expect(get(row.id)).rejects.toThrow();
     });
@@ -632,11 +630,11 @@ describe("DrizzleSandboxStore", () => {
       expect(
         await violatedConstraint(
           db.execute(
-            sql`UPDATE ${table} SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
+            sql`UPDATE sandbox_objects SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
           ),
           "23514",
         ),
-      ).toMatch(/_reaped_reason$/);
+      ).toBe("chk_sandbox_objects_reaped_reason");
     });
 
     it("is listed for its task, children first", async () => {

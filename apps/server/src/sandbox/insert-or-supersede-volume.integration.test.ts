@@ -20,7 +20,7 @@ import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { insertOrSupersedeVolume } from "./insert-or-supersede-volume.js";
 import type { VolumeRecord } from "./proxy/index.js";
 import { DrizzleSandboxStore, type VolumeRow } from "./store/index.js";
-import { cogmoInstances, containers, volumes } from "./store/schema.js";
+import { cogmoInstances, containers, sandboxObjects } from "./store/schema.js";
 
 const TASK_ID = "019d0000-0000-7000-8000-00000000a001";
 const OTHER_TASK_ID = "019d0000-0000-7000-8000-00000000a002";
@@ -62,7 +62,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await transactor(drizzle(observerSql, { schema }))(async (trx) => {
-    await trx.delete(volumes).where(eq(volumes.instanceId, instanceId));
+    await trx.delete(sandboxObjects).where(eq(sandboxObjects.instanceId, instanceId));
     await trx.delete(containers).where(eq(containers.instanceId, instanceId));
     await trx.delete(cogmoInstances).where(eq(cogmoInstances.id, instanceId));
   });

@@ -50,7 +50,7 @@ Tables are documented in the design doc that owns their domain:
 | `coding_tasks` | [coding-delegation.md](coding-delegation.md#task-model-confirmed) → Task Model, [Task lifecycle](coding-delegation.md#task-lifecycle-confirmed) | One coding task: `status` lifecycle, worktree assignment, CLI session, PR metadata, idempotency key. |
 | `cogmo_instances` | [sandbox.md](sandbox.md#data-model-confirmed) | One row per sandbox client a process builds; containers' lineage root, closed on shutdown or by the next boot's reconcile. |
 | `containers` | [sandbox.md](sandbox.md#data-model-confirmed) | Local-Docker task containers and their children: lineage (`parent_id`, `root_task_id`, `depth`), limits, TTL, `status` with a reaped reason. |
-| `networks`, `volumes` | [sandbox.md](sandbox.md#data-model-confirmed) | Docker networks and volumes the proxy creates for a task, with the containers' lineage columns and a `created` / `reaped` status. |
+| `sandbox_objects` | [sandbox.md](sandbox.md#data-model-confirmed) | Docker networks and volumes the proxy creates for a task, told apart by `kind`, with the containers' lineage columns and a `created` / `reaped` status. |
 | `mcp_servers` | [integrations/mcp.md](integrations/mcp.md#mcp_servers-confirmed) | MCP server configs: name, config JSONB (transport inside it), enabled, approval status, private and trusted marks. |
 | `mcp_server_tools` | [integrations/mcp.md](integrations/mcp.md#mcp_server_tools-confirmed) | Per-tool schema hash and approval state. Cascades from `mcp_servers`. |
 | `skills` | [skills.md](skills.md#data-model-confirmed) | Live skill metadata, derived from the git repo on deploy: tier, risk tier, schedule, run-as identity, live `git_sha`. |
