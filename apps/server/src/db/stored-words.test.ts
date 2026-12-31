@@ -48,11 +48,14 @@ const WORDS = {
   client: ["direct_replies.images", "direct_replies.text", "direct_replies.voice"],
   /** As `owner`, and published in the task's commit or pull request, to whoever reads the repository. */
   published: ["coding_tasks.goal", "coding_tasks.plan", "coding_tasks.verify_output"],
-  /** An MCP server's words: the owner reads them to approve the tool, and then each profile offered it. */
+  /**
+   * An MCP server's words. The owner reads both versions to approve a tool; each
+   * profile offered the tool reads the approved schema, no other.
+   */
   server: ["mcp_server_tools.approved_snapshot", "mcp_server_tools.schema_snapshot"],
   /**
-   * Shown to the owner, and to the task or run that wrote it; a failed skill
-   * draft's, to its next task too. No profile's turn reads it.
+   * Shown to the owner, and to the task, run or tool call that caused it; a
+   * failed skill draft's, to its next task too. No later turn reads it.
    */
   owner: [
     "aliases.alias",
@@ -62,6 +65,7 @@ const WORDS = {
     "coding_tasks.seed",
     "coding_tasks.verify_findings",
     "evolution_events.payload",
+    "mcp_servers.last_error",
     "skill_context_calls.error",
     "skill_context_calls.target",
     "skill_deploys.classifier_log",
@@ -128,7 +132,7 @@ const NO_WORDS: Record<string, ReadonlyArray<string>> = {
   inbound_messages: ["idempotency_key"],
   llm_providers: ["attrs", "base_url", "name"],
   mcp_server_tools: ["schema_hash", "tool_name"],
-  mcp_servers: ["config", "last_error", "name"],
+  mcp_servers: ["config", "name"],
   messages: ["model", "transcript_head"],
   model_catalogs: ["entries"],
   model_providers: ["extra_body", "model"],
