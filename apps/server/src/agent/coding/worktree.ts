@@ -220,35 +220,6 @@ export async function readHeadSha(repoPath: string): Promise<string | null> {
   }
 }
 
-/**
- * Remove a task working tree (best effort — used in teardown). The clone
- * is fully self-contained, so removal is a plain recursive delete of the
- * tree plus any staging directory a crashed allocation left behind.
- *
- * The parent repo can still hold `worktrees/<name>` metadata from the
- * legacy linked-worktree era; `git worktree prune` clears it so a later
- * `allocateWorktree` at the same path isn't blocked by a stale
- * registration. No-op on repos with no worktree metadata.
- */
-export async function removeWorktree(repoPath: string, worktreePath: string): Promise<void> {
-  // `force` only swallows ENOENT. A process still writing inside the tree —
-  // git's own background maintenance is the usual one, and the salvage's git
-  // flags suppress it at the source, but a sandbox process on a bind mount can
-  // do it too — makes the walk fail with ENOTEMPTY on whichever directory it was
-  // mid-way through. Retries let the delete outlast a writer that is finishing
-  // up; without them the tree is left half-removed, and because the failure is
-  // logged rather than raised, the next allocation at this path is the first
-  // thing that notices.
-  const retry = { recursive: true, force: true, maxRetries: 3, retryDelay: 50 } as const;
-  await rm(worktreePath, retry).catch((err) => {
-    log.warn({ err: describeError(err), worktreePath }, "failed to remove working tree");
-  });
-  await rm(stagingPathFor(worktreePath), retry).catch((err) => {
-    log.warn({ err: describeError(err), worktreePath }, "failed to remove staging dir");
-  });
-  await pruneWorktreeMetadata(repoPath, worktreePath);
-}
-
 function stagingPathFor(worktreePath: string): string {
   return `${worktreePath}.partial`;
 }

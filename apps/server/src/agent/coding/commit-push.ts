@@ -55,7 +55,8 @@ export interface CommittedWorktree {
 
 /**
  * Commits whatever the worktree holds, unsigned under a fixed author, with
- * `--no-verify` so a hook cannot block it. A clean tree keeps its HEAD; the
+ * `--no-verify` so a hook cannot block it. A version staged and then edited
+ * again gets a commit of its own first. A clean tree keeps its HEAD; the
  * status asks for untracked files whatever the tree's config says of them. `git`
  * must carry {@link HARDENED_CONFIG_FLAGS}, and its container no credential:
  * the tree's own filters run.
@@ -73,12 +74,8 @@ export async function commitWorktree<E>(
         ? ok(capture.stdout.trim())
         : err({ kind: "failed" as const, stage, output: combine(capture) }),
     );
-  const status = await run("status", ["status", "--porcelain", "--untracked-files=normal"]);
-  if (status.isErr()) return err(status.error);
-  if (status.value !== "") {
-    const add = await run("add", ["add", "-A"]);
-    if (add.isErr()) return err(add.error);
-    const committed = await run("commit", [
+  const commitIndex = () =>
+    run("commit", [
       "-c",
       "commit.gpgsign=false",
       "-c",
@@ -91,6 +88,18 @@ export async function commitWorktree<E>(
       "-m",
       commit.message,
     ]);
+  const status = await run("status", ["status", "--porcelain", "--untracked-files=normal"]);
+  if (status.isErr()) return err(status.error);
+  if (status.value !== "") {
+    // `add` would replace the staged version. Beside an unresolved merge git
+    // refuses this commit, which leaves the index as it is.
+    if (/^[MTARC][MTD] /m.test(status.value)) {
+      const staged = await commitIndex();
+      if (staged.isErr()) return err(staged.error);
+    }
+    const add = await run("add", ["add", "-A"]);
+    if (add.isErr()) return err(add.error);
+    const committed = await commitIndex();
     if (committed.isErr()) return err(committed.error);
   }
   const head = await run("rev-parse", ["rev-parse", "HEAD", "HEAD^{tree}"]);

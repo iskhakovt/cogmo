@@ -12,7 +12,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -20,17 +19,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
 import { hostSession } from "../../test/host-session.js";
 import { runWipCommit } from "./commit-push.js";
-import { allocateWorktree, readHeadSha, removeWorktree } from "./worktree.js";
-
-// A pass-through spy on `rm`, so every other case in this file keeps deleting
-// for real and only the retry contract below inspects the options. Node applies
-// `maxRetries` inside `rm` itself, so a stub that failed once to prove the
-// retry would be mocking away the mechanism under test — the call contract is
-// the most this can honestly assert.
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rm: vi.fn(actual.rm) };
-});
+import { allocateWorktree, readHeadSha } from "./worktree.js";
 
 /** Every host `execFile` the module under test runs. */
 const hostSpawns = vi.hoisted((): Array<{ file: string; args: ReadonlyArray<string> }> => []);
@@ -176,7 +165,6 @@ describe("allocateWorktree", () => {
     // the tree.
     expect(statSync(join(worktreePath, ".git")).isDirectory()).toBe(true);
     expect(await originUrlOf(worktreePath)).toBe(REMOTE_URL);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("produces a tree whose git operations work after relocation (container-mount proxy)", async () => {
@@ -228,7 +216,6 @@ describe("allocateWorktree", () => {
     expect(result.adopted).toBe(false);
     expect(await headOf(worktreePath)).toBe(branch);
     expect(statSync(join(worktreePath, ".git")).isDirectory()).toBe(true);
-    await removeWorktree(bareRepoPath, worktreePath);
   });
 
   it("adopts an existing clone on the right branch (crash recovery)", async () => {
@@ -253,7 +240,6 @@ describe("allocateWorktree", () => {
       seed: null,
     });
     expect(result.adopted).toBe(true);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("adopts by reading HEAD as a file, with no git process in the clone", async () => {
@@ -280,7 +266,6 @@ describe("allocateWorktree", () => {
 
     expect(result.adopted).toBe(true);
     expect(hostSpawns.filter((c) => c.args.some((a) => a.startsWith(worktreePath)))).toEqual([]);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("refuses to adopt a clone whose HEAD is detached", async () => {
@@ -307,7 +292,6 @@ describe("allocateWorktree", () => {
         seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("refuses to adopt a clone whose HEAD is a symlink, without following it", async () => {
@@ -338,7 +322,6 @@ describe("allocateWorktree", () => {
         seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("refuses to adopt a clone whose HEAD is over the 1 KiB cap, however it reads", async () => {
@@ -367,7 +350,6 @@ describe("allocateWorktree", () => {
         seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("refuses to adopt a clone whose HEAD is a FIFO, without blocking on it", async () => {
@@ -394,7 +376,6 @@ describe("allocateWorktree", () => {
         seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("replaces a clone whose .git is a symlink, leaving the link's target alone", async () => {
@@ -435,8 +416,6 @@ describe("allocateWorktree", () => {
     expect(lstatSync(join(worktreePath, ".git")).isDirectory()).toBe(true);
     expect(await headOf(worktreePath)).toBe(branch);
     expect(statSync(join(decoy, ".git", "HEAD")).isFile()).toBe(true);
-    await removeWorktree(repoPath, worktreePath);
-    await removeWorktree(repoPath, decoy);
   });
 
   it("replaces a legacy linked worktree at the path with a standalone clone", async () => {
@@ -458,7 +437,6 @@ describe("allocateWorktree", () => {
     expect(result.adopted).toBe(false);
     expect(statSync(join(worktreePath, ".git")).isDirectory()).toBe(true);
     expect(await headOf(worktreePath)).toBe(branch);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("recovers when a stale staging dir is left from a crashed allocation", async () => {
@@ -478,7 +456,6 @@ describe("allocateWorktree", () => {
     expect(result.adopted).toBe(false);
     expect(await headOf(worktreePath)).toBe(branch);
     expect(existsSync(`${worktreePath}.partial`)).toBe(false);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("throws when an existing clone is on the wrong branch", async () => {
@@ -503,7 +480,6 @@ describe("allocateWorktree", () => {
         seed: null,
       }),
     ).rejects.toThrow(/expected/);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("throws when the path exists but is not a git working tree", async () => {
@@ -554,7 +530,6 @@ describe("allocateWorktree", () => {
       seed: null,
     });
     expect(result.adopted).toBe(false);
-    await removeWorktree(repoPath, worktreePath);
   });
 
   it("does not hardlink objects into the parent repo (inode isolation)", async () => {
@@ -572,7 +547,6 @@ describe("allocateWorktree", () => {
     // object would share an inode with the parent repo, letting an
     // in-container write corrupt host state.
     expect(filesWithMultipleLinks(join(worktreePath, ".git", "objects"))).toEqual([]);
-    await removeWorktree(repoPath, worktreePath);
   });
 });
 
@@ -595,7 +569,6 @@ describe("allocateWorktree at a base commit", () => {
     expect(await headOf(worktreePath)).toBe(branch);
     expect(await shaOf(worktreePath, "HEAD")).toBe(base);
     expect(await shaOf(parent.path, "main")).toBe(moved);
-    await removeWorktree(parent.path, worktreePath);
   });
 
   it("cuts the branch at baseSha after the parent's HEAD, on another branch, moved", async () => {
@@ -617,7 +590,6 @@ describe("allocateWorktree at a base commit", () => {
 
     expect(await shaOf(worktreePath, "HEAD")).toBe(base);
     expect(await shaOf(parent.path, "HEAD")).toBe(moved);
-    await removeWorktree(parent.path, worktreePath);
   });
 
   it("cuts the branch at the parent's HEAD when no base was recorded", async () => {
@@ -635,7 +607,6 @@ describe("allocateWorktree at a base commit", () => {
     });
 
     expect(await shaOf(worktreePath, "HEAD")).toBe(parent.shas[1]);
-    await removeWorktree(parent.path, worktreePath);
   });
 });
 
@@ -891,68 +862,5 @@ describe("readHeadSha", () => {
 
   it("rejects any other git failure", async () => {
     await expect(readHeadSha(join(baseDir, "no-such-repo"))).rejects.toThrow(/no-such-repo/);
-  });
-});
-
-describe("removeWorktree", () => {
-  it("removes an existing clone", async () => {
-    const branch = uniqueBranch();
-    const worktreePath = uniqueWorktreePath();
-    await allocateWorktree({
-      repoPath,
-      branch,
-      worktreePath,
-      remoteUrl: REMOTE_URL,
-      baseSha: null,
-      seed: null,
-    });
-    await removeWorktree(repoPath, worktreePath);
-    expect(existsSync(worktreePath)).toBe(false);
-  });
-
-  it("is a no-op when the path does not exist", async () => {
-    await expect(removeWorktree(repoPath, "/no/such/path")).resolves.toBeUndefined();
-  });
-
-  it("prunes legacy linked-worktree metadata so the path can be re-allocated", async () => {
-    const branch = uniqueBranch();
-    const worktreePath = uniqueWorktreePath();
-    mkdirSync(join(baseDir, "worktrees"), { recursive: true });
-    await execFileP("git", ["-C", repoPath, "worktree", "add", "-b", branch, worktreePath]);
-
-    await removeWorktree(repoPath, worktreePath);
-    expect(existsSync(worktreePath)).toBe(false);
-    // Without the prune, the parent repo's stale `worktrees/<name>`
-    // registration would block `git worktree add` at the same path; the
-    // clone path doesn't care, but the metadata shouldn't accumulate.
-    const { stdout } = await execFileP("git", ["-C", repoPath, "worktree", "list", "--porcelain"]);
-    expect(stdout).not.toContain(worktreePath);
-  });
-
-  it("retries the delete so a process still writing in the tree can't leave it half-removed", async () => {
-    // `force` only swallows ENOENT. A writer inside the tree — git's own
-    // background maintenance, or a sandbox process on a bind mount — makes the
-    // walk fail with ENOTEMPTY partway through, and `removeWorktree` logs that
-    // rather than raising it, so the half-deleted tree is only noticed when the
-    // next allocation at the path refuses it.
-    const branch = uniqueBranch();
-    const worktreePath = uniqueWorktreePath();
-    await allocateWorktree({
-      repoPath,
-      worktreePath,
-      branch,
-      remoteUrl: REMOTE_URL,
-      baseSha: null,
-      seed: null,
-    });
-
-    const rmSpy = vi.mocked(rm);
-    rmSpy.mockClear();
-    await removeWorktree(repoPath, worktreePath);
-
-    expect(rmSpy).toHaveBeenCalled();
-    for (const call of rmSpy.mock.calls) {
-      expect(call[1]).toMatchObject({ recursive: true, force: true, maxRetries: 3 });
-    }
   });
 });
