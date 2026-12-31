@@ -384,7 +384,7 @@ export async function retainClassifiedPending(
  *
  * Each row's origin is its staging profile's, whichever profile the drain
  * fires under. One of unknown origin is retained without an origin tag, which
- * hides it from every profile, and `cogmo memory audit` lists it for the owner.
+ * hides it from every profile.
  */
 export function buildRetainItems(rows: ReadonlyArray<ClassifiedRow>): RetainBatchItem[] {
   return rows.map((r) => ({
