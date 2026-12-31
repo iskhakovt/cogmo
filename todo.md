@@ -136,7 +136,6 @@ Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) an
 - [ ] `p2` D — the doubles left, one PR each:
   - The coding task's unconditional setters.
   - The conversation's name.
-  - The model call's outcome.
   - Networks and volumes.
 - [ ] `p2` E — sessions own "the chat used last", and each channel answers "can somebody read this now?".
 - [ ] `p1` G — the label travels with everything derived from a labelled source, with the list of writers kept as a test. The class of learned rules and the repair of memories without an origin change what a reader sees, so they stay separate follow-ups (Memory & evolution).
