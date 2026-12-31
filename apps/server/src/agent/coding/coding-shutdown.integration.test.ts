@@ -6,8 +6,8 @@
  * containers outlive the worker, as on a Docker daemon, and a process attaches
  * only to its own. The CLI is a fake whose session runs until its signal aborts.
  *
- * Pins: the task fails `run_terminated`, once; its container and tree are
- * removed; its lane goes on to the next job; no second session starts; and the
+ * Pins: the task fails `run_terminated`, once; its container is removed and its
+ * tree kept; its lane goes on to the next job; no second session starts; and the
  * failure the SDK gives an activity a shutdown stopped.
  */
 
@@ -332,7 +332,7 @@ async function expectTerminated(run: string, taskId: string, activity: string): 
   expect(notices.get(taskId)).toHaveLength(1);
   expect(liveAtTeardown.get(taskId)).toEqual([]);
   expect(containersOf(taskId)).toEqual([]);
-  expect(existsSync(treeOf(row))).toBe(false);
+  expect(existsSync(treeOf(row))).toBe(true);
 }
 
 function treeOf(row: Awaited<ReturnType<typeof taskRow>>): string {
