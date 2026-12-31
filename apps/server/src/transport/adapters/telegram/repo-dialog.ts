@@ -16,8 +16,13 @@
 
 import { parseRemoteUrl } from "../../../agent/coding/open-pr.js";
 import { describeCheck, NO_CHECK_COMMAND } from "../../../agent/coding/verify-command.js";
+import { fitTo } from "../../../util/string.js";
 import type { RepoSummary, Transport, TransportError } from "../../transport.js";
 import type { TelegramCommandContext } from "./commands/reply.js";
+import { fitTelegramMessage } from "./message-limit.js";
+
+/** How much of the confirm step's message the entered values may take. */
+const DETAILS_CHARS = 3_900;
 
 type Step = "name" | "remote" | "check" | "confirm";
 
@@ -169,13 +174,16 @@ export class RepoDialogs {
     const verifyCommand = text.toLowerCase() === "skip" ? NO_CHECK_COMMAND : text;
     state.draft.verifyCommand = verifyCommand;
     state.step = "confirm";
+    const details = [
+      `Check:  ${describeCheck(verifyCommand)}`,
+      `Name:   ${state.draft.name}`,
+      `Remote: ${state.draft.remoteUrl}`,
+    ].join("\n");
     await ctx.reply(
       [
         "Step 4/4 — confirm.",
         "",
-        `Name:   ${state.draft.name}`,
-        `Remote: ${state.draft.remoteUrl}`,
-        `Check:  ${describeCheck(verifyCommand)}`,
+        fitTo(details, DETAILS_CHARS),
         "",
         "Reply 'save' to clone and register, or /cancel to abort.",
       ].join("\n"),
@@ -219,12 +227,14 @@ export class RepoDialogs {
 }
 
 function formatSuccess(repo: RepoSummary): string {
-  return [
-    `Repo "${repo.name}" added.`,
-    `Path: ${repo.localPath}`,
-    `Remote: ${repo.remoteUrl}`,
-    `Check: ${describeCheck(repo.verifyCommand)}`,
-  ].join("\n");
+  return fitTelegramMessage(
+    [
+      `Repo "${repo.name}" added.`,
+      `Check: ${describeCheck(repo.verifyCommand)}`,
+      `Remote: ${repo.remoteUrl}`,
+      `Path: ${repo.localPath}`,
+    ].join("\n"),
+  );
 }
 
 function friendlyError(err: TransportError): string {

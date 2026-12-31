@@ -115,7 +115,7 @@ describe("RepoDialogs", () => {
   });
 
   describe("the check command", () => {
-    async function atCheckStep() {
+    async function atCheckStep(remoteUrl = "https://github.com/u/notes.git") {
       const dlg = new RepoDialogs();
       const cloneAndAdd = vi.fn(async (input: { name: string; verifyCommand?: string }) =>
         ok({
@@ -123,7 +123,7 @@ describe("RepoDialogs", () => {
           name: input.name,
           localPath: "/repos/notes",
           defaultBranch: "main",
-          remoteUrl: "https://github.com/u/notes.git",
+          remoteUrl,
           verifyCommand: input.verifyCommand ?? "true",
         }),
       );
@@ -137,7 +137,7 @@ describe("RepoDialogs", () => {
       });
       await dlg.start(mkCtx());
       await dlg.handleMessage(transport, mkCtx("notes"));
-      const asked = mkCtx("https://github.com/u/notes.git");
+      const asked = mkCtx(remoteUrl);
       await dlg.handleMessage(transport, asked);
       return {
         asked: asked.reply.mock.calls.at(-1)?.[0],
@@ -178,6 +178,14 @@ describe("RepoDialogs", () => {
       expect(dialog.cloneAndAdd).toHaveBeenCalledWith(
         expect.objectContaining({ verifyCommand: command }),
       );
+    });
+
+    it("keeps the confirmation and the success of a long URL within a message", async () => {
+      const dialog = await atCheckStep(`https://github.com/u/${"r".repeat(3_900)}.git`);
+      const confirm = String(await dialog.say("x".repeat(500)));
+      expect(confirm.length).toBeLessThanOrEqual(4096);
+      expect(confirm).toContain("Reply 'save'");
+      expect(String(await dialog.say("save")).length).toBeLessThanOrEqual(4096);
     });
 
     it("asks again on an empty reply", async () => {
