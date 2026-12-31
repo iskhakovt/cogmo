@@ -9,7 +9,7 @@ import { addModelRouting } from "../../agent/provider/add-model-routing.js";
 import { type DiscoveredModel, discoverModels } from "../../agent/provider/discover-models.js";
 import { describeLlmCatalogError } from "../../agent/store/errors.js";
 import { budgetEntry } from "../../llm/litellm-upstream.js";
-import { DEFAULT_LIMITS } from "../../llm/models.js";
+import { type ModelLimits, resolveLimits } from "../../llm/models.js";
 import { cancelGuard, WizardCancelled, type WizardDeps } from "./step.js";
 
 interface ProviderRegistrationContext {
@@ -185,30 +185,36 @@ async function pickModelInteractive(
   return discovered.find((m) => m.id === picked) ?? null;
 }
 
+type StoredLimits = Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens">;
+
 /**
  * The limits to store for a discovered model, as the catalog would store them:
  * the chat budget is the window less the output limit, so the output limit is
  * capped, and a model that lists none counts as one that may fill its window.
- * A model too small to leave a budget gets no limits. One with no listed window
- * keeps only an output limit below the resolver's default, which would exceed
- * what the endpoint accepts.
+ * Where the listed window is absent or too small to leave a budget, the
+ * resolver's window applies, so a listed output limit is capped against that.
  */
-function limitsOf(
-  picked: DiscoveredModel,
-): Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens"> {
-  const { contextWindow, maxOutputTokens } = picked;
-  if (contextWindow === undefined) {
-    return maxOutputTokens !== undefined && maxOutputTokens < DEFAULT_LIMITS.maxOutputTokens
-      ? { maxOutputTokens }
-      : {};
-  }
-  return match(budgetEntry(contextWindow, maxOutputTokens ?? contextWindow))
-    .returnType<Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens">>()
+function limitsOf({ id, contextWindow, maxOutputTokens }: DiscoveredModel): StoredLimits {
+  const listed =
+    contextWindow === undefined
+      ? null
+      : cappedLimits(contextWindow, maxOutputTokens ?? contextWindow);
+  if (listed !== null) return listed;
+  if (maxOutputTokens === undefined) return {};
+  const window = resolveLimits(id, { contextWindow: null, maxOutputTokens }).contextWindow;
+  const resolved = cappedLimits(window, maxOutputTokens);
+  return resolved === null ? {} : { maxOutputTokens: resolved.maxOutputTokens };
+}
+
+/** The pair as the catalog caps it; null when it leaves no chat budget. */
+function cappedLimits(contextWindow: number, maxOutputTokens: number): ModelLimits | null {
+  return match(budgetEntry(contextWindow, maxOutputTokens))
+    .returnType<ModelLimits | null>()
     .with({ kind: "kept" }, ({ entry }) => ({
       contextWindow: entry.contextWindow,
       maxOutputTokens: entry.maxOutputTokens,
     }))
-    .with({ kind: "unusable" }, () => ({}))
+    .with({ kind: "unusable" }, () => null)
     .exhaustive();
 }
 

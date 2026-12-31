@@ -1,4 +1,4 @@
 - **A key that fails its check is stored only if you say so.** The setup wizard asked "Save anyway?" after it had stored the LLM provider, so declining left it there. It now asks first. Replacing a provider removes the old one only once the new key is to be saved.
-- **A model picked in the wizard keeps room for the conversation.** OpenRouter reports an output limit as large as the context window for some models, and none for others. The wizard now sets one as the model catalog does, counts the smaller window of the endpoint that serves the model, and stores no limits for a model too small for them.
+- **A model picked in the wizard keeps room for the conversation.** OpenRouter reports an output limit as large as the context window for some models, and none for others. The wizard now sets one as the model catalog does, counts the smaller window of the endpoint that serves the model, and leaves out a window too small to hold one.
 - **`cogmo seed` reads `DATABASE_URL_FILE`**, as `serve` and `setup` do.
 - **The wizard's example for a Venice image model** no longer clashes with a model that is already there.

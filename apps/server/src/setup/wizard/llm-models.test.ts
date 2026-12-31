@@ -62,17 +62,31 @@ describe("the limits stored for a discovered model", () => {
   });
 
   it.each<[string, Omit<DiscoveredModel, "id">]>([
-    ["is too small for them", { contextWindow: 8_192, maxOutputTokens: 8_192 }],
     ["is too small and lists no output limit", { contextWindow: 8_192 }],
-    ["lists no window and an output limit above the default", { maxOutputTokens: 8_000 }],
     ["lists neither", {}],
   ])("are none when it %s", async (_, limits) => {
     expect(await pick({ id: "vendor/model", ...limits })).toEqual(ROUTE);
   });
 
-  it("keep an output limit below the default when no window is listed", async () => {
-    const route = await pick({ id: "vendor/model", maxOutputTokens: 1_024 });
+  // `vendor/model` is in no catalog, so its window resolves to 128,000 tokens.
+  it.each<[string, Omit<DiscoveredModel, "id">, number]>([
+    ["a small one", { maxOutputTokens: 1_024 }, 1_024],
+    ["one above the default", { maxOutputTokens: 8_000 }, 8_000],
+    ["one as large as the resolved window, capped", { maxOutputTokens: 128_000 }, 32_000],
+    [
+      "one of a model whose window is too small",
+      { contextWindow: 8_192, maxOutputTokens: 1_024 },
+      1_024,
+    ],
+  ])("keep an output limit without a usable window: %s", async (_, limits, stored) => {
+    const route = await pick({ id: "vendor/model", ...limits });
 
-    expect(route).toEqual({ ...ROUTE, maxOutputTokens: 1_024 });
+    expect(route).toEqual({ ...ROUTE, maxOutputTokens: stored });
+  });
+
+  it("keep an output limit under the one the catalog gives the model", async () => {
+    const route = await pick({ id: "openai/gpt-4o", maxOutputTokens: 8_000 });
+
+    expect(route).toEqual({ ...ROUTE, model: "openai/gpt-4o", maxOutputTokens: 8_000 });
   });
 });
