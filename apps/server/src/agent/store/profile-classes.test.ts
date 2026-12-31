@@ -149,7 +149,7 @@ describe("DrizzleProfileClassStore", () => {
       );
       await tx((trx) => profileStore.setProfileClass(trx, profileId, "intimate").then(expectOk));
       expect(await tx((trx) => store.deleteProfileClass(trx, userId, "intimate"))).toEqual(
-        err({ kind: "profile_class_in_use", profileRefs: 1 }),
+        err({ kind: "profile_class_in_use", profiles: ["intimate"] }),
       );
       expect(await tx((trx) => store.listProfileClasses(trx, userId))).toHaveLength(1);
     });
@@ -215,6 +215,32 @@ describe("DrizzleProfileClassStore", () => {
       expect(off.updated).toBe(true);
       const final = await tx((trx) => store.listProfileClasses(trx, userId));
       expect(final[0]?.restricted).toBe(false);
+    });
+
+    it("holdProfileClasses finds the first name the user has no class for", async () => {
+      const { userId } = await seedClassed();
+      const { userId: otherUserId } = await seedClassed();
+      for (const [owner, name] of [
+        [userId, "general"],
+        [userId, "intimate"],
+        [otherUserId, "elsewhere"],
+      ] as const) {
+        await tx((trx) =>
+          store.createProfileClass(trx, { userId: owner, name, description: "x" }).then(expectOk),
+        );
+      }
+      await tx((trx) => store.setProfileClassRestricted(trx, userId, "intimate", true));
+
+      const hold = (names: string[]) => tx((trx) => store.holdProfileClasses(trx, userId, names));
+      expect(await hold([])).toBeNull();
+      expect(await hold(["intimate", "general"])).toBeNull();
+      expect(await hold(["general", "elsewhere", "gone"])).toBe("elsewhere");
+
+      const list = await tx((trx) => store.listProfileClasses(trx, userId));
+      expect(list.map((c) => [c.name, c.restricted])).toEqual([
+        ["general", false],
+        ["intimate", true],
+      ]);
     });
 
     it("setProfileClassRestricted returns updated:false for an unknown name", async () => {

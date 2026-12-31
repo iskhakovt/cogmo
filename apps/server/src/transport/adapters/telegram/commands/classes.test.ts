@@ -209,12 +209,38 @@ describe("handleClasses", () => {
     expect(ctx.reply.mock.calls[0]?.[0]).toContain("Usage: /classes");
   });
 
-  it("/classes rm surfaces profile_class_in_use", async () => {
-    const del = vi.fn().mockResolvedValue(err({ code: "profile_class_in_use", profileRefs: 2 }));
-    const transport = transportWith({ profileClasses: { delete: del } });
+  it.each([
+    {
+      why: "in use, naming the profiles and how to free it",
+      error: { code: "profile_class_in_use" as const, assigned: ["a", "b"], scoped: ["c"] },
+      says: [
+        'it is the class of "a", "b" (clear it with /profile class)',
+        'the memory scope of "c" names it (change it with /profile scope)',
+      ],
+    },
+    {
+      why: "restricted, saying what unrestricting does",
+      error: { code: "profile_class_restricted" as const, name: "intimate" },
+      says: ["/classes unrestrict intimate", "open to your other profiles"],
+    },
+  ])("/classes rm refuses a class $why", async ({ error, says }) => {
+    const del = vi.fn().mockResolvedValue(err(error));
     const ctx = mkCtx("rm intimate");
-    await handleClasses(transport, ctx);
-    expect(ctx.reply.mock.calls[0]?.[0]).toContain("2 profile(s)");
+    await handleClasses(transportWith({ profileClasses: { delete: del } }), ctx);
+    for (const part of says) expect(ctx.reply.mock.calls[0]?.[0]).toContain(part);
+  });
+
+  it("/classes add names the profiles whose scope would read the new class", async () => {
+    const create = vi
+      .fn()
+      .mockResolvedValue(
+        err({ code: "profile_class_named_in_scope", name: "intimate", profiles: ["notes"] }),
+      );
+    const ctx = mkCtx("add intimate relationships");
+    await handleClasses(transportWith({ profileClasses: { create } }), ctx);
+    expect(ctx.reply.mock.calls[0]?.[0]).toContain(
+      'The memory scope of "notes" already names "intimate"',
+    );
   });
 
   it("/classes rm surfaces profile_class_not_found", async () => {
@@ -252,18 +278,28 @@ describe("handleClasses", () => {
     expect(ctx.reply.mock.calls[0]?.[0]).toContain("no longer restricted");
   });
 
-  it("/classes unrestrict names the identity block it would delete and the command that confirms", async () => {
-    const setRestricted = vi
-      .fn()
-      .mockResolvedValue(err({ code: "profile_class_has_blocks", keys: ["identity"] }));
-    const transport = transportWith({ profileClasses: { setRestricted } });
-    const ctx = mkCtx("unrestrict game");
-    await handleClasses(transport, ctx);
-    expect(ctx.reply.mock.calls[0]?.[0]).toBe(
-      'Class "game" has its own identity block, which unrestricting deletes; the class then ' +
-        "reads the shared one. To go ahead: /classes unrestrict game confirm",
-    );
-  });
+  it.each([
+    { deletesIdentity: false, identity: "" },
+    {
+      deletesIdentity: true,
+      identity:
+        " It also deletes the class's own identity block, and the class then reads the shared one.",
+    },
+  ])(
+    "/classes unrestrict says what it opens and deletes, and how to confirm ($deletesIdentity)",
+    async ({ deletesIdentity, identity }) => {
+      const setRestricted = vi
+        .fn()
+        .mockResolvedValue(
+          err({ code: "profile_class_unrestrict_unconfirmed", name: "game", deletesIdentity }),
+        );
+      const ctx = mkCtx("unrestrict game");
+      await handleClasses(transportWith({ profileClasses: { setRestricted } }), ctx);
+      expect(ctx.reply).toHaveBeenCalledWith(
+        `Unrestricting "game" lets your other profiles read everything it has remembered so far.${identity} To go ahead: /classes unrestrict game confirm`,
+      );
+    },
+  );
 
   it("/classes unrestrict <name> confirm passes the confirmation and names the deleted override", async () => {
     const setRestricted = vi.fn().mockResolvedValue(ok({ overrideDeleted: true }));

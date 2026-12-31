@@ -255,6 +255,7 @@ describe("memory tools through a scope-filtered Service", () => {
           and: [
             { tags: ["compartment:work", "compartment:technical"], match: "any_strict" },
             { tags: ["trust:first-party"], match: "any_strict" },
+            { tags: ["origin:unclassed"], match: "any_strict" },
           ],
         },
       ],
@@ -276,6 +277,7 @@ describe("memory tools through a scope-filtered Service", () => {
           and: [
             { tags: ["compartment:work", "compartment:technical"], match: "any_strict" },
             { tags: ["trust:first-party"], match: "any_strict" },
+            { tags: ["origin:unclassed"], match: "any_strict" },
             { tags: ["preference"], match: "any" },
           ],
         },

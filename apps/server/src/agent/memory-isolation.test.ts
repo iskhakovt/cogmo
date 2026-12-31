@@ -1,6 +1,6 @@
 /**
  * Memory isolation over a small universe, exhaustively: every fact both
- * writers can write, every reader, recall and reflect, with and without a
+ * writers can write and rows neither should, every reader, recall and reflect, with and without a
  * caller's filter. Real: the writers and the service's filter. Modelled:
  * Hindsight (`test/hindsight-model.ts`). Expected: `test/memory-policy.ts`.
  */
@@ -49,7 +49,8 @@ const SCOPES: ReadonlyArray<Reader["scope"]> = [
   ...nonEmptySubsets(COMPARTMENTS).flatMap((compartments) =>
     nonEmptySubsets(TRUSTS).flatMap((trust) => [
       { compartments, trust },
-      ...nonEmptySubsets(CLASSES.map((c) => c.name)).map((profileClasses) => ({
+      // `gone`: a grant that outlived its class.
+      ...nonEmptySubsets([...CLASSES.map((c) => c.name), "gone"]).map((profileClasses) => ({
         compartments,
         trust,
         profileClasses,
@@ -89,7 +90,7 @@ async function sentFilter(
     "bank",
     reader.scope,
     reader.speakerClass,
-    CLASSES.filter((c) => c.restricted).map((c) => c.name),
+    CLASSES,
     mock<Service["files"]>(),
     mock<Service["coreMemory"]>(),
     async () => {
@@ -141,7 +142,7 @@ describe.each([
       for (const reader of READERS) {
         const filter = await sentFilter(reader, via, undefined);
         for (const { fact, tags, observations } of rows) {
-          const allowed = mayRead(reader, fact, CLASSES);
+          const allowed = mayRead(reader, { ...fact, origins: [fact.profileClass] }, CLASSES);
           if (
             passesFilter(filter, tags) !== allowed ||
             observations.some((o) => passesFilter(filter, o) !== allowed)
@@ -162,7 +163,7 @@ describe.each([
         for (const caller of CALLER_FILTERS) {
           const filter = await sentFilter(reader, via, caller);
           for (const { fact, tags, observations } of rows) {
-            if (mayRead(reader, fact, CLASSES)) continue;
+            if (mayRead(reader, { ...fact, origins: [fact.profileClass] }, CLASSES)) continue;
             if ([tags, ...observations].some((t) => passesFilter(filter, t))) {
               leaked.push(`${JSON.stringify(reader)} and ${fact.id}`);
             }
@@ -172,4 +173,47 @@ describe.each([
       expect(leaked).toEqual([]);
     },
   );
+});
+
+describe("facts no writer makes", () => {
+  const labels = { compartment: "personal", trust: "first-party" };
+  const tags = ["network:world", "compartment:personal", "trust:first-party"];
+  const rows: ReadonlyArray<{
+    row: string;
+    origins: ReadonlyArray<string | null>;
+    tags: ReadonlyArray<string>;
+  }> = [
+    { row: "no tag at all", origins: [], tags: [] },
+    { row: "no origin", origins: [], tags },
+    { row: "a deleted class", origins: ["gone"], tags: [...tags, "profile_class:gone"] },
+    {
+      row: "an open and a restricted class",
+      origins: ["open", "sealed"],
+      tags: [...tags, "profile_class:open", "profile_class:sealed"],
+    },
+    {
+      row: "no class and a restricted class",
+      origins: [null, "sealed"],
+      tags: [...tags, "origin:unclassed", "profile_class:sealed"],
+    },
+  ];
+
+  it.each(rows)("stay hidden from every reader not cleared for them: $row", async (row) => {
+    const leaked: string[] = [];
+    for (const reader of READERS) {
+      if (mayRead(reader, { ...labels, origins: row.origins }, CLASSES)) continue;
+      for (const via of ["recall", "reflect"] as const) {
+        for (const caller of [undefined, ...CALLER_FILTERS]) {
+          const filter = await sentFilter(reader, via, caller);
+          if (passesFilter(filter, row.tags)) leaked.push(`${JSON.stringify(reader)} by ${via}`);
+        }
+      }
+    }
+    expect(leaked).toEqual([]);
+  });
+
+  it("reach the restricted class's own profile when they carry its class", async () => {
+    const filter = await sentFilter({ scope: null, speakerClass: "sealed" }, "recall", undefined);
+    expect(passesFilter(filter, [...tags, "origin:unclassed", "profile_class:sealed"])).toBe(true);
+  });
 });

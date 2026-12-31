@@ -105,6 +105,7 @@ describe("resolveSkillRunAs", () => {
           and: [
             { tags: ["compartment:work"], match: "any_strict" },
             { tags: ["trust:first-party"], match: "any_strict" },
+            { tags: ["origin:unclassed"], match: "any_strict" },
           ],
         },
       ],
@@ -119,7 +120,14 @@ describe("resolveSkillRunAs", () => {
     await runAs.service.memory.recall("anything");
 
     expect(d.memory.recall).toHaveBeenCalledWith(identity.userId, "anything", {
-      tagGroups: [{ and: [{ not: { tags: ["profile_class:intimate"], match: "any" } }] }],
+      tagGroups: [
+        {
+          and: [
+            { tags: ["origin:unclassed"], match: "any_strict" },
+            { not: { tags: ["profile_class:intimate"], match: "any" } },
+          ],
+        },
+      ],
     });
   });
 

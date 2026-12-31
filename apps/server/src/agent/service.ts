@@ -7,7 +7,6 @@ import type {
   ReflectResult,
   RetainOptions,
   TagGroup,
-  TagsMatch,
 } from "../memory/provider.js";
 import type { SkillsService } from "../skills/skills-service.js";
 import type { CodingService } from "./coding/service.js";
@@ -16,6 +15,7 @@ import type {
   CoreMemoryWrite,
   CoreMemoryWriteError,
 } from "./core-memory/write-core-memory-block.js";
+import { type ClassPolicy, type MemoryReader, originFilter } from "./memory-access.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import type { SkillMemoryOrigin } from "./store/index.js";
@@ -168,22 +168,12 @@ export interface Service {
 /**
  * Create a scoped Service for a conversation turn.
  *
- * Wraps a MemoryProvider, scoping all operations to the given bank
- * and folding the profile's `memoryScope` (if any) into every recall
- * and reflect as a `tag_groups` ACL filter. Tools that use this
- * service cannot access other users' data or bypass the scope.
+ * Every recall and reflect goes to `bankId` with the reader's filter: its
+ * compartments, its trust levels and the origins it may read. `classes` is the
+ * user's whole registry, so a class missing from it is read by nobody. Tools
+ * that use this service can't reach another user's data or widen the filter.
  *
- * `speakerClass` and `restrictedClassNames` together drive fail-closed
- * recall on the speaker dimension: any class flagged `restricted` in
- * `profile_classes` is hidden unless the profile either opts in via
- * `memory_scope.profileClasses` or speaks as the class itself
- * (auto-include — a restricted-speaker profile reads its own writes by
- * default). The NOT leaf is built even when `memoryScope` is null, so
- * a profile without an explicit scope still benefits from fail-closed
- * defaults on marked classes.
- *
- * Retain is intentionally not scoped — writes go to Hindsight as-is,
- * and tagging happens at extraction time via the Observer drain.
+ * Retain is not scoped: labels are given when the Observer retains the fact.
  */
 export function createService(
   memory: MemoryProvider,

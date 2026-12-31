@@ -20,6 +20,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { err } from "neverthrow";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { deleteProfileClass } from "../agent/core-memory/delete-profile-class.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import { transactor } from "../db/index.js";
 import * as schema from "../db/schemas.js";
@@ -293,6 +294,73 @@ describe("holdProfileMark (real Postgres)", () => {
     });
     await marking;
     expect(order).toEqual(["switch", "mark"]);
+  });
+});
+
+describe("a scope saved while its class is deleted (real Postgres)", () => {
+  async function seed() {
+    const userId = (await tx((trx) => store.createUser(trx))).id;
+    const className = "shared";
+    const profileId = await tx(async (trx) => {
+      expectOk(await store.createProfileClass(trx, { userId, name: className, description: "x" }));
+      const profile = expectOk(
+        await store.createProfile(trx, {
+          userId,
+          name: name("scoped"),
+          basePrompt: "p",
+          model: TEST_MODEL,
+          toolSet: [],
+        }),
+      );
+      return profile.id;
+    });
+    const memoryScope = {
+      compartments: ["personal"],
+      trust: ["any" as const],
+      profileClasses: [className],
+    };
+    /** Save the scope as `profiles.update` does; `meanwhile` runs before the commit. */
+    const save = (meanwhile: () => Promise<void>) =>
+      tx(async (trx) => {
+        const missing = await store.holdProfileClasses(trx, userId, [className]);
+        if (missing === null) expectOk(await store.updateProfile(trx, profileId, { memoryScope }));
+        await meanwhile();
+        return missing;
+      });
+    const remove = (meanwhile: () => Promise<void>) =>
+      tx(async (trx) => {
+        const res = await deleteProfileClass(trx, store, {
+          userId,
+          name: className,
+          confirm: true,
+        });
+        await meanwhile();
+        return res.isOk() ? "deleted" : res.error.kind;
+      });
+    return { save, remove };
+  }
+
+  const nothing = async () => {};
+  const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 200));
+
+  it("refuses the delete when the save commits first", async () => {
+    const { save, remove } = await seed();
+    let removing: Promise<string> | undefined;
+    const missing = await save(async () => {
+      removing ??= remove(nothing);
+      await pause();
+    });
+    expect({ missing, removed: await removing }).toEqual({ missing: null, removed: "in_use" });
+  });
+
+  it("refuses the save when the delete commits first", async () => {
+    const { save, remove } = await seed();
+    let saving: Promise<string | null> | undefined;
+    const removed = await remove(async () => {
+      saving ??= save(nothing);
+      await pause();
+    });
+    expect({ removed, missing: await saving }).toEqual({ removed: "deleted", missing: "shared" });
   });
 });
 

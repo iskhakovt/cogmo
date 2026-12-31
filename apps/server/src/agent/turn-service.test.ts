@@ -42,14 +42,23 @@ const noNamespaces: Omit<TurnServiceArgs, "userId" | "profile"> = {
 };
 
 describe("buildTurnService", () => {
-  it("scopes memory to the conversation user's bank and reads their restricted classes", async () => {
+  it("reads the conversation user's bank under that user's class registry", async () => {
     const { deps, agentStore, memory, profile } = await harness();
 
     const service = await buildTurnService(deps, { userId: "user-7", profile, ...noNamespaces });
-    await service.memory.retain("fact");
+    await service.memory.recall("query");
 
     expect(agentStore.listProfileClasses).toHaveBeenCalledWith(expect.anything(), "user-7");
-    expect(memory.retain).toHaveBeenCalledWith("user-7", "fact", undefined);
+    expect(memory.recall).toHaveBeenCalledWith("user-7", "query", {
+      tagGroups: [
+        {
+          and: [
+            { tags: ["origin:unclassed", "profile_class:general"], match: "any_strict" },
+            { not: { tags: ["profile_class:intimate"], match: "any" } },
+          ],
+        },
+      ],
+    });
   });
 
   it("gives a conversation's turn that conversation's files, and a run outside one its own", async () => {
