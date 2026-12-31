@@ -14,6 +14,8 @@ absence cost real work in this repo.
   changing anything. If it does not, change nothing and report the evidence."
   Roughly one finding in five does not survive contact with the code, and an
   agent told only to fix will fix something that was never broken.
+- **Give the problem and its scale, not a mechanism.** How often it occurs and
+  how large a fix it is worth. An agent that needs more stops and reports.
 - **Red before green.** "Add a regression test, and state explicitly that you
   confirmed it fails before your change and passes after." The single strongest
   predictor of a sub-agent's work landing without rework.
@@ -31,10 +33,9 @@ absence cost real work in this repo.
 
 ## Concurrency
 
-- **Do not run the full suite while agents are working.** The unit tier is ~140s
-  of heavy parallelism; several agents plus a full run drives load into the tens
-  and produces `Hook timed out in 30000ms` failures in PGlite tests that pass
-  fine in isolation. Scope each agent to its own files, and save the full run
+- **Do not run the full suite while agents are working.** Several agents plus a
+  full run produce `Hook timed out in 30000ms` failures in PGlite tests that pass
+  in isolation. Scope each agent to its own files, and save the full run
   for after they report. The exception is the integration tier, where
   [testing.md](testing.md) requires a file to run alongside its noisiest peers —
   running one integration file alone hides the collisions that tier exists to
