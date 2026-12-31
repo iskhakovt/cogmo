@@ -4,7 +4,17 @@
  * Its files hold memory text, so only the owner of the process can read them.
  */
 
-import { appendFile, chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -63,7 +73,8 @@ export class AuditDir {
   }
 
   async appendDecision(decision: Decision): Promise<void> {
-    await appendFile(join(this.#dir, DECISIONS), `${JSON.stringify(decision)}\n`, { mode: 0o600 });
+    const earlier = await readFile(join(this.#dir, DECISIONS), "utf8").catch(missing);
+    await this.#replace(DECISIONS, `${earlier ?? ""}${JSON.stringify(decision)}\n`);
   }
 
   async decisions(): Promise<Result<ReadonlyArray<Decision>, AuditDirError>> {
@@ -99,9 +110,8 @@ export class AuditDir {
 
   /** Write a repair's result over the last one's; its path. */
   async writeResult(file: string, value: unknown): Promise<string> {
-    const path = join(this.#dir, file);
-    await writeFile(path, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
-    return path;
+    await this.#replace(file, `${JSON.stringify(value, null, 1)}\n`);
+    return join(this.#dir, file);
   }
 
   async #inventories(): Promise<number[]> {
@@ -114,8 +124,23 @@ export class AuditDir {
       .sort((a, b) => a - b);
   }
 
-  #writeNew(file: string, text: string): Promise<void> {
-    return writeFile(join(this.#dir, file), text, { mode: 0o600, flag: "wx" });
+  // Every file appears whole: a process killed as it writes leaves only a draft.
+
+  /** Write a file that must not exist yet. */
+  async #writeNew(file: string, text: string): Promise<void> {
+    const draft = await this.#draft(file, text);
+    await link(draft, join(this.#dir, file)).finally(() => rm(draft));
+  }
+
+  async #replace(file: string, text: string): Promise<void> {
+    await rename(await this.#draft(file, text), join(this.#dir, file));
+  }
+
+  async #draft(file: string, text: string): Promise<string> {
+    const draft = join(this.#dir, `.${file}.draft`);
+    await rm(draft, { force: true });
+    await writeFile(draft, text, { mode: 0o600, flag: "wx" });
+    return draft;
   }
 
   #parse<T>(file: string, schema: z.ZodType<T>, text: string): Result<T, AuditDirError> {

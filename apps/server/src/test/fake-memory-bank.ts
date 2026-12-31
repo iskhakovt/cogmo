@@ -15,6 +15,7 @@ import type {
   BankError,
   BankFact,
   BankObservation,
+  BankOperations,
   BankUnavailable,
   DocumentText,
   MemoryBank,
@@ -69,6 +70,7 @@ export class FakeMemoryBank implements MemoryBank {
   /** The consolidation never ends. */
   stuck = false;
   #open = 0;
+  #accepted = 0;
   #made = 0;
 
   constructor(seed: ReadonlyArray<SeedDocument>) {
@@ -101,7 +103,7 @@ export class FakeMemoryBank implements MemoryBank {
           text: f.text ?? `text of ${f.id}`,
           context: f.context ?? null,
           tags: f.tags ?? d.tags,
-          source: f.source ?? "conversation",
+          metadata: { source: f.source ?? "conversation" },
           mentionedAt: "2026-06-01T00:00:00Z",
           occurredStart: null,
           occurredEnd: null,
@@ -109,7 +111,7 @@ export class FakeMemoryBank implements MemoryBank {
         }),
       ),
     ];
-    this.#open = 1;
+    this.#accept();
   }
 
   /** Time passes: what is open finishes. */
@@ -141,8 +143,16 @@ export class FakeMemoryBank implements MemoryBank {
     });
   }
 
-  async countOpenOperations(): Promise<Result<number, BankUnavailable>> {
-    return this.#answer("list operations", () => this.#open);
+  async readOperations(): Promise<Result<BankOperations, BankUnavailable>> {
+    return this.#answer("list operations", () => ({
+      open: this.#open,
+      last: this.#accepted === 0 ? null : `operation-${this.#accepted}`,
+    }));
+  }
+
+  #accept(): void {
+    this.#open = 1;
+    this.#accepted++;
   }
 
   async relabelDocument(
@@ -170,7 +180,7 @@ export class FakeMemoryBank implements MemoryBank {
       d.id === documentId ? { ...d, tags, observationScopes: "combined" } : d,
     );
     this.#invalidate(moved.map((f) => f.id));
-    if (moved.length > 0 && !this.loseSubmissions) this.#open = 1;
+    if (moved.length > 0 && !this.loseSubmissions) this.#accept();
   }
 
   async clearObservations(): Promise<Result<void, BankUnavailable>> {
@@ -188,7 +198,7 @@ export class FakeMemoryBank implements MemoryBank {
       this.facts = this.facts.map((f) =>
         f.consolidation === "failed" ? { ...f, consolidation: "pending" } : f,
       );
-      this.#open = 1;
+      this.#accept();
     });
   }
 

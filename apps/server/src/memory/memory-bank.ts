@@ -27,8 +27,8 @@ export interface BankFact {
   /** What the writer said beside the text, which a reflection can quote. */
   context: string | null;
   tags: ReadonlyArray<string>;
-  /** `metadata.source`, as the writer set it. */
-  source: string | null;
+  /** What the writer stored with it, which a reflection reads: `source`, and a skill's name. */
+  metadata: Readonly<Record<string, unknown>>;
   mentionedAt: string | null;
   occurredStart: string | null;
   occurredEnd: string | null;
@@ -49,6 +49,13 @@ export interface BankContents {
   observations: ReadonlyArray<BankObservation>;
 }
 
+export interface BankOperations {
+  /** How many wait or run, waits between retries included. */
+  open: number;
+  /** The one accepted last, whatever became of it. */
+  last: string | null;
+}
+
 export interface DocumentText {
   text: string | null;
   contentHash: string | null;
@@ -67,8 +74,7 @@ export interface MemoryBank {
   read(bankId: string): Promise<Result<BankContents, BankError>>;
   /** The text a document's facts were extracted from. Null text: the bank keeps none. */
   readDocument(bankId: string, documentId: string): Promise<Result<DocumentText, BankUnavailable>>;
-  /** How many operations wait or run, waits between retries included. */
-  countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>>;
+  readOperations(bankId: string): Promise<Result<BankOperations, BankUnavailable>>;
   /**
    * Set a document's tags and ask for `combined` observations, in one
    * transaction. Each of its facts loses the tags the document dropped and

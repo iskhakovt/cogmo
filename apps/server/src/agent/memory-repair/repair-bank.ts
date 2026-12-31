@@ -10,15 +10,9 @@
 
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
-import type { BankContents, MemoryBank } from "../../memory/memory-bank.js";
+import type { MemoryBank } from "../../memory/memory-bank.js";
 import { type Decision, decide, decisionOn } from "./decisions.js";
-import {
-  confirmQuiet,
-  type Inventory,
-  type NotQuiet,
-  notQuiet,
-  readQuietBank,
-} from "./inventory.js";
+import { type Inventory, type NotQuiet, notQuiet, readQuietBank } from "./inventory.js";
 import { type PlanError, planRepair, type RepairPlan } from "./plan-repair.js";
 import { type RepairIssue, verifyRepair } from "./verify-repair.js";
 
@@ -37,6 +31,11 @@ export interface RepairJournal {
 export interface RepairDeps {
   bank: MemoryBank;
   journal: RepairJournal;
+  /**
+   * Record as done each write cogmo still owes for a document the bank holds.
+   * Made again after the repair, it would put the writer's origin back.
+   */
+  settleOwedWrites: (documentIds: ReadonlyArray<string>) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
   /** Told what the repair is doing, in counts. */
@@ -83,11 +82,12 @@ export async function repairBank(
   const quiet = await waitForOperations(deps, args, bankId);
   if (quiet.isErr()) return err(quiet.error);
 
-  const found = await bank.read(bankId);
-  if (found.isErr()) return err(notQuiet(found.error));
+  const found = await readQuietBank(bank, bankId);
+  if (found.isErr()) return err(found.error);
   const plan = planRepair({ ...args, current: found.value });
   if (plan.isErr()) return err(plan.error);
   const { targets, relabel } = plan.value;
+  await deps.settleOwedWrites(found.value.documents.map((d) => d.id));
   progress(`Relabelling ${relabel.length} of ${targets.size} documents.`);
   if (relabel.length > 0) {
     await journal.setObservationsCleared(false);
@@ -106,11 +106,11 @@ export async function repairBank(
   }
   const settled = await settle(deps, args, bankId);
   if (settled.isErr()) return err(settled.error);
-  const issues = verifyRepair(args.audited, settled.value, targets);
+  const final = await readQuietBank(bank, bankId);
+  if (final.isErr()) return err(final.error);
+  const issues = verifyRepair(args.audited, final.value, targets);
   if (issues.length > 0) return err({ kind: "not_verified", issues });
-  const still = await confirmQuiet(bank, bankId, settled.value);
-  if (still.isErr()) return err(still.error);
-  const withheld = settled.value.facts.filter(
+  const withheld = final.value.facts.filter(
     (f) => f.documentId !== null && targets.get(f.documentId) === null,
   );
   return ok({ relabelled: relabel.length, withheldFactIds: withheld.map((f) => f.id) });
@@ -166,7 +166,7 @@ async function waitForOperations(
 ): Promise<Result<void, NotSettled>> {
   const deadline = deps.now().getTime() + args.settleMs;
   for (;;) {
-    const open = await deps.bank.countOpenOperations(bankId);
+    const open = (await deps.bank.readOperations(bankId)).map((o) => o.open);
     if (open.isOk() && open.value === 0) return ok(undefined);
     if (deps.now().getTime() >= deadline) {
       return err(open.isErr() ? open.error : await notSettled(deps, bankId, open.value));
@@ -176,8 +176,7 @@ async function waitForOperations(
 }
 
 /**
- * Wait until no operation is open and every fact is consolidated, and return
- * the bank as it then is. Hindsight accepts a relabel even when it fails to
+ * Wait until no operation is open and every fact is consolidated. Hindsight accepts a relabel even when it fails to
  * submit the consolidation, and a fact can fail one, so a quiet bank with facts
  * left is asked again. A request that fails is made again until the time is up.
  */
@@ -185,12 +184,12 @@ async function settle(
   deps: RepairDeps,
   args: RepairArgs,
   bankId: string,
-): Promise<Result<BankContents, NotSettled>> {
+): Promise<Result<void, NotSettled>> {
   const deadline = deps.now().getTime() + args.settleMs;
   let fewest = Number.POSITIVE_INFINITY;
   let idle = 0;
   for (;;) {
-    const open = await deps.bank.countOpenOperations(bankId);
+    const open = (await deps.bank.readOperations(bankId)).map((o) => o.open);
     let failure: NotQuiet | null = open.isErr() ? open.error : null;
     if (open.isOk() && open.value === 0) {
       const contents = await deps.bank.read(bankId);
@@ -198,7 +197,7 @@ async function settle(
         failure = notQuiet(contents.error);
       } else {
         const left = contents.value.facts.filter((f) => f.consolidation !== "done").length;
-        if (left === 0) return ok(contents.value);
+        if (left === 0) return ok(undefined);
         idle = left < fewest ? 1 : idle + 1;
         fewest = Math.min(fewest, left);
         if (idle > IDLE_POLLS) return err(await notSettled(deps, bankId, 0));

@@ -10,6 +10,7 @@ import type {
   BankError,
   BankFact,
   BankObservation,
+  BankOperations,
   BankUnavailable,
   Consolidation,
   DocumentText,
@@ -93,19 +94,35 @@ export class HindsightMemoryBank implements MemoryBank {
     ).map((d) => ({ text: d.original_text, contentHash: d.content_hash }));
   }
 
-  async countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>> {
-    const totals = await Promise.all(
-      ["pending", "processing"].map(async (status) => {
-        const res = await sdk.listOperations({
-          client: this.#client,
-          path: { bank_id: bankId },
-          query: { status, limit: 1 },
-        });
-        if (isMissingBank(res.response?.status, res.error, bankId)) return ok(0);
-        return dataOf("list operations", res).map((page) => page.total);
+  async readOperations(bankId: string): Promise<Result<BankOperations, BankUnavailable>> {
+    // The last one first: one accepted after that is still counted as open.
+    const newest = await this.#listOperations(bankId, null);
+    // One after the other, and what waits twice: an operation goes from waiting
+    // to running, or back to be retried, between two counts.
+    const waiting = await this.#listOperations(bankId, "pending");
+    const running = await this.#listOperations(bankId, "processing");
+    const waitingAgain = await this.#listOperations(bankId, "pending");
+    return Result.combine([newest, waiting, running, waitingAgain]).map(
+      ([all, before, during, after]) => ({
+        open: Math.max(before?.total ?? 0, after?.total ?? 0) + (during?.total ?? 0),
+        last: all?.operations[0]?.id ?? null,
       }),
     );
-    return Result.combine(totals).map((counts) => R.sum(counts));
+  }
+
+  async #listOperations(
+    bankId: string,
+    status: "pending" | "processing" | null,
+  ): Promise<Result<{ total: number; operations: Array<{ id: string }> }, BankUnavailable>> {
+    const res = await sdk.listOperations({
+      client: this.#client,
+      path: { bank_id: bankId },
+      query: { limit: 1, ...(status !== null && { status }) },
+    });
+    if (isMissingBank(res.response?.status, res.error, bankId)) {
+      return ok({ total: 0, operations: [] });
+    }
+    return dataOf("list operations", res);
   }
 
   async relabelDocument(
@@ -141,7 +158,6 @@ export class HindsightMemoryBank implements MemoryBank {
 }
 
 function toFact(row: MemoryRow): BankFact {
-  const source = row.metadata?.source;
   return {
     id: row.id,
     documentId: row.document_id ?? null,
@@ -149,7 +165,7 @@ function toFact(row: MemoryRow): BankFact {
     text: row.text ?? "",
     context: row.context ? row.context : null,
     tags: row.tags ?? [],
-    source: typeof source === "string" ? source : null,
+    metadata: row.metadata ?? {},
     mentionedAt: row.mentioned_at ?? null,
     occurredStart: row.occurred_start ?? null,
     occurredEnd: row.occurred_end ?? null,

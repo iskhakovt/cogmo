@@ -69,7 +69,7 @@ export function reviewDocuments(
       digest,
       origins,
       problem: outdated ? "changed_since_decision" : problemOf(named, origins, live),
-      source: R.unique(own.map((f) => f.source ?? "unknown"))
+      source: R.unique(own.map(({ metadata }) => String(metadata.source ?? "unknown")))
         .sort()
         .join("+"),
       speakers: [...(inventory.speakers[d.id] ?? [])].sort(),
@@ -88,7 +88,7 @@ export function factContent(f: BankFact): ReadonlyArray<string | null> {
     f.kind,
     f.text,
     f.context,
-    f.source,
+    JSON.stringify(f.metadata),
     f.mentionedAt,
     f.occurredStart,
     f.occurredEnd,

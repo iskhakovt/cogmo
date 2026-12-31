@@ -44,6 +44,7 @@ describe("HindsightMemoryBank.read", () => {
       id: `fact-${i}`,
       fact_type: "world",
       document_id: "d",
+      metadata: { source: "skill", skill: "notes" },
     }));
     const bank = await serve(
       lists({
@@ -70,6 +71,7 @@ describe("HindsightMemoryBank.read", () => {
       { id: "e", tags: [], observationScopes: null, contentHash: null, createdAt: null },
     ]);
     expect(contents.facts.map((f) => f.id)).toEqual(facts.map((f) => f.id));
+    expect(contents.facts[0]?.metadata).toEqual({ source: "skill", skill: "notes" });
     expect(contents.observations).toEqual([
       { id: "o", text: "", tags: ["t"], sourceIds: ["fact-0"] },
     ]);
@@ -100,7 +102,7 @@ describe("HindsightMemoryBank.read", () => {
       facts: [],
       observations: [],
     });
-    expect(expectOk(await bank.countOpenOperations("bank"))).toBe(0);
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 0, last: null });
     detail = "Not Found";
     expect((await bank.read("bank"))._unsafeUnwrapErr()).toEqual({
       kind: "unavailable",
@@ -122,13 +124,31 @@ describe("HindsightMemoryBank.readDocument", () => {
   });
 });
 
-describe("HindsightMemoryBank.countOpenOperations", () => {
-  it("counts what waits and what runs", async () => {
+describe("HindsightMemoryBank.readOperations", () => {
+  it("counts what waits and what runs, and names the one accepted last", async () => {
     const totals: Record<string, number> = { pending: 2, processing: 1, failed: 7 };
     const bank = await serve((url) => ({
-      body: { operations: [], total: totals[url.searchParams.get("status") ?? ""] ?? 99 },
+      body: {
+        operations: [{ id: `newest of ${url.searchParams.get("status") ?? "all"}` }],
+        total: totals[url.searchParams.get("status") ?? ""] ?? 99,
+      },
     }));
-    expect(expectOk(await bank.countOpenOperations("bank"))).toBe(3);
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 3, last: "newest of all" });
+  });
+
+  it.each([
+    { move: "starts", states: ["pending", "processing"] },
+    { move: "goes back to be retried", states: ["processing", "pending"] },
+  ])("counts one that $move while it counts", async ({ states }) => {
+    // It moves after each request that didn't find it.
+    let [state, next] = states;
+    const bank = await serve((url) => {
+      const asked = url.searchParams.get("status");
+      const isFound = asked === state;
+      if (asked !== null && !isFound) state = next;
+      return { body: { operations: [], total: isFound ? 1 : 0 } };
+    });
+    expect(expectOk(await bank.readOperations("bank")).open).toBeGreaterThan(0);
   });
 });
 

@@ -10,7 +10,7 @@ import { type Inventory, type NotQuiet, readQuietBank } from "./inventory.js";
 export interface AuditDeps {
   runInTx: Transactor;
   store: Pick<AgentStore, "listProfileClasses" | "listTurnSpeakers">;
-  bank: Pick<MemoryBank, "read" | "countOpenOperations">;
+  bank: Pick<MemoryBank, "read" | "readOperations">;
   now: () => Date;
 }
 
@@ -51,6 +51,6 @@ export function registryOf(
 }
 
 /** The cursor of the turn an Observer's document came from (`retainItems`). */
-function turnOf(documentId: string): string | undefined {
+export function turnOf(documentId: string): string | undefined {
   return documentId.match(/^observer:turn:([0-9a-f-]{36}):\d+$/)?.[1];
 }
