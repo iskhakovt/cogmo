@@ -762,14 +762,14 @@ describe("toolCall", () => {
       expect(await row(turnId)).toMatchObject({ status: "settled", lease: 12 });
     });
 
-    it("stages the origin the turn was prepared under, not the class its profile has by then", async () => {
+    it("stages no origin once the profile took another class than the turn began under", async () => {
       const { prep, turnId, deps } = await awaitingRetain(async () => {});
       await moveToClass(tx, prep, "sealed");
 
       expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
 
       expect(await pendingRows(await userOf(prep))).toEqual([
-        expect.objectContaining({ content: "the user likes tea", origin: { kind: "unclassed" } }),
+        expect.objectContaining({ content: "the user likes tea", origin: { kind: "unknown" } }),
       ]);
     });
 

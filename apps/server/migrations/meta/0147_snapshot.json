@@ -1,5 +1,5 @@
 {
-  "id": "f37fd650-896f-4030-a296-c038a3acf028",
+  "id": "07ba1ca1-7dc4-4a49-b1af-06a6aeb8cca5",
   "prevId": "8f7b1801-81fa-4c91-ad6f-976ae96777d5",
   "version": "7",
   "dialect": "postgresql",
@@ -1612,13 +1612,6 @@
         },
         "origin": {
           "name": "origin",
-          "type": "memory_origin",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "profile_class": {
-          "name": "profile_class",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -1703,10 +1696,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "chk_pending_memories_origin": {
-          "name": "chk_pending_memories_origin",
-          "value": "(\"pending_memories\".\"origin\" = 'class') = (\"pending_memories\".\"profile_class\" IS NOT NULL)"
-        },
         "chk_pending_memories_skill_name": {
           "name": "chk_pending_memories_skill_name",
           "value": "(\"pending_memories\".\"source\" = 'skill') = (\"pending_memories\".\"skill_name\" IS NOT NULL)"
@@ -2636,6 +2625,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "origin": {
+          "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "model": {
           "name": "model",
           "type": "text",
@@ -3061,79 +3056,6 @@
         "chk_turn_observations_state": {
           "name": "chk_turn_observations_state",
           "value": "((\"turn_observations\".\"status\" = 'skipped') = (\"turn_observations\".\"skip_reason\" IS NOT NULL))\n        AND ((\"turn_observations\".\"attempts\" > 0) = (\"turn_observations\".\"failure_kind\" IS NOT NULL))\n        AND ((\"turn_observations\".\"failure_kind\" IS NULL) = (\"turn_observations\".\"failure_message\" IS NULL))\n        AND (\"turn_observations\".\"status\" <> 'failed' OR \"turn_observations\".\"attempts\" > 0)\n        AND (\"turn_observations\".\"skip_reason\" <> 'not_user_speech' OR (\"turn_observations\".\"phase\" = 'corrections' AND \"turn_observations\".\"turn_kind\" <> 'chat'))\n        AND (\"turn_observations\".\"status\" NOT IN ('held', 'held_extracted', 'extracted') OR \"turn_observations\".\"phase\" = 'memories')\n        AND (\"turn_observations\".\"extraction\" IS NULL OR \"turn_observations\".\"phase\" = 'memories')\n        AND (\"turn_observations\".\"status\" NOT IN ('pending', 'held', 'skipped') OR \"turn_observations\".\"extraction\" IS NULL)\n        AND (\"turn_observations\".\"phase\" <> 'memories' OR \"turn_observations\".\"status\" NOT IN ('held_extracted', 'extracted', 'applied') OR \"turn_observations\".\"extraction\" IS NOT NULL)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.turn_origins": {
-      "name": "turn_origins",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "conversation_id": {
-          "name": "conversation_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "turn_cursor": {
-          "name": "turn_cursor",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "origin": {
-          "name": "origin",
-          "type": "memory_origin",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "profile_class": {
-          "name": "profile_class",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "turn_origins_conversation_id_conversations_id_fk": {
-          "name": "turn_origins_conversation_id_conversations_id_fk",
-          "tableFrom": "turn_origins",
-          "tableTo": "conversations",
-          "columnsFrom": ["conversation_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "turn_origins_turn_unique": {
-          "name": "turn_origins_turn_unique",
-          "nullsNotDistinct": true,
-          "columns": ["conversation_id", "turn_cursor", "origin", "profile_class"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "chk_turn_origins_class": {
-          "name": "chk_turn_origins_class",
-          "value": "(\"turn_origins\".\"origin\" = 'class') = (\"turn_origins\".\"profile_class\" IS NOT NULL)"
         }
       },
       "isRLSEnabled": false
@@ -7729,11 +7651,6 @@
       "name": "turn_kind",
       "schema": "public",
       "values": ["chat", "scheduled", "pipeline"]
-    },
-    "public.memory_origin": {
-      "name": "memory_origin",
-      "schema": "public",
-      "values": ["class", "unclassed", "unknown"]
     },
     "public.turn_batch_source": {
       "name": "turn_batch_source",

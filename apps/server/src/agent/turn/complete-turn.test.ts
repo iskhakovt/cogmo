@@ -81,7 +81,6 @@ async function admit(conv: Seeded, runId: string): Promise<string> {
       conversationId: conv.conversationId,
       turnId: admission.turn.id,
       generation: 0,
-      origin: { kind: "unclassed" },
       row: {
         ...conv.stamp,
         content: "fire",
@@ -165,7 +164,6 @@ describe("completeTurn", () => {
         conversationId: conv.conversationId,
         turnId,
         generation: 0,
-        origin: { kind: "unclassed" },
         row: { ...conv.stamp, content: "stage prompt", lastInboundMessageId: cursor },
       },
     );

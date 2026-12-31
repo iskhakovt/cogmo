@@ -358,13 +358,13 @@ describe("runObserver phase isolation", () => {
     );
   });
 
-  it("reads no transcript: each phase reads its planned turns", async () => {
+  it("reads no transcript: each phase reads its planned turns, and the retain its turn's origin", async () => {
     const deps = observerDeps({ provider: routedProvider() });
 
     await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(deps.agentStore.listMessages).not.toHaveBeenCalled();
-    expect(deps.agentStore.listTurnMessages).toHaveBeenCalledTimes(2);
+    expect(deps.agentStore.listTurnMessages).toHaveBeenCalledTimes(3);
   });
 
   it("plans the same later steps whether or not correction extraction fails", async () => {

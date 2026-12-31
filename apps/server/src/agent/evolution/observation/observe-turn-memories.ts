@@ -9,15 +9,14 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import type { Transaction } from "../../../db/index.js";
 import { logger } from "../../../logger.js";
 import { loggableError } from "../../../util/loggable-error.js";
-import { isSameOrigin } from "../../memory-tags.js";
+import { commonOrigin } from "../../memory-tags.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
   type MemoryRule,
-  type TurnMessage,
+  type SpokenMessage,
 } from "../../store/index.js";
 import type { ObservationStatusValue } from "../../store/schema.js";
 import {
@@ -39,7 +38,7 @@ import type { ObserverStepError } from "./step-error.js";
 import { storeTurnExtraction } from "./store-turn-extraction.js";
 import type { StoredMemory } from "./turn-extraction.js";
 import type { MemoryTurnOutcome } from "./turn-outcome.js";
-import { quotes, renderContext, renderTurn } from "./turns.js";
+import { quotes, renderContext, renderTurn, turnOriginOf } from "./turns.js";
 
 export interface ObserveTurnMemoriesDeps extends MemoryExtractionDeps, RetainTurnMemoriesDeps {
   store: RetainTurnMemoriesDeps["store"] &
@@ -66,9 +65,9 @@ type Loaded =
       kind: "pending";
       attempts: number;
       rules: ReadonlyArray<MemoryRule>;
-      /** The cursor of the turn answered before this one: the context, if of the same origin. */
+      /** The cursor of the turn answered before this one: the context. */
       previous: string | undefined;
-      rows: ReadonlyArray<TurnMessage>;
+      rows: ReadonlyArray<SpokenMessage>;
       saidAt: Date;
     };
 
@@ -98,12 +97,11 @@ export async function observeTurnMemories(
           profileIds: [fire.profileId],
           userId: fire.userId,
         });
-        const before = await store.findAnsweredCursorBefore(
+        const previous = await store.findAnsweredCursorBefore(
           tx,
           fire.conversationId,
           turn.firstMessageId,
         );
-        const previous = await contextOf(store, tx, fire.conversationId, turn.cursor, before);
         const cursors = previous === undefined ? [turn.cursor] : [turn.cursor, previous];
         const rows = await store.listTurnMessages(tx, fire.conversationId, cursors);
         const saidAt = await store.getMessageCreatedAt(tx, turn.firstMessageId);
@@ -117,24 +115,6 @@ export async function observeTurnMemories(
     .with({ kind: "extracted" }, () => retainTurnMemories(deps, args))
     .with({ kind: "pending" }, (pending) => observePending(deps, args, pending))
     .exhaustive();
-}
-
-/**
- * The turn before, where both hold the words of one known origin. Read beside
- * another class's words, a pronoun of this turn can stand for a detail of
- * theirs, which the fact would then state as this turn's.
- */
-async function contextOf(
-  store: Pick<AgentStore, "getTurnOrigins">,
-  tx: Transaction,
-  conversationId: string,
-  cursor: string,
-  before: string | undefined,
-): Promise<string | undefined> {
-  if (before === undefined) return undefined;
-  const origins = await store.getTurnOrigins(tx, conversationId, [cursor, before]);
-  const [own, other] = [origins.get(cursor), origins.get(before)];
-  return own !== undefined && other !== undefined && isSameOrigin(own, other) ? before : undefined;
 }
 
 async function observePending(
@@ -157,7 +137,9 @@ async function observePending(
 
   const text = {
     turn: rendered.transcript,
-    context: loaded.previous === undefined ? null : renderContext(loaded.rows, loaded.previous),
+    context: sharesOrigin(loaded.rows, turn.cursor, loaded.previous)
+      ? renderContext(loaded.rows, loaded.previous)
+      : null,
   };
   let extracted: ReadonlyArray<ExtractedMemory>;
   try {
@@ -206,6 +188,20 @@ async function observePending(
     .with({ kind: "stale" }, async ({ status }) => ok({ kind: "taken", status }))
     .with({ kind: "stored" }, () => retainTurnMemories(deps, args))
     .exhaustive();
+}
+
+/**
+ * Whether the turn before may be the context: only where both hold the words of
+ * one known origin. Read beside another class's words, a pronoun of this turn
+ * can stand for a detail of theirs, which the fact would then state as this turn's.
+ */
+function sharesOrigin(
+  rows: ReadonlyArray<SpokenMessage>,
+  cursor: string,
+  previous: string | undefined,
+): previous is string {
+  if (previous === undefined) return false;
+  return commonOrigin([cursor, previous].map((c) => turnOriginOf(rows, c))).kind !== "unknown";
 }
 
 function stored(m: ExtractedMemory): StoredMemory {

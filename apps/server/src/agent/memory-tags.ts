@@ -22,9 +22,11 @@ export const UNCLASSED_ORIGIN = "origin:unclassed";
  */
 export const UNDER_REPAIR = "origin:under-repair";
 
+const CLASS_PREFIX = "profile_class:";
+
 /** The tag naming who a fact comes from: a profile class, or null for a profile without one. */
 export function originTag(profileClass: string | null): string {
-  return profileClass === null ? UNCLASSED_ORIGIN : `profile_class:${profileClass}`;
+  return profileClass === null ? UNCLASSED_ORIGIN : `${CLASS_PREFIX}${profileClass}`;
 }
 
 /**
@@ -52,9 +54,23 @@ export function speakerOrigin(
   return originOf(profile.profileClass);
 }
 
-/** Whether two origins are known and the same. */
-export function isSameOrigin(a: MemoryOrigin, b: MemoryOrigin): boolean {
-  return a.kind !== "unknown" && R.isDeepEqual(a, b);
+/** An origin as a row records it: its tag, or null for an unknown one. */
+export function recordedOrigin(origin: MemoryOrigin): string | null {
+  return originTags(origin)[0] ?? null;
+}
+
+/** The origin a row recorded; null, as on a row older than the record, is unknown. */
+export function originFrom(recorded: string | null): MemoryOrigin {
+  if (recorded === null) return { kind: "unknown" };
+  if (recorded === UNCLASSED_ORIGIN) return { kind: "unclassed" };
+  if (!recorded.startsWith(CLASS_PREFIX)) throw new Error("a recorded origin that names none");
+  return { kind: "class", name: recorded.slice(CLASS_PREFIX.length) };
+}
+
+/** The one origin all of these are, or unknown where they differ or there is none. */
+export function commonOrigin(origins: ReadonlyArray<MemoryOrigin>): MemoryOrigin {
+  const [first, ...others] = R.uniqueWith(origins, R.isDeepEqual);
+  return first === undefined || others.length > 0 ? { kind: "unknown" } : first;
 }
 
 /**

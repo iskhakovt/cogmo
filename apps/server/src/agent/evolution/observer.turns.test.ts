@@ -16,10 +16,9 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockProvider, mockResolver, mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
-import type { MemoryOrigin } from "../memory-tags.js";
+import { type MemoryOrigin, recordedOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { originColumns } from "../store/memory-origin.js";
-import { messages, steeringRules, turnOrigins } from "../store/schema.js";
+import { messages, steeringRules } from "../store/schema.js";
 import { type ObserverRun, observerSteps, runObserver } from "./observer.js";
 import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
 
@@ -155,13 +154,9 @@ async function seedTurn(
       firstInboundMessageId: null,
       outputTokens: -1,
       createdAt,
+      origin: recordedOrigin(origin),
     })),
   );
-  await db.insert(turnOrigins).values({
-    conversationId: seeded.conversationId,
-    turnCursor: cursor,
-    ...originColumns(origin),
-  });
   return cursor;
 }
 
@@ -458,27 +453,6 @@ describe("runObserver over the facts it has already retained", () => {
     expect(retained(memory).map((i) => i.tags?.slice(3))).toEqual([
       ["profile_class:sealed"],
       ["profile_class:sealed"],
-    ]);
-  });
-
-  it("leaves the facts of a turn older than the record without an origin", async () => {
-    const seeded = await seedConversation();
-    const event = { data: { conversationId: seeded.conversationId } };
-    await seedTurn(seeded, "My homelab IP is 10.0.10.10.", "Noted.");
-    await db.delete(turnOrigins);
-    const memory = { retainBatch: vi.fn().mockResolvedValue(undefined) };
-
-    await fire(
-      event,
-      deps(
-        scriptedProvider([], () => [HOMELAB_FACT]),
-        memory,
-      ),
-      { triggeredBy: "idle", runId: "run-1" },
-    );
-
-    expect(retained(memory).map((i) => i.tags)).toEqual([
-      ["network:world", "compartment:technical", "trust:first-party"],
     ]);
   });
 

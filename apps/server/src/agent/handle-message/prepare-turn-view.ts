@@ -3,7 +3,6 @@ import type { RoutingContext } from "../../transport/delivery-router.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import type { InboundContent } from "../conversation/inbound-content.js";
-import { speakerOrigin } from "../memory-tags.js";
 import type { Service } from "../service.js";
 import type { TurnBatchSource } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
@@ -39,7 +38,6 @@ export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServi
 
 export interface PrepareTurnViewArgs {
   conversationId: string;
-  turnId: string;
   conversation: Pick<AdmittedConversation, "userId" | "profileId" | "isPrivate" | "voiceMode">;
   snapshot: TurnSnapshot;
   batchSource: TurnBatchSource;
@@ -94,12 +92,6 @@ export async function prepareTurnView(
     recordedVoiceMode: args.recordedVoiceMode,
   });
   const { profile, coreMemoryScope, loadedSystemPrompt } = frozen;
-  // The turn was recorded under the profile as its user row was written. One
-  // of another class since brings that class's core memory into the turn, whose
-  // words then have no one origin.
-  await deps.runInTx((tx) =>
-    deps.agentStore.confirmTurnOrigin(tx, args.turnId, speakerOrigin(profile, userId)),
-  );
   const authority = refusalsOf(turnAuthorityOf(args), frozen.turnTools);
 
   const service = await buildChatTurnService(deps, {

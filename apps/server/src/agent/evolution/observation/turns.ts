@@ -6,9 +6,10 @@
 
 import * as R from "remeda";
 import { isTurnRowContent } from "../../../llm/content.js";
-import type { TextBlock, ToolUseBlock } from "../../../llm/types.js";
+import type { TextBlock } from "../../../llm/types.js";
+import { commonOrigin, type MemoryOrigin } from "../../memory-tags.js";
 import { MEMORY_READ_TOOLS } from "../../memory-tools.js";
-import type { TurnMessage } from "../../store/index.js";
+import type { SpokenMessage, TurnMessage } from "../../store/index.js";
 import type { StoredContent, StoredMessage } from "../../stored-content.js";
 import { formatTranscript } from "../extract-corrections.js";
 
@@ -41,28 +42,34 @@ function isTurnRow(row: TurnMessage): boolean {
 }
 
 /**
+ * Whose words the turn `cursor` names holds: the origin all its rows agree on.
+ * Without its user row, as when the turn's last message was deleted before it
+ * ran, nothing says under which class the words it answers were said.
+ */
+export function turnOriginOf(rows: ReadonlyArray<SpokenMessage>, cursor: string): MemoryOrigin {
+  const own = rows.filter((r) => r.cursor === cursor);
+  return own.some(isTurnRow) ? commonOrigin(own.map((r) => r.origin)) : { kind: "unknown" };
+}
+
+/**
  * The rows without what the turn recalled from memory: a fact read back from it
  * would come to have been said here, under this turn's origin.
  */
-function withoutMemoryReads(rows: ReadonlyArray<TurnMessage>): ReadonlyArray<StoredMessage> {
-  return rows.map(({ role, content }, i) => {
-    if (typeof content === "string") return { role, content };
-    // A provider may give a later round's call an id an earlier one had.
-    const calls = memoryReadIds(R.findLast(rows.slice(0, i), (r) => toolCallsOf(r).length > 0));
-    return {
-      role,
-      content: content.filter((b) => b.type !== "tool_result" || !calls.has(b.toolUseId)),
-    };
-  });
-}
-
-function toolCallsOf({ content }: TurnMessage): ToolUseBlock[] {
-  return typeof content === "string" ? [] : content.filter((b) => b.type === "tool_use");
-}
-
-function memoryReadIds(round: TurnMessage | undefined): ReadonlySet<string> {
-  const calls = round === undefined ? [] : toolCallsOf(round);
-  return new Set(calls.filter((b) => MEMORY_READ_TOOLS.has(b.name)).map((b) => b.id));
+function withoutMemoryReads(rows: ReadonlyArray<StoredMessage>): ReadonlyArray<StoredMessage> {
+  const reads = new Set(
+    rows
+      .flatMap(({ content }) => (typeof content === "string" ? [] : content))
+      .filter((b) => b.type === "tool_use")
+      .filter((b) => MEMORY_READ_TOOLS.has(b.name))
+      .map((b) => b.id),
+  );
+  return rows.map(({ role, content }) => ({
+    role,
+    content:
+      typeof content === "string"
+        ? content
+        : content.filter((b) => b.type !== "tool_result" || !reads.has(b.toolUseId)),
+  }));
 }
 
 export function renderTurn(rows: ReadonlyArray<TurnMessage>, cursor: string): RenderedTurn {

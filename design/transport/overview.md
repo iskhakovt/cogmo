@@ -99,6 +99,7 @@ messages (
   role                     message_role NOT NULL,
   content                  JSONB NOT NULL,           -- StoredMessageContentSchema (prompt-caching.md → Stored shapes)
   profile_id               UUID FK → profiles NOT NULL,
+  origin                   TEXT,                     -- origin tag of the class its profile had; NULL: unknown (../memory.md → Whose words a turn holds)
   model                    TEXT NOT NULL,
   last_inbound_message_id  UUID NOT NULL,
   first_inbound_message_id UUID,                     -- turn rows older than `turns` only

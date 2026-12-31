@@ -243,7 +243,6 @@ async function writeUserRow(conversationId: string, turnId: string): Promise<str
       conversationId,
       turnId,
       generation: turn.pauses,
-      origin: { kind: "unclassed" },
       row: {
         profileId,
         model: "user-row-model",

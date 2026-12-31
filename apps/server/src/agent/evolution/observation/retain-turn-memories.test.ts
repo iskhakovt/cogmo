@@ -5,7 +5,13 @@ import type { MemoryProvider } from "../../../memory/provider.js";
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAgentStore } from "../../../test/factories.js";
 import type { MemoryOrigin } from "../../memory-tags.js";
-import type { AgentStore, MemoryRule, OpenTurn, TurnObservation } from "../../store/index.js";
+import type {
+  AgentStore,
+  MemoryRule,
+  OpenTurn,
+  SpokenMessage,
+  TurnObservation,
+} from "../../store/index.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
 import { retainTurnMemories } from "./retain-turn-memories.js";
 import type { StoredMemory, TurnExtraction } from "./turn-extraction.js";
@@ -65,6 +71,17 @@ const EXTRACTION: TurnExtraction = {
   dropped: { noEvidence: 2 },
 };
 
+function userRow(over: Partial<SpokenMessage>): SpokenMessage {
+  return {
+    id: "message-1",
+    role: "user",
+    content: "hello",
+    cursor: "cursor-1",
+    origin: { kind: "unclassed" },
+    ...over,
+  };
+}
+
 function setup(opts: {
   extraction?: TurnExtraction;
   rules?: ReadonlyArray<MemoryRule>;
@@ -80,9 +97,9 @@ function setup(opts: {
     getTurnObservation: vi.fn().mockResolvedValue(row),
     getMessageCreatedAt: vi.fn().mockResolvedValue(SAID_AT),
     getMemoryRules: vi.fn().mockResolvedValue(opts.rules ?? []),
-    getTurnOrigins: vi
+    listTurnMessages: vi
       .fn()
-      .mockResolvedValue(new Map([["cursor-1", { kind: "class", name: "assistant" }]])),
+      .mockResolvedValue([userRow({ origin: { kind: "class", name: "assistant" } })]),
     ...opts.store,
   });
   const memory = mock<Pick<MemoryProvider, "retainBatch">>();
@@ -165,21 +182,19 @@ describe("retainTurnMemories", () => {
     });
   });
 
-  it.each<{ origin: MemoryOrigin | undefined; tags: string[] }>([
+  it.each<{ origin: MemoryOrigin; tags: string[] }>([
     { origin: { kind: "unclassed" }, tags: ["origin:unclassed"] },
     { origin: { kind: "unknown" }, tags: [] },
-    { origin: undefined, tags: [] },
-  ])("tags the origin recorded for the turn: $origin.kind", async ({ origin, tags }) => {
-    const origins = new Map(origin === undefined ? [] : [["cursor-1", origin]]);
+  ])("tags the origin the turn's rows recorded: $origin.kind", async ({ origin, tags }) => {
     const { store, memory, run } = setup({
-      store: { getTurnOrigins: vi.fn().mockResolvedValue(origins) },
+      store: { listTurnMessages: vi.fn().mockResolvedValue([userRow({ origin })]) },
     });
 
     await run();
 
     const [, items] = expectDefined(memory.retainBatch.mock.calls[0], "retain");
     expect(items.map((i) => i.tags?.slice(3))).toEqual([tags, tags]);
-    expect(store.getTurnOrigins).toHaveBeenCalledWith(FAKE_TX, "conv-1", ["cursor-1"]);
+    expect(store.listTurnMessages).toHaveBeenCalledWith(FAKE_TX, "conv-1", ["cursor-1"]);
   });
 
   it("applies a turn with no facts without a retain", async () => {

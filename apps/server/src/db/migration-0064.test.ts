@@ -50,33 +50,23 @@ describe("migrations 0064–0065 — pending_memories skill source", () => {
   it("stores a skill row with its skill's name, and requires the name on skill rows only", async () => {
     const userId = await insertUser();
 
-    await db.insert(pendingMemories).values({
-      userId,
-      origin: "unclassed",
-      content: "the build is green",
-      source: "skill",
-      skillName: "ci_watch",
-    });
     await db
       .insert(pendingMemories)
-      .values({ userId, origin: "unclassed", content: "likes tea", source: "live_retain" });
+      .values({ userId, content: "the build is green", source: "skill", skillName: "ci_watch" });
+    await db
+      .insert(pendingMemories)
+      .values({ userId, content: "likes tea", source: "live_retain" });
 
     const violation = {
       cause: { message: expect.stringMatching(/chk_pending_memories_skill_name/) },
     };
     await expect(
-      db
-        .insert(pendingMemories)
-        .values({ userId, origin: "unclassed", content: "nameless", source: "skill" }),
+      db.insert(pendingMemories).values({ userId, content: "nameless", source: "skill" }),
     ).rejects.toMatchObject(violation);
     await expect(
-      db.insert(pendingMemories).values({
-        userId,
-        origin: "unclassed",
-        content: "stray",
-        source: "live_retain",
-        skillName: "ci_watch",
-      }),
+      db
+        .insert(pendingMemories)
+        .values({ userId, content: "stray", source: "live_retain", skillName: "ci_watch" }),
     ).rejects.toMatchObject(violation);
   });
 });

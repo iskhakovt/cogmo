@@ -18,6 +18,7 @@ import type { ObserverFire } from "../drain-pending-memories.js";
 import type { ObserverStepError } from "./step-error.js";
 import type { TurnExtraction } from "./turn-extraction.js";
 import type { MemoryTurnOutcome } from "./turn-outcome.js";
+import { turnOriginOf } from "./turns.js";
 
 export interface RetainTurnMemoriesDeps {
   runInTx: Transactor;
@@ -26,7 +27,7 @@ export interface RetainTurnMemoriesDeps {
     | "getTurnObservation"
     | "getMemoryRules"
     | "getMessageCreatedAt"
-    | "getTurnOrigins"
+    | "listTurnMessages"
     | "transitionExtractedTurn"
   >;
   memory: Pick<MemoryProvider, "retainBatch">;
@@ -69,9 +70,8 @@ export async function retainTurnMemories(
       return { kind: "hold" };
     }
     const saidAt = await deps.store.getMessageCreatedAt(tx, turn.firstMessageId);
-    const origins = await deps.store.getTurnOrigins(tx, fire.conversationId, [turn.cursor]);
-    const origin = origins.get(turn.cursor) ?? { kind: "unknown" };
-    return { kind: "retain", extraction, origin, saidAt };
+    const rows = await deps.store.listTurnMessages(tx, fire.conversationId, [turn.cursor]);
+    return { kind: "retain", extraction, origin: turnOriginOf(rows, turn.cursor), saidAt };
   });
   return match(read)
     .returnType<Promise<Result<MemoryTurnOutcome, RetainUnavailable>>>()
@@ -161,8 +161,8 @@ export function turnDocumentId(cursor: string, item: number): string {
 
 /**
  * Item `i` of a turn's extraction retains under `observer:turn:<cursor>:<i>`,
- * dated by the turn and labelled with its recorded origin: it may be read long
- * after it was said, and under another profile.
+ * dated by the turn and labelled with its origin: it may be read long after it
+ * was said, and under another profile.
  */
 function retainItems(
   extraction: TurnExtraction,

@@ -10,9 +10,11 @@ import { J, O, type SeededRun, stageRunHarness } from "../../test/stage-runs.js"
 import {
   moveToClass,
   OVER_BUDGET,
+  observedOrigin,
   offerEveryTool,
   preparationRowCounts,
   readOpenTurn,
+  replyTo,
   seedRows,
   summaryResponse,
   type TurnPreparation,
@@ -21,7 +23,7 @@ import {
 import { rebuildTurnView } from "../handle-message/rebuild-turn-view.js";
 import { toolCallKey } from "../loop.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { conversations, messages, turnContexts, turnOrigins } from "../store/schema.js";
+import { conversations, messages, turnContexts } from "../store/schema.js";
 import type { StoredContent } from "../stored-content.js";
 import { ToolRegistry } from "../tools.js";
 import type { Transcript } from "../transcript.js";
@@ -216,44 +218,21 @@ describe("prepareStageTurn", () => {
     });
   });
 
-  it("records the class the stage speaks as", async () => {
-    const { deps, turnId, prep } = await openStage();
-    await moveToClass(tx, prep, "sealed");
-
-    expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));
-
-    const { userMessageId } = await readOpenTurn(tx, turnId);
-    const origin = await tx((trx) =>
-      store.getTurnOriginByMessage(trx, expectDefined(userMessageId, "user row")),
-    );
-    expect(origin).toEqual({ kind: "class", name: "sealed" });
-  });
-
   it.each([
-    { rerun: "under the same class", moved: null, origin: { kind: "class", name: "sealed" } },
-    // Its view holds the class it began under and the one it was built under.
-    { rerun: "once the profile changed class", moved: "open", origin: { kind: "unknown" } },
-    {
-      rerun: "with a row older than the record",
-      moved: null,
-      legacy: true,
-      origin: { kind: "unknown" },
-    },
-  ])("has one origin when re-run $rerun: $origin.kind", async ({ moved, legacy, origin }) => {
+    { restarted: "under its class", moved: null, origin: { kind: "class", name: "sealed" } },
+    // Its view was built under another class than its prompt's row was written.
+    { restarted: "under another", moved: "open", origin: { kind: "unknown" } },
+  ])("holds the words of $origin.kind when restarted $restarted", async ({ moved, origin }) => {
     const { deps, turnId, prep } = await openStage();
     await moveToClass(tx, prep, "sealed");
     prep.countTokens.mockRejectedValueOnce(httpError(503));
     expect((await prepareStageTurn(deps, { turnId, generation: 0 })).isErr()).toBe(true);
     if (moved !== null) await moveToClass(tx, prep, moved);
-    if (legacy === true) await db.delete(turnOrigins);
 
     expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));
+    await replyTo(tx, prep, turnId);
 
-    const { userMessageId } = await readOpenTurn(tx, turnId);
-    const read = await tx((trx) =>
-      store.getTurnOriginByMessage(trx, expectDefined(userMessageId, "user row")),
-    );
-    expect(read).toEqual(origin);
+    expect(await observedOrigin(tx, turnId)).toEqual(origin);
   });
 
   it("recalls no memory, and pushes nothing", async () => {

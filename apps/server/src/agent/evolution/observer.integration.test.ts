@@ -32,9 +32,8 @@ import { fileDatabaseUrl } from "../../test/integration-file.js";
 import { createIsolatedUser } from "../../test/isolated-user.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { channelSessions, channels } from "../../transport/store/schema.js";
-import { originOf } from "../memory-tags.js";
+import { originTag } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { originColumns } from "../store/memory-origin.js";
 import {
   conversations,
   customCompartments,
@@ -45,7 +44,6 @@ import {
   profiles,
   steeringRules,
   turnObservations,
-  turnOrigins,
 } from "../store/schema.js";
 import { type ObserverRun, observerSteps, runObserver } from "./observer.js";
 import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
@@ -106,7 +104,6 @@ async function cleanupTestState(): Promise<void> {
   await db
     .delete(steeringRules)
     .where(and(eq(steeringRules.source, "correction"), inArray(steeringRules.rule, SUITE_RULES)));
-  await db.delete(turnOrigins).where(inArray(turnOrigins.conversationId, testConversationIds));
   // Drop audit and turn rows before conversations — their FKs to
   // conversations are `no action`, so a stale row would block deletion of
   // its parent conversation below.
@@ -216,17 +213,11 @@ async function seedConversation(opts: {
     profileId,
     model: "claude-sonnet-4-6",
     lastInboundMessageId: expectDefined(cursors[Math.floor(i / 2)], "turn cursor"),
+    origin: originTag(opts.profileClass ?? null),
     outputTokens: -1,
   }));
   if (rows.length > 0) {
     await db.insert(messages).values(rows);
-    await db.insert(turnOrigins).values(
-      cursors.map((turnCursor) => ({
-        conversationId,
-        turnCursor,
-        ...originColumns(originOf(opts.profileClass ?? null)),
-      })),
-    );
   }
   return { conversationId, profileId };
 }
@@ -626,7 +617,7 @@ describe("runObserver — real PG + recording memory mock", () => {
     await fakeRunInTx((tx) =>
       store.stagePendingMemory(tx, {
         userId,
-        profileId: profileId,
+        profileId,
         origin: { kind: "unclassed" },
         content: "campaign uses Stars Without Number",
         source: "live_retain",
@@ -667,7 +658,7 @@ describe("runObserver — real PG + recording memory mock", () => {
     await fakeRunInTx((tx) =>
       store.stagePendingMemory(tx, {
         userId,
-        profileId: profileId,
+        profileId,
         origin: { kind: "unclassed" },
         content: "user prefers tabs over spaces",
         source: "live_retain",
@@ -727,7 +718,7 @@ describe("runObserver — real PG + recording memory mock", () => {
     await fakeRunInTx((tx) =>
       store.stagePendingMemory(tx, {
         userId,
-        profileId: profileId,
+        profileId,
         origin: { kind: "unclassed" },
         content: "the build is green",
         source: "skill",
@@ -829,7 +820,7 @@ describe("runObserver — real PG + recording memory mock", () => {
     await fakeRunInTx((tx) =>
       store.stagePendingMemory(tx, {
         userId,
-        profileId: profileId,
+        profileId,
         origin: { kind: "unclassed" },
         content: "this row will not classify",
         source: "live_retain",

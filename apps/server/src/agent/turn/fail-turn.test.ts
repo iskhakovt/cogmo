@@ -471,7 +471,6 @@ describe("failTurn", () => {
         conversationId: conv.conversationId,
         turnId,
         generation: 0,
-        origin: { kind: "unclassed" },
         row: { ...conv.stamp, content: "fire", lastInboundMessageId: row },
       },
     );

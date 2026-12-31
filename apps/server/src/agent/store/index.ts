@@ -26,7 +26,6 @@ import { DrizzleTurnInputStore, type TurnInputStore } from "./turn-inputs.js";
 import { DrizzleTurnIterationStore, type TurnIterationStore } from "./turn-iterations.js";
 import { DrizzleTurnLivenessStore, type TurnLivenessStore } from "./turn-liveness.js";
 import { DrizzleTurnObservationStore, type TurnObservationStore } from "./turn-observations.js";
-import { DrizzleTurnOriginStore, type TurnOriginStore } from "./turn-origins.js";
 import { DrizzleTurnReconcileStore, type TurnReconcileStore } from "./turn-reconcile.js";
 import { DrizzleTurnRetentionStore, type TurnRetentionStore } from "./turn-retention.js";
 import { DrizzleTurnStore, type TurnStore } from "./turns.js";
@@ -52,7 +51,6 @@ export * from "./turn-inputs.js";
 export * from "./turn-iterations.js";
 export * from "./turn-liveness.js";
 export * from "./turn-observations.js";
-export * from "./turn-origins.js";
 export * from "./turn-reconcile.js";
 export * from "./turn-retention.js";
 export * from "./turns.js";
@@ -78,7 +76,6 @@ export interface AgentStore
     SubAgentStore,
     VoiceConfigStore,
     TurnObservationStore,
-    TurnOriginStore,
     TurnStore,
     TurnInputStore,
     TurnIterationStore,
@@ -107,7 +104,6 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #subAgents = new DrizzleSubAgentStore();
   readonly #voiceConfig = new DrizzleVoiceConfigStore();
   readonly #turnObservations = new DrizzleTurnObservationStore();
-  readonly #turnOrigins = new DrizzleTurnOriginStore();
   readonly #cutovers = new DrizzleCutoverStore();
   readonly #handoverWork = new DrizzleHandoverWorkStore();
   readonly #turns = new DrizzleTurnStore();
@@ -120,13 +116,6 @@ export class DrizzleAgentStore implements AgentStore {
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
   readonly listUsers = this.#users.listUsers.bind(this.#users);
-
-  readonly confirmTurnOrigin = this.#turnOrigins.confirmTurnOrigin.bind(this.#turnOrigins);
-  readonly recordTurnOrigin = this.#turnOrigins.recordTurnOrigin.bind(this.#turnOrigins);
-  readonly getTurnOrigins = this.#turnOrigins.getTurnOrigins.bind(this.#turnOrigins);
-  readonly getTurnOriginByMessage = this.#turnOrigins.getTurnOriginByMessage.bind(
-    this.#turnOrigins,
-  );
 
   readonly getProfile = this.#profiles.getProfile.bind(this.#profiles);
   readonly getDefaultProfile = this.#profiles.getDefaultProfile.bind(this.#profiles);
@@ -208,6 +197,7 @@ export class DrizzleAgentStore implements AgentStore {
     this.#transcript,
   );
   readonly findUserMessage = this.#transcript.findUserMessage.bind(this.#transcript);
+  readonly getMessageOrigin = this.#transcript.getMessageOrigin.bind(this.#transcript);
   readonly getMessageStamp = this.#transcript.getMessageStamp.bind(this.#transcript);
   readonly getMessage = this.#transcript.getMessage.bind(this.#transcript);
   readonly insertMessages = this.#transcript.insertMessages.bind(this.#transcript);

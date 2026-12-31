@@ -184,7 +184,6 @@ export function stageRunHarness(db: Database, tx: Transactor) {
         conversationId: run.conversationId,
         turnId,
         generation: turn.pauses,
-        origin: { kind: "unclassed" },
         row: {
           ...run.stamp,
           content: "the prompt",

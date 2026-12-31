@@ -164,7 +164,7 @@ stateDiagram-v2
 
 **The stored extraction** (`observation/turn-extraction.ts`) holds the items, the run id, how many items the evidence check dropped, and the profile it ran under, with whether it saw the user's rules. It is written once, by `pending → extracted`, and never rewritten or cleared.
 
-**Keys.** Item `i` retains under the document id `observer:turn:<turn_cursor>:<i>`. A retain replaces by document id and the stored items never change, so a re-send, which needs no model call, names the same documents with the same content. `network:`, `compartment:` and `trust:` tags come from the item, the origin from the turn's [`turn_origins` row](memory.md#whose-words-a-turn-holds-confirmed).
+**Keys.** Item `i` retains under the document id `observer:turn:<turn_cursor>:<i>`. A retain replaces by document id and the stored items never change, so a re-send, which needs no model call, names the same documents with the same content. `network:`, `compartment:` and `trust:` tags come from the item, the origin from [the turn's rows](memory.md#whose-words-a-turn-holds-confirmed).
 
 #### Held
 
@@ -251,7 +251,7 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | j | A follow-up budget spent, or held turns, in a conversation nobody returns to | Unchanged | [Residual](#how-far-a-fire-reads-confirmed) |
 | k | A rule merged or retired between extraction and apply | `applied` | Counted as `unknownRuleReinforcementsSkipped` |
 | l | A memory rule set after the extraction read the rules, under a profile that sees them | `applied` | Residual: it binds from the next turn on |
-| m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the later profile's rules. They keep the class the turn was spoken under |
+| m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the rules and carry the class of the later profile |
 | n | Hindsight accepts an async retain, then fails to process it | `applied` | Residual ([liveness.md](liveness.md) watches stuck operations) |
 | o | `recordObserverEvent` commits, then its attempt fails | One audit row | The row is keyed on `evolution_events.run_id`, so the retry returns it. Residual: a call scheduled by a release without the key carries no run id, and its retry inserts a second row |
 | p | The classifier fails for a staged row in the drain | The row stays staged | The fire counts it as `unclassified`, with no failed phase. Residual: a row that always fails takes a place in every batch |

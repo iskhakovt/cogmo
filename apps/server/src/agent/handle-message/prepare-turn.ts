@@ -8,7 +8,6 @@ import type { AttachmentStore } from "../../transport/attachment-store.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { VoiceBundle, VoiceProviderResolver } from "../../voice/resolver.js";
 import { loadTurnHistoryUnder } from "../conversation/load-turn-history.js";
-import { type MemoryOrigin, speakerOrigin } from "../memory-tags.js";
 import type { AgentStore } from "../store/index.js";
 import type { Turn } from "../store/turns.js";
 import { refOriginals } from "../stored-content.js";
@@ -148,7 +147,6 @@ async function build(
     inboundMessages,
     voiceBundle,
     snapshot,
-    origin: speakerOrigin(profile, conversation.userId),
   });
   if (recorded.isErr()) {
     return (
@@ -181,7 +179,6 @@ async function build(
 
   const { frozen, turnModel, view, compacted, finalize } = await prepareTurnView(deps, {
     conversationId,
-    turnId: turn.id,
     conversation,
     snapshot,
     batchSource: turn.batchSource,
@@ -305,7 +302,6 @@ async function recordUserRow(
     inboundMessages: ReadonlyArray<InboundRow>;
     voiceBundle: VoiceBundle | undefined;
     snapshot: { profileId: string; model: string };
-    origin: MemoryOrigin;
   },
 ): Promise<
   Result<
@@ -333,7 +329,6 @@ async function recordUserRow(
     generation: turn.pauses,
     maxInboundId: batchCursors(inboundMessages).maxInboundId,
     substitutedMessages,
-    origin: args.origin,
   });
   return written.map(({ userMessageId }) => ({ userMessageId, substitutedMessages }));
 }

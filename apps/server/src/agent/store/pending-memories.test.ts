@@ -8,7 +8,6 @@ import type { MemoryOrigin } from "../memory-tags.js";
 import { DrizzlePendingMemoryStore } from "./pending-memories.js";
 import { DrizzleProfileClassStore } from "./profile-classes.js";
 import { DrizzleProfileStore } from "./profiles.js";
-import { pendingMemories } from "./schema.js";
 
 let db: Database;
 let tx: Transactor;
@@ -134,20 +133,6 @@ describe("DrizzlePendingMemoryStore", () => {
       expect(await staged(userId)).toEqual([{ origin, profileId: null }]);
     });
 
-    it("refuses a class's row without the name, and a name on any other", async () => {
-      const userId = await seedUser(tx);
-      const violation = {
-        cause: { message: expect.stringMatching(/chk_pending_memories_origin/) },
-      };
-      const row = { userId, content: "x", source: "live_retain" as const };
-      await expect(
-        db.insert(pendingMemories).values({ ...row, origin: "class" }),
-      ).rejects.toMatchObject(violation);
-      await expect(
-        db.insert(pendingMemories).values({ ...row, origin: "unclassed", profileClass: "general" }),
-      ).rejects.toMatchObject(violation);
-    });
-
     it("getPendingMemories scopes the profile JOIN by user_id — no cross-user class contamination", async () => {
       // Defence in depth: if a `pending_memories.profile_id` ever
       // points at a profile owned by a different user (manual SQL,
@@ -178,8 +163,8 @@ describe("DrizzlePendingMemoryStore", () => {
       // This shape can't arise via the supported store API, but we simulate
       // it via a raw insert to test the JOIN's defence.
       await db.execute(sql`
-        INSERT INTO pending_memories (user_id, profile_id, content, source, origin)
-        VALUES (${userA}::uuid, ${profileB.id}::uuid, 'cross-user payload', 'live_retain', 'unknown')
+        INSERT INTO pending_memories (user_id, profile_id, content, source)
+        VALUES (${userA}::uuid, ${profileB.id}::uuid, 'cross-user payload', 'live_retain')
       `);
 
       const rows = await tx((trx) => store.getPendingMemories(trx, userA));

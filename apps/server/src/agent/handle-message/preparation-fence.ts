@@ -31,10 +31,7 @@ export interface PreparationFenceDeps {
 /** The writes a turn's preparation makes that the fence guards. */
 type GuardedWrites = Pick<
   AgentStore,
-  | "insertOrRecoverSummary"
-  | "insertOrRecoverSystemPromptSnapshot"
-  | "insertOrRecoverTurnContext"
-  | "confirmTurnOrigin"
+  "insertOrRecoverSummary" | "insertOrRecoverSystemPromptSnapshot" | "insertOrRecoverTurnContext"
 >;
 
 export interface PreparationFence {
@@ -138,10 +135,6 @@ export function preparationFence(
       insertOrRecoverTurnContext: async (tx, row) => {
         await guard(tx);
         return store.insertOrRecoverTurnContext(tx, row);
-      },
-      confirmTurnOrigin: async (tx, turnId, origin) => {
-        await guard(tx);
-        return store.confirmTurnOrigin(tx, turnId, origin);
       },
     }),
     resolver: (resolve) => async (model) => {

@@ -33,6 +33,12 @@ export const messages = pgTable(
     profileId: uuid("profile_id")
       .notNull()
       .references(() => profiles.id), // profile active for the turn this row belongs to
+    /**
+     * Whose words the row holds: the tag of the class its profile had as it was
+     * written (`originTag`). NULL is unknown, as on every row older than the
+     * column (design/memory.md → Whose words a turn holds).
+     */
+    origin: text("origin"),
     model: text("model").notNull(), // model active for the turn; legacy backfill = '<legacy>' sentinel
     lastInboundMessageId: uuid("last_inbound_message_id").notNull(),
     // Nullable: set only on a `handle-message` turn row, where it is the

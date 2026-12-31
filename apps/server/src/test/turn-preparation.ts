@@ -12,7 +12,9 @@ import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import type { InboundContent } from "../agent/conversation/inbound-content.js";
+import { turnOriginOf } from "../agent/evolution/observation/turns.js";
 import { buildTurnInputs, type PrepareTurnDeps } from "../agent/handle-message/prepare-turn.js";
+import type { MemoryOrigin } from "../agent/memory-tags.js";
 import type { PromptSource } from "../agent/prompt.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import type { FrozenTurnInputsValue, MessageRole } from "../agent/store/schema.js";
@@ -343,6 +345,34 @@ export async function moveToClass(
     expectOk(await store.createProfileClass(trx, params));
     expectOk(await store.setProfileClass(trx, profileId, profileClass));
   });
+}
+
+/** Write the turn's reply row as Complete does, on its last inbound. */
+export async function replyTo(
+  tx: Transactor,
+  prep: Pick<TurnPreparation, "conversationId" | "stamp">,
+  turnId: string,
+): Promise<void> {
+  const { inboundIds } = await readOpenTurn(tx, turnId);
+  await tx((trx) =>
+    new DrizzleAgentStore().insertMessages(trx, {
+      conversationId: prep.conversationId,
+      messages: [{ role: "assistant", content: "the reply" }],
+      ...prep.stamp,
+      lastInboundMessageId: expectDefined(inboundIds.at(-1), "inbound"),
+      lastMessageOutputTokens: 5,
+    }),
+  );
+}
+
+/** The origin the Observer reads for the turn the open turn `turnId`'s reply is on. */
+export async function observedOrigin(tx: Transactor, turnId: string): Promise<MemoryOrigin> {
+  const { conversationId, inboundIds } = await readOpenTurn(tx, turnId);
+  const cursor = expectDefined(inboundIds.at(-1), "inbound");
+  const rows = await tx((trx) =>
+    new DrizzleAgentStore().listTurnMessages(trx, conversationId, [cursor]),
+  );
+  return turnOriginOf(rows, cursor);
 }
 
 /** How many rows each table `prepareTurn` writes holds. */

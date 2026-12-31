@@ -18,7 +18,7 @@ import type {
 import { type ClassPolicy, type MemoryReader, originFilter } from "./memory-access.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
-import type { SkillMemoryWriter } from "./store/index.js";
+import type { SkillMemoryOrigin } from "./store/index.js";
 
 /**
  * Service interface — the ACL boundary between tools and external systems.
@@ -89,7 +89,7 @@ export interface CoreMemoryBlock {
  */
 export type StageRetainOptions = { context?: string } & (
   | { source?: "live_retain" }
-  | SkillMemoryWriter
+  | SkillMemoryOrigin
 );
 
 /**
