@@ -79,7 +79,7 @@ An item that fails is dropped and counted. So an item the model read in the cont
 | `status` | pgEnum `observation_status` NOT NULL | `pending`, `held`, `held_extracted`, `extracted`, `applied`, `failed`, `skipped` |
 | `skip_reason` | pgEnum `observation_skip_reason`, nullable | Set exactly when `skipped`: `not_user_speech`, `empty`, `backfilled`, `aged_out`. Migrations alone write the last two, for turns read before turns had rows and turns then older than 30 days |
 | `attempts` | integer NOT NULL | Counted failures |
-| `failure_kind` | pgEnum `observation_failure_kind`, nullable | `context_overflow`, `refusal`, `output_cut_off`, `parse`, `exhausted`. Set exactly when `attempts > 0` |
+| `failure_kind` | pgEnum `observation_failure_kind`, nullable | `context_overflow`, `refusal`, `output_cut_off`, `parse`, `rejected`, `exhausted`. Set exactly when `attempts > 0` |
 | `failure_message` | TEXT, nullable | Set exactly when `failure_kind` is |
 | `extraction` | JSONB, nullable | `TurnExtractionSchema`; memories only |
 | `updated_at`, `created_at` | TIMESTAMPTZ NOT NULL | |
@@ -225,8 +225,9 @@ A turn's row counts only failures the turn caused, so an outage or an expired ke
 |-|-|-|
 | The request outgrew the context window, a refusal, a cut-off reply | `context_overflow`, `refusal`, `output_cut_off` | `failed` at once |
 | Output that doesn't parse after `chatTyped`'s repair | `parse` | Counted; `failed` at `MAX_TURN_ATTEMPTS` (3) |
+| A request the provider clearly refuses for its own content or size (`isRejectedRequest`): a documented code that says so, a 413, or a 422 whose error is plain text | `rejected` | The same |
 | The step failed for good outside the extraction call and the retain (`internal`), or ran past its timeout (`timed_out`) | `exhausted` | Counted, on the status and count the plan read |
-| Anything else out of the extraction (`extraction_unavailable`): an outage, a rate limit, a key, billing, an unknown model, a 4xx no rule places, a bug in the prompt build | — | Retried, then the phase stops; uncounted |
+| Anything else out of the extraction (`extraction_unavailable`): an outage, a rate limit, a key, billing, an unknown model, any other 4xx, a bug in the prompt build | — | Retried, then the phase stops; uncounted |
 | Hindsight refuses or misses a retain (`retain_unavailable`) | — | The same. A 4xx can be account-wide, so it isn't the turn's |
 | The model doesn't resolve (`config`), or the worker died (`worker_lost`) | — | The phase stops; uncounted |
 
@@ -241,8 +242,9 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | c | After `extracted` commits, before Hindsight acknowledges | `extracted` | The retry retains the stored items without a model call |
 | d | Hindsight acknowledges, then the step fails before `applied` commits | `extracted` | The retry re-sends the same documents. Residual: a rule binding the extracting profile set in between moves the row to `held_extracted` with its facts already retained |
 | e | A counted failure, and a crash after its count commits | `attempts + 1`, or `failed` | The re-run is the next attempt, so a crash can spend one early |
-| f | A failure that isn't the turn's, for as long as its cause lasts | Unchanged | The conversation's walk stalls at that turn, and delayed follow-ups retry it within the chain's budget. Residual: a request the provider will always reject for a reason the classifier doesn't place (an overflow worded otherwise), or a batch Hindsight always refuses, stalls it for good. [Step 1b](#pauses-and-counted-refusals) decides it |
+| f | A failure that isn't the turn's, for as long as its cause lasts | Unchanged | The conversation's walk stalls at that turn, and delayed follow-ups retry it within the chain's budget. Residual: a turn whose request is always refused without clearly naming its content or size (a plain 400, a 403, an unknown code, a 422 with an error object), or a batch Hindsight always refuses, stalls it for good. [Step 1b](#pauses-and-counted-refusals) decides the second |
 | g | A turn that keeps failing outside the extraction and its inputs (a throw while loading the provider or the compartments reads as `extraction_unavailable`, row f; a provider that isn't configured as `config`) | `failed` after 3 fires | It holds the later turns for 3 fires, each up to 2 attempts of 3 provider calls. A memories turn can take a fourth: a step that stored its extraction before failing moved the row past the status the plan read, so that fire counts nothing. A memories row can reach `failed` with its facts retained |
+| g′ | A turn whose request the provider clearly refuses, on every attempt (`rejected`) | `failed` after 3 counted attempts | It holds the later turns until then, usually for 3 fires. Residuals: the next turn can carry the refused one as its context and fail the same way; a 422 about a setting counts too when its `error` is plain text, since the SDK drops a code beside it. Once the cause is fixed, `UPDATE turn_observations SET status = 'pending', attempts = 0, failure_kind = NULL, failure_message = NULL WHERE status = 'failed' AND failure_kind = 'rejected'` puts the turns back for the next fire |
 | h | Two fires at once: `/reflect` beside a lane run | Each row moves once | Both may call the model for one turn. The second's guarded write raises `40001`, retries and finds the row moved: `taken`. Residual: one duplicate model call; and a retain beside a run that moves the row to `held_extracted` or `failed` leaves its facts retained |
 | h′ | Between the release of held turns and discovery, which commit separately | Rows released, no plan recorded | The step's retry finds nothing to release and plans the released rows, up to the cap; its count of releases reads 0 |
 | i | A turn's reply commits after discovery's snapshot | Not discovered | The next fire's anti-join finds it |
@@ -333,7 +335,7 @@ None of this is built, except where marked. `todo.md` calls it step 1b.
 
 ### Pauses and counted refusals
 
-`PhasePause` names why a phase stopped without the turn's fault: `auth` (401, 403), `billing` (402, or a billing 400), `model_not_found` (404), `config`, `unavailable`, `daily_budget`. Each counts no attempt and gets a delayed follow-up. Any 4xx no rule places, from the provider or Hindsight, becomes a counted `rejected` failure, so a request that is always refused fails its turn after three fires instead of stalling the walk (row f).
+`PhasePause` names why a phase stopped without the turn's fault: `auth` (401, 403), `billing` (402, or a billing 400), `model_not_found` (404), `config`, `unavailable`, `daily_budget`. Each counts no attempt and gets a delayed follow-up. The extraction call's `rejected` failure is [built](#which-failures-count). A 4xx from Hindsight that no rule places becomes one too, so a batch that is always refused fails its turn after three fires instead of stalling the walk (row f).
 
 ### The turn's own profile and channels
 

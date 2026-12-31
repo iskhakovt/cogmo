@@ -59,7 +59,8 @@ export const observationSkipReason = pgEnum("observation_skip_reason", [
 export type ObservationSkipReasonValue = (typeof observationSkipReason.enumValues)[number];
 
 /**
- * The last failure counted against a row's extraction: one the turn caused,
+ * The last failure counted against a row's extraction: one the turn caused
+ * (`rejected` is a request the provider refused for its content or size),
  * or `exhausted`, a step that failed after its retries with something thrown
  * outside the extraction (loading or applying the turn), counted so a turn
  * that keeps throwing is given up.
@@ -69,6 +70,7 @@ export const observationFailureKind = pgEnum("observation_failure_kind", [
   "refusal",
   "output_cut_off",
   "parse",
+  "rejected",
   "exhausted",
 ]);
 export type ObservationFailureKindValue = (typeof observationFailureKind.enumValues)[number];
