@@ -4,9 +4,12 @@
  */
 
 import * as p from "@clack/prompts";
+import { match } from "ts-pattern";
 import { addModelRouting } from "../../agent/provider/add-model-routing.js";
 import { type DiscoveredModel, discoverModels } from "../../agent/provider/discover-models.js";
 import { describeLlmCatalogError } from "../../agent/store/errors.js";
+import { budgetEntry } from "../../llm/litellm-upstream.js";
+import { type ModelLimits, resolveLimits } from "../../llm/models.js";
 import { cancelGuard, WizardCancelled, type WizardDeps } from "./step.js";
 
 interface ProviderRegistrationContext {
@@ -179,29 +182,67 @@ async function pickModelInteractive(
     initialUserInput: "",
   });
   const picked = cancelGuard(choice);
-  const match = discovered.find((m) => m.id === picked);
-  return match ?? null;
+  return discovered.find((m) => m.id === picked) ?? null;
+}
+
+type StoredLimits = Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens">;
+
+/**
+ * The limits to store for a discovered model, as the catalog would store them:
+ * the chat budget is the window less the output limit, so the output limit is
+ * capped. A model that lists none has the catalog's, or, in no catalog, counts
+ * as one that may fill its window.
+ * Where the listed window is absent or too small to leave a budget, the
+ * resolver's window applies, so a listed output limit is capped against that.
+ */
+function limitsOf({ id, contextWindow, maxOutputTokens }: DiscoveredModel): StoredLimits {
+  const listed =
+    contextWindow === undefined
+      ? null
+      : cappedLimits(contextWindow, maxOutputTokens ?? knownOutputLimit(id, contextWindow));
+  if (listed !== null) return listed;
+  if (maxOutputTokens === undefined) return {};
+  const window = resolveLimits(id, { contextWindow: null, maxOutputTokens }).contextWindow;
+  const resolved = cappedLimits(window, maxOutputTokens);
+  return resolved === null ? {} : { maxOutputTokens: resolved.maxOutputTokens };
+}
+
+/** The catalog's output limit for the model; `contextWindow` for one in no catalog. */
+function knownOutputLimit(id: string, contextWindow: number): number {
+  const known = resolveLimits(id, { contextWindow, maxOutputTokens: null });
+  return known.maxOutputTokensSource === "litellm" ? known.maxOutputTokens : contextWindow;
+}
+
+/** The pair as the catalog caps it; null when it leaves no chat budget. */
+function cappedLimits(contextWindow: number, maxOutputTokens: number): ModelLimits | null {
+  return match(budgetEntry(contextWindow, maxOutputTokens))
+    .returnType<ModelLimits | null>()
+    .with({ kind: "kept" }, ({ entry }) => ({
+      contextWindow: entry.contextWindow,
+      maxOutputTokens: entry.maxOutputTokens,
+    }))
+    .with({ kind: "unusable" }, () => null)
+    .exhaustive();
 }
 
 /**
- * Insert the routing row for a picked model, with whatever limits discovery
- * reported. False when the row was refused.
+ * Insert the routing row for a picked model, with the limits discovery
+ * reported (`limitsOf`). False when the row was refused.
  */
 async function registerModelForProvider(
   deps: WizardDeps,
   ctx: ProviderRegistrationContext,
   picked: DiscoveredModel,
 ): Promise<boolean> {
-  // Inline OpenRouter-style limits go straight into the row override.
-  // For everything else we leave both columns null so the resolver
-  // falls through to LiteLLM → conservative default. Operators who want
-  // to pin can do so via `cogmo model add --context N --max-output N`.
+  // Inline OpenRouter-style limits go into the row override, capped. For
+  // everything else we leave both columns null so the resolver falls through to LiteLLM →
+  // conservative default. Operators who want to pin can do so via `cogmo model
+  // add --context N --max-output N`.
   const added = await addModelRouting(deps, {
     model: picked.id,
     providerId: ctx.providerId,
     userSelectable: true,
-    ...(picked.contextWindow != null && { contextWindow: picked.contextWindow }),
-    ...(picked.maxOutputTokens != null && { maxOutputTokens: picked.maxOutputTokens }),
+    ...limitsOf(picked),
   });
   if (added.isErr()) {
     p.log.error(`Failed to register model: ${describeLlmCatalogError(added.error)}`);

@@ -21,7 +21,9 @@ single group:
 3. Majors, one at a time.
 4. Toolchain pins, base images, GitHub Actions, devcontainer images.
    - Compare every pinned image with its newest release, including the ones
-     Dependabot watches: no PR doesn't mean no update.
+     Dependabot watches: no PR doesn't mean no update. Check the pinned
+     image's creation date too: a tag upstream stopped updating always matches
+     its own digest.
    - Read the log of Dependabot's latest run per ecosystem for "already
      exists", and check each PR it names is open. A closed, unmerged one blocks
      that version until it is reopened, and a tag such as `26-slim` is always
@@ -118,10 +120,10 @@ with `RECORD=1 pnpm exec vitest run --project integration <file>`.
 
 **None of the above builds the app image or bundles the web SPA.** CI bundles
 the SPA on every PR that changes code, but only the label-gated e2e job builds
-the root `Dockerfile`, so a `COPY` of a deleted directory passes every other
-job. After any change to root files, `Dockerfile`, `.dockerignore`, or a workspace
-manifest, either build the image locally or add the `e2e` label to the PR and
-watch the CI rerun it starts once the PR's run is green; a failed run gets no
+`images/cogmo/Dockerfile`, so a `COPY` of a deleted directory passes every other
+job. After any change to root files, that `Dockerfile`, its
+`Dockerfile.dockerignore`, or a workspace manifest, either build the image
+locally or add the `e2e` label to the PR and watch the CI rerun it starts once the PR's run is green; a failed run gets no
 rerun. Don't merge before the rerun starts. The label stays until you remove
 it, and every CI run on the PR includes e2e while it does.
 

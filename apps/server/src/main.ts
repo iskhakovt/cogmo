@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { command, flag, subcommands } from "cmd-ts";
 import { choice, optionalOption } from "./cli/args.js";
-import type { MigrationCliDeps } from "./cli/memory-migrations.js";
 import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js";
 import type { ModelCliDeps } from "./cli/model.js";
 import type { ObserverCliDeps } from "./cli/observer.js";
@@ -97,9 +96,6 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
     (await import("./cli/schedules.js")).schedulesCli(CONSOLE_IO, loadSchedulesDeps),
   temporal: async () =>
     (await import("./cli/temporal.js")).temporalCli(CONSOLE_IO, loadRebuildDeps),
-  "migrate-memories": async () =>
-    (await import("./cli/memory-migrations.js")).migrateMemoriesCli(loadMigrationDeps),
-  backfill: async () => (await import("./cli/memory-migrations.js")).backfillCli(loadMigrationDeps),
   "migrate-skills-remote": async () =>
     (await import("./cli/migrate-skills-remote.js")).migrateSkillsRemoteCli(loadSkillsRemoteDeps),
 };
@@ -330,38 +326,19 @@ async function loadEgressCheckDeps(): Promise<EgressCheckCliDeps> {
   return { checkEgress: () => checkSkillsEgress({ runInTx, store, repoPath }) };
 }
 
-async function loadMigrationDeps(): Promise<MigrationCliDeps> {
-  const { verifyHindsight } = await import("./index.js");
-  const { independentProbeContext } = await import("./boot/checks.js");
-  const { env } = await import("./env.js");
-  const core = await loadCore();
-  const { agentStore, runInTx } = core;
-  return {
-    hindsightUrl: env.HINDSIGHT_URL,
-    hindsightApiKey: env.HINDSIGHT_API_KEY,
-    agentStore,
-    runInTx,
-    resolveDefaultBankId: async () => {
-      const user = await runInTx((tx) => agentStore.getFirstUser(tx));
-      return user ? user.id : null;
-    },
-    verifyHindsight: () => verifyHindsight(core, independentProbeContext()),
-  };
-}
-
 async function loadSkillsRemoteDeps(): Promise<MigrateSkillsRemoteCliDeps> {
   const { env } = await import("./env.js");
   // The orchestrator re-reads `coding_repos` per delegation, so a running
   // `cogmo serve` picks up a new `remote_url` on its next task.
   const { runInTx, codingStore, skillStore, secretsStore, bootstrapLock } = await loadCore();
-  const { findSkillsImageDir, loadReleaseToolchain } = await import("./skills/toolchain.js");
+  const { findSkillsRuntimeDir, loadReleaseToolchain } = await import("./skills/toolchain.js");
   return {
     runInTx,
     codingStore,
     skillStore,
     secretsStore,
     bootstrapLock,
-    toolchain: await loadReleaseToolchain(findSkillsImageDir(import.meta.url), env.VERSION),
+    toolchain: await loadReleaseToolchain(findSkillsRuntimeDir(import.meta.url), env.VERSION),
     skillsRepoPath: env.COGMO_SKILLS_PATH,
   };
 }

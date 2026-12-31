@@ -30,7 +30,7 @@ A draft's register takes the draft row's guarded update as its first write, so a
 
 ### Dry run
 
-`checkRegisterDryRun` runs steps 1 to 5 on a sha and writes nothing but what the sessions and caches write. A skills-repo coding task runs it on its pushed tip before its PR opens, and a refusal goes to a fresh execute session ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-confirmed)).
+`checkRegisterDryRun` runs steps 1 to 5 on a sha and writes nothing but what the sessions and caches write. A skills-repo coding task runs it on its pushed tip before its PR opens, and a new refusal goes to a fresh execute session while a fix pass is left ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-confirmed)).
 
 | Verdict | Meaning |
 |-|-|
@@ -389,7 +389,7 @@ Cogmo owns five entries at the root of the skills repo, so a coding session has 
 | `.gitignore` | caches and virtualenvs |
 | `.cogmo/` | `prepare`, `verify` and what they share (`changed.py`, `suppressions.py`, `imports.py`); `skill.schema.json`; the typed `cogmo_ctx/`; `paths`, the list of these entries |
 
-They are checked in under `images/skills/toolchain/`, derived files with a drift test each, and `cogmo_ctx/` joins from the image's source. A bump of the image's Python or uv changes the pins, and the drift test fails until `codegen:toolchain` runs. So an author's `requirements.lock` never goes stale through a version skew.
+They are checked in under `packages/skills-runtime/toolchain/`, derived files with a drift test each, and `cogmo_ctx/` joins from the image's source. A bump of the image's Python or uv changes the pins, and the drift test fails until `codegen:toolchain` runs. So an author's `requirements.lock` never goes stale through a version skew.
 
 **`.cogmo/verify`** is the repo's `verify_command`, which Cogmo writes at each boot. It runs in a session with no network, after `.cogmo/prepare` has written lockfiles, formatted and fetched ([coding-delegation.md → A repo whose author runs no code](coding-delegation.md#a-repo-whose-author-runs-no-code-confirmed)). It checks each skill whose files differ from `COGMO_VERIFY_BASE`, the commit the task's branch was cut from, and runs every check whatever an earlier one found: the suppression rule, ruff, the format, pyrefly, and `pytest`. The rest of register's checks reach the author through the pre-submit [dry run](#dry-run). Register stays the authority: it judges with the image's configuration, not the branch's.
 

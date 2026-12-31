@@ -41,7 +41,7 @@ import { createNdjsonTransport } from "./transport.js";
  * Entry point for the python supervisor. Resolves to the
  * `cogmo_skills_runtime` package's `__main__.py` (which calls
  * `supervisor.main()`). Installed into the cogmo-skills image's venv at
- * build time — the source lives in `images/skills/src/cogmo_skills_runtime/`,
+ * build time — the source lives in `packages/skills-runtime/src/cogmo_skills_runtime/`,
  * not in this TS bundle. See `images/skills/Dockerfile`.
  *
  * `-I` keeps the cwd off `sys.path`. The exec runs in `$HOME`, which a task

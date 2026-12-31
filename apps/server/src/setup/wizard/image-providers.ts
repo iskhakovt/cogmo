@@ -217,13 +217,13 @@ async function promptAddImageModels(
 
     const modelName = cancelGuard(
       await p.text({
-        message: "Model name (LLM-facing, e.g. venice/flux-dev):",
+        message: "Model name (LLM-facing, e.g. venice/sd35):",
         validate: (v) => (v?.trim() ? undefined : "Required"),
       }),
     );
     const modelString = cancelGuard(
       await p.text({
-        message: "Model string (provider API id, e.g. flux-dev):",
+        message: "Model string (provider API id, e.g. venice-sd35):",
         validate: (v) => (v?.trim() ? undefined : "Required"),
       }),
     );

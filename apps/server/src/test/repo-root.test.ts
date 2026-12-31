@@ -22,7 +22,7 @@ describe("repoRoot", () => {
     // the Vitest config. A bake invocation or `.env` path resolved against
     // that instead of the root lands in a directory holding neither.
     expect(root).not.toBe(process.cwd());
-    expect(existsSync(join(process.cwd(), "Dockerfile"))).toBe(false);
+    expect(existsSync(join(process.cwd(), "docker-bake.hcl"))).toBe(false);
   });
 
   it("carries the bake file the e2e build runs, and the inputs that target names", () => {
@@ -30,8 +30,8 @@ describe("repoRoot", () => {
     // runs in, and the target's `context = "."` resolves against the bake
     // file's own directory — so both land here.
     expect(existsSync(join(root, "docker-bake.hcl"))).toBe(true);
-    expect(existsSync(join(root, "Dockerfile"))).toBe(true);
-    expect(existsSync(join(root, ".dockerignore"))).toBe(true);
+    expect(existsSync(join(root, "images", "cogmo", "Dockerfile"))).toBe(true);
+    expect(existsSync(join(root, "images", "cogmo", "Dockerfile.dockerignore"))).toBe(true);
   });
 
   it("carries the .env loadRootEnv reads in record mode", () => {

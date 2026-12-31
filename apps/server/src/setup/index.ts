@@ -10,7 +10,7 @@ import { logger } from "../logger.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { resolveEnvFile } from "../secrets/env-file.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
-import { findSkillsImageDir, loadReleaseToolchain } from "../skills/toolchain.js";
+import { findSkillsRuntimeDir, loadReleaseToolchain } from "../skills/toolchain.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { migrateAndSeed } from "./migrate-and-seed.js";
 import {
@@ -86,7 +86,7 @@ export async function runSetup(opts: SetupOptions = {}): Promise<number> {
     }
 
     const releaseToolchain = await loadReleaseToolchain(
-      findSkillsImageDir(import.meta.url),
+      findSkillsRuntimeDir(import.meta.url),
       env.VERSION,
     );
     await runWizard({ ...stores, bootstrapLock: lock, releaseToolchain, userId });

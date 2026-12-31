@@ -2,7 +2,7 @@ import type { SessionSpec } from "../../sandbox/index.js";
 
 /**
  * The image's `cogmo` user, which a worker's supervisor drops each task
- * process to. `TASK_UID` in `images/skills/src/cogmo_skills_runtime/supervisor.py`.
+ * process to. `TASK_UID` in `packages/skills-runtime/src/cogmo_skills_runtime/supervisor.py`.
  */
 export const SKILLS_TASK_UID = 1000;
 const TASK_HOME = "/home/cogmo";

@@ -44,6 +44,8 @@ One row per tool a server listed when it was last approved, with its definition 
 
 The model is offered the pin: `resolveTools` builds each tool from `schema_snapshot`, not from what the server lists today. So a server that rewrites a description or an input schema (a rug-pull: safe on day 1, exfiltrating on day 7) doesn't get the new text to the model.
 
+Approval, and the check before a call, read every page of `tools/list`. A list longer than 100 pages fails either with that reason.
+
 Nor does the changed tool run. Before each call, `checkToolDefinition` (`src/mcp/tool-definitions.ts`) lists the server's tools in the call's session and holds them against the pins, so a call costs one request more. Any approved or pending tool listed under another definition is pinned as `pending` with that definition, the last approved one kept in `approved_snapshot`; the server's other tools keep working. Then:
 
 | The tool called | The call |

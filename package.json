@@ -29,7 +29,7 @@
     "test:e2e": "pnpm --filter cogmo test:e2e",
     "test:live": "pnpm --filter cogmo test:live",
     "test:mutation": "pnpm --filter cogmo test:mutation",
-    "test:mutation:skills": "images/skills/scripts/mutation.sh",
+    "test:mutation:skills": "packages/skills-runtime/scripts/mutation.sh",
     "test:all": "pnpm --filter cogmo test:all",
     "test:watch": "pnpm --filter cogmo test:watch",
     "db:generate": "pnpm --filter cogmo db:generate",
@@ -37,7 +37,7 @@
     "knip": "knip"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
+    "@biomejs/biome": "^2.6.12",
     "husky": "^9.1.7",
     "knip": "6.57.0"
   }

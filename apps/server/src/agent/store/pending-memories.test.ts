@@ -73,14 +73,11 @@ describe("DrizzlePendingMemoryStore", () => {
       expect(rows).toMatchObject([{ source: "skill", skillName: "ci_watch" }]);
     });
 
-    it("types a skill row as naming its skill, and bulk staging as refusing skill rows", () => {
+    it("types a skill row as naming its skill", () => {
       type StageParams = Parameters<DrizzlePendingMemoryStore["stagePendingMemory"]>[1];
-      type BulkRow = Parameters<DrizzlePendingMemoryStore["bulkStagePendingMemories"]>[1][number];
       // @ts-expect-error — a skill row names its skill
       const nameless: StageParams = { userId: "u", profileId: null, content: "x", source: "skill" };
-      // @ts-expect-error — a bulk stage takes no skill rows
-      const bulkSkill: BulkRow = { userId: "u", content: "x", source: "skill" };
-      expect([nameless, bulkSkill]).toHaveLength(2);
+      expect(nameless.source).toBe("skill");
     });
 
     it("getPendingMemories surfaces the staging profile's CURRENT class via JOIN", async () => {
@@ -452,33 +449,6 @@ describe("DrizzlePendingMemoryStore", () => {
 
       const rows = await tx((trx) => store.getPendingMemories(trx, userId));
       expect(rows).toHaveLength(1);
-    });
-
-    it("bulk-stages multiple rows in one statement", async () => {
-      const userId = await seedUser(tx);
-
-      await tx((trx) =>
-        store.bulkStagePendingMemories(trx, [
-          { userId, content: "fact A", source: "migration" },
-          { userId, content: "fact B", context: "with context", source: "migration" },
-          { userId, content: "fact C", source: "migration" },
-        ]),
-      );
-
-      const rows = await tx((trx) => store.getPendingMemories(trx, userId));
-      expect(rows).toHaveLength(3);
-      expect(rows.map((r) => r.content).sort()).toEqual(["fact A", "fact B", "fact C"]);
-      expect(rows.find((r) => r.content === "fact B")?.context).toBe("with context");
-      expect(rows.every((r) => r.source === "migration")).toBe(true);
-    });
-
-    it("bulkStagePendingMemories with empty array is a no-op", async () => {
-      const userId = await seedUser(tx);
-
-      await tx((trx) => store.bulkStagePendingMemories(trx, []));
-
-      const rows = await tx((trx) => store.getPendingMemories(trx, userId));
-      expect(rows).toEqual([]);
     });
 
     it("rejects unknown source values", async () => {

@@ -13,9 +13,9 @@
 # toolchain a skills-repo task's verify relies on (`.cogmo/prepare` writes a
 # `requirements.lock` byte-identical to what `cogmo-skills` resolves at
 # register time, and `.cogmo/verify` runs the checks):
-#   - Node 26 + pnpm + git + gh + ripgrep + fd + jq + curl
+#   - Node 26 + pnpm + git + fd + jq + curl
 #   - @anthropic-ai/claude-code (pinned)
-#   - Python 3 (from devcontainers/base) + uv (pinned to match cogmo-skills)
+#   - Python 3.14 (Ubuntu's, no pip) + uv (pinned to match cogmo-skills)
 #   - Non-root user `vscode` (UID 1000) inherited from the devcontainers base.
 #
 # Codex CLI and Go/Rust toolchains are deferred to whenever real verify
@@ -36,7 +36,10 @@ ARG PNPM_DIGEST
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_DIGEST} AS uv
 FROM ghcr.io/pnpm/pnpm:${PNPM_VERSION}@${PNPM_DIGEST} AS pnpm
 
-FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae
+# The full version, so Dependabot offers newer ones. A tag that never
+# changes gets only digest PRs, and closing one blocks the rest until it is
+# reopened.
+FROM mcr.microsoft.com/devcontainers/base:3.0.14-ubuntu26.04@sha256:e15941f70f26542ef9b0ef4bb64f88b8ecdfe8c3372e730ab6e405792805e742
 
 # Make `RUN ... | ...` fail when any element of the pipe fails. The
 # nodesource install (`curl ... | bash -`) below silently succeeds on a
@@ -47,22 +50,26 @@ ARG NPM_VERSION
 ARG PNPM_VERSION
 ARG CLAUDE_CODE_VERSION
 
-# devcontainers/base already ships git, gh, curl, jq, ripgrep — but `fd-find`
-# is missing on Ubuntu and the binary is named `fdfind` rather than `fd`.
+# devcontainers/base ships git, curl and jq. `fd` is Ubuntu's `fd-find`, whose
+# binary is named `fdfind`.
 #
 # `apt-get upgrade` applies Ubuntu security updates that landed after the
 # upstream rebuild — the devcontainers base image trails published USN
-# advisories by days to weeks and accumulates a large CVE surface on the
-# `ubuntu-24.04` tag. Hadolint's DL3005 disagrees with this on the premise
+# advisories by days to weeks and accumulates a large CVE surface between
+# rebuilds. Hadolint's DL3005 disagrees with this on the premise
 # that maintainers keep base images patched; in practice they don't, and
 # this image runs inside sandbox containers where every patch we can apply
 # at build time tightens the userland surface.
+#
+# `pebble`, a service manager nothing here runs, is in Ubuntu's base image
+# outside any package, so no upgrade patches the Go it is built with.
 # hadolint ignore=DL3005
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends fd-find \
+ && apt-get install -y --no-install-recommends fd-find python3 \
  && rm -rf /var/lib/apt/lists/* \
- && ln -s /usr/bin/fdfind /usr/local/bin/fd
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+ && rm -f /usr/bin/pebble
 
 # Node 26 LTS via NodeSource. Upgrade npm past the bundled version — its
 # bundled deps (picomatch / ip-address / brace-expansion) lag upstream and

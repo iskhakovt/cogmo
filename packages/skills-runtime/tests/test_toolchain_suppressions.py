@@ -19,7 +19,7 @@ _RUFF = Path(sys.executable).parent / "ruff"
 # The mutation image has no toolchain/, and nothing here runs `src/`, which is all it mutates.
 pytestmark = pytest.mark.skipif(
     not (Path(__file__).parent.parent / "toolchain").is_dir(),
-    reason="needs images/skills/toolchain/",
+    reason="needs packages/skills-runtime/toolchain/",
 )
 
 # Spellings ruff honours and near misses it ignores: whitespace, case, text after the command, `#`-separated parts.

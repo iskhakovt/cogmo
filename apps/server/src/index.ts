@@ -3,7 +3,7 @@
  * which checks the sandbox's Docker daemons (`checkSandboxDaemons`), then runs
  * the four stages in `src/boot/`: `bootstrapCore` →
  * `bootstrapSandbox` → `bootstrapSkillRunner` → `bootstrapRuntime`. One-shot
- * CLIs (`cogmo skills`, `cogmo migrate-memories`, `cogmo backfill`) call only
+ * CLIs (`cogmo skills`, `cogmo model`) call only
  * the stages they need. See `src/main.ts` for the dispatch.
  */
 
@@ -28,7 +28,6 @@ import { logger } from "./logger.js";
 import type { TemporalConnection } from "./temporal/client.js";
 
 export { bootstrapCore } from "./boot/core.js";
-export { verifyHindsight } from "./boot/memory.js";
 export { bootstrapCliSandbox } from "./boot/sandbox.js";
 export { bootstrapSkillRunner } from "./boot/skills.js";
 export type { BootstrapOptions } from "./boot/stages.js";

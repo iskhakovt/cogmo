@@ -33,7 +33,12 @@ export interface RetainBatchItem {
   context?: string;
   metadata?: Record<string, string>;
   tags?: string[];
-  observationScopes?: "per_tag" | "combined";
+  /**
+   * How the provider groups the item's fact with others into observations.
+   * `combined`: only with facts of exactly its tags, whose observations carry
+   * them all.
+   */
+  observationScopes?: "combined";
   /** When the content was said, for the fact's dates and for reading relative ones. Omitted, the provider takes the time of the call. */
   timestamp?: Date;
 }

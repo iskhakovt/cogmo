@@ -13,7 +13,7 @@ import { SKILL_FILES, SKILLS_DIR } from "./skill-files.js";
  */
 const TOOLCHAIN_PATHS_FILE = ".cogmo/paths";
 
-/** The toolchain directory whose `cogmo_ctx/` joins from `images/skills/src/`. */
+/** The toolchain directory whose `cogmo_ctx/` joins from `packages/skills-runtime/src/`. */
 const COGMO_DIR = ".cogmo";
 
 /** The checks on a changed skill, `.cogmo/verify` under the toolchain's dev group. */
@@ -21,9 +21,10 @@ export const SKILLS_CHECK_COMMAND = "uv run --locked --group dev .cogmo/verify";
 
 /**
  * uv's cache and Python in the directory the stage session fills and the suite
- * session, which has no network, reads. A managed Python alone, since the two
- * sessions share no other. Copied, not hard-linked, since the cache and the tree
- * are separate mounts: uv warns of each failed link in the output a fix pass reads.
+ * session, which has no network, reads. A managed Python alone, so both run the
+ * release the pinned uv picks, whatever Python the task image has. Copied, not
+ * hard-linked, since the cache and the tree are separate mounts: uv warns of each
+ * failed link in the output a fix pass reads.
  */
 const VERIFY_UV_ENV =
   'export UV_CACHE_DIR="$COGMO_VERIFY_CACHE/uv" UV_PYTHON_INSTALL_DIR="$COGMO_VERIFY_CACHE/python" UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy';
@@ -74,7 +75,7 @@ export const SKILLS_INSTALL_COMMAND = [
 
 /**
  * What `.cogmo/prepare` imports, pinned by hand and followed by `uv lock` in
- * `images/skills/toolchain/`. Also the package whose install tells an index
+ * `packages/skills-runtime/toolchain/`. Also the package whose install tells an index
  * that does not answer from a dependency it refuses.
  */
 export const PYYAML_VERSION = "6.0.5";
@@ -138,8 +139,8 @@ export async function toolchainPathsAt(
 const UNTRACKED = /^__pycache__$|\.py[co]$/;
 
 /**
- * The release's toolchain from `imageDir`, its `images/skills/`
- * ({@link findSkillsImageDir}): the entries `toolchain/.cogmo/paths` lists,
+ * The release's toolchain from `runtimeDir`, its `packages/skills-runtime/`
+ * ({@link findSkillsRuntimeDir}): the entries `toolchain/.cogmo/paths` lists,
  * read from `toolchain/`, with `src/cogmo_ctx/` joined into `.cogmo/` as
  * `cogmo_ctx/`. The bytes and the executable bit are the files' own, so a boot
  * from the source tree and one from the server image compare the same. Throws
@@ -147,10 +148,10 @@ const UNTRACKED = /^__pycache__$|\.py[co]$/;
  * file nor a directory: the release itself is broken.
  */
 export async function loadReleaseToolchain(
-  imageDir: string,
+  runtimeDir: string,
   version: string,
 ): Promise<ReleaseToolchain> {
-  const toolchainDir = join(imageDir, "toolchain");
+  const toolchainDir = join(runtimeDir, "toolchain");
   const listed = parseToolchainPaths(
     await readFile(join(toolchainDir, TOOLCHAIN_PATHS_FILE), "utf8"),
   );
@@ -163,7 +164,7 @@ export async function loadReleaseToolchain(
       const cogmoCtx: ToolchainEntry = {
         kind: "tree",
         name: "cogmo_ctx",
-        entries: await readTree(join(imageDir, "src", "cogmo_ctx")),
+        entries: await readTree(join(runtimeDir, "src", "cogmo_ctx")),
       };
       return {
         kind: "tree",
@@ -176,20 +177,20 @@ export async function loadReleaseToolchain(
 }
 
 /**
- * The release's `images/skills/`, found from `moduleUrl`, a composition root's
+ * The release's `packages/skills-runtime/`, found from `moduleUrl`, a composition root's
  * `import.meta.url`: the nearest ancestor of its directory holding a
  * toolchain. In the source tree that is the repo root; in the server image,
  * whose bundle sits in `/app/dist/`, it is `/app`. Throws when there is none.
  */
-export function findSkillsImageDir(moduleUrl: string): string {
+export function findSkillsRuntimeDir(moduleUrl: string): string {
   let dir = dirname(fileURLToPath(moduleUrl));
   for (;;) {
-    const candidate = join(dir, "images", "skills");
+    const candidate = join(dir, "packages", "skills-runtime");
     if (existsSync(join(candidate, "toolchain", TOOLCHAIN_PATHS_FILE))) return candidate;
     const parent = dirname(dir);
     if (parent === dir) {
       throw new Error(
-        `the release's toolchain is missing: no images/skills/toolchain/ above ${fileURLToPath(moduleUrl)}`,
+        `the release's toolchain is missing: no packages/skills-runtime/toolchain/ above ${fileURLToPath(moduleUrl)}`,
       );
     }
     dir = parent;
