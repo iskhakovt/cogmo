@@ -5,7 +5,7 @@
  * the turn's row (design/observation.md → Which failures count). Anything else
  * thrown by the extraction (the rules read, the prompt build or the provider
  * call: an outage, a rate limit, an expired key, billing, an unknown model,
- * bugs included) is returned as `extraction_unavailable`, and a
+ * any other 4xx, bugs included) is returned as `extraction_unavailable`, and a
  * throw from the memories retain returns `retain_unavailable`: the step
  * retries it, the fire gives up on the phase, and the row stays as it was.
  * Which of a turn step's failures count against the turn is
@@ -20,7 +20,6 @@ import {
   ToolArgsCutOffError,
 } from "../../../llm/errors.js";
 import { extractStatus, RefusalError } from "../../../llm/fallback.js";
-import { providerErrorCode } from "../../../llm/provider-error-code.js";
 import type { TurnFailure } from "../../store/index.js";
 
 /**
@@ -31,35 +30,29 @@ import type { TurnFailure } from "../../store/index.js";
 const CONTEXT_OVERFLOW_MESSAGE =
   /prompt is too long|maximum context length|context_length_exceeded|exceeds? (?:the )?context (?:limit|window)/i;
 
-/** The 4xx statuses that can concern the account, the model or the moment rather than the request. */
-const NOT_THE_REQUEST: ReadonlySet<number> = new Set([401, 402, 403, 404, 408, 409, 425, 429]);
-/** The documented codes that do concern the request. Any other names the account, the model or the moment. */
-const REQUEST_CODES: ReadonlySet<string> = new Set([
+/** The documented codes that name the request's own content or size. */
+const REQUEST_CODES: ReadonlySet<unknown> = new Set([
   "content_filter",
   "content_policy_violation",
   "context_length_exceeded",
-  "invalid_request_error",
-  "invalid_value",
   "moderation_blocked",
   "request_too_large",
   "responsible_ai_policy_violation",
 ]);
-/**
- * 400s that name another cause only in their text: Anthropic's for a spent
- * balance, a usage limit and an organization's state or settings, OpenRouter's
- * for an unknown model.
- */
-const NOT_THE_REQUEST_MESSAGE =
-  /credit balance is too low|reached your specified API usage limits|error_code: (?:cmek|inference_geo|(?:parent_)?organization|workspace)_|is not a valid model ID/i;
 
-/** Whether the provider refused the request itself, for a reason no other rule places. */
+/**
+ * Whether the provider clearly refused this request: a code or a 413 that says
+ * so, or a 422 whose error has no code. A failed turn has no retry and a paused
+ * one only waits, so anything else, an unknown code included, isn't counted.
+ */
 function isRejectedRequest(err: Error): boolean {
+  const field = (key: string): unknown => Reflect.get(err, key);
+  // Read raw: `providerErrorCode` drops a code it doesn't know.
+  const code = field("code") ?? field("type");
   const status = extractStatus(err);
-  if (status === undefined || status < 400 || status >= 500) return false;
-  if (NOT_THE_REQUEST.has(status)) return false;
-  const code = providerErrorCode(err);
-  if (code !== undefined && !REQUEST_CODES.has(code)) return false;
-  return !NOT_THE_REQUEST_MESSAGE.test(err.message);
+  if (status === 413 || REQUEST_CODES.has(code)) return true;
+  // Without the response's error there is no telling whether it had a code.
+  return status === 422 && code == null && field("error") != null;
 }
 
 /**

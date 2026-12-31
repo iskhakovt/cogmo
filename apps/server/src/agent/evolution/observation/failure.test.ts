@@ -1,3 +1,5 @@
+import Anthropic from "@anthropic-ai/sdk";
+import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 import {
@@ -11,6 +13,11 @@ import { classifyTurnFailure, isTerminalTurnFailure } from "./failure.js";
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { status });
+}
+
+/** The error the OpenAI SDK makes of a response. */
+function apiError(status: number, body: object): Error {
+  return OpenAI.APIError.generate(status, body, undefined, new Headers());
 }
 
 describe("classifyTurnFailure", () => {
@@ -48,21 +55,15 @@ describe("classifyTurnFailure", () => {
       httpError(400, "context_length_exceeded: reduce the length"),
       "context_overflow",
     ],
-    [
-      "a 400 about a context_management parameter",
-      httpError(400, "context_management.edits.0: unknown field"),
-      "rejected",
-    ],
-    ["a 400 no rule places", httpError(400, "messages.0: invalid content"), "rejected"],
+    ["a request too large", apiError(413, { error: { message: "too large" } }), "rejected"],
     [
       "a content-policy code on a 422",
-      Object.assign(httpError(422, "refused"), { code: "content_policy_violation" }),
+      apiError(422, { error: { message: "refused", code: "content_policy_violation" } }),
       "rejected",
     ],
-    ["a request too large", httpError(413, "request too large"), "rejected"],
     [
-      "a refusal without a code",
-      httpError(422, '{"error":"Your prompt violates the content policy"}'),
+      "a 422 without a code",
+      apiError(422, { error: "Your prompt violates the content policy" }),
       "rejected",
     ],
   ])("counts %s against the turn", (_label, err, kind) => {
@@ -80,36 +81,37 @@ describe("classifyTurnFailure", () => {
     ["a missing model", httpError(404, "model not found")],
     ["a 400 naming billing", httpError(400, "Your credit balance is too low")],
     [
-      "a 400 naming a spend limit",
-      httpError(400, "You have reached your specified API usage limits."),
+      "a workspace's spend limit",
+      Anthropic.APIError.generate(
+        400,
+        {
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: "You have reached your specified workspace API usage limits.",
+          },
+        },
+        undefined,
+        new Headers(),
+      ),
     ],
     [
-      "a 400 with a billing code",
-      Object.assign(httpError(400, "refused"), { code: "billing_hard_limit_reached" }),
+      "a retired model",
+      apiError(400, {
+        error: { message: "gone", type: "invalid_request_error", code: "model_decommissioned" },
+      }),
     ],
+    ["a capacity error sent as 498", apiError(498, { error: { message: "at capacity" } })],
+    ["a wrong key sent as 400", apiError(400, { error: "Incorrect API key provided" })],
     [
-      "a 400 with a key's code",
-      Object.assign(httpError(400, "bad key"), { code: "invalid_api_key" }),
+      "an unknown code on a 422",
+      apiError(422, { error: { message: "no", code: "unknown_setting" } }),
     ],
+    ["a 422 whose body has no error", apiError(422, { detail: [{ msg: "Field required" }] })],
     [
-      "a 400 for a parameter the model doesn't take",
-      Object.assign(httpError(400, "bad parameter"), { code: "unsupported_parameter" }),
+      "a 400 about a context_management parameter",
+      httpError(400, "context_management.edits.0: unknown field"),
     ],
-    [
-      "a 400 about the organization",
-      httpError(400, "This organization is on hold. (error_code: organization_on_hold)"),
-    ],
-    [
-      "a 400 for a missing organization setting",
-      httpError(400, "Set a default. (error_code: inference_geo_required)"),
-    ],
-    [
-      "a 400 with a rate limit's code",
-      Object.assign(httpError(400, "slow down"), { code: "rate_limit_exceeded" }),
-    ],
-    ["a 400 for an unknown model", httpError(400, "acme/model is not a valid model ID")],
-    ["a conflict", httpError(409, "conflict")],
-    ["a redirect", httpError(304, "not modified")],
     ["a network failure", new Error("ECONNRESET")],
     ["every provider down", new AllProvidersFailedError([])],
     ["a non-error throw", "boom"],

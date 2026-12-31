@@ -7,6 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
+import OpenAI from "openai";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { RefusalError } from "../../llm/fallback.js";
@@ -394,9 +395,8 @@ describe("a turn the provider always refuses", () => {
     const refusing = mockProvider({
       chat: vi.fn(async (params: ChatParams) => {
         if (observedTurn(params).includes(LISBON_FACT.evidence)) {
-          throw Object.assign(new Error("Your prompt violates the content policy"), {
-            status: 422,
-          });
+          const body = { error: "Your prompt violates the content policy" };
+          throw OpenAI.APIError.generate(422, body, undefined, new Headers());
         }
         return inner.chat(params);
       }),
@@ -407,27 +407,37 @@ describe("a turn the provider always refuses", () => {
         runId: `run-${n}`,
       });
 
-    for (const n of [1, 2, 3]) await fireOnce(n);
-    expect(await countOf(ruleId)).toBe(0);
-    await fireOnce(4);
+    /** Both phases' rows: the refused turn failed, and the turn after it at `next`. */
+    const expectRows = async (next: "pending" | "applied") => {
+      const rows = await db
+        .select({
+          phase: turnObservations.phase,
+          status: turnObservations.status,
+          attempts: turnObservations.attempts,
+          failureKind: turnObservations.failureKind,
+        })
+        .from(turnObservations);
+      expect(rows).toHaveLength(4);
+      expect(rows).toEqual(
+        expect.arrayContaining(
+          (["corrections", "memories"] as const).flatMap((phase) => [
+            { phase, status: "failed", attempts: 3, failureKind: "rejected" },
+            { phase, status: next, attempts: 0, failureKind: null },
+          ]),
+        ),
+      );
+    };
 
-    const rows = await db
-      .select({
-        phase: turnObservations.phase,
-        status: turnObservations.status,
-        attempts: turnObservations.attempts,
-        failureKind: turnObservations.failureKind,
-      })
-      .from(turnObservations);
-    expect(rows).toHaveLength(4);
-    expect(rows).toEqual(
-      expect.arrayContaining(
-        (["corrections", "memories"] as const).flatMap((phase) => [
-          { phase, status: "failed", attempts: 3, failureKind: "rejected" },
-          { phase, status: "applied", attempts: 0, failureKind: null },
-        ]),
-      ),
-    );
+    for (const n of [1, 2, 3]) await fireOnce(n);
+    await expectRows("pending");
+    const audits = await db
+      .select({ payload: evolutionEvents.payload })
+      .from(evolutionEvents)
+      .orderBy(evolutionEvents.id);
+    expect(audits.map((a) => a.payload.followUp)).toEqual(["delayed", "delayed", "immediate"]);
+
+    await fireOnce(4);
+    await expectRows("applied");
     expect(await countOf(ruleId)).toBe(1);
   });
 });
