@@ -305,7 +305,7 @@ Every ended task's clone stays on disk until the daily clean-up can show that no
 
 **The host runs no git in the tree.** The sandbox wrote all of it, `.git/config` and `.git/hooks` included, and git run there as the Cogmo user would run its hooks, `core.fsmonitor`, filters and `core.sshCommand`, and hand the PAT to its `credential.helper` or to wherever `insteadOf` points. No set of `-c` flags closes all of these. So the salvage runs in containers, and the host only reads `.git/HEAD` as a file and, in the clean-up, deletes the tree.
 
-The unit is the task. No row records progress: each teardown reads where it stands from the tree, the published tree's hash and the local remote-tracking refs, without asking the remote. Its outcome is logged and returned as a kind. It never deletes the tree. `teardownWorktree` (`src/agent/coding/teardown.ts`) runs in a run's exit, once the task's containers are confirmed gone:
+The unit is the task. No row records progress: each teardown reads where it stands from the tree, the published tree's hash and the local remote-tracking refs, without asking the remote. Its outcome is logged and returned as a kind. It never deletes a tree. `teardownWorktree` (`src/agent/coding/teardown.ts`) runs in a run's exit, once the task's containers are confirmed gone:
 
 1. Tree absent: `no_worktree`.
 2. Remove the task's containers and the verify scratch directory, so nothing shares the tree with the salvage.
@@ -343,24 +343,25 @@ The unit is the task. No row records progress: each teardown reads where it stan
 
 **The rule: a clone goes only if every commit, tag, staged change and file in it is on the remote, except ignored directories with a known build-output name.** Anything else stays, and so does a clone the check can't read. The owner is told of each.
 
-The Schedule `coding-leftovers` (daily, `codingLeftoversWorkflow`) is the only code that deletes a clone. The unit is the task, with one `coding_leftovers` row: `status`, `kept_reason` (set exactly when `kept`), `ended_seen_at`, `checked_at`, `failing_since` and `told_at`.
+The Schedule `coding-leftovers` (daily, `codingLeftoversWorkflow`) is the only code that deletes a clone. The unit is the task, with one `coding_leftovers` row: `status`, `kept_reason` (set exactly when `kept`), `ended_seen_at`, `checked_at`, `told_at`, and `failing_since` with `failing_reason` (both or neither, only while `waiting`).
 
 ```text
-ended task ──▶ waiting ──▶ removed
-                 │  ▲ └──▶ kept
+ended task ──▶ waiting ──▶ removed, gone or kept
+                 │  ▲
                  └──┘ not due, or no verdict
 ```
 
 | Transition | Guard | Writes |
 |-|-|-|
 | none → `waiting` | the task is terminal with a clone on this host, and has no row | `ended_seen_at` = now: no task records when it ended |
-| `waiting`, a check starts | 14 days after `ended_seen_at`; at most 20 a run, the longest unchecked first | `checked_at`, before the work, so a check that dies can't hold the front; `failing_since`, unless it is set |
-| `waiting` → `waiting`, not due | its pull request is open, or closed less than 14 days ago | clears `failing_since` and `told_at` |
-| `waiting` → `waiting`, no verdict | GitHub, the sandbox or the remote failed, or the delete did | nothing: `failing_since` stands |
-| `waiting` → `removed` | proven and deleted, or no clone at the path while the repo's directory is there | the status |
+| `waiting`, a check starts | 14 days after `ended_seen_at`; at most 20 a run, the longest unchecked first | `checked_at`, before the work, so a check that dies can't hold the front; `failing_since`, unless it is set; `failing_reason` = `interrupted` |
+| `waiting` → `waiting`, not due | its pull request is open, or closed less than 14 days ago | clears both `failing_` columns and `told_at` |
+| `waiting` → `waiting`, no verdict | the repo's identity can't be loaded (`no_identity`), GitHub didn't say (`pull_request_unreadable`), the path is unreadable or not the task's (`path`), the container or the fetch failed (`check_failed`), or part of the clone is left (`delete_failed`) | `failing_reason`; `failing_since` stands |
+| `waiting` → `removed` | proven and deleted | the status |
+| `waiting` → `gone` | no clone at the path, while the repo's directory is there and can be read | the status. The owner isn't told |
 | `waiting` → `kept` | the proof found something | the status and the first reason |
 
-`removed` and `kept` are final; a kept clone is the owner's to look at and delete.
+`removed`, `gone` and `kept` are final; a kept clone is the owner's to look at and delete.
 
 **The pull request** is the recorded one. A task that published and has none recorded is looked up by its branch, and any open one counts. One that can't be read is no verdict, never "none".
 
@@ -368,7 +369,7 @@ ended task ──▶ waiting ──▶ removed
 
 | Kept as | When |
 |-|-|
-| `git_state` | `.git` has an entry a plain clone lacks (an LFS store, a lock, a merge or rebase in progress), a hook, or an `info` file besides `exclude`; a second repository or a submodule is in the tree; a ref names something other than a commit or a tag; or a local git command fails or prints a warning |
+| `git_state` | `.git` has an entry a plain clone lacks (an LFS store, a lock, a merge or rebase in progress), a hook, or an `info` file besides `exclude`; a second repository or a submodule is in the tree; a ref names something other than a commit or a tag; or a local git command fails or prints a warning. One that was killed is no verdict |
 | `staged` | the index isn't HEAD |
 | `stash` | `refs/stash` exists |
 | `tag` | a tag isn't on the remote under its name with the same object |
@@ -377,13 +378,13 @@ ended task ──▶ waiting ──▶ removed
 | `ignored_files` | git ignores a file outside a build-output directory. `.env` is one |
 
 - **Build output** is a directory named `node_modules`, `.venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.turbo`, `.next`, `dist`, `build`, `target` or `coverage`. That is the whole list, and only its ignored contents are exempt.
-- **One commit is excused:** verify's staging commit, matched on its whole text, when its tree is one the task's branch or pull request holds. Publishing signs a new commit over that tree, so nothing is lost.
+- **One commit is excused:** verify's staging commit, matched on its whole text, when its tree is one the task's branch or pull request holds. Publishing signs a new commit over that tree, so nothing is lost. `[residual]` A draft's [seed commit](#the-seed-confirmed) isn't excused, so the clone of a later attempt that published is kept.
 - **Not looked at:** `.git/config`; `refs/remotes/*`, which record what the parent clone had; and objects no ref or reflog names. `[residual]` The result of a `git stash create` that was never stored is such an object.
 - **The delete** follows the proof in the same activity. The host removes the clone, `<path>.partial` and `<path>.verify` with `fs.rm`, only at the path the task's id gives and never through a symlink, and writes `removed` only once they are gone.
 
 **Home volumes stay.** `cogmo-task-home-<task-id>` holds the session's transcript, which exists nowhere else, so the rule never lets one go. The message says so.
 
-**Telling the owner.** Each run ends with one message to their latest private chat, for up to 50 clones: those removed, those kept with the reason and the path, and those with no verdict for a week, which go on being tried. Workflow history holds task ids, outcomes and counts only.
+**Telling the owner.** Each run ends with one message to their latest private chat, for up to 50 clones: those removed, those kept with the reason and the path, and those with no verdict for a week, with the last cause, which go on being tried. Workflow history holds task ids, outcomes and counts only.
 
 | Activity | Start-to-close / heartbeat | Attempts |
 |-|-|-|
@@ -395,7 +396,9 @@ ended task ──▶ waiting ──▶ removed
 |-|-|-|
 | Before or during the proof | `waiting` | nothing changed; the next day tries again |
 | During the delete | `waiting`, part of the clone gone | the proof was complete, so what went is on the remote. `[residual]` the rest may fail the next proof and end `kept` |
-| After the delete, before the write | `waiting`, no clone | the next check writes `removed` |
+| After the delete, before the write | `waiting`, no clone | the next check writes `gone`. `[residual]` the owner isn't told that this one went |
+| `listDueCodingLeftovers` or `tellCodingLeftovers` runs out of attempts | unchanged | the run fails; the next one starts over |
+| A deploy while a run is open | unchanged | the workflow resumes; a check cut off is `lost`, and the next day's |
 | After the verdict, before the message | `told_at` null | the next run sends it |
 | After the message, before `told_at` | `told_at` null | `[residual]` it is sent twice |
 | No chat takes the message | `told_at` null | logged; the next run tries again |
@@ -674,7 +677,7 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 
 **The fence** ([temporal-rebuild.md → The steps](temporal-rebuild.md#the-steps)). Each transaction, dispatch, kill and removal first checks that its handover row is still `rearming`, so a boot another has overtaken stops at its next effect. `[residual]` The one effect already past its check runs, and can take an object of a run the other boot started.
 
-`[residual]` An abandoned task's tree stays on disk, and one abandoned at `planning` or `executing` keeps its container until the reaper takes it (`todo.md`). If GitHub can't be reached for the `pushed` lookup, the task is abandoned with its PR untracked, for the operator to close. Failing every parked task instead was rejected: the user would delegate intact work again.
+An abandoned task's tree is not salvaged and goes to the [clean-up](#clean-up-of-ended-tasks-confirmed). `[residual]` One abandoned at `planning` or `executing` keeps its container until the reaper takes it (`todo.md`). If GitHub can't be reached for the `pushed` lookup, the task is abandoned with its PR untracked, for the operator to close. Failing every parked task instead was rejected: the user would delegate intact work again.
 
 ### Failure modes
 
@@ -819,7 +822,7 @@ A pass count that differs at `handBackForFix` while the row is still the run's i
 | `handBackForFix` commits and its result is lost | `pending_fix` | the next attempt, or `readVerifyHandOff`, finds the commit |
 | `failPresubmit` commits and its result is lost | `failed` | `recordRunFailure` reads `ours`, and the exit cleans up |
 | `handBackForFix` fails past its attempts | `failed: unexpected_error`, announced | nothing was owed, so no fix pass starts |
-| Cancel at `pending_fix`, when no run holds the task | `cancelled` | the next claim skips it. `[residual]` the worktree stays, as at `pending_verify` |
+| Cancel at `pending_fix`, when no run holds the task | `cancelled` | the next claim skips it. The worktree goes to the clean-up, as at `pending_verify` |
 | The verify run dies after its hand-back | `executing` under the fix pass | the lane's report matches only the dead run's token |
 | The release before a hand-back fails | the run goes on | the fix pass's create refuses until the container is gone |
 | A fix pass changes nothing after a refusal | `failed: presubmit_refused` | the stored refusal has the same tip and release |
@@ -950,7 +953,7 @@ Those between the task and its draft; the draft's own are in [skill-drafts.md](s
 | A commit can't be fetched | the draft at `commit_unavailable` | nothing was judged. `[residual]` one the remote has lost never comes, and the owner abandons |
 | Abandon while the PR is being created | `cancelled`, the PR attached and closed | `[residual]` it stays open if the run's exit looks before GitHub lists it, or never runs. Nothing registers it |
 | The process dies during the wait for the index | `verifying`, no container | the sleep is Temporal's |
-| The task is cancelled while parked between two runs | `cancelled` | `[residual]` the worktree stays on disk, as for any task |
+| The task is cancelled while parked between two runs | `cancelled` | the worktree goes to the [clean-up](#clean-up-of-ended-tasks-confirmed), as for any task |
 | Temporal is rebuilt | [Cutover re-arm](#cutover-re-arm) | the draft's wake follows: it waits on a re-armed task, and parks on an abandoned one |
 | A rollback to 3.1.0 | the task as its run leaves it | that release reads everything stored on the task, and registers nothing of a draft's |
 | A rollback to 3.0.0 | the task fails, or goes on to a PR its auto-register refuses | **3.0.0 runs a suite beside the push credentials.** So the operator stops `serve` and cancels every draft's task first ([deploy.md](../deploy.md#rolling-back-with-a-skill-draft-open)). A run waiting for the index stalls until the upgrade |

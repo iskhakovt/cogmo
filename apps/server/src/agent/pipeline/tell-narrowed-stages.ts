@@ -6,31 +6,23 @@
  */
 
 import * as R from "remeda";
-import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
-import type { ChannelActions } from "../../transport/channel-actions.js";
 import {
-  hasReader,
-  type ReachableChannel,
-  type TransportStore,
-} from "../../transport/store/index.js";
-import type { AgentStore } from "../store/index.js";
+  type PostNoticeToUserDeps,
+  postNoticeToUser,
+} from "../../transport/post-notice-to-user.js";
 import { DEFAULT_STAGE_TOOLS, stageToolPatterns } from "./stage-tool-list.js";
 import type { PipelineDefinitionRow, PipelineStore } from "./store/index.js";
 
-export interface TellNarrowedStagesDeps {
-  runInTx: Transactor;
+export interface TellNarrowedStagesDeps extends PostNoticeToUserDeps {
   store: Pick<PipelineStore, "listOwedToolNotices" | "markToolNoticesSent">;
-  agentStore: Pick<AgentStore, "listProfiles">;
-  transportStore: Pick<TransportStore, "findReachableChannelsForUserProfile">;
-  channelActions: ChannelActions;
 }
 
 export async function tellNarrowedStages(deps: TellNarrowedStagesDeps): Promise<void> {
   const owed = await deps.runInTx((tx) => deps.store.listOwedToolNotices(tx));
   for (const [userId, rows] of Object.entries(R.groupBy(owed, R.prop("userId")))) {
     const ids = rows.map(({ id }) => id);
-    if (await postToOneChat(deps, userId, narrowedStagesNotice(rows))) {
+    if (await postNoticeToUser(deps, userId, narrowedStagesNotice(rows))) {
       await deps.runInTx((tx) => deps.store.markToolNoticesSent(tx, ids));
     } else {
       logger.warn(
@@ -39,44 +31,6 @@ export async function tellNarrowedStages(deps: TellNarrowedStagesDeps): Promise<
       );
     }
   }
-}
-
-/** Post to the user's chat opened last, or the next one that takes it. */
-async function postToOneChat(
-  deps: TellNarrowedStagesDeps,
-  userId: string,
-  text: string,
-): Promise<boolean> {
-  for (const { channelId, platformAddress } of await privateChatsOf(deps, userId)) {
-    const result = await deps.channelActions.perform(channelId, {
-      kind: "post_notice",
-      platformAddress,
-      text,
-    });
-    if (result.kind === "performed" && result.outcome === "posted") return true;
-  }
-  return false;
-}
-
-function privateChatsOf(
-  deps: TellNarrowedStagesDeps,
-  userId: string,
-): Promise<ReadonlyArray<ReachableChannel>> {
-  return deps.runInTx(async (tx) => {
-    const chats: ReachableChannel[] = [];
-    // A chat is in reach of the profile it is on.
-    for (const profile of await deps.agentStore.listProfiles(tx, userId)) {
-      chats.push(
-        ...(await deps.transportStore.findReachableChannelsForUserProfile(tx, userId, profile.id)),
-      );
-    }
-    return R.pipe(
-      chats,
-      R.filter(hasReader),
-      R.uniqueBy((chat) => `${chat.channelId}:${chat.platformAddress}`),
-      R.sortBy([(chat) => chat.current?.openedAt.getTime() ?? 0, "desc"]),
-    );
-  });
 }
 
 /** What the user reads: every stage a rule narrowed, and how to give it a tool back. */
