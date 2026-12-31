@@ -69,10 +69,10 @@ const UNMERGED = /^(?:DD|AU|UD|UA|DU|AA|UU) /m;
 /**
  * Commits whatever the worktree holds, unsigned under a fixed author, with
  * `--no-verify` so a hook cannot block it. A version staged and then edited
- * again is committed first, on its own, unless a merge is unresolved. A clean tree keeps its HEAD; the
- * status asks for untracked files whatever the tree's config says of them. `git`
- * must carry {@link HARDENED_CONFIG_FLAGS}, and its container no credential:
- * the tree's own filters run.
+ * again is committed first, on its own, unless a merge is unresolved. A clean
+ * tree keeps its HEAD; the status asks for untracked files whatever the tree's
+ * config says of them. `git` must carry {@link HARDENED_CONFIG_FLAGS}, and its
+ * container no credential: the tree's own filters run.
  */
 export async function commitWorktree<E>(
   git: WorktreeGit<E>,

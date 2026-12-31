@@ -105,6 +105,20 @@ export const LEFTOVER_KEPT_REASONS = [
 ] as const;
 export type LeftoverKeptReason = (typeof LEFTOVER_KEPT_REASONS)[number];
 
+/** Why a check of an ended task's clone came to no verdict (`coding_leftovers.failing_reason`). */
+export const LEFTOVER_FAILURES = [
+  /** The check started and didn't finish. */
+  "interrupted",
+  "no_identity",
+  "pull_request_unreadable",
+  /** The clone's path isn't one the clean-up may delete, or can't be read. */
+  "path",
+  /** The container or the fetch failed, or a containers' removal wasn't confirmed. */
+  "check_failed",
+  "delete_failed",
+] as const;
+export type LeftoverFailure = (typeof LEFTOVER_FAILURES)[number];
+
 /**
  * The commit the task's last verify pushed to its branch, and that commit's
  * tree (`coding_tasks.published_commit`). The next publish descends from it.

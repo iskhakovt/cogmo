@@ -5,9 +5,9 @@
  * The proof and the delete are one use case, so nothing acts on an old proof.
  */
 
-import { lstat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
@@ -32,7 +32,8 @@ import {
 import type { CodingLeftoverStore, LeftoverVerdict } from "./store/leftovers.js";
 import { readTaskPullRequest } from "./task-pull-request.js";
 import { taskImage, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
-import { removeTaskTree } from "./worktree.js";
+import type { LeftoverFailure } from "./types.js";
+import { pathState, removeBesideTaskTree, removeTaskTree } from "./worktree.js";
 
 const log = logger.child({ component: "coding.clean-leftover" });
 
@@ -55,6 +56,8 @@ export interface CleanCodingLeftoverDeps extends RepoIdentityDeps, GitHubDeps {
 
 export type LeftoverOutcome =
   | "removed"
+  /** There was no clone. */
+  | "gone"
   | "kept"
   /** Its pull request is open, or closed less than the retention ago. */
   | "not_due"
@@ -63,14 +66,16 @@ export type LeftoverOutcome =
   /** Another run settled the row. */
   | "settled";
 
-/** Why a check came to no verdict, for the log. */
+/** Why a check came to no verdict. The detail is for the log. */
 interface Unknown {
-  why: string;
+  reason: LeftoverFailure;
   detail?: string;
 }
 
-const unknown = (why: string, detail?: string) =>
-  err({ why, ...(detail !== undefined && { detail }) });
+type Checked = Result<LeftoverVerdict | "not_due", Unknown>;
+
+const unknown = (reason: LeftoverFailure, detail?: string): Checked =>
+  err({ reason, ...(detail !== undefined && { detail }) });
 
 export async function cleanCodingLeftover(
   deps: CleanCodingLeftoverDeps,
@@ -82,13 +87,17 @@ export async function cleanCodingLeftover(
   if (!started) return "settled";
   const checked = await check(deps, args, signal);
   if (checked.isErr()) {
+    const { reason } = checked.error;
     log.warn({ taskId, ...checked.error }, "an ended task's clone was not checked");
-    return "unknown";
+    return (await deps.runInTx((tx) => deps.leftovers.recordFailure(tx, taskId, reason)))
+      ? "unknown"
+      : "settled";
   }
   const verdict = checked.value;
   if (verdict === "not_due") {
-    await deps.runInTx((tx) => deps.leftovers.keepWaiting(tx, taskId));
-    return verdict;
+    return (await deps.runInTx((tx) => deps.leftovers.keepWaiting(tx, taskId)))
+      ? "not_due"
+      : "settled";
   }
   const settled = await deps.runInTx((tx) => deps.leftovers.settle(tx, taskId, verdict));
   log.info({ taskId, verdict }, "an ended task's clone is settled");
@@ -99,66 +108,89 @@ async function check(
   deps: CleanCodingLeftoverDeps,
   { taskId, now }: { taskId: string; now: Date },
   signal: AbortSignal,
-): Promise<Result<LeftoverVerdict | "not_due", Unknown>> {
+): Promise<Checked> {
   const { task, repo } = await loadTaskAndRepo(deps, taskId);
   const assignment = task.worktreeAssignment;
   if (!isTerminalCodingTaskStatus(task.status) || assignment?.type !== "host-path") {
     throw new Error(`coding task ${taskId} has a leftover row but has not ended with a clone`);
   }
   const identity = await loadRepoIdentity(deps, repo);
-  if (identity.isErr()) return unknown("no GitHub identity");
-  const pull = await readTaskPullRequest(
-    deps,
-    identity.value,
-    task,
-    repo,
-    assignment.branch,
-    signal,
-  );
-  if (pull.isErr())
-    return unknown("the pull request can't be read", loggableErrorText(pull.error.cause));
-  if (pull.value.kind === "open") return ok("not_due");
-  if (
-    pull.value.kind === "closed" &&
-    now.getTime() - pull.value.closedAt.getTime() < LEFTOVER_RETENTION_MS
-  ) {
-    return ok("not_due");
+  if (identity.isErr()) return unknown("no_identity");
+  const { branch, worktreePath } = assignment;
+  const pull = await readTaskPullRequest(deps, identity.value, task, repo, branch, signal);
+  if (pull.isErr()) {
+    return unknown("pull_request_unreadable", loggableErrorText(pull.error.cause));
   }
-
-  const { worktreePath } = assignment;
-  if (worktreePath !== worktreePathFor(deps.worktreesDir, repo.name, taskId)) {
-    return unknown("the clone is not under the worktrees directory");
-  }
-  // A disk that isn't mounted has no clones either, so its parent has to be there.
-  if (!(await isDirectory(dirname(worktreePath)))) return unknown("no directory for the repo");
-  if (await isDirectory(worktreePath)) {
-    const proof = await prove(deps, {
-      ...{ task, repo, worktreePath, branch: assignment.branch, identity: identity.value },
-      prNumber: pull.value.kind === "closed" ? pull.value.number : null,
+  const checkClone = (prNumber: number | null) =>
+    settleClone(deps, {
+      task,
+      repo,
+      worktreePath,
+      branch,
+      identity: identity.value,
+      prNumber,
       signal,
     });
-    if (proof.kind === "kept") return ok({ status: "kept", reason: proof.reason });
-    if (proof.kind === "unavailable") return unknown("the check failed", proof.detail);
-  }
-  if (signal.aborted) return unknown("cancelled");
-  return (await removeTaskTree(worktreePath))
-    ? ok({ status: "removed" })
-    : unknown("the clone was not fully deleted");
+  return match(pull.value)
+    .returnType<Checked | Promise<Checked>>()
+    .with({ kind: "open" }, () => ok("not_due"))
+    .with({ kind: "none" }, () => checkClone(null))
+    .with({ kind: "closed" }, ({ number, closedAt }) =>
+      now.getTime() - closedAt.getTime() < LEFTOVER_RETENTION_MS
+        ? ok("not_due")
+        : checkClone(number),
+    )
+    .exhaustive();
 }
 
-/** The proof, in one container with the clone read-only, once no other of the task's is left. */
-async function prove(
-  deps: CleanCodingLeftoverDeps,
-  args: {
-    task: CodingTaskRow;
-    repo: CodingRepoRow;
-    worktreePath: string;
-    branch: string;
-    identity: GitHubIdentity;
-    prNumber: number | null;
-    signal: AbortSignal;
-  },
-): Promise<LeftoverProof> {
+interface CloneArgs {
+  task: CodingTaskRow;
+  repo: CodingRepoRow;
+  worktreePath: string;
+  branch: string;
+  identity: GitHubIdentity;
+  prNumber: number | null;
+  signal: AbortSignal;
+}
+
+/** Proves the due clone and deletes it, once none of the task's containers can write to it. */
+async function settleClone(deps: CleanCodingLeftoverDeps, args: CloneArgs): Promise<Checked> {
+  const { task, repo, worktreePath, signal } = args;
+  if (worktreePath !== worktreePathFor(deps.worktreesDir, repo.name, task.id)) {
+    return unknown("path", "the clone is not under the worktrees directory");
+  }
+  // A disk that isn't mounted has no clones either, so its parent has to be there.
+  if ((await pathState(dirname(worktreePath))) !== "directory") {
+    return unknown("path", "no directory for the repo");
+  }
+  const reaped = await reapTaskContainers({ sandbox: deps.sandbox, taskId: task.id });
+  if (reaped.isErr()) return unknown("check_failed", reaped.error);
+  return match(await pathState(worktreePath))
+    .returnType<Promise<Checked>>()
+    .with("directory", async () =>
+      match(await prove(deps, args))
+        .returnType<Checked | Promise<Checked>>()
+        .with({ kind: "kept" }, ({ reason }) => ok({ status: "kept", reason }))
+        .with({ kind: "unavailable" }, ({ detail }) => unknown("check_failed", detail))
+        .with({ kind: "proven" }, async () => {
+          if (signal.aborted) return unknown("interrupted");
+          return (await removeTaskTree(worktreePath))
+            ? ok({ status: "removed" })
+            : unknown("delete_failed");
+        })
+        .exhaustive(),
+    )
+    .with("absent", async () =>
+      (await removeBesideTaskTree(worktreePath))
+        ? ok({ status: "gone" })
+        : unknown("delete_failed"),
+    )
+    .with("other", "unreadable", async (state) => unknown("path", `the clone's path is ${state}`))
+    .exhaustive();
+}
+
+/** The proof, in one container with the clone read-only. */
+async function prove(deps: CleanCodingLeftoverDeps, args: CloneArgs): Promise<LeftoverProof> {
   const { task, repo, identity } = args;
   const image = taskImage(repo, deps.devbaseImage);
   const container = {
@@ -166,8 +198,6 @@ async function prove(
     resourceLimits: deps.defaultResourceLimits,
     worktree: { hostPath: args.worktreePath, readOnly: true },
   };
-  const reaped = await reapTaskContainers(container);
-  if (reaped.isErr()) return { kind: "unavailable", detail: reaped.error };
   try {
     await deps.sandbox.ensureImagePresent(image);
     const askpass = provisionPatAskpass(deps.askpassBaseDir, task.id, identity);
@@ -190,8 +220,4 @@ async function prove(
   } finally {
     cleanupAskpass({ baseDir: deps.askpassBaseDir, rootTaskId: task.id });
   }
-}
-
-async function isDirectory(path: string): Promise<boolean> {
-  return (await lstat(path).catch(() => null))?.isDirectory() ?? false;
 }

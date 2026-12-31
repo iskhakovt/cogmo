@@ -69,6 +69,16 @@ describe("DrizzleCodingLeftoverStore", () => {
     ]);
   });
 
+  it("owes no news of a clone that was never there", async () => {
+    const id = await task("failed");
+    await open(at(0));
+    await database.tx((tx) => store.settle(tx, id, { status: "gone" }));
+
+    expect(await untold(at(30))).toEqual([]);
+    expect(await database.tx((tx) => store.keepWaiting(tx, id))).toBe(false);
+    expect(await database.tx((tx) => store.recordFailure(tx, id, "path"))).toBe(false);
+  });
+
   it("owes a failing check once, again when it settles, and nothing once it recovers", async () => {
     const [lost, back] = [await task("failed"), await task("failed")];
     await open(at(0));
@@ -80,7 +90,12 @@ describe("DrizzleCodingLeftoverStore", () => {
     expect(await untold(at(0))).toEqual([]);
     const news = await untold(at(1));
     expect(news).toEqual([
-      expect.objectContaining({ taskId: lost, status: "failing", since: at(1) }),
+      expect.objectContaining({
+        taskId: lost,
+        status: "failing",
+        since: at(1),
+        reason: "interrupted",
+      }),
     ]);
     // It settled between the message and the mark: the message said something else.
     await database.tx((tx) => store.settle(tx, lost, { status: "removed" }));

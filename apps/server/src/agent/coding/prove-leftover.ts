@@ -71,6 +71,9 @@ const SUBMODULE_MODE = "160000";
 /** Past this many commits the remote lacks, or on the task's branch, the clone is kept unread. */
 const MAX_COMMITS = 1_000;
 
+/** Git's own fatal exit. Above it, a signal ended the command, by the memory limit say. */
+const FATAL_EXIT = 128;
+
 /** Hashing every file of a large repo. */
 const STATUS_TOTAL_MS = 5 * 60 * 1000;
 
@@ -137,7 +140,7 @@ export interface ProveLeftoverParams {
 export type LeftoverProof =
   | { kind: "proven" }
   | { kind: "kept"; reason: LeftoverKeptReason }
-  /** The remote could not be read, or the activity was cancelled: nothing is known. */
+  /** The remote or the container failed, or the activity was cancelled: nothing is known. */
   | { kind: "unavailable"; detail: string };
 
 type Unproven = Exclude<LeftoverProof, { kind: "proven" }>;
@@ -147,7 +150,7 @@ const kept = (reason: LeftoverKeptReason): Unproven => ({ kind: "kept", reason }
 
 /**
  * Proves it or names the first reason it can't. A command that fails, or that
- * writes a word to stderr, proves nothing. The files are read last, so the
+ * writes a word to stderr, proves nothing; one that was killed says nothing. The files are read last, so the
  * caller deletes right after they were seen.
  */
 export async function proveLeftover(params: ProveLeftoverParams): Promise<LeftoverProof> {
@@ -215,7 +218,10 @@ async function shell(
 function clean(ran: Result<ExecCapture, Aborted>): Result<string, Unproven> {
   if (ran.isErr()) return err({ kind: "unavailable", detail: "cancelled" });
   const { exitCode, stdout, stderr } = ran.value;
-  return exitCode === 0 && stderr === "" ? ok(stdout) : err(kept("git_state"));
+  if (exitCode === 0 && stderr === "") return ok(stdout);
+  return exitCode > FATAL_EXIT
+    ? err({ kind: "unavailable", detail: `a command was killed (exit ${exitCode})` })
+    : err(kept("git_state"));
 }
 
 const fields = (out: string, separator: string) => out.split(separator).filter((s) => s !== "");
@@ -231,8 +237,11 @@ async function checkLayout(p: ProveLeftoverParams): Step<void> {
   return odd.andThen((found) => (found === "" ? ok() : err(kept("git_state"))));
 }
 
+/** It copies what `checkLayout` found in place, so a failure is the container's, such as a full disk. */
 async function setUp(p: ProveLeftoverParams): Step<void> {
-  return (await shell(p, SET_UP, [p.worktreeDir, p.scratchDir])).map(() => undefined);
+  return (await shell(p, SET_UP, [p.worktreeDir, p.scratchDir]))
+    .map(() => undefined)
+    .mapErr(() => ({ kind: "unavailable" as const, detail: "the git directories can't be made" }));
 }
 
 /** The staged state is HEAD's. A submodule keeps the clone: git looks at no file under one. */
@@ -258,6 +267,8 @@ async function fetchRemote(p: ProveLeftoverParams): Step<void> {
     p.container,
     [
       ...HARDENED_CONFIG_FLAGS,
+      // Else the fetch runs a git in the clone, under its config, to list the refs of the store it borrows.
+      ...["-c", "core.alternateRefsCommand=true"],
       `--git-dir=${remoteGit(p)}`,
       ...["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"],
       p.remoteUrl,

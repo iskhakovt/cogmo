@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { ok } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ExecOptions } from "../../sandbox/index.js";
+import type { ExecOptions, SandboxSession } from "../../sandbox/index.js";
 import { hostSession } from "../../test/host-session.js";
 import { commitWorktree, stagingCommit } from "./commit-push.js";
 import { BUILD_OUTPUT_DIRS, proveLeftover } from "./prove-leftover.js";
@@ -67,16 +68,23 @@ async function publishTree(ref: string): Promise<void> {
   await git(clone, "push", "--quiet", remote, `${sha}:${ref}`);
 }
 
-function prove(opts: { prNumber?: number; remoteUrl?: string } = {}) {
+function prove(
+  opts: {
+    prNumber?: number;
+    remoteUrl?: string;
+    askpassEnv?: Record<string, string>;
+    container?: Pick<SandboxSession, "execStreaming">;
+  } = {},
+) {
   return proveLeftover({
-    container: hostSession({}),
+    container: opts.container ?? hostSession({}),
     worktreeDir: clone,
     scratchDir: join(dir, "scratch"),
     remoteUrl: opts.remoteUrl ?? remote,
     taskId,
     branch,
     prNumber: opts.prNumber ?? null,
-    askpassEnv: {},
+    askpassEnv: opts.askpassEnv ?? {},
     signal: new AbortController().signal,
   });
 }
@@ -333,6 +341,28 @@ describe("a clone that stays", () => {
 
 it("says nothing about a clone whose remote can't be read", async () => {
   expect(await prove({ remoteUrl: join(dir, "nowhere") })).toMatchObject({ kind: "unavailable" });
+});
+
+it.each([
+  ["a command is killed", "diff-index", "exit 137"],
+  ["its git directories can't be made", "init --quiet --bare", "exit 1"],
+])("says nothing about a clone when %s", async (_name, part, script) => {
+  const host = hostSession({});
+  const container = {
+    execStreaming: (cmd: string[], opts?: ExecOptions) =>
+      host.execStreaming(cmd.join(" ").includes(part) ? ["sh", "-c", script] : cmd, opts),
+  };
+
+  expect(await prove({ container })).toMatchObject({ kind: "unavailable" });
+});
+
+it("runs no git in the clone while it fetches", async () => {
+  const trace = join(dir, "trace");
+
+  expect(await prove({ askpassEnv: { GIT_TRACE: trace } })).toEqual({ kind: "proven" });
+  const ran = readFileSync(trace, "utf8");
+  expect(ran).toContain("fetch");
+  expect(ran).not.toContain(`--git-dir=${clone}`);
 });
 
 it("gives the askpass env to the fetch alone", async () => {

@@ -13,7 +13,7 @@ const NEWS: ReadonlyArray<LeftoverNews> = [
   { taskId: "t2", repoName: "app", worktreePath: "/worktrees/app/t2", status: "removed" },
   {
     ...{ taskId: "t3", repoName: "lib", worktreePath: "/worktrees/lib/t3" },
-    ...{ status: "failing", since: new Date("2026-12-10T00:00:00Z") },
+    ...{ status: "failing", since: new Date("2026-12-10T00:00:00Z"), reason: "no_identity" },
   },
 ];
 
@@ -58,7 +58,9 @@ describe("leftoversNotice", () => {
     const text = leftoversNotice(NEWS);
 
     expect(text).toContain("• app, task t1: files git ignores, such as .env. /worktrees/app/t1");
-    expect(text).toContain("• lib, task t3: /worktrees/lib/t3");
+    expect(text).toContain(
+      "• lib, task t3: the repo's GitHub credentials can't be loaded. /worktrees/lib/t3",
+    );
     expect(text).toMatch(/Clone deleted[^\n]*:\n• app, task t2\n/);
     expect(text).toContain("cogmo-task-home-<task id>");
   });

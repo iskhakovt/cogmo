@@ -1,7 +1,15 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { Octokit } from "@octokit/rest";
 import { eq } from "drizzle-orm";
@@ -111,8 +119,11 @@ function deps(overrides: Partial<CleanCodingLeftoverDeps> = {}): CleanCodingLeft
   };
 }
 
-const clean = (taskId: string, overrides: Partial<CleanCodingLeftoverDeps> = {}) =>
-  cleanCodingLeftover(deps(overrides), { taskId, now: NOW }, new AbortController().signal);
+const clean = (
+  taskId: string,
+  overrides: Partial<CleanCodingLeftoverDeps> = {},
+  signal: AbortSignal = new AbortController().signal,
+) => cleanCodingLeftover(deps(overrides), { taskId, now: NOW }, signal);
 
 async function row(taskId: string) {
   const rows = await database.tx((trx) =>
@@ -203,6 +214,7 @@ describe("cleanCodingLeftover", () => {
     expect(await row(taskId)).toMatchObject({
       status: "waiting",
       failingSince: NOW,
+      failingReason: "pull_request_unreadable",
       checkedAt: later,
     });
     expect(existsSync(worktreePath)).toBe(true);
@@ -219,15 +231,69 @@ describe("cleanCodingLeftover", () => {
 
     expect(await clean(taskId, { sandbox: { ...deps().sandbox, ...broken } })).toBe("unknown");
     expect(existsSync(worktreePath)).toBe(true);
-    expect(await row(taskId)).toMatchObject({ status: "waiting", failingSince: NOW });
+    expect(await row(taskId)).toMatchObject({
+      status: "waiting",
+      failingSince: NOW,
+      failingReason: "check_failed",
+    });
   });
 
-  it("settles a clone an earlier check deleted before it could say so", async () => {
+  it("says a clone that isn't there is gone, not that it was proven", async () => {
     const { taskId, worktreePath } = await endedTask();
     rmSync(worktreePath, { recursive: true });
+    mkdirSync(`${worktreePath}.partial`);
 
+    expect(await clean(taskId)).toBe("gone");
+    expect(await row(taskId)).toMatchObject({ status: "gone", failingSince: null });
+    expect(existsSync(`${worktreePath}.partial`)).toBe(false);
+    expect(calls).toEqual(["reap"]);
+  });
+
+  it("doesn't take a clone it can't read for one that is gone", async () => {
+    const { taskId, worktreePath } = await endedTask();
+    chmodSync(dirname(worktreePath), 0o600);
+    try {
+      expect(await clean(taskId)).toBe("unknown");
+    } finally {
+      chmodSync(dirname(worktreePath), 0o700);
+    }
+
+    expect(existsSync(worktreePath)).toBe(true);
+    expect(await row(taskId)).toMatchObject({ status: "waiting", failingReason: "path" });
+  });
+
+  it("isn't done while part of what it deletes is left", async () => {
+    const { taskId, worktreePath } = await endedTask();
+    const locked = `${worktreePath}.partial/locked`;
+    mkdirSync(`${locked}/dir`, { recursive: true });
+    chmodSync(locked, 0o500);
+    try {
+      expect(await clean(taskId)).toBe("unknown");
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+
+    expect(existsSync(worktreePath)).toBe(true);
+    expect(await row(taskId)).toMatchObject({ status: "waiting", failingReason: "delete_failed" });
     expect(await clean(taskId)).toBe("removed");
-    expect(calls).toEqual([]);
+  });
+
+  it("deletes nothing once it is cancelled, though the proof is done", async () => {
+    const { taskId, worktreePath } = await endedTask();
+    const cancel = new AbortController();
+    let reaps = 0;
+    const deleteByTaskId = async () => {
+      // The second one takes the proof's own container.
+      reaps += 1;
+      if (reaps === 2) cancel.abort();
+    };
+
+    expect(
+      await clean(taskId, { sandbox: { ...deps().sandbox, deleteByTaskId } }, cancel.signal),
+    ).toBe("unknown");
+    expect(reaps).toBe(2);
+    expect(existsSync(worktreePath)).toBe(true);
+    expect(await row(taskId)).toMatchObject({ failingReason: "interrupted" });
   });
 
   it("doesn't take a missing worktrees directory for deleted clones", async () => {

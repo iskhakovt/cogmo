@@ -16,13 +16,11 @@
  * editing.
  */
 
-import { existsSync } from "node:fs";
 import { Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import { cleanupAskpass } from "../../sandbox/askpass.js";
-
 import type { ResourceLimits } from "../../sandbox/types.js";
 import {
   describeResolveIdentityError,
@@ -44,7 +42,7 @@ import type { CodingRepoRow, CodingStore } from "./store/index.js";
 import { taskImage, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
 import { removeVerifyScratch } from "./verify-scratch.js";
-import { removeWorktree } from "./worktree.js";
+import { pathState, removeWorktree } from "./worktree.js";
 
 const log = logger.child({ component: "coding.teardown" });
 
@@ -95,7 +93,7 @@ export type TeardownResult =
  */
 export async function teardownWorktree(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
   const { repoPath, worktreePath, taskId } = opts;
-  if (!existsSync(worktreePath)) {
+  if ((await pathState(worktreePath)) === "absent") {
     // The parent repo can still hold a stale linked-worktree registration for
     // the path; `removeWorktree` prunes it so a later allocation isn't
     // blocked by "already registered".

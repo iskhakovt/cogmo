@@ -354,21 +354,38 @@ function isolatedGit(cwd: string, args: readonly string[], signal?: AbortSignal)
   );
 }
 
+/** What stands at a path. Only ENOENT is `absent`: any other failure says nothing of it. */
+export type PathState = "directory" | "absent" | "other" | "unreadable";
+
+export async function pathState(path: string): Promise<PathState> {
+  try {
+    return (await lstat(path)).isDirectory() ? "directory" : "other";
+  } catch (err) {
+    return typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT"
+      ? "absent"
+      : "unreadable";
+  }
+}
+
 /**
- * Delete an ended task's clone and what stands beside it, the staging copy of
- * an allocation that died and the verify scratch, once the clone is proven or
- * gone. False when anything is left: the path is no plain directory, or the
- * delete failed part way.
+ * Delete an ended task's proven clone and what stands beside it. False when
+ * anything is left: the path is no plain directory, or the delete failed part way.
  */
 export async function removeTaskTree(worktreePath: string): Promise<boolean> {
-  const found = await lstat(worktreePath).catch(absent);
-  if (found !== null && !found.isDirectory()) return false;
+  if ((await pathState(worktreePath)) !== "directory") return false;
   // The clone goes last: while it is there, the next check starts from it.
-  for (const path of [
-    stagingPathFor(worktreePath),
-    verifyScratchRoot(worktreePath),
-    worktreePath,
-  ]) {
+  return (
+    (await removeBesideTaskTree(worktreePath)) && (await removeAll(worktreePath, [worktreePath]))
+  );
+}
+
+/** Delete Cogmo's own copies beside a clone: a dead allocation's staging copy and the verify scratch. */
+export function removeBesideTaskTree(worktreePath: string): Promise<boolean> {
+  return removeAll(worktreePath, [stagingPathFor(worktreePath), verifyScratchRoot(worktreePath)]);
+}
+
+async function removeAll(worktreePath: string, paths: ReadonlyArray<string>): Promise<boolean> {
+  for (const path of paths) {
     try {
       await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     } catch (err) {
@@ -377,10 +394,4 @@ export async function removeTaskTree(worktreePath: string): Promise<boolean> {
     }
   }
   return true;
-}
-
-function absent(err: unknown): null {
-  if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT")
-    return null;
-  throw err;
 }

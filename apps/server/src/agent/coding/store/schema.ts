@@ -17,6 +17,7 @@ import { conversations } from "../../store/schema.js";
 import {
   CODING_TASK_FAILURE_REASONS,
   DevcontainerSpecSchema,
+  LEFTOVER_FAILURES,
   LEFTOVER_KEPT_REASONS,
   PresubmitVerdictSchema,
   PrMetadataSchema,
@@ -61,8 +62,12 @@ export const codingTaskFailureReason = pgEnum(
 export const codingLeftoverStatus = pgEnum("coding_leftover_status", [
   "waiting",
   "removed",
+  "gone",
   "kept",
 ]);
+
+/** See `LEFTOVER_FAILURES` in `../types.ts`. */
+export const codingLeftoverFailure = pgEnum("coding_leftover_failure", LEFTOVER_FAILURES);
 
 /** See `LEFTOVER_KEPT_REASONS` in `../types.ts`. */
 export const codingLeftoverKeptReason = pgEnum(
@@ -310,6 +315,8 @@ export const codingLeftovers = pgTable(
     // The first of the checks in a row that came to no verdict. Set as a check
     // starts, so one that dies counts; null once a check says anything.
     failingSince: timestamp("failing_since", { withTimezone: true }),
+    // Why the last of them did; set with `failing_since`.
+    failingReason: codingLeftoverFailure("failing_reason"),
     // When the owner was told what the row says; null while they are owed it,
     // or there is nothing to say.
     toldAt: timestamp("told_at", { withTimezone: true }),
@@ -319,6 +326,10 @@ export const codingLeftovers = pgTable(
     check(
       "chk_coding_leftovers_reason_with_kept",
       sql`(${t.keptReason} IS NOT NULL) = (${t.status} = 'kept')`,
+    ),
+    check(
+      "chk_coding_leftovers_failing",
+      sql`(${t.failingSince} IS NULL) = (${t.failingReason} IS NULL) AND (${t.failingSince} IS NULL OR ${t.status} = 'waiting')`,
     ),
   ],
 );

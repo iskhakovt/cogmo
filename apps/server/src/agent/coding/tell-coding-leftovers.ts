@@ -9,7 +9,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { CodingLeftoverStore, LeftoverNews } from "./store/leftovers.js";
-import type { LeftoverKeptReason } from "./types.js";
+import type { LeftoverFailure, LeftoverKeptReason } from "./types.js";
 
 /** A check that fails this long is reported. */
 const FAILING_FOR_MS = 7 * 24 * 60 * 60 * 1000;
@@ -69,11 +69,25 @@ function line(item: LeftoverNews): string {
   const what = `• ${item.repoName}, task ${item.taskId}`;
   return match(item)
     .with({ status: "removed" }, () => what)
-    .with({ status: "failing" }, ({ worktreePath }) => `${what}: ${worktreePath}`)
+    .with(
+      { status: "failing" },
+      ({ reason, worktreePath }) => `${what}: ${failedBecause(reason)}. ${worktreePath}`,
+    )
     .with(
       { status: "kept" },
       ({ reason, worktreePath }) => `${what}: ${keptBecause(reason)}. ${worktreePath}`,
     )
+    .exhaustive();
+}
+
+function failedBecause(reason: LeftoverFailure): string {
+  return match(reason)
+    .with("interrupted", () => "the check didn't finish")
+    .with("no_identity", () => "the repo's GitHub credentials can't be loaded")
+    .with("pull_request_unreadable", () => "GitHub didn't answer for its pull request")
+    .with("path", () => "the clone's path can't be read, or isn't in the worktrees directory")
+    .with("check_failed", () => "the container or the fetch failed")
+    .with("delete_failed", () => "not all of the clone could be deleted")
     .exhaustive();
 }
 
