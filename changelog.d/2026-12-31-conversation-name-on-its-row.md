@@ -1,0 +1,1 @@
+A conversation's name is a column of its own row, `conversations.alias`, unique per user, and the `aliases` table is gone. The migration copies every name and stops, changing nothing, at one whose owner isn't the owner of its private conversation. Naming, finding, resuming and clearing work as before, and a rename doesn't hold up a running turn.
