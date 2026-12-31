@@ -1,8 +1,6 @@
 import { err as failure, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { McpServer } from "../mcp/config.js";
-import type { McpStore } from "../mcp/store/index.js";
 import type { ReadValueError } from "../secrets/replace-secret.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { captureIo, fakeRunInTx } from "../test/factories.js";
@@ -10,23 +8,6 @@ import { type LoadDeps, runCli } from "./run.js";
 import { type SecretsCliDeps, secretsCli } from "./secrets.js";
 
 const VALUE = "sk-new-value";
-
-const MAIL_SERVER: McpServer = {
-  id: "mcp-1",
-  name: "mail",
-  config: {
-    transport: "http",
-    url: "https://mail.example/mcp",
-    headers: { Authorization: { kind: "secret", name: "mcp:mail:authorization" } },
-  },
-  enabled: true,
-  approvalStatus: "pending",
-  private: false,
-  trusted: false,
-  lastConnectedAt: null,
-  lastError: null,
-  createdAt: new Date(0),
-};
 
 function setup(value: Result<string, ReadValueError>) {
   const secretsStore = mock<SecretsStore>();
@@ -39,12 +20,10 @@ function setup(value: Result<string, ReadValueError>) {
   secretsStore.listSecrets.mockResolvedValue([
     { id: "s1", name: "tavily_api_key", description: null, validatedAt: null },
   ]);
-  const mcpStore = mock<McpStore>();
-  mcpStore.listServers.mockResolvedValue([MAIL_SERVER]);
   const loadDeps = vi.fn<LoadDeps<SecretsCliDeps>>(async () => ({
     runInTx: fakeRunInTx,
     secretsStore,
-    mcpStore,
+    isNamedByMcpServer: async (_tx, name) => name === "mcp:mail:authorization",
     readValue: async () => value,
   }));
   const { io, out, err } = captureIo();

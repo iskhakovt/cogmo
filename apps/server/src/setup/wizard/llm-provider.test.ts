@@ -12,14 +12,10 @@ vi.mock("@clack/prompts", async () =>
   (await import("../../test/clack-prompts-mock.js")).clackPromptsMock(),
 );
 
-const { addProviderSpy, validateSpy } = vi.hoisted(() => ({
-  addProviderSpy: vi.fn(),
-  validateSpy: vi.fn(),
-}));
+const { addProviderSpy } = vi.hoisted(() => ({ addProviderSpy: vi.fn() }));
 
 vi.mock("../../agent/provider/add-provider.js", () => ({
   addProvider: addProviderSpy,
-  validateProviderKey: validateSpy,
 }));
 
 vi.mock("../../agent/provider/discover-models.js", async () => {
@@ -36,7 +32,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetClackPrompts();
   addProviderSpy.mockReset();
-  validateSpy.mockReset().mockResolvedValue({ valid: true });
 });
 
 describe("stepConfigureProvider", () => {
@@ -59,7 +54,7 @@ describe("stepConfigureProvider", () => {
       { id: "p-2", name: "openrouter", type: "openai_compatible", baseUrl: null, attrs: {} },
     ]);
     deps.agentStore.listAllModelProviders.mockResolvedValue([]);
-    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new" }));
     vi.mocked(p.select).mockResolvedValueOnce("replace").mockResolvedValueOnce("openrouter");
     vi.mocked(p.password).mockResolvedValueOnce("sk-or-test-1234567890");
     vi.mocked(p.text).mockResolvedValueOnce("m"); // model id
@@ -69,7 +64,9 @@ describe("stepConfigureProvider", () => {
 
     expect(deps.agentStore.deleteProvider.mock.calls.map(([, id]) => id)).toEqual(["p-1", "p-2"]);
     const [firstDelete, lastDelete] = deps.agentStore.deleteProvider.mock.invocationCallOrder;
-    expect(validateSpy.mock.invocationCallOrder[0]).toBeLessThan(expectDefined(firstDelete));
+    expect(deps.validateProviderKey.mock.invocationCallOrder[0]).toBeLessThan(
+      expectDefined(firstDelete),
+    );
     expect(addProviderSpy.mock.invocationCallOrder[0]).toBeGreaterThan(expectDefined(lastDelete));
   });
 
@@ -99,7 +96,7 @@ describe("stepConfigureProvider", () => {
   it("validates API key length via the validator callback", async () => {
     const deps = buildWizardDeps();
     deps.agentStore.listProviders.mockResolvedValue([]);
-    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new" }));
     vi.mocked(p.select).mockResolvedValueOnce("anthropic"); // provider type
     vi.mocked(p.password).mockResolvedValueOnce("very-long-api-key-here-12345");
     // bail-out on the discover/add-model select chain
@@ -117,7 +114,7 @@ describe("stepConfigureProvider", () => {
   it("gives the openrouter type the openrouter cache dialect", async () => {
     const deps = buildWizardDeps();
     deps.agentStore.listProviders.mockResolvedValue([]);
-    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new" }));
     vi.mocked(p.select).mockResolvedValueOnce("openrouter"); // provider type
     vi.mocked(p.password).mockResolvedValueOnce("sk-or-test-1234567890");
     // Discovery finds no models, so the model id is a `p.text` prompt; cancelling it bails out.
@@ -143,8 +140,8 @@ describe("stepConfigureProvider", () => {
     const REFUSED = { valid: false, error: "HTTP 401" };
 
     function refusedKey(deps: ReturnType<typeof buildWizardDeps>, saveAnyway: boolean): void {
-      validateSpy.mockResolvedValue(REFUSED);
-      addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: REFUSED }));
+      deps.validateProviderKey.mockResolvedValue(REFUSED);
+      addProviderSpy.mockResolvedValue(added({ providerId: "p-new" }));
       deps.agentStore.listAllModelProviders.mockResolvedValue([]);
       vi.mocked(p.password).mockResolvedValueOnce("sk-or-test-1234567890");
       vi.mocked(p.confirm).mockResolvedValueOnce(saveAnyway).mockResolvedValueOnce(false);
@@ -261,7 +258,7 @@ describe("stepConfigureProvider", () => {
     const deps = buildWizardDeps();
     deps.agentStore.listProviders.mockResolvedValue([]);
     deps.agentStore.listAllModelProviders.mockResolvedValue([]);
-    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new" }));
     vi.mocked(addModelRouting).mockResolvedValueOnce(
       failed({ kind: "model_position_out_of_range", model: "m", position: 2_147_483_648 }),
     );
@@ -308,7 +305,7 @@ describe("stepConfigureProvider", () => {
   it("falls back to typing the model id when discovery is unavailable", async () => {
     const deps = buildWizardDeps();
     deps.agentStore.listProviders.mockResolvedValue([]);
-    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new" }));
     vi.mocked(discoverModels).mockResolvedValueOnce(
       failed({ kind: "unavailable", message: "returned 404" }),
     );
@@ -327,7 +324,7 @@ describe("stepConfigureProvider", () => {
   it("offers retry / skip / abort when the endpoint rejects discovery", async () => {
     const deps = buildWizardDeps();
     deps.agentStore.listProviders.mockResolvedValue([]);
-    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new" }));
     vi.mocked(discoverModels).mockResolvedValueOnce(
       failed({ kind: "rejected", message: "returned 401" }),
     );
