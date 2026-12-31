@@ -1,7 +1,7 @@
 /**
  * Which profile classes a profile may read memory of, and the Hindsight filter
  * that enforces it (design/memory.md → Memory Access Control via Tags). The
- * filter states what a reader may see: a fact whose origin tag is missing,
+ * filter states what a reader may see: a fact whose only origin is missing,
  * unknown or of a deleted class matches nothing.
  */
 
@@ -19,8 +19,11 @@ export interface MemoryReader {
   speakerClass: string | null;
 }
 
-/** Tags no stored fact carries, for a reader who may read nothing. */
-const NO_ORIGIN = "origin:none";
+/** A filter no row passes, whatever its tags, for a reader who may read nothing. */
+const NOTHING: ReadonlyArray<TagGroup> = [
+  { tags: [UNCLASSED_ORIGIN], match: "any_strict" },
+  { not: { tags: [UNCLASSED_ORIGIN], match: "any" } },
+];
 
 /**
  * The live classes a reader speaks as or is granted by its scope. A name the
@@ -36,7 +39,9 @@ function clearedClasses(
 
 /**
  * The origin part of a reader's filter: a leaf for the origins it may read, and
- * one that hides a fact carrying an uncleared restricted class beside them.
+ * one that hides a fact carrying an uncleared restricted class beside them. A
+ * deleted class beside an origin it may read goes unseen, since the registry
+ * no longer names it: writers give one origin, so only older facts carry two.
  */
 export function originFilter(
   reader: MemoryReader,
@@ -51,9 +56,10 @@ export function originFilter(
         UNCLASSED_ORIGIN,
         ...classes.filter((c) => !denied.includes(c)).map((c) => originTag(c.name)),
       ];
+  // Hindsight may read an empty tag list as no filter.
+  if (admitted.length === 0) return [...NOTHING];
   return [
-    // Hindsight may read an empty tag list as no filter.
-    { tags: admitted.length > 0 ? admitted : [NO_ORIGIN], match: "any_strict" },
+    { tags: admitted, match: "any_strict" },
     ...(denied.length > 0
       ? [{ not: { tags: denied.map((c) => originTag(c.name)), match: "any" as const } }]
       : []),

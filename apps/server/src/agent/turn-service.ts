@@ -14,6 +14,7 @@ import type { CodingService } from "./coding/service.js";
 import { createCoreMemoryNamespace } from "./core-memory/core-memory-namespace.js";
 import type { CoreMemoryScope } from "./core-memory/scope.js";
 import type { FileWorkspace } from "./files.js";
+import type { ClassPolicy, MemoryReader } from "./memory-access.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import { withoutSharedWrites } from "./profile/without-shared-writes.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
@@ -24,6 +25,7 @@ export interface TurnServiceDeps {
   runInTx: Transactor;
   agentStore: Pick<
     AgentStore,
+    | "getProfile"
     | "listProfileClasses"
     | "getCoreMemoryBlocks"
     | "upsertCoreMemoryBlock"
@@ -66,15 +68,13 @@ export async function buildTurnService(
 ): Promise<Service> {
   const { userId, profile } = args;
 
-  // The conversation user's registry, not the profile's: an org profile speaks
-  // for that user. Read on every turn, so a restriction applies to the next one.
-  const classes = await deps.runInTx((tx) => deps.agentStore.listProfileClasses(tx, userId));
+  const { reader, classes } = await loadReader(deps, userId, profile?.id);
 
   const service = createService(
     deps.memory,
     userId,
-    profile?.memoryScope ?? null,
-    profile?.profileClass ?? null,
+    reader.scope,
+    reader.speakerClass,
     classes,
     args.conversationId !== null
       ? deps.fileWorkspace.forConversation(args.conversationId)
@@ -103,6 +103,30 @@ export async function buildTurnService(
     args.pipelines,
   );
   return profile?.private === true ? withoutSharedWrites(service) : service;
+}
+
+/**
+ * What the profile may read now. Its grants and the registry come from one
+ * snapshot: a grant from an earlier one could name a class removed since and
+ * made again. The registry is the conversation user's, not the profile's, since
+ * an org profile speaks for that user.
+ */
+async function loadReader(
+  deps: Pick<TurnServiceDeps, "runInTx" | "agentStore">,
+  userId: string,
+  profileId: string | undefined,
+): Promise<{ reader: MemoryReader; classes: ReadonlyArray<ClassPolicy> }> {
+  return deps.runInTx(async (tx) => {
+    const classes = await deps.agentStore.listProfileClasses(tx, userId);
+    if (profileId === undefined) return { reader: { scope: null, speakerClass: null }, classes };
+    const profile = await deps.agentStore.getProfile(tx, profileId);
+    // Its conversation or run refers to it, so it can't be deleted.
+    if (profile === undefined) throw new Error(`profile ${profileId} not found`);
+    return {
+      reader: { scope: profile.memoryScope, speakerClass: profile.profileClass },
+      classes,
+    };
+  });
 }
 
 /** A skill's write stages as `skill`, naming it; every other write as `live_retain`. */

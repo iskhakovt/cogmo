@@ -192,6 +192,7 @@ describe("facts no writer makes", () => {
   }> = [
     { row: "no tag at all", origins: [], tags: [] },
     { row: "no origin", origins: [], tags },
+    { row: "an origin nobody writes", origins: ["none"], tags: [...tags, "origin:none"] },
     { row: "a deleted class", origins: ["gone"], tags: [...tags, "profile_class:gone"] },
     {
       row: "an open and a restricted class",
@@ -217,6 +218,14 @@ describe("facts no writer makes", () => {
       }
     }
     expect(leaked).toEqual([]);
+  });
+
+  // The registry doesn't name a deleted class, so no filter can. Only facts
+  // older than the one-origin rule carry two.
+  it("can't be told apart by a deleted class beside an origin the reader may read", async () => {
+    const filter = await sentFilter({ scope: null, speakerClass: null }, "recall", undefined);
+    expect(passesFilter(filter, [...tags, "profile_class:open", "profile_class:gone"])).toBe(true);
+    expect(passesFilter(filter, [...tags, "profile_class:gone"])).toBe(false);
   });
 
   it("reach the restricted class's own profile when they carry its class", async () => {

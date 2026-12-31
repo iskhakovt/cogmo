@@ -137,7 +137,7 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 ] }
 ```
 
-- **The filter says what a reader may see.** Every leaf that admits is `any_strict`, so a memory without a dimension's tag, without an origin, or of a class since deleted reaches nobody.
+- **The filter says what a reader may see.** Every leaf that admits is `any_strict`, so a memory without a dimension's tag, without an origin, or only of a class since deleted reaches nobody. The profile's grants and the registry are read in one snapshot.
 - **The origins a reader gets** (`originFilter`, `src/agent/memory-access.ts`). With `profileClasses` set: the classes it lists and the profile's own. Otherwise: unclassed facts, open classes and the profile's own. Only classes in the registry count, so a grant ends with its class.
 - **A profile always reads its own class,** within its compartments and trust. A profile meant to write without recalling takes no class and lists what to read in `memory_scope`.
 - **Caller filters** (`tags`, `tagsMatch`, `tagGroups`) join the same AND, so a tool can narrow and never widen.
@@ -157,7 +157,11 @@ A memory keeps its class tag after the class is gone, so a class made again unde
 | `/classes add c` | a memory scope names `c` already |
 | Saving a scope | it names a class the user doesn't have. The save holds the classes it names (`holdProfileClasses`), so one racing a delete sees its outcome, or the delete sees the scope |
 
-**Known gap.** Facts retained with `observation_scopes: "per_tag"` have one observation per tag, carrying only that tag. Without an origin these reach nobody, like the facts of an unclassed profile retained without `origin:unclassed`.
+**Known gap: memories older than the one-origin rule** (`todo.md`, the repair):
+
+- An observation made under `observation_scopes: "per_tag"` carries one tag of its fact. Without an origin it reaches nobody. From a fact of two classes, the observation tagged with the open one reaches that class's readers.
+- A fact of a deleted class and a readable one is readable, since the registry can't name the deleted class.
+- Hindsight's `reflect_source_facts_max_tokens`, off by default, adds an observation's source facts to a reflect by id, without the filter. That is safe where the observation carries every tag of its facts.
 
 ### What the labels don't cover
 

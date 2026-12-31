@@ -44,10 +44,11 @@ describe("originFilter", () => {
       denies: undefined,
     },
     {
+      // What it admits is also what it denies, so nothing passes.
       who: "a grant of a class that is gone",
       of: reader({ grants: ["gone"] }),
-      admits: ["origin:none"],
-      denies: ["profile_class:sealed", "profile_class:vault"],
+      admits: ["origin:unclassed"],
+      denies: ["origin:unclassed"],
     },
     {
       who: "a speaker whose class is gone",

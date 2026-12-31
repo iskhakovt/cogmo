@@ -22,7 +22,8 @@ export interface FactLabels {
   /**
    * The classes of the profiles whose turns the fact comes from, null for a
    * profile without one. A writer gives a fact exactly one; none means its
-   * origin is unknown.
+   * origin is unknown. A deleted class beside a readable one hides the fact
+   * here, though no filter can see it.
    */
   origins: ReadonlyArray<string | null>;
 }

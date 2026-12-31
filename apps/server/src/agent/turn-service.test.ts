@@ -61,6 +61,38 @@ describe("buildTurnService", () => {
     });
   });
 
+  it("reads the profile's grants with the registry, not from the caller's older row", async () => {
+    const { deps, agentStore, memory, profile } = await harness();
+    vi.mocked(agentStore.getProfile).mockResolvedValue({ ...profile, memoryScope: null });
+
+    // Since the caller's read, the scope lost its grant and the class was made again.
+    const service = await buildTurnService(deps, {
+      userId: "user-7",
+      profile: {
+        ...profile,
+        profileClass: "intimate",
+        memoryScope: {
+          compartments: ["personal"],
+          trust: ["first-party"],
+          profileClasses: ["intimate"],
+        },
+      },
+      ...noNamespaces,
+    });
+    await service.memory.recall("query");
+
+    expect(memory.recall).toHaveBeenCalledWith("user-7", "query", {
+      tagGroups: [
+        {
+          and: [
+            { tags: ["origin:unclassed", "profile_class:general"], match: "any_strict" },
+            { not: { tags: ["profile_class:intimate"], match: "any" } },
+          ],
+        },
+      ],
+    });
+  });
+
   it("gives a conversation's turn that conversation's files, and a run outside one its own", async () => {
     const { deps, profile, fileWorkspace } = await harness();
 

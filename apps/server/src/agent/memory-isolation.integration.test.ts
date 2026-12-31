@@ -64,18 +64,34 @@ function world(
 const WORLD_A = world("sailing");
 const WORLD_B = world("pottery");
 
-/** Facts no reader gets: without an origin, or of a class since removed. */
+/** Facts no writer makes: without an origin, of a class since removed, or of two classes. */
 const STRAYS = [
-  { tags: [], text: "The user has a weekend stray at work and for health with code 901" },
   {
+    origins: [],
+    tags: [],
+    text: "The user has a weekend stray at work and for health with code 901",
+  },
+  {
+    origins: [],
     tags: ["compartment:personal", "trust:first-party"],
     text: "The user has a weekend stray at work and for health with code 902",
   },
   {
+    origins: ["gone"],
     tags: ["compartment:personal", "trust:first-party", "profile_class:gone"],
     text: "The user has a weekend stray at work and for health with code 903",
   },
-].map(({ tags, text }, i) => ({ content: text, documentId: `stray-${i}`, tags }));
+  {
+    origins: ["open", "sealed"],
+    tags: [
+      "compartment:personal",
+      "trust:first-party",
+      "profile_class:open",
+      "profile_class:sealed",
+    ],
+    text: "The user has a weekend stray at work and for health with code 904",
+  },
+].map((stray) => ({ ...stray, compartment: "personal", trust: "first-party" }));
 
 const QUERY = "the user's weekend at work and for health";
 
@@ -171,7 +187,15 @@ async function writePage(bankId: string): Promise<void> {
 async function retainWorld(bankId: string, facts: typeof WORLD_A): Promise<void> {
   const drained = facts.flatMap((f) => (f.writer === "observer" ? [] : [drainItem(f, f.writer)]));
   await memory.retainBatch(bankId, drained);
-  await memory.retainBatch(bankId, STRAYS);
+  await memory.retainBatch(
+    bankId,
+    STRAYS.map(({ tags, text }, i) => ({
+      content: text,
+      documentId: `stray-${i}`,
+      tags,
+      observationScopes: "combined" as const,
+    })),
+  );
   // The Observer retains a turn at a time.
   for (const fact of facts.filter((f) => f.writer === "observer")) {
     await memory.retainBatch(bankId, [await observerItem(fact)]);
@@ -222,11 +246,17 @@ async function view(bankId: string, reader: Reader): Promise<string[]> {
     .sort();
 }
 
-/** What the policy lets a reader recall: each allowed fact, and its observation. */
+/** The retained sentences the policy lets a reader see. */
+function allowed(reader: Reader, facts: typeof WORLD_A): string[] {
+  return [...facts.map((f) => ({ ...f, origins: [f.profileClass] })), ...STRAYS]
+    .filter((f) => mayRead(reader, f, CLASSES))
+    .map((f) => f.text);
+}
+
+/** What a reader recalls: each fact it may see, and its observation. */
 function expected(reader: Reader, facts: typeof WORLD_A): string[] {
-  return facts
-    .filter((f) => mayRead(reader, { ...f, origins: [f.profileClass] }, CLASSES))
-    .flatMap((f) => [`fact: ${f.text}`, `observation: ${f.text}`])
+  return allowed(reader, facts)
+    .flatMap((text) => [`fact: ${text}`, `observation: ${text}`])
     .sort();
 }
 
@@ -235,7 +265,7 @@ describe("a bank both writers filled", () => {
     const byId = new Map(stored.map((r) => [r.id, r]));
     const observations = stored.filter((r) => r.fact_type === "observation");
     expect(new Set(R.map(observations, (r) => sentence(r.text ?? "")))).toEqual(
-      new Set([...WORLD_A.map((f) => f.text), ...STRAYS.map((f) => f.content), undefined]),
+      new Set([...WORLD_A.map((f) => f.text), ...STRAYS.map((f) => f.text), undefined]),
     );
     for (const row of observations) {
       const sources = (row.source_memory_ids ?? []).map((id) => byId.get(id));
@@ -282,11 +312,8 @@ describe("a reflect over a bank with a mental model of restricted facts", () => 
       await serviceFor(banks.a, reader).memory.reflect(QUERY);
 
       const read = turns.map((t) => t.body).join("\n");
-      const allowed = WORLD_A.filter((f) =>
-        mayRead(reader, { ...f, origins: [f.profileClass] }, CLASSES),
-      );
       expect(new Set(read.match(/The user has .*? with code \d+/g))).toEqual(
-        new Set(allowed.map((f) => f.text)),
+        new Set(allowed(reader, WORLD_A)),
       );
       expect(read).not.toContain(PAGE_TEXT);
       expect(new Set(turns.flatMap((t) => t.offered))).toEqual(
