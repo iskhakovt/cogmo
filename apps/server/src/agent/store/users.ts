@@ -10,6 +10,9 @@ export interface UserStore {
 
   /** The oldest user by `id` (UUIDv7): the one setup creates, which bootstrap and the CLI act as. */
   getFirstUser(tx: Transaction): Promise<{ id: string } | undefined>;
+
+  /** Every user, oldest first. */
+  listUsers(tx: Transaction): Promise<ReadonlyArray<{ id: string }>>;
 }
 
 export class DrizzleUserStore implements UserStore {
@@ -20,5 +23,9 @@ export class DrizzleUserStore implements UserStore {
   async getFirstUser(tx: Transaction): Promise<{ id: string } | undefined> {
     const rows = await tx.select({ id: users.id }).from(users).orderBy(asc(users.id)).limit(1);
     return rows[0];
+  }
+
+  async listUsers(tx: Transaction): Promise<ReadonlyArray<{ id: string }>> {
+    return tx.select({ id: users.id }).from(users).orderBy(asc(users.id));
   }
 }

@@ -93,7 +93,11 @@ function errorType(err: unknown): string {
   return err instanceof Error ? err.name : typeof err;
 }
 
-export function isMissingBank(statusCode: number | undefined, error: unknown, bankId: string): boolean {
+export function isMissingBank(
+  statusCode: number | undefined,
+  error: unknown,
+  bankId: string,
+): boolean {
   if (statusCode !== 404) return false;
   const parsed = DetailErrorSchema.safeParse(error);
   return parsed.success && parsed.data.detail === `Bank '${bankId}' not found`;

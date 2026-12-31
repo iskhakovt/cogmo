@@ -115,6 +115,7 @@ export class DrizzleAgentStore implements AgentStore {
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
+  readonly listUsers = this.#users.listUsers.bind(this.#users);
 
   readonly getProfile = this.#profiles.getProfile.bind(this.#profiles);
   readonly getDefaultProfile = this.#profiles.getDefaultProfile.bind(this.#profiles);
@@ -199,6 +200,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getMessageStamp = this.#transcript.getMessageStamp.bind(this.#transcript);
   readonly getMessage = this.#transcript.getMessage.bind(this.#transcript);
   readonly insertMessages = this.#transcript.insertMessages.bind(this.#transcript);
+  readonly listTurnSpeakers = this.#transcript.listTurnSpeakers.bind(this.#transcript);
   readonly getLastAssistantMessage = this.#transcript.getLastAssistantMessage.bind(
     this.#transcript,
   );

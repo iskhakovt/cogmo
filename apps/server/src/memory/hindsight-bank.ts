@@ -1,4 +1,4 @@
-import { type Client, type MemoryUnitListItem, sdk } from "@vectorize-io/hindsight-client";
+import { type Client, type ListMemoryUnitsResponse, sdk } from "@vectorize-io/hindsight-client";
 import * as R from "remeda";
 import { z } from "zod";
 import { isMissingBank, requestError } from "./hindsight.js";
@@ -13,6 +13,8 @@ import type {
 } from "./memory-bank.js";
 
 const PAGE = 500;
+
+type MemoryRow = ListMemoryUnitsResponse["items"][number];
 
 /** The scoping a retain or the last PATCH asked for, kept in the document's retain params. */
 const RetainParamsSchema = z.object({
@@ -118,7 +120,7 @@ export class HindsightMemoryBank implements MemoryBank {
   }
 }
 
-function toFact(row: MemoryUnitListItem): BankFact {
+function toFact(row: MemoryRow): BankFact {
   const source = row.metadata?.source;
   return {
     id: row.id,
@@ -134,7 +136,7 @@ function toFact(row: MemoryUnitListItem): BankFact {
   };
 }
 
-function consolidationOf(row: MemoryUnitListItem): Consolidation {
+function consolidationOf(row: MemoryRow): Consolidation {
   if (row.consolidation_failed_at != null) return "failed";
   return row.consolidated_at != null ? "done" : "pending";
 }

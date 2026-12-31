@@ -88,15 +88,17 @@ export function groupDocuments(
     documents,
     R.groupBy(groupId),
     R.entries(),
-    R.map(([id, [first, ...rest]]): ReviewGroup => ({
-      id,
-      problem: first.problem,
-      source: first.source,
-      origins: first.origins,
-      speakers: first.speakers,
-      beforeClasses: first.beforeClasses,
-      documents: [first, ...rest],
-    })),
+    R.map(
+      ([id, [first, ...rest]]): ReviewGroup => ({
+        id,
+        problem: first.problem,
+        source: first.source,
+        origins: first.origins,
+        speakers: first.speakers,
+        beforeClasses: first.beforeClasses,
+        documents: [first, ...rest],
+      }),
+    ),
     R.sortBy(
       [(g) => g.problem === null, "asc"],
       [(g) => g.problem ?? "", "asc"],

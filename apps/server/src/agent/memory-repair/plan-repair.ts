@@ -65,19 +65,15 @@ export function planRepair(input: RepairInput): Result<RepairPlan, PlanError> {
   if (dead.length > 0) return err({ kind: "decided_on_unknown_class", documentIds: dead });
 
   const targets = new Map(decided.map(({ document, target }) => [document.id, target ?? null]));
-  const stored = new Map(current.documents.map((d) => [d.id, d]));
-  return ok({
-    targets,
-    relabel: decided.flatMap(({ document, target = null }): Relabel[] => {
-      const row = stored.get(document.id);
-      if (row === undefined) return [];
-      const steps = relabelSteps(row.tags, document.facts, target);
-      if (steps.length > 0) return [{ documentId: document.id, steps }];
-      return row.observationScopes === "combined"
-        ? []
-        : [{ documentId: document.id, steps: [row.tags] }];
-    }),
-  });
+  const facts = R.groupBy(current.facts, (f) => f.documentId ?? undefined);
+  const relabel = current.documents
+    .map(({ id, tags, observationScopes }): Relabel => {
+      const steps = relabelSteps(tags, facts[id] ?? [], targets.get(id) ?? null);
+      const rescope = steps.length === 0 && observationScopes !== "combined";
+      return { documentId: id, steps: rescope ? [tags] : steps };
+    })
+    .filter((r) => r.steps.length > 0);
+  return ok({ targets, relabel });
 }
 
 /** The origin a document is to have: as decided, or the one it has where nothing is wrong. */

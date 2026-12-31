@@ -31,8 +31,7 @@ export function verifyRepair(
     ...changedSince(audited, current).map((id) => ({ kind: "changed" as const, id })),
     ...current.documents
       .filter(
-        (d) =>
-          d.observationScopes !== "combined" || !sameTags(originsOf(d.tags), wanted(d.id)),
+        (d) => d.observationScopes !== "combined" || !sameTags(originsOf(d.tags), wanted(d.id)),
       )
       .map(({ id }) => ({ kind: "document_labels" as const, id })),
     ...current.facts
@@ -45,19 +44,21 @@ export function verifyRepair(
   ];
 }
 
+type ObservationIssue = Extract<RepairIssue, { kind: `observation_${string}` }>;
+
 /** The observations that don't carry exactly the tags of every fact they came from. */
 export function staleObservations(
   bank: Pick<BankContents, "facts" | "observations">,
-): ReadonlyArray<Extract<RepairIssue, { kind: `observation_${string}` }>> {
+): ReadonlyArray<ObservationIssue> {
   const facts = new Map(bank.facts.map((f) => [f.id, f]));
-  return bank.observations.flatMap((o) => {
+  return bank.observations.flatMap((o): ObservationIssue[] => {
     const sources = o.sourceIds.map((id) => facts.get(id));
     if (sources.length === 0 || sources.includes(undefined)) {
-      return [{ kind: "observation_sources" as const, id: o.id }];
+      return [{ kind: "observation_sources", id: o.id }];
     }
     return sources.every((s) => s !== undefined && sameTags(s.tags, o.tags))
       ? []
-      : [{ kind: "observation_tags" as const, id: o.id }];
+      : [{ kind: "observation_tags", id: o.id }];
   });
 }
 
