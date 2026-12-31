@@ -17,6 +17,11 @@ import { addProvider } from "../agent/provider/add-provider.js";
 import { describeLlmCatalogError } from "../agent/store/errors.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
+import {
+  type KeyValidation,
+  validateAnthropicKey,
+  validateOpenAICompatibleKey,
+} from "../llm/validate-provider-key.js";
 import { logger } from "../logger.js";
 import {
   DEFAULT_GITHUB_IDENTITY_NAME,
@@ -34,17 +39,15 @@ import { defaultCacheDialect, PROVIDER_BASE_URLS, type ProviderType } from "./pr
 import { seedChannelRules } from "./seed.js";
 import {
   type ValidationResult,
-  validateAnthropicKey,
   validateGitHubPat,
-  validateOpenAICompatibleKey,
   validateTavilyKey,
   validateTelegramToken,
 } from "./validate.js";
 
-/** Injectable validator set. Real implementations live in validate.ts. */
+/** Injectable validator set. */
 export interface Validators {
-  llmAnthropic: (apiKey: string, baseUrl?: string) => Promise<ValidationResult>;
-  llmOpenAICompatible: (apiKey: string, baseUrl: string) => Promise<ValidationResult>;
+  llmAnthropic: (apiKey: string, baseUrl?: string) => Promise<KeyValidation>;
+  llmOpenAICompatible: (apiKey: string, baseUrl: string) => Promise<KeyValidation>;
   telegram: (token: string) => Promise<ValidationResult>;
   tavily: (apiKey: string) => Promise<ValidationResult>;
   githubPat: (pat: string) => Promise<ValidationResult>;
@@ -303,8 +306,7 @@ async function persistProvider(deps: PersistDeps, answers: NonInteractiveAnswers
     await deps.runInTx((tx) => deps.agentStore.deleteProvider(tx, prov.id));
   }
 
-  // `validateNonInteractive` checked the key before anything was written, so
-  // addProvider takes that result rather than calling the provider again.
+  // `validateNonInteractive` checked the key before anything was written.
   const cacheDialect = defaultCacheDialect(answers.llmProviderType, answers.llmCacheDialect);
   const added = await addProvider(deps, {
     name: providerName,

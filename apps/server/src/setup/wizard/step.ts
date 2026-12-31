@@ -7,6 +7,7 @@ import * as p from "@clack/prompts";
 import type { AgentStore } from "../../agent/store/index.js";
 import type { BootstrapLock } from "../../db/bootstrap-lock.js";
 import type { Transactor } from "../../db/transactor.js";
+import type { KeyValidation, ProviderEndpoint } from "../../llm/validate-provider-key.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import type { ReleaseToolchain } from "../../skills/toolchain.js";
 import type { TransportStore } from "../../transport/store/index.js";
@@ -30,6 +31,7 @@ export interface WizardDeps {
   transportStore: TransportStore;
   secretsStore: SecretsStore;
   bootstrapLock: BootstrapLock;
+  validateProviderKey: (endpoint: ProviderEndpoint) => Promise<KeyValidation>;
   /** The release's toolchain, which an adopt over a Cogmo-only skills `main` commits. */
   releaseToolchain: ReleaseToolchain;
 }

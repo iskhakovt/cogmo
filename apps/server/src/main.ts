@@ -7,6 +7,7 @@ import { choice, optionalOption } from "./cli/args.js";
 import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js";
 import type { ModelCliDeps } from "./cli/model.js";
 import type { ObserverCliDeps } from "./cli/observer.js";
+import type { ProviderCliDeps } from "./cli/provider.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
 import type { SchedulesCliDeps } from "./cli/schedules.js";
 import type { SecretsCliDeps } from "./cli/secrets.js";
@@ -70,7 +71,8 @@ const BUILT_INS = {
 
 /** Command groups whose modules import the domain layer, imported on demand. */
 const GROUPS: Record<string, () => Promise<CommandTree>> = {
-  provider: async () => (await import("./cli/provider.js")).providerCli(CONSOLE_IO, loadCore),
+  provider: async () =>
+    (await import("./cli/provider.js")).providerCli(CONSOLE_IO, loadProviderDeps),
   model: async () => (await import("./cli/model.js")).modelCli(CONSOLE_IO, loadModelDeps),
   subagent: async () => (await import("./cli/subagent.js")).subAgentCli(CONSOLE_IO, loadCore),
   profile: async () => (await import("./cli/profile.js")).profileCli(CONSOLE_IO, loadCore),
@@ -146,13 +148,20 @@ async function loadCore() {
   return bootstrapCore();
 }
 
+async function loadProviderDeps(): Promise<ProviderCliDeps> {
+  const { validateProviderKey } = await import("./llm/validate-provider-key.js");
+  return { ...(await loadCore()), validateProviderKey };
+}
+
 async function loadSecretsDeps(): Promise<SecretsCliDeps> {
   const { readSecretValue } = await import("./cli/secret-input.js");
+  const { serversNamingSecret } = await import("./mcp/secret-servers.js");
   const { runInTx, secretsStore, mcpStore } = await loadCore();
   return {
     runInTx,
     secretsStore,
-    mcpStore,
+    isNamedByMcpServer: async (tx, name) =>
+      (await serversNamingSecret(tx, mcpStore, name)).length > 0,
     readValue: () => readSecretValue(process.stdin),
   };
 }

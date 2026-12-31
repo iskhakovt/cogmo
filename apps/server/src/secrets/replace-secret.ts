@@ -1,8 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../db/index.js";
-import { secretNamesOf } from "../mcp/config.js";
-import type { McpStore } from "../mcp/store/index.js";
 import { isGitHubIdentitySecret } from "./github.js";
 import { isEgressCaSecret, isMcpSecret, isSkillSecret } from "./names.js";
 import type { SecretsStore } from "./store/index.js";
@@ -13,7 +11,8 @@ export interface ReplaceSecretDeps {
     SecretsStore,
     "getSecretMeta" | "listSecrets" | "putSecret" | "replaceSecretValue"
   >;
-  mcpStore: Pick<McpStore, "listServers">;
+  /** MCP's answer to whether a server's config names the secret. */
+  isNamedByMcpServer: (tx: Transaction, name: string) => Promise<boolean>;
   readValue: () => Promise<Result<string, ReadValueError>>;
 }
 
@@ -109,13 +108,12 @@ async function storeNew(
 /** Whose secret a new row under `name` would be; null when none may be made. */
 async function newSecretOwner(
   tx: Transaction,
-  { mcpStore }: Pick<ReplaceSecretDeps, "mcpStore">,
+  { isNamedByMcpServer }: Pick<ReplaceSecretDeps, "isNamedByMcpServer">,
   name: string,
 ): Promise<NewSecretOwner | null> {
   if (isSkillSecret(name)) return "skill";
   if (!isMcpSecret(name)) return null;
-  const servers = await mcpStore.listServers(tx);
-  return servers.some(({ config }) => secretNamesOf(config).includes(name)) ? "mcp_server" : null;
+  return (await isNamedByMcpServer(tx, name)) ? "mcp_server" : null;
 }
 
 async function unknownName({
