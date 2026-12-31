@@ -6,14 +6,12 @@ import { expectDefined } from "../test/assertions.js";
 import { captureLogLines } from "../test/log-lines.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { HindsightMemoryProvider } from "./hindsight.js";
+import type { RetainBatchItem } from "./provider.js";
 
 // Mock the hindsight client module — we don't want real HTTP calls.
-// retain + retainBatch still go through the class wrapper; recall + reflect
+// retainBatch goes through the class wrapper; recall + reflect
 // go through the sdk_gen functions (the class options object doesn't expose
 // `tag_groups`).
-const mockRetain = vi
-  .fn()
-  .mockResolvedValue({ success: true, bank_id: "test", items_count: 1, async: false });
 const mockRetainBatch = vi
   .fn()
   .mockResolvedValue({ success: true, bank_id: "test", items_count: 2, async: true });
@@ -32,7 +30,6 @@ vi.mock("@vectorize-io/hindsight-client", async (importOriginal) => {
     CLIENT_VERSION: "0.9.1",
     HindsightError,
     HindsightClient: class {
-      retain = mockRetain;
       retainBatch = mockRetainBatch;
       constructor(options: unknown) {
         mockClientConstructor(options);
@@ -53,7 +50,6 @@ vi.mock("@vectorize-io/hindsight-client", async (importOriginal) => {
 });
 
 function createProvider(opts?: { maxQueryTokens?: number }): HindsightMemoryProvider {
-  mockRetain.mockClear();
   mockRetainBatch.mockClear();
   mockRecallMemories.mockClear();
   mockReflect.mockClear();
@@ -68,6 +64,11 @@ function okReflect(text: string) {
 }
 function errResp(status: number, detail = "boom") {
   return { data: undefined, error: { detail }, response: { status } };
+}
+
+/** A fact no reader is cleared for, where the labels aren't what a test is about. */
+function unlabelled(content: string): RetainBatchItem {
+  return { content, tags: [], observationScopes: "combined" };
 }
 
 describe("HindsightMemoryProvider", () => {
@@ -127,21 +128,6 @@ describe("HindsightMemoryProvider", () => {
     await expect(provider.recall("bank-1", "q")).rejects.toThrow("recall ?: fetch failed");
   });
 
-  it("retain passes content and options to client", async () => {
-    const provider = createProvider();
-
-    await provider.retain("bank-1", "user likes coffee", {
-      context: "morning chat",
-      tags: ["preference"],
-    });
-
-    expect(mockRetain).toHaveBeenCalledWith("bank-1", "user likes coffee", {
-      async: true,
-      context: "morning chat",
-      tags: ["preference"],
-    });
-  });
-
   it("retainBatch maps items to client with observation_scopes", async () => {
     const provider = createProvider();
 
@@ -187,8 +173,8 @@ describe("HindsightMemoryProvider", () => {
     const provider = createProvider();
 
     await provider.retainBatch("bank-1", [
-      { content: "moved to Porto", timestamp: new Date("2026-02-03T10:00:00Z") },
-      { content: "prefers tea" },
+      { ...unlabelled("moved to Porto"), timestamp: new Date("2026-02-03T10:00:00Z") },
+      unlabelled("prefers tea"),
     ]);
 
     const items = mockRetainBatch.mock.calls[0]?.[1];
@@ -200,15 +186,21 @@ describe("HindsightMemoryProvider", () => {
     const provider = createProvider();
 
     await provider.retainBatch("bank-1", [
-      { content: "prefers tea", documentId: "019e2900-0000-7000-8000-0000000000aa" },
-      { content: "lives in Lisbon" },
+      { ...unlabelled("prefers tea"), documentId: "019e2900-0000-7000-8000-0000000000aa" },
+      unlabelled("lives in Lisbon"),
     ]);
 
     expect(mockRetainBatch).toHaveBeenCalledWith(
       "bank-1",
       [
-        { content: "prefers tea", document_id: "019e2900-0000-7000-8000-0000000000aa" },
-        { content: "lives in Lisbon", document_id: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+        expect.objectContaining({
+          content: "prefers tea",
+          document_id: "019e2900-0000-7000-8000-0000000000aa",
+        }),
+        expect.objectContaining({
+          content: "lives in Lisbon",
+          document_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        }),
       ],
       { async: true },
     );
@@ -631,7 +623,7 @@ describe("HindsightMemoryProvider spans and failure logs", () => {
   }
 
   /** Makes `client` record the span active when the provider calls it. */
-  function recordActiveSpan(client: typeof mockRetain): () => string | undefined {
+  function recordActiveSpan(client: typeof mockRetainBatch): () => string | undefined {
     let active: string | undefined;
     client.mockImplementationOnce(async () => {
       active = trace.getActiveSpan()?.spanContext().spanId;
@@ -640,22 +632,11 @@ describe("HindsightMemoryProvider spans and failure logs", () => {
     return () => active;
   }
 
-  it("retain calls Hindsight inside an active memory.retain span", async () => {
-    const provider = createProvider();
-    const activeInCall = recordActiveSpan(mockRetain);
-
-    await provider.retain("bank-1", "fact");
-
-    const span = retainSpan();
-    expect(span.attributes).toEqual({ "memory.provider": "hindsight" });
-    expect(activeInCall()).toBe(span.spanContext().spanId);
-  });
-
   it("retainBatch calls Hindsight inside an active memory.retain span", async () => {
     const provider = createProvider();
     const activeInCall = recordActiveSpan(mockRetainBatch);
 
-    await provider.retainBatch("bank-1", [{ content: "fact one" }, { content: "fact two" }]);
+    await provider.retainBatch("bank-1", [unlabelled("fact one"), unlabelled("fact two")]);
 
     const span = retainSpan();
     expect(span.attributes).toEqual({ "memory.provider": "hindsight", "memory.count": 2 });
@@ -671,7 +652,7 @@ describe("HindsightMemoryProvider spans and failure logs", () => {
     const provider = createProvider();
     mockRetainBatch.mockRejectedValueOnce(new TypeError("fetch failed"));
 
-    await expect(provider.retainBatch("bank-1", [{ content: "fact" }])).rejects.toThrow(
+    await expect(provider.retainBatch("bank-1", [unlabelled("fact")])).rejects.toThrow(
       "fetch failed",
     );
 
@@ -694,7 +675,7 @@ describe("HindsightMemoryProvider spans and failure logs", () => {
       new HindsightError(`retainBatch failed: ${JSON.stringify(detail)}`, 422, detail),
     );
 
-    await expect(provider.retainBatch("bank-1", [{ content: marker }])).rejects.toThrow(marker);
+    await expect(provider.retainBatch("bank-1", [unlabelled(marker)])).rejects.toThrow(marker);
 
     const span = retainSpan();
     expect(span.status.code).toBe(SpanStatusCode.ERROR);
@@ -725,7 +706,7 @@ describe("HindsightMemoryProvider spans and failure logs", () => {
     mockReflect
       .mockResolvedValueOnce(errResp(500, MARKER))
       .mockResolvedValueOnce(errResp(422, MARKER));
-    mockRetain
+    mockRetainBatch
       .mockRejectedValueOnce(new HindsightError(MARKER, 502, MARKER))
       .mockResolvedValueOnce({});
 
@@ -739,7 +720,7 @@ describe("HindsightMemoryProvider spans and failure logs", () => {
     );
     await vi.runAllTimersAsync();
     await reflected;
-    const retained = provider.retain("bank-1", MARKER);
+    const retained = provider.retainBatch("bank-1", [unlabelled(MARKER)]);
     await vi.runAllTimersAsync();
     await retained;
 
@@ -756,7 +737,7 @@ describe("HindsightMemoryProvider spans and failure logs", () => {
         err: { name: "UpstreamError", status: 503 },
       },
       { context: "hindsight.reflect[bank-1]", err: { name: "UpstreamError", status: 500 } },
-      { context: "hindsight.retain[bank-1]", err: { name: "HindsightError", status: 502 } },
+      { context: "hindsight.retainBatch[bank-1]", err: { name: "HindsightError", status: 502 } },
     ]);
   });
 

@@ -10,7 +10,6 @@ function mockService(overrides?: Partial<Service["memory"]>): Service {
   return {
     memory: {
       recall: vi.fn().mockResolvedValue({ memories: [] }),
-      retain: vi.fn().mockResolvedValue(undefined),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),
       stageRetain: vi.fn().mockResolvedValue(ok(undefined)),
       ...overrides,
@@ -95,13 +94,6 @@ describe("memory_retain", () => {
     });
   });
 
-  it("does not write directly to MemoryProvider — staging only", async () => {
-    const caps = mockService();
-    await memoryRetain.handler({ content: "Alice likes coffee" }, caps);
-
-    expect(caps.memory.retain).not.toHaveBeenCalled();
-  });
-
   it("returns confirmation", async () => {
     const caps = mockService();
     const result = (await memoryRetain.handler({ content: "a fact" }, caps))._unsafeUnwrap();
@@ -124,7 +116,6 @@ describe("memory_retain", () => {
     const caps = mockService();
     const result = await memoryRetain.handler({}, caps);
     expect(result._unsafeUnwrapErr().message).toContain("content");
-    expect(caps.memory.retain).not.toHaveBeenCalled();
     expect(caps.memory.stageRetain).not.toHaveBeenCalled();
   });
 
@@ -226,7 +217,6 @@ describe("memory tools through a scope-filtered Service", () => {
   function buildScopedService(): { svc: Service; provider: MemoryProvider } {
     const provider: MemoryProvider = {
       name: "mock",
-      retain: vi.fn().mockResolvedValue(undefined),
       retainBatch: vi.fn().mockResolvedValue(undefined),
       recall: vi.fn().mockResolvedValue({ memories: [] }),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),

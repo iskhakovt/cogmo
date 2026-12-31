@@ -151,7 +151,6 @@ export function preparationFence(
     },
     memory: (memory) => ({
       name: memory.name,
-      retain: fenced((...args: Parameters<MemoryProvider["retain"]>) => memory.retain(...args)),
       retainBatch: fenced((...args: Parameters<MemoryProvider["retainBatch"]>) =>
         memory.retainBatch(...args),
       ),

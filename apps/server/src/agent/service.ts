@@ -1,11 +1,10 @@
-import { ok, type Result } from "neverthrow";
+import type { Result } from "neverthrow";
 import type {
   MemoryProvider,
   RecallOptions,
   RecallResult,
   ReflectOptions,
   ReflectResult,
-  RetainOptions,
   TagGroup,
 } from "../memory/provider.js";
 import type { SkillsService } from "../skills/skills-service.js";
@@ -108,7 +107,6 @@ export type StageRetainFn = (
 export interface Service {
   memory: {
     recall(query: string, opts?: RecallOptions): Promise<RecallResult>;
-    retain(content: string, opts?: RetainOptions): Promise<Result<void, RetainRefused>>;
     reflect(query: string, opts?: ReflectOptions): Promise<ReflectResult>;
     /**
      * Stage a fact for Observer classification + retention to Hindsight.
@@ -174,8 +172,6 @@ export interface Service {
  * `readers`, only what each of them may read is returned. `classes` is the
  * user's whole registry, so a class missing from it is read by nobody. Tools
  * that use this service can't reach another user's data or widen the filter.
- *
- * Retain is not scoped: labels are given when the Observer retains the fact.
  */
 export function createService(
   memory: MemoryProvider,
@@ -195,7 +191,6 @@ export function createService(
   return {
     memory: {
       recall: (query, opts) => memory.recall(bankId, query, withinScope(leaves, opts ?? {})),
-      retain: async (content, opts) => ok(await memory.retain(bankId, content, opts)),
       reflect: (query, opts) => memory.reflect(bankId, query, withinScope(leaves, opts ?? {})),
       stageRetain,
     },

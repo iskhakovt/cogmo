@@ -20,7 +20,13 @@ beforeAll(async () => {
 
 describe("hindsight memory", () => {
   it("retain and recall round-trip", { timeout: 60_000 }, async () => {
-    await memory.retain(BANK_ID, "The user's favorite color is blue");
+    await memory.retainBatch(BANK_ID, [
+      {
+        content: "The user's favorite color is blue",
+        tags: [],
+        observationScopes: "combined",
+      },
+    ]);
 
     // Hindsight extracts facts via llmock (instant responses).
     // Still need to poll — Hindsight has internal async processing.
@@ -52,19 +58,23 @@ describe("hindsight memory", () => {
       {
         content: "The user works as a senior backend engineer at Acme Corp",
         tags: ["compartment:work", "trust:first-party"],
+        observationScopes: "combined",
       },
       {
         content:
           "The user's primary work repository is acme-internal/payments-service on GitHub Enterprise",
         tags: ["compartment:work", "trust:first-party"],
+        observationScopes: "combined",
       },
       {
         content: "The user enjoys hiking on weekends with their golden retriever named Pepper",
         tags: ["compartment:personal", "trust:first-party"],
+        observationScopes: "combined",
       },
       {
         content: "The user lives in a small apartment in the Kreuzberg district of Berlin",
         tags: ["compartment:personal", "trust:first-party"],
+        observationScopes: "combined",
       },
     ]);
 

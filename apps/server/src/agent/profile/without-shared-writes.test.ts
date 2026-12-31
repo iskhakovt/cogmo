@@ -29,7 +29,6 @@ describe("withoutSharedWrites", () => {
     const { service, memory, files, coreMemory } = setup({ coding: undefined });
 
     for (const refusal of [
-      await service.memory.retain("a fact"),
       await service.memory.stageRetain("a fact"),
       await service.files.write("notes.md", "x"),
       await service.files.edit("notes.md", "x", "y"),
@@ -39,7 +38,6 @@ describe("withoutSharedWrites", () => {
     expect((await service.coreMemory.update("persona", "terse"))._unsafeUnwrapErr()).toEqual({
       code: "private_profile",
     });
-    expect(memory.retain).not.toHaveBeenCalled();
     expect(memory.stageRetain).not.toHaveBeenCalled();
     expect(files.write).not.toHaveBeenCalled();
     expect(files.edit).not.toHaveBeenCalled();

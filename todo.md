@@ -134,8 +134,6 @@ Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) an
 - [ ] `p2` D — the doubles left, one PR each:
   - The conversation's name.
   - Networks and volumes.
-- [ ] `p1` G — the label travels with everything derived from a labelled source, with the list of writers kept as a test. The class of learned rules and the repair of memories without an origin change what a reader sees, so they stay separate follow-ups (Memory & evolution).
-- [ ] `p2` H — learning runs one way: the Observer holds its own inbox, and a steering rule names the turn that contradicted it.
 - [ ] `p2` I to Q `[proposed]`, after the owner's second look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI). Related to M: `createService`'s options object (Code style & refactors).
 
 ### Operator facade (design/operator-facade.md)
