@@ -60,7 +60,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   const { taskId, chatId, bot, registry } = args;
   const editIntervalMs = args.editIntervalMs ?? 500;
 
-  const state: ProgressFormatInput = { goal: "", phase: "planning", body: "", checked: true };
+  const state: ProgressFormatInput = { goal: "", phase: "planning", body: "", checked: null };
   // The plan shows once, from the snapshot or the notice; a keyboard only
   // while the row's gate is open.
   const plan = { shown: false, approved: false };

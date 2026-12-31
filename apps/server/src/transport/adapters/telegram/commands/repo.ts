@@ -2,6 +2,7 @@
 
 import { describeCheck } from "../../../../agent/coding/verify-command.js";
 import type { Transport } from "../../../transport.js";
+import { packTelegramMessages } from "../message-limit.js";
 import type { RepoDialogs } from "../repo-dialog.js";
 import { errorMessage, type TelegramCommandContext } from "./reply.js";
 
@@ -11,7 +12,7 @@ const USAGE =
   "  /repo add <name> <path> <url> [<check command>] → register an already-cloned repo\n" +
   "Cogmo runs the check command on a task's work before it opens the pull request.";
 
-/** `/repo add`'s arguments. The check command is the rest of the message, as typed. */
+/** `/repo add`'s arguments. The check command is the rest of the message, but for spaces around it. */
 const ADD_ARGS = /^\S+\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+([\s\S]+))?$/;
 
 export async function handleRepo(
@@ -39,7 +40,7 @@ export async function handleRepo(
       (r) =>
         `${r.name} — ${r.localPath} (branch: ${r.defaultBranch}), check: ${describeCheck(r.verifyCommand)}`,
     );
-    await ctx.reply(`Repos:\n${lines.join("\n")}`);
+    for (const message of packTelegramMessages(["Repos:", ...lines])) await ctx.reply(message);
     return;
   }
 

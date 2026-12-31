@@ -70,6 +70,25 @@ describe("handleRepo", () => {
       expect(reply).toMatch(/^notes — .*check: pnpm test$/m);
     });
 
+    it("shortens long check commands and splits a long list", async () => {
+      const repos = Array.from({ length: 12 }, (_, i) => ({
+        id: `r${i}`,
+        name: `repo${i}`,
+        localPath: `/repos/repo${i}`,
+        defaultBranch: "main",
+        remoteUrl: "git@github.com:user/x.git",
+        verifyCommand: "x".repeat(4000),
+      }));
+      const transport = transportWith({
+        repos: { list: vi.fn().mockResolvedValue(ok(repos)), add: vi.fn(), remove: vi.fn() },
+      });
+      const ctx = mkCtx("list");
+      await handleRepo(transport, ctx);
+      const texts = ctx.reply.mock.calls.map(([text]) => String(text));
+      for (const text of texts) expect(text.length).toBeLessThanOrEqual(4096);
+      expect(texts.join("\n")).toContain("repo11 — ");
+    });
+
     it("propagates sandbox_disabled error", async () => {
       const transport = transportWith({
         repos: {

@@ -484,7 +484,7 @@ So a parked status says its predecessor's cleanup was attempted. A removal that 
 | `handBackForFix` | 30 s | 5 | |
 | `failPresubmit` | 30 s | 1 | |
 | `markPushed` | 30 s | 5 | |
-| `openPullRequest` | 2 min | 1 | titles the PR with the goal, truncated, and fills its body with the plan and the suite's output, both masked again since the body can be public. It adopts an open PR from the task's branch at the published sha, before it creates one and after a create that failed for any reason but a refused credential. Each request ends at 25 s |
+| `openPullRequest` | 2 min | 1 | titles the PR with the goal, truncated, and fills its body with the plan and the suite's output, or that nothing is checked, all masked again since the body can be public. It adopts an open PR from the task's branch at the published sha, before it creates one and after a create that failed for any reason but a refused credential. Each request ends at 25 s |
 | `recordPrOpened` | 3 min, all attempts together | 5 | reads the PR back and refuses a head other than the published sha. It can fail the task, so its attempts never overlap |
 | `recordRunFailure` | 30 s | 3 | |
 | `releaseTaskSandbox` | 2 min | 3 | `removed` or `unconfirmed`. Every container that can run an exec has a row, since the row is inserted before the start |
@@ -1139,7 +1139,7 @@ Signing is per invocation: `git -c gpg.format=ssh -c user.signingkey=<path>`. No
 A repo must be registered before Cogmo works on it, in Telegram with `/repo add`, `/repo list` and `/repo remove`. There is no CLI command.
 
 - `/repo add` alone opens a dialog: name, URL, check command (`skip` for none), confirm. Cogmo then clones it into `${COGMO_REPOS_DIR}/<name>` with the default identity's PAT, through a one-shot askpass helper on the host (`src/secrets/git-askpass.ts`).
-- `/repo add <name> <path> <url> [<check command>]` registers a clone that exists. The command is the rest of the message, as typed.
+- `/repo add <name> <path> <url> [<check command>]` registers a clone that exists. The command is the rest of the message, but for spaces around it.
 
 The check command is stored as `verify_command`. Without one the column holds the no-op `true`: verify runs it and passes, so **nothing is checked**. The reply to `/repo add`, `/repo list`, the author's prompts, the progress message after execute and the pull request each say so (`src/agent/coding/verify-command.ts`). Changing the command later takes an edit in the database.
 

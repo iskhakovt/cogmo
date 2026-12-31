@@ -28,8 +28,8 @@ export interface ProgressTokenCounter {
 export interface ProgressFormatInput {
   goal: string;
   phase: ProgressPhase;
-  /** Whether the repo has a check command for the work to await. */
-  checked: boolean;
+  /** Whether the repo has a check command for the work to await; null while unknown. */
+  checked: boolean | null;
   /** Plan body (plan phase) or accumulated execute narration. */
   body: string;
   /** Last tool the CLI invoked / its result, e.g. "Read foo.ts". Execute only. */
@@ -48,13 +48,16 @@ const PHASE_HEADER: Record<ProgressPhase, string> = {
   // verify+push+PR). Label avoids "done" / green-check imagery so the
   // user doesn't mistake `pending_verify` for task success — it's a
   // non-terminal state.
-  pending_verify: "🛠 Execute done — awaiting verify",
+  pending_verify: "🛠 Execute done",
   failed: "❌ Failed",
   cancelled: "🚫 Cancelled",
 };
 
-/** `pending_verify` on a repo without a check command. */
-const UNCHECKED_HEADER = `🛠 Execute done — ${NOTHING_CHECKED}`;
+/** What follows execute, once it is known whether the repo has a check command. */
+function nextStep({ phase, checked }: ProgressFormatInput): string {
+  if (phase !== "pending_verify" || checked === null) return "";
+  return checked ? " — awaiting verify" : ` — ${NOTHING_CHECKED}`;
+}
 
 /** Telegram messages cap at 4096 chars; cap the body somewhat below to leave headroom for headers. */
 const MAX_BODY_CHARS = 3500;
@@ -67,11 +70,7 @@ export function formatProgressMessage(input: ProgressFormatInput): string {
     input.goal.length > GOAL_PREVIEW_CHARS
       ? `${input.goal.slice(0, GOAL_PREVIEW_CHARS - 1)}…`
       : input.goal;
-  const header =
-    input.phase === "pending_verify" && !input.checked
-      ? UNCHECKED_HEADER
-      : PHASE_HEADER[input.phase];
-  lines.push(`${header} — ${goalPreview}`);
+  lines.push(`${PHASE_HEADER[input.phase]}${nextStep(input)} — ${goalPreview}`);
 
   const statusBits: string[] = [];
   if (input.tokens) {

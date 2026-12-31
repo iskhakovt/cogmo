@@ -130,6 +130,32 @@ describe("startCodingProgressSubscriber", () => {
     },
   );
 
+  it("a finished execute claims no check when the task couldn't be read", async () => {
+    const registry = CodingStreamingRegistry.create({
+      endedTasks: async () => new Set(),
+      sweepIntervalMs: 60_000,
+    });
+    registries.push(registry);
+    const bot = fakeBot();
+    startCodingProgressSubscriber({
+      taskId: TASK_ID,
+      chatId: 42,
+      snapshot: async () => {
+        throw new Error("connection lost");
+      },
+      bot: bot.bot,
+      registry,
+      editIntervalMs: 0,
+    });
+
+    await registry.executeStream(TASK_ID).complete(true);
+    await tick();
+
+    const { text } = expectDefined(bot.sent[0], "message");
+    expect(text).toContain("Execute done");
+    expect(text).not.toMatch(/awaiting verify|nothing is checked/);
+  });
+
   it("plan_finalized attaches the inline keyboard with Approve / Revise / Cancel", async () => {
     const { plan, bot } = start();
 

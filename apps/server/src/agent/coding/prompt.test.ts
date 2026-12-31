@@ -185,6 +185,13 @@ describe("a repo with no check command", () => {
     expect(out).toContain("nothing is checked");
     expect(out).not.toMatch(/verify command|after verifying/i);
   });
+
+  it("promises an author without a shell no check either", () => {
+    const out = buildExecutePrompt(repo({ verifyCommand: "true", authorRunsCode: false }));
+    expect(out).toContain("nothing is checked");
+    expect(out).toContain("You have no shell and no network");
+    expect(out).not.toMatch(/runs those checks|Test the work/);
+  });
 });
 
 describe("a seeded task", () => {

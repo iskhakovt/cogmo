@@ -170,6 +170,16 @@ describe("RepoDialogs", () => {
       expect(await dialog.say(text)).toContain("nothing is checked");
     });
 
+    it("registers a long command whole, and shows as much as a message holds", async () => {
+      const dialog = await atCheckStep();
+      const command = "x".repeat(4000);
+      expect(String(await dialog.say(command)).length).toBeLessThanOrEqual(4096);
+      expect(String(await dialog.say("save")).length).toBeLessThanOrEqual(4096);
+      expect(dialog.cloneAndAdd).toHaveBeenCalledWith(
+        expect.objectContaining({ verifyCommand: command }),
+      );
+    });
+
     it("asks again on an empty reply", async () => {
       const dialog = await atCheckStep();
       expect(await dialog.say("  ")).toMatch(/command.*skip/i);

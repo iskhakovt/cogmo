@@ -69,7 +69,7 @@ export interface ReposNamespace {
   /**
    * Clone the remote into `${reposDir}/${name}` using the default GitHub
    * identity's PAT, then register it. Used by the `/repo add` dialog
-   * (name → remoteUrl → confirm) so the operator never has to think about
+   * (name → remoteUrl → check command → confirm) so the operator never has to think about
    * paths or pre-clone manually. Returns `github_identity_unavailable`
    * when no identity is provisioned, `repo_local_path_exists` when the
    * target directory is already populated, and `repo_clone_failed` for

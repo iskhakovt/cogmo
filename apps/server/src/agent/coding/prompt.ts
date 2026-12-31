@@ -123,14 +123,24 @@ function repoConvention(repo: CodingRepoRow): string {
  * verify command (design/coding-delegation.md → A repo whose author runs no
  * code). It loads no `CLAUDE.md` of its own.
  */
-const NO_SHELL = [
+const NO_SHELL_RULES = [
   "# How this repo is worked on",
   "- You have no shell and no network. You read, search, edit and write files under",
   "  /workspace, and run nothing: no tests, no formatter, no git.",
   "- Read /workspace/CLAUDE.md first. It holds the repo's conventions and the checks the",
   "  work must pass, and is not loaded for you.",
+];
+
+const NO_SHELL = [
+  ...NO_SHELL_RULES,
   "- Cogmo commits your changes and runs those checks. When one fails, a new session gets",
   "  the output and fixes it, twice at most, so check your work by reading it.",
+].join("\n");
+
+const NO_SHELL_NO_CHECK = [
+  ...NO_SHELL_RULES,
+  `- Cogmo commits your changes. This repo has no check command, so ${NOTHING_CHECKED} after`,
+  "  you: check your work by reading it.",
 ].join("\n");
 
 /** What an author with a shell is told of a repo without a check command. */
@@ -142,8 +152,9 @@ const NO_CHECK = [
 
 /** How the work is checked: the verify command for an author with a shell, else what replaces it. */
 function verification(repo: CodingRepoRow, heading: string): string[] {
-  if (!repo.authorRunsCode) return [NO_SHELL];
-  return hasCheck(repo.verifyCommand) ? [heading, repo.verifyCommand] : [NO_CHECK];
+  const checked = hasCheck(repo.verifyCommand);
+  if (!repo.authorRunsCode) return [checked ? NO_SHELL : NO_SHELL_NO_CHECK];
+  return checked ? [heading, repo.verifyCommand] : [NO_CHECK];
 }
 
 /** Whether the author has a verify command to run itself. */
