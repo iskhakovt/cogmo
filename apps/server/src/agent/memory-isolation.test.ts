@@ -23,6 +23,7 @@ import {
   retainClassifiedPending,
 } from "./evolution/drain-pending-memories.js";
 import { MemoryNetworkSchema, MemoryTrustSchema } from "./evolution/memory-extraction-schema.js";
+import type { MemoryOrigin } from "./memory-tags.js";
 import { createService, type Service } from "./service.js";
 import { DrizzleAgentStore } from "./store/index.js";
 import { pendingMemorySource } from "./store/schema.js";
@@ -244,7 +245,7 @@ describe("facts no writer makes", () => {
   });
 });
 
-describe("a staged fact whose origin nothing records any more", () => {
+describe("a staged fact, once its profile changed or went", () => {
   const labels = { network: "world", compartment: "personal", trust: "first-party" };
   const store = new DrizzleAgentStore();
   let db: Database;
@@ -313,30 +314,35 @@ describe("a staged fact whose origin nothing records any more", () => {
     return retained;
   }
 
-  it("reaches nobody, while a fact known to be unclassed stays readable", async () => {
+  it("reaches those cleared for the class it was staged under, and nobody where that is unknown", async () => {
     const { id: userId } = await tx((trx) => store.createUser(trx));
-    const { id: otherUser } = await tx((trx) => store.createUser(trx));
     const plain = await persona(userId, "plain", null);
     const removed = await persona(userId, "removed", "sealed");
-    const foreign = await persona(otherUser, "foreign", "sealed");
-    const stage = (
-      content: string,
-      profileId: string | null,
-      source: "live_retain" | "migration",
-    ) =>
+    const reassigned = await tx((trx) =>
+      store
+        .createProfile(trx, {
+          userId,
+          name: "reassigned",
+          basePrompt: "",
+          model: "m",
+          toolSet: [],
+        })
+        .then(expectOk),
+    );
+    const stage = (content: string, profileId: string | null, origin: MemoryOrigin) =>
       tx((trx) =>
         store.stagePendingMemory(trx, {
           userId,
           profileId,
-          origin: { kind: "unclassed" },
+          origin,
           content,
-          source,
+          source: "live_retain",
         }),
       );
-    await stage("known", plain, "live_retain");
-    await stage("of a deleted profile", removed, "live_retain");
-    await stage("of another user's profile", foreign, "live_retain");
-    await stage("migrated", null, "migration");
+    await stage("known unclassed", plain, { kind: "unclassed" });
+    await stage("of a deleted profile", removed, { kind: "class", name: "sealed" });
+    await stage("of a profile unclassed since", reassigned.id, { kind: "class", name: "sealed" });
+    await stage("of nobody known", plain, { kind: "unknown" });
     await tx((trx) => store.deleteProfile(trx, removed).then(expectOk));
 
     const retained = await drained(userId, plain);
@@ -345,11 +351,18 @@ describe("a staged fact whose origin nothing records any more", () => {
     for (const reader of READERS) {
       const filter = await sentFilter(reader, "recall", undefined);
       const seen = [...retained].filter(([, tags]) => passesFilter(filter, tags));
-      const readsUnclassed = mayRead(reader, { ...labels, origins: [null] }, CLASSES);
-      expect(seen.map(([text]) => text)).toEqual(readsUnclassed ? ["known"] : []);
+      const reads = (origin: string | null) =>
+        mayRead(reader, { ...labels, origins: [origin] }, CLASSES);
+      expect(seen.map(([text]) => text).sort()).toEqual([
+        ...(reads(null) ? ["known unclassed"] : []),
+        ...(reads("sealed") ? ["of a deleted profile", "of a profile unclassed since"] : []),
+      ]);
     }
-    expect(
-      mayRead({ scope: null, speakerClass: null }, { ...labels, origins: [null] }, CLASSES),
-    ).toBe(true);
+    const [outsider, insider] = [null, "sealed"].map((speakerClass) => ({
+      scope: null,
+      speakerClass,
+    }));
+    expect(outsider && mayRead(outsider, { ...labels, origins: ["sealed"] }, CLASSES)).toBe(false);
+    expect(insider && mayRead(insider, { ...labels, origins: ["sealed"] }, CLASSES)).toBe(true);
   });
 });

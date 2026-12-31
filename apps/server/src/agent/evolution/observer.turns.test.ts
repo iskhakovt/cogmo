@@ -16,6 +16,7 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockProvider, mockResolver, mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { messages, steeringRules } from "../store/schema.js";
 import { type ObserverRun, observerSteps, runObserver } from "./observer.js";
@@ -137,23 +138,29 @@ async function seedTurn(
   reply: string,
   cursor: string = randomUUID(),
   createdAt: Date = new Date(),
+  origin: MemoryOrigin = { kind: "unclassed" },
 ): Promise<string> {
-  await db.insert(messages).values(
-    [
-      { role: "user" as const, content: userText },
-      { role: "assistant" as const, content: reply },
-    ].map((m) => ({
-      conversationId: seeded.conversationId,
-      role: m.role,
-      content: [{ type: "text" as const, text: m.content }],
-      profileId: seeded.profileId,
-      model: "m",
-      lastInboundMessageId: cursor,
-      firstInboundMessageId: null,
-      outputTokens: -1,
-      createdAt,
-    })),
-  );
+  const rows = await db
+    .insert(messages)
+    .values(
+      [
+        { role: "user" as const, content: userText },
+        { role: "assistant" as const, content: reply },
+      ].map((m) => ({
+        conversationId: seeded.conversationId,
+        role: m.role,
+        content: [{ type: "text" as const, text: m.content }],
+        profileId: seeded.profileId,
+        model: "m",
+        lastInboundMessageId: cursor,
+        firstInboundMessageId: null,
+        outputTokens: -1,
+        createdAt,
+      })),
+    )
+    .returning({ id: messages.id });
+  const { id } = expectDefined(rows[0], "the user row");
+  await tx((trx) => store.recordTurnOrigin(trx, id, origin));
   return cursor;
 }
 
@@ -374,6 +381,54 @@ describe("runObserver over the facts it has already retained", () => {
 
     expect(memoryMessages(provider)).toEqual([
       "<earlier_conversation>\nUser: And Porto?\n\nAssistant: Porto sits on the Douro.\n</earlier_conversation>\n\n<turn>\nUser: And Braga?\n\nAssistant: Braga is the oldest city.\n</turn>",
+    ]);
+  });
+
+  it.each<{ before: MemoryOrigin; now: MemoryOrigin }>([
+    { before: { kind: "class", name: "sealed" }, now: { kind: "unclassed" } },
+    { before: { kind: "class", name: "sealed" }, now: { kind: "class", name: "open" } },
+    { before: { kind: "unknown" }, now: { kind: "unknown" } },
+  ])(
+    "sends no earlier turn as context for another's words: $before.kind before $now.kind",
+    async ({ before, now }) => {
+      const seeded = await seedConversation();
+      const event = { data: { conversationId: seeded.conversationId } };
+      const say = (text: string, origin: MemoryOrigin) =>
+        seedTurn(seeded, text, "Noted.", randomUUID(), new Date(), origin);
+      await say("Tell me about Lisbon.", before);
+      await say("And Braga?", now);
+      const provider = scriptedProvider([]);
+
+      await fire(event, deps(provider), { triggeredBy: "idle", runId: "run-1" });
+
+      const about = memoryMessages(provider).filter((m) => m.includes("And Braga?"));
+      expect(about).toEqual(["<turn>\nUser: And Braga?\n\nAssistant: Noted.\n</turn>"]);
+    },
+  );
+
+  it("gives each turn's facts the class it was spoken under, whatever the profile has since", async () => {
+    const seeded = await seedConversation();
+    const event = { data: { conversationId: seeded.conversationId } };
+    const say = (origin: MemoryOrigin) =>
+      seedTurn(seeded, "My homelab IP is 10.0.10.10.", "Noted.", randomUUID(), new Date(), origin);
+    await say({ kind: "class", name: "sealed" });
+    await say({ kind: "unclassed" });
+    await say({ kind: "unknown" });
+    const memory = { retainBatch: vi.fn().mockResolvedValue(undefined) };
+
+    await fire(
+      event,
+      deps(
+        scriptedProvider([], () => [HOMELAB_FACT]),
+        memory,
+      ),
+      { triggeredBy: "idle", runId: "run-1" },
+    );
+
+    expect(retained(memory).map((i) => i.tags?.slice(3))).toEqual([
+      ["profile_class:sealed"],
+      ["origin:unclassed"],
+      [],
     ]);
   });
 

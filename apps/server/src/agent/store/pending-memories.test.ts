@@ -4,9 +4,11 @@ import type { Database, Transactor } from "../../db/index.js";
 import { seedUser } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import { DrizzlePendingMemoryStore } from "./pending-memories.js";
 import { DrizzleProfileClassStore } from "./profile-classes.js";
 import { DrizzleProfileStore } from "./profiles.js";
+import { pendingMemories } from "./schema.js";
 
 let db: Database;
 let tx: Transactor;
@@ -29,6 +31,37 @@ afterAll(async () => {
 
 describe("DrizzlePendingMemoryStore", () => {
   describe("pending_memories", () => {
+    /** A profile of `userId`, who has a class `general`. */
+    async function stagingProfile(userId: string) {
+      await tx((trx) =>
+        profileClassStore
+          .createProfileClass(trx, { userId, name: "general", description: "x" })
+          .then(expectOk),
+      );
+      return tx((trx) =>
+        profileStore
+          .createProfile(trx, { userId, name: "p", basePrompt: "p", model: "m", toolSet: [] })
+          .then(expectOk),
+      );
+    }
+
+    async function stageOf(userId: string, profileId: string, origin: MemoryOrigin) {
+      await tx((trx) =>
+        store.stagePendingMemory(trx, {
+          userId,
+          profileId,
+          origin,
+          content: "a fact",
+          source: "live_retain",
+        }),
+      );
+    }
+
+    async function staged(userId: string) {
+      const rows = await tx((trx) => store.getPendingMemories(trx, userId));
+      return rows.map(({ origin, profileId }) => ({ origin, profileId }));
+    }
+
     it("stages a row with content + source and returns its id", async () => {
       const userId = await seedUser(tx);
 
@@ -51,7 +84,7 @@ describe("DrizzlePendingMemoryStore", () => {
         content: "homelab IP is 10.0.10.10",
         context: null,
         source: "live_retain",
-        origin: { kind: "unknown" },
+        origin: { kind: "unclassed" },
         skillName: null,
       });
       expect(rows[0]!.createdAt).toBeInstanceOf(Date);
@@ -82,65 +115,37 @@ describe("DrizzlePendingMemoryStore", () => {
       expect(nameless.source).toBe("skill");
     });
 
-    it("getPendingMemories surfaces the staging profile's CURRENT class via JOIN", async () => {
-      // Regression for the speaker-isolation leak: rows staged by
-      // profile A must drain with A's class, not the class of whichever
-      // conversation triggered the Observer fire. The JOIN reads the
-      // profile's current class so a class rename re-flows pending rows
-      // without a backfill.
+    it.each<MemoryOrigin>([
+      { kind: "class", name: "intimate" },
+      { kind: "unclassed" },
+      { kind: "unknown" },
+    ])("keeps the origin a row was staged with: $kind", async (origin) => {
       const userId = await seedUser(tx);
-      // Seed a class and a profile bound to it.
-      await tx((trx) =>
-        profileClassStore
-          .createProfileClass(trx, {
-            userId,
-            name: "intimate",
-            description: "for emotional / relationship topics",
-          })
-          .then(expectOk),
-      );
-      const profile = await tx((trx) =>
-        profileStore
-          .createProfile(trx, {
-            userId,
-            name: "intimate-profile",
-            basePrompt: "p",
-            model: "m",
-            toolSet: [],
-          })
-          .then(expectOk),
-      );
-      await tx((trx) => profileStore.setProfileClass(trx, profile.id, "intimate").then(expectOk));
+      const profile = await stagingProfile(userId);
+      await stageOf(userId, profile.id, origin);
 
-      // Stage a pending row tied to that profile.
-      await tx((trx) =>
-        store.stagePendingMemory(trx, {
-          userId,
-          profileId: profile.id,
-          origin: { kind: "unclassed" },
-          content: "we made up after the argument",
-          source: "live_retain",
-        }),
-      );
-      // And another with no profile lineage (migration-style).
-      await tx((trx) =>
-        store.stagePendingMemory(trx, {
-          userId,
-          profileId: null,
-          origin: { kind: "unclassed" },
-          content: "wife's birthday is March 15",
-          source: "migration",
-        }),
-      );
+      // The profile's class is another one by the time the row is read, then none.
+      await tx((trx) => profileStore.setProfileClass(trx, profile.id, "general").then(expectOk));
+      expect(await staged(userId)).toEqual([{ origin, profileId: profile.id }]);
+      await tx((trx) => profileStore.setProfileClass(trx, profile.id, null).then(expectOk));
+      expect(await staged(userId)).toEqual([{ origin, profileId: profile.id }]);
 
-      const rows = await tx((trx) => store.getPendingMemories(trx, userId));
-      expect(rows).toHaveLength(2);
-      const intimate = rows.find((r) => r.content === "we made up after the argument");
-      const legacy = rows.find((r) => r.content === "wife's birthday is March 15");
-      expect(intimate?.origin).toEqual({ kind: "class", name: "intimate" });
-      expect(legacy?.origin).toEqual({ kind: "unknown" });
-      expect(intimate?.profileId).toBe(profile.id);
-      expect(legacy?.profileId).toBeNull();
+      await tx((trx) => profileStore.deleteProfile(trx, profile.id).then(expectOk));
+      expect(await staged(userId)).toEqual([{ origin, profileId: null }]);
+    });
+
+    it("refuses a class's row without the name, and a name on any other", async () => {
+      const userId = await seedUser(tx);
+      const violation = {
+        cause: { message: expect.stringMatching(/chk_pending_memories_origin/) },
+      };
+      const row = { userId, content: "x", source: "live_retain" as const };
+      await expect(
+        db.insert(pendingMemories).values({ ...row, origin: "class" }),
+      ).rejects.toMatchObject(violation);
+      await expect(
+        db.insert(pendingMemories).values({ ...row, origin: "unclassed", profileClass: "general" }),
+      ).rejects.toMatchObject(violation);
     });
 
     it("getPendingMemories scopes the profile JOIN by user_id — no cross-user class contamination", async () => {
@@ -173,8 +178,8 @@ describe("DrizzlePendingMemoryStore", () => {
       // This shape can't arise via the supported store API, but we simulate
       // it via a raw insert to test the JOIN's defence.
       await db.execute(sql`
-        INSERT INTO pending_memories (user_id, profile_id, content, source)
-        VALUES (${userA}::uuid, ${profileB.id}::uuid, 'cross-user payload', 'live_retain')
+        INSERT INTO pending_memories (user_id, profile_id, content, source, origin)
+        VALUES (${userA}::uuid, ${profileB.id}::uuid, 'cross-user payload', 'live_retain', 'unknown')
       `);
 
       const rows = await tx((trx) => store.getPendingMemories(trx, userA));
@@ -261,85 +266,6 @@ describe("DrizzlePendingMemoryStore", () => {
       const [row] = await tx((trx) => store.getPendingMemories(trx, userId));
       expect(row?.profileId).toBe(org.id);
       expect(row?.origin).toEqual({ kind: "unclassed" });
-    });
-
-    it("getPendingMemories surfaces the staging profile's CURRENT class — re-flows on reassignment", async () => {
-      // Documents the JOIN's read-current-class semantic: the pending
-      // row stores `profile_id`, NOT a snapshot of `profile_class`. So
-      // changing the profile's class (via setProfileClass) before the
-      // drain runs means the row picks up the new class label on its
-      // next read — no backfill of pending rows needed when the user
-      // reorganises which profile belongs to which class.
-      const userId = await seedUser(tx);
-      await tx((trx) =>
-        profileClassStore
-          .createProfileClass(trx, { userId, name: "intimate", description: "x" })
-          .then(expectOk),
-      );
-      await tx((trx) =>
-        profileClassStore
-          .createProfileClass(trx, { userId, name: "general", description: "y" })
-          .then(expectOk),
-      );
-      const profile = await tx((trx) =>
-        profileStore
-          .createProfile(trx, {
-            userId,
-            name: "p",
-            basePrompt: "p",
-            model: "m",
-            toolSet: [],
-          })
-          .then(expectOk),
-      );
-      await tx((trx) => profileStore.setProfileClass(trx, profile.id, "intimate").then(expectOk));
-      await tx((trx) =>
-        store.stagePendingMemory(trx, {
-          userId,
-          profileId: profile.id,
-          origin: { kind: "unclassed" },
-          content: "fact staged under intimate",
-          source: "live_retain",
-        }),
-      );
-      const before = await tx((trx) => store.getPendingMemories(trx, userId));
-      expect(before[0]?.origin).toEqual({ kind: "class", name: "intimate" });
-
-      // Reassign the profile to a different class — the pending row's
-      // profile_id is unchanged, but the JOIN now resolves to "general".
-      await tx((trx) => profileStore.setProfileClass(trx, profile.id, "general").then(expectOk));
-      const after = await tx((trx) => store.getPendingMemories(trx, userId));
-      expect(after[0]?.origin).toEqual({ kind: "class", name: "general" });
-
-      // Clearing the class on the profile makes the row unclassed.
-      await tx((trx) => profileStore.setProfileClass(trx, profile.id, null).then(expectOk));
-      const cleared = await tx((trx) => store.getPendingMemories(trx, userId));
-      expect(cleared[0]?.origin).toEqual({ kind: "unclassed" });
-    });
-
-    it("getPendingMemories doesn't take a row for unclassed once its profile is deleted", async () => {
-      const userId = await seedUser(tx);
-      const profile = await tx((trx) =>
-        profileStore
-          .createProfile(trx, { userId, name: "p", basePrompt: "p", model: "m", toolSet: [] })
-          .then(expectOk),
-      );
-      await tx((trx) =>
-        store.stagePendingMemory(trx, {
-          userId,
-          profileId: profile.id,
-          origin: { kind: "unclassed" },
-          content: "a fact",
-          source: "live_retain",
-        }),
-      );
-      const originNow = async () =>
-        (await tx((trx) => store.getPendingMemories(trx, userId))).map((r) => r.origin);
-      expect(await originNow()).toEqual([{ kind: "unclassed" }]);
-
-      await tx((trx) => profileStore.deleteProfile(trx, profile.id).then(expectOk));
-
-      expect(await originNow()).toEqual([{ kind: "unknown" }]);
     });
 
     it("preserves optional context", async () => {

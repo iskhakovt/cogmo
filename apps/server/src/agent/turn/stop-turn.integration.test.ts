@@ -425,7 +425,8 @@ function writeUserRow(runInTx: Transactor, turn: Stopping, inboundId: string) {
       conversationId: turn.conversationId,
       turnId: turn.turnId,
       generation: 0,
-      origin: { kind: "unclassed" }, row: {
+      origin: { kind: "unclassed" },
+      row: {
         ...turn.prep.stamp,
         model: "user-row-model",
         content: "question 2",

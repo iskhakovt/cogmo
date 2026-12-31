@@ -7,6 +7,7 @@ import type { LlmProvider } from "../../../llm/provider.js";
 import type { MemoryProvider } from "../../../memory/provider.js";
 import { assertStatus, expectDefined } from "../../../test/assertions.js";
 import { mockAgentStore, mockProvider } from "../../../test/factories.js";
+import type { MemoryOrigin } from "../../memory-tags.js";
 import type {
   AgentStore,
   MemoryRule,
@@ -103,6 +104,9 @@ const TRIP = {
   evidence: "off to Lisbon next week",
 };
 
+/** Whose words the turn holds. */
+const ORIGIN: MemoryOrigin = { kind: "class", name: "assistant" };
+
 function answering(memories: ReadonlyArray<Record<string, unknown>>): LlmProvider {
   return mockProvider({
     chat: vi.fn().mockResolvedValue({
@@ -155,6 +159,7 @@ function setup(opts: {
     ...rowStore(opts.row ?? { status: "pending", attempts: 0 }),
     getMemoryRules: vi.fn().mockResolvedValue(opts.rules ?? []),
     listTurnMessages: vi.fn().mockResolvedValue(turnRows([])),
+    getTurnOrigins: vi.fn().mockResolvedValue(new Map([[CURSOR, ORIGIN]])),
     ...opts.store,
   });
   const memory = mock<Pick<MemoryProvider, "retainBatch">>();
@@ -413,7 +418,7 @@ describe("observeTurnMemories", () => {
     expect(store.transitionPendingTurn).not.toHaveBeenCalled();
     const [, items] = expectDefined(memory.retainBatch.mock.calls[0], "the retain");
     expect(items.map((i) => i.content)).toEqual([NAS.fact]);
-    expect(items[0]?.tags).toContain("profile_class:researcher");
+    expect(items[0]?.tags).toContain("profile_class:assistant");
     expect(store.transitionExtractedTurn).toHaveBeenCalledWith(FAKE_TX, {
       id: "obs-1",
       to: "applied",
