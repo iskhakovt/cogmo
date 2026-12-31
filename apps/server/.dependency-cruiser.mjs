@@ -12,6 +12,7 @@
 // That mode never adds an entry. Don't edit the file by hand.
 
 const STORES = "/store/";
+const SCHEMA_BARREL = "^src/db/schemas\\.ts$";
 const WIRING = "^src/(boot/|main\\.ts$|db/schemas\\.ts$|temporal/workflows\\.ts$)";
 
 /** Each vendor library, and the files that adapt it. Temporal is imported beside use cases on purpose. */
@@ -68,7 +69,8 @@ export default {
       severity: "error",
       from: {
         path: "^src/(agent|skills|mcp|secrets|voice|liveness|serve|transport)/",
-        pathNot: "^src/transport/adapters/",
+        // Not features: stores, and transport's adapters and entry points.
+        pathNot: [STORES, "^src/transport/(adapters/|namespaces/|(registry|transport)\\.ts$)"],
       },
       to: { path: "^src/(cli|setup|web|boot|transport/adapters)/" },
     },
@@ -76,8 +78,8 @@ export default {
       name: "schema-in-stores",
       comment: "A schema file's tables are read by stores, of any module.",
       severity: "error",
-      from: { pathNot: [STORES, "^src/db/schemas\\.ts$"] },
-      to: { path: "/store/schema[./]" },
+      from: { pathNot: [STORES, SCHEMA_BARREL] },
+      to: { path: ["/store/schema[./]", SCHEMA_BARREL] },
     },
   ],
   options: {

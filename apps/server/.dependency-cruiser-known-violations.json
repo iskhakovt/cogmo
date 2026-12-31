@@ -140,20 +140,6 @@
     }
   },
   {
-    "type": "dependency",
-    "from": "src/transport/registry.ts",
-    "to": "src/transport/adapters/index.ts",
-    "unresolvedTo": "./adapters/index.js",
-    "dependencyTypes": [
-      "local",
-      "require"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "features-inward"
-    }
-  },
-  {
     "type": "cycle",
     "from": "src/sandbox/index.ts",
     "to": "src/sandbox/supervisor.ts",
@@ -327,6 +313,48 @@
   },
   {
     "type": "dependency",
+    "from": "src/db/index.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "./schemas.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/seed.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "./db/schemas.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/index.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "../db/schemas.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
     "from": "src/setup/reset.ts",
     "to": "src/secrets/store/schema.ts",
     "unresolvedTo": "../secrets/store/schema.js",
@@ -372,6 +400,20 @@
     "from": "src/setup/wizard/image-providers.ts",
     "to": "src/agent/store/schema.ts",
     "unresolvedTo": "../../agent/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/skills/egress/proxy-lock.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "../../db/schemas.js",
     "dependencyTypes": [
       "local",
       "require"
