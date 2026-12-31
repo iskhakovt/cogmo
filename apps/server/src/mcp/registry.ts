@@ -154,11 +154,15 @@ export class McpRegistryImpl implements McpRegistry {
         mcpDescriptorToToolSpec({
           server,
           pin,
-          checkDefinition: (connection) =>
+          checkDefinition: (connection, signal) =>
             checkToolDefinition(
               { store: this.#store, runInTx: this.#runInTx, timeoutMs: this.#callTimeoutMs },
               connection,
-              { serverId: server.id, toolName: pin.toolName },
+              {
+                serverId: server.id,
+                toolName: pin.toolName,
+                ...(signal !== undefined && { signal }),
+              },
             ),
           pool: this.#pool,
           timeoutMs: this.#callTimeoutMs,

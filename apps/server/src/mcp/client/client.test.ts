@@ -370,6 +370,20 @@ describe("SdkMcpConnection", () => {
     expect(page).toHaveBeenCalledTimes(100);
   });
 
+  it("asks for no further page once the caller aborts", async () => {
+    const caller = new AbortController();
+    const page = vi.fn(() => {
+      caller.abort(new Error("cancelled"));
+      return { names: ["a"], nextCursor: "again" };
+    });
+    const conn = await listingConnection(page);
+
+    await expect(conn.listTools({ timeoutMs: 1000, signal: caller.signal })).rejects.toThrow(
+      /cancelled/,
+    );
+    expect(page).toHaveBeenCalledOnce();
+  });
+
   it("rejects callTool / listTools after close", async () => {
     const client = fakeClient();
     const transport = fakeTransport();

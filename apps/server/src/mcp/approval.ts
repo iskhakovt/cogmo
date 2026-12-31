@@ -27,13 +27,36 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
-/** A listed tool as a pin holds it. */
+/** `text` with what Postgres's `jsonb` can't hold, NUL and lone surrogates, as U+FFFD. */
+function storableText(text: string): string {
+  return text.replaceAll("\0", "\ufffd").toWellFormed();
+}
+
+function storable(value: unknown): unknown {
+  if (typeof value === "string") return storableText(value);
+  if (Array.isArray(value)) return value.map(storable);
+  return isRecord(value) ? storableRecord(value) : value;
+}
+
+function storableRecord(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [storableText(key), storable(value)]),
+  );
+}
+
+/**
+ * A listed tool as a pin holds it. The model is offered the pin, so it reads
+ * the same replacements the owner does.
+ */
 export function pinnedTool({
   name,
   description,
   inputSchema,
 }: McpToolDescriptor): PinnedToolSnapshot {
-  const schemaSnapshot = { description, inputSchema };
+  const schemaSnapshot = {
+    description: storableText(description),
+    inputSchema: storableRecord(inputSchema),
+  };
   return { toolName: name, schemaHash: hashToolSchema(schemaSnapshot), schemaSnapshot };
 }
 
@@ -53,10 +76,19 @@ function changedLines(path: string, before: unknown, after: unknown): string[] {
   if (JSON.stringify(before) === JSON.stringify(after)) return [];
   if (isRecord(before) && isRecord(after)) {
     return R.unique([...Object.keys(before), ...Object.keys(after)]).flatMap((key) =>
-      changedLines(path === "" ? key : `${path}.${key}`, own(before, key), own(after, key)),
+      changedLines(
+        path === "" ? segment(key) : `${path}.${segment(key)}`,
+        own(before, key),
+        own(after, key),
+      ),
     );
   }
   return [`${visible(path)}\n  was: ${shown(before)}\n  now: ${shown(after)}`];
+}
+
+/** A path's part: quoted unless it is a plain name, so that no key reads as two. */
+function segment(key: string): string {
+  return /^[\w$-]+$/.test(key) ? key : JSON.stringify(key);
 }
 
 /** The key's value, or undefined when it is only inherited, as `constructor` is. */

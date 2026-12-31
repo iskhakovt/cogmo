@@ -28,8 +28,11 @@ export interface McpToolAdapterOptions {
   server: McpServer;
   /** The approved definition, which the model is offered. */
   pin: PinnedToolSnapshot;
-  /** Whether the server still lists the definition the owner approved. */
-  checkDefinition(connection: McpConnection): Promise<Result<DefinitionVerdict, McpSessionEnded>>;
+  /** Whether the server still lists the definition the owner approved. `signal` cancels the check. */
+  checkDefinition(
+    connection: McpConnection,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<DefinitionVerdict, McpSessionEnded>>;
   pool: McpConnectionPool;
   /** Per-call timeout in ms, passed straight through to the SDK. */
   timeoutMs: number;
@@ -72,7 +75,7 @@ async function callTool(
   input: Record<string, unknown>,
   ctx: ToolCallContext | undefined,
 ): Promise<Result<ToolOutcome, McpSessionEnded>> {
-  const refused = await refusedDefinition(opts, connection);
+  const refused = await refusedDefinition(opts, connection, ctx?.signal);
   if (refused.isErr()) return err(refused.error);
   if (refused.value !== null) return ok(reject(refused.value));
   ctx?.signal.throwIfAborted();
@@ -99,11 +102,13 @@ async function callTool(
 async function refusedDefinition(
   { checkDefinition, server, pin }: McpToolAdapterOptions,
   connection: McpConnection,
+  signal: AbortSignal | undefined,
 ): Promise<Result<string | null, McpSessionEnded>> {
   let verdict: Result<DefinitionVerdict, McpSessionEnded>;
   try {
-    verdict = await checkDefinition(connection);
+    verdict = await checkDefinition(connection, signal);
   } catch (e) {
+    signal?.throwIfAborted();
     logger.warn({ err: loggableError(e), serverId: server.id }, "listing MCP tools failed");
     return ok(
       `the tool did not run: Cogmo couldn't check that its definition is still the approved one: ${externalContent(describeError(e))}`,
@@ -116,6 +121,11 @@ async function refusedDefinition(
         "changed",
         () =>
           `the tool did not run: this is no longer the definition your user approved. Tell your user, who can see what changed and approve it with /mcp approve ${server.name} ${pin.toolName}. The server's other tools still work.`,
+      )
+      .with(
+        "unrecorded",
+        () =>
+          "the tool did not run: Cogmo couldn't read whether your user approved it. That is a problem in Cogmo, not in the server or your call.",
       )
       .with("withdrawn", () => "the tool did not run: your user no longer allows it")
       .with("gone", () => "the tool did not run: the MCP server no longer lists it")

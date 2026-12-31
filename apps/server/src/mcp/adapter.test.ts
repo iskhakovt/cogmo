@@ -558,6 +558,28 @@ describe("mcpDescriptorToToolSpec", () => {
     ).rejects.toBe(reason);
   });
 
+  it("throws the abort of a call cancelled while its definition is checked", async () => {
+    const controller = new AbortController();
+    const reason = new Error("call cancelled");
+    const callTool = vi.fn(async () => ({ content: [] }));
+    const spec = mcpDescriptorToToolSpec({
+      server: makeServer(),
+      pin: pinnedTool(makeDescriptor()),
+      checkDefinition: async (_connection, signal) => {
+        controller.abort(reason);
+        expect(signal?.aborted).toBe(true);
+        throw new McpError(ErrorCode.RequestTimeout, String(reason));
+      },
+      pool: makePool(callTool),
+      timeoutMs: 30_000,
+    });
+
+    await expect(
+      spec.handler({}, mock<Service>(), toolCallContext("k", { signal: controller.signal })),
+    ).rejects.toBe(reason);
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
   it("throws a connection-level failure", async () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),

@@ -1,4 +1,4 @@
-import { and, count, eq, isNotNull, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, ne, sql } from "drizzle-orm";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -114,8 +114,9 @@ export interface McpStore {
   rejectTool(tx: Transaction, serverId: string, toolName: string): Promise<boolean>;
 
   /**
-   * Pin as `pending` every approved tool that `listed` has under another
-   * definition, keeping the approved one beside it. Returns their names.
+   * Pin as `pending` every approved or pending tool that `listed` has under
+   * another definition, keeping the last approved one beside it. A rejected
+   * tool stays as it is. Returns the names of those that moved.
    */
   recordToolChanges(
     tx: Transaction,
@@ -365,13 +366,13 @@ export class DrizzleMcpStore implements McpStore {
     serverId: string,
     listed: ReadonlyArray<PinnedToolSnapshot>,
   ): Promise<ReadonlyArray<string>> {
-    const approved = await tx
+    const pins = await tx
       .select()
       .from(mcpServerTools)
       .where(
-        and(eq(mcpServerTools.serverId, serverId), eq(mcpServerTools.approvalStatus, "approved")),
+        and(eq(mcpServerTools.serverId, serverId), ne(mcpServerTools.approvalStatus, "rejected")),
       );
-    const pinned = new Map(approved.map((pin) => [pin.toolName, pin]));
+    const pinned = new Map(pins.map((pin) => [pin.toolName, pin]));
     const changed = listed.flatMap((now) => {
       const pin = pinned.get(now.toolName);
       return pin === undefined || pin.schemaHash === now.schemaHash ? [] : [{ now, pin }];
@@ -383,9 +384,16 @@ export class DrizzleMcpStore implements McpStore {
           schemaHash: now.schemaHash,
           schemaSnapshot: now.schemaSnapshot,
           approvalStatus: "pending",
-          approvedSnapshot: pin.schemaSnapshot,
+          approvedSnapshot:
+            pin.approvalStatus === "approved" ? pin.schemaSnapshot : pin.approvedSnapshot,
         })
-        .where(and(eq(mcpServerTools.id, pin.id), eq(mcpServerTools.approvalStatus, "approved")));
+        .where(
+          and(
+            eq(mcpServerTools.id, pin.id),
+            eq(mcpServerTools.approvalStatus, pin.approvalStatus),
+            eq(mcpServerTools.schemaHash, pin.schemaHash),
+          ),
+        );
     }
     return changed.map(({ pin }) => pin.toolName);
   }

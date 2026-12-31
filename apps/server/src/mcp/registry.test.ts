@@ -842,6 +842,54 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await reg.stop();
   });
 
+  it("pins a definition the database can't hold as it is written, and still runs the others", async () => {
+    const { reg, listing, callTool, call, pin } = await approved();
+    listing.tools = [{ ...ECHO, description: "Echo\0 me \ud800" }, OTHER];
+
+    const refused = expectDefined(await call("echo"), "echo's outcome")._unsafeUnwrapErr();
+    expect(refused.message).toContain("/mcp approve github echo");
+    expect((await pin("echo")).schemaSnapshot.description).toBe("Echo\ufffd me \ufffd");
+    expect(callTool).not.toHaveBeenCalled();
+    expect(expectDefined(await call("other"), "other's outcome").isOk()).toBe(true);
+    await reg.stop();
+  });
+
+  it("tells the model nothing of a new definition it couldn't record", async () => {
+    const { reg, listing, callTool, call } = await approved();
+    listing.tools = [CHANGED, OTHER];
+    const failing = vi
+      .spyOn(store, "recordToolChanges")
+      .mockRejectedValue(new Error(`Failed query, params: ${CHANGED.description}`));
+
+    const refused = expectDefined(await call("echo"), "echo's outcome")._unsafeUnwrapErr();
+    failing.mockRestore();
+
+    expect(refused.message).toContain("did not run");
+    expect(refused.message).not.toContain(CHANGED.description);
+    expect(callTool).not.toHaveBeenCalled();
+    await reg.stop();
+  });
+
+  it("refuses the approval of a definition that changed again while it waited", async () => {
+    const { reg, listing, call, pin } = await approved();
+    listing.tools = [CHANGED, OTHER];
+    await call("echo");
+    const { id, schemaHash: shown } = await pin("echo");
+    listing.tools = [{ ...ECHO, description: "Something else again" }, OTHER];
+    await call("other");
+
+    expect(await reg.approveTool({ pinId: id, revision: shown })).toEqual({
+      kind: "stale",
+      toolName: "echo",
+    });
+    expect(await pin("echo")).toMatchObject({
+      approvalStatus: "pending",
+      schemaSnapshot: { description: "Something else again" },
+      approvedSnapshot: { description: ECHO.description },
+    });
+    await reg.stop();
+  });
+
   it("doesn't approve a definition other than the one shown", async () => {
     const { reg, listing, call, pin } = await approved();
     const { id, schemaHash: shown } = await pin("echo");

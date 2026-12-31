@@ -4,6 +4,7 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { err, ok, type Result } from "neverthrow";
@@ -32,10 +33,11 @@ export interface McpConnection {
   ): Promise<Result<unknown, McpSessionEnded>>;
   /**
    * Every tool the server offers, across the pages of `tools/list`. Each page
-   * has `timeoutMs`.
+   * has `timeoutMs`; `signal` cancels the page in flight and those after it.
    */
   listTools(opts: {
     timeoutMs: number;
+    signal?: AbortSignal;
   }): Promise<Result<readonly McpToolDescriptor[], McpSessionEnded>>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
@@ -143,10 +145,16 @@ export class SdkMcpConnection implements McpConnection {
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<unknown> {
     const params = { name, arguments: (input ?? {}) as Record<string, unknown> };
+    return this.#request(opts, (options) => this.#client.callTool(params, undefined, options));
+  }
+
+  /** `send` under the caller's timeout and signal. */
+  async #request<T>(
+    opts: { timeoutMs: number; signal?: AbortSignal },
+    send: (options: RequestOptions) => Promise<T>,
+  ): Promise<T> {
     const caller = opts.signal;
-    if (caller === undefined) {
-      return this.#client.callTool(params, undefined, { timeout: opts.timeoutMs });
-    }
+    if (caller === undefined) return send({ timeout: opts.timeoutMs });
     // The SDK never removes the abort listener it adds, and on an abort after
     // the request settled it cancels the settled request; it gets a signal of
     // its own, which the caller's abort reaches only while the request runs.
@@ -155,10 +163,7 @@ export class SdkMcpConnection implements McpConnection {
     caller.addEventListener("abort", relay, { once: true });
     if (caller.aborted) relay();
     try {
-      return await this.#client.callTool(params, undefined, {
-        timeout: opts.timeoutMs,
-        signal: request.signal,
-      });
+      return await send({ timeout: opts.timeoutMs, signal: request.signal });
     } finally {
       caller.removeEventListener("abort", relay);
     }
@@ -166,17 +171,23 @@ export class SdkMcpConnection implements McpConnection {
 
   async listTools(opts: {
     timeoutMs: number;
+    signal?: AbortSignal;
   }): Promise<Result<readonly McpToolDescriptor[], McpSessionEnded>> {
-    return this.#inSession(() => this.#listTools(opts.timeoutMs));
+    return this.#inSession(() => this.#listTools(opts));
   }
 
-  async #listTools(timeoutMs: number): Promise<readonly McpToolDescriptor[]> {
+  async #listTools(opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<readonly McpToolDescriptor[]> {
     const pages: McpToolDescriptor[][] = [];
     let cursor: string | undefined;
     while (pages.length < MAX_TOOL_PAGES) {
-      const result = await this.#client.listTools(cursor === undefined ? {} : { cursor }, {
-        timeout: timeoutMs,
-      });
+      opts.signal?.throwIfAborted();
+      const params = cursor === undefined ? {} : { cursor };
+      const result = await this.#request(opts, (options) =>
+        this.#client.listTools(params, options),
+      );
       pages.push(
         result.tools.map((t) => ({
           name: t.name,

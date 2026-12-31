@@ -102,12 +102,28 @@ describe("describeToolChange", () => {
     ]);
   });
 
+  it("tells a property whose name holds dots from a nested one", () => {
+    const paths = [{ "a.properties.b": 1 }, { a: { properties: { b: 1 } } }].map((properties) =>
+      describeToolChange(
+        { description: "a", inputSchema: { properties: { a: { properties: {} } } } },
+        {
+          description: "a",
+          inputSchema: { properties: { a: { properties: {} }, ...properties } },
+        },
+      ).map((line) => line.split("\n")[0]),
+    );
+    expect(paths).toEqual([
+      ['inputSchema.properties."a.properties.b"'],
+      ["inputSchema.properties.a.properties.b"],
+    ]);
+  });
+
   it("shows characters that would be invisible, in names and in text", () => {
     const [text, name] = describeToolChange(
       { description: "a", inputSchema: {} },
       { description: "a\u200b\u{e0041}\u3164\u00a0b", inputSchema: { "x\u202e\n  now: y": 1 } },
     );
     expect(text).toContain('now: "a\\u{200b}\\u{e0041}\\u{3164}\\u{a0}b"');
-    expect(name).toContain("inputSchema.x\\u{202e}\\u{a}  now: y\n  was: (not there)");
+    expect(name).toContain('inputSchema."x\\u{202e}\\n  now: y"\n  was: (not there)');
   });
 });

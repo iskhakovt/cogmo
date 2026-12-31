@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { loggableError } from "../util/loggable-error.js";
 import { pinnedTool } from "./approval.js";
 import type { McpConnection } from "./client/client.js";
 import type { PinnedToolSnapshot } from "./config.js";
@@ -14,6 +15,8 @@ export type DefinitionVerdict =
   | "changed"
   /** The owner rejected the tool, or its server is gone. */
   | "withdrawn"
+  /** The database couldn't be read or written, so nothing is known of the approval. */
+  | "unrecorded"
   /** The server no longer lists the tool. */
   | "gone";
 
@@ -31,24 +34,23 @@ const MAX_LISTINGS = 3;
  * List the server's tools and hold them against their pins, before a call of
  * `toolName` (design/integrations/mcp.md → Schema pins). Every approved tool
  * listed under another definition goes back to `pending`, called or not.
- * Throws what a failed listing throws.
+ * Throws what a failed listing throws; `signal` cancels the listing.
  */
 export async function checkToolDefinition(
   deps: DefinitionCheckDeps,
   connection: McpConnection,
-  { serverId, toolName }: { serverId: string; toolName: string },
+  { serverId, toolName, signal }: { serverId: string; toolName: string; signal?: AbortSignal },
 ): Promise<Result<DefinitionVerdict, McpSessionEnded>> {
-  const listed = await listSettled(connection, deps.timeoutMs);
+  const listed = await listSettled(connection, {
+    timeoutMs: deps.timeoutMs,
+    ...(signal !== undefined && { signal }),
+  });
   if (listed.isErr()) return err(listed.error);
-  const { changed, pin } = await deps.runInTx(async (tx) => ({
-    changed: await deps.store.recordToolChanges(tx, serverId, listed.value),
-    pin: await deps.store.getToolPin(tx, serverId, toolName),
-  }));
+  const recorded = await record(deps, serverId, toolName, listed.value);
+  if (recorded === null) return ok("unrecorded");
+  const { changed, pin } = recorded;
   if (changed.length > 0) {
-    logger.warn(
-      { serverId, tools: changed },
-      "MCP tools changed since they were approved; each waits for approval again",
-    );
+    logger.warn({ serverId, tools: changed }, "MCP tools changed; each waits for approval");
   }
   const current = listed.value.find((tool) => tool.toolName === toolName);
   if (current === undefined) return ok("gone");
@@ -57,10 +59,32 @@ export async function checkToolDefinition(
   return ok(approved ? "approved" : "changed");
 }
 
+/**
+ * Pins what changed and reads the called tool's pin; null when the database
+ * failed. Its error quotes the definitions it was given, so it goes to the log,
+ * reduced, and never to the model.
+ */
+async function record(
+  deps: DefinitionCheckDeps,
+  serverId: string,
+  toolName: string,
+  listed: ReadonlyArray<PinnedToolSnapshot>,
+) {
+  try {
+    return await deps.runInTx(async (tx) => ({
+      changed: await deps.store.recordToolChanges(tx, serverId, listed),
+      pin: await deps.store.getToolPin(tx, serverId, toolName),
+    }));
+  } catch (e) {
+    logger.error({ err: loggableError(e), serverId }, "recording changed MCP tools failed");
+    return null;
+  }
+}
+
 /** The server's tools as a listing gives them that no announced change fell into. */
 async function listSettled(
   connection: McpConnection,
-  timeoutMs: number,
+  opts: { timeoutMs: number; signal?: AbortSignal },
 ): Promise<Result<ReadonlyArray<PinnedToolSnapshot>, McpSessionEnded>> {
   let announced = 0;
   const unsubscribe = connection.onToolsChanged(() => {
@@ -69,7 +93,7 @@ async function listSettled(
   try {
     for (let listing = 0; listing < MAX_LISTINGS; listing += 1) {
       const before = announced;
-      const listed = await connection.listTools({ timeoutMs });
+      const listed = await connection.listTools(opts);
       if (listed.isErr() || announced === before) {
         return listed.map((tools) => tools.map(pinnedTool));
       }
