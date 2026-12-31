@@ -41,14 +41,7 @@ describe("originFilter", () => {
       who: "a scope granted a restricted class, on a profile of another",
       of: reader({ grants: ["sealed"], speakerClass: "vault" }),
       admits: ["profile_class:sealed", "profile_class:vault"],
-      denies: undefined,
-    },
-    {
-      // What it admits is also what it denies, so nothing passes.
-      who: "a grant of a class that is gone",
-      of: reader({ grants: ["gone"] }),
-      admits: ["origin:unclassed"],
-      denies: ["origin:unclassed"],
+      denies: [],
     },
     {
       who: "a speaker whose class is gone",
@@ -59,13 +52,22 @@ describe("originFilter", () => {
   ])("states what $who may read", ({ of, admits, denies }) => {
     expect(originFilter(of, CLASSES)).toEqual([
       { tags: admits, match: "any_strict" },
-      ...(denies === undefined ? [] : [{ not: { tags: denies, match: "any" } }]),
+      { not: { tags: ["origin:under-repair", ...denies], match: "any" } },
+    ]);
+  });
+
+  it("admits nothing to a grant of a class that is gone", () => {
+    // What it admits is also what it denies.
+    expect(originFilter(reader({ grants: ["gone"] }), CLASSES)).toEqual([
+      { tags: ["origin:unclassed"], match: "any_strict" },
+      { not: { tags: ["origin:unclassed"], match: "any" } },
     ]);
   });
 
   it("filters by origin for a user with no classes at all", () => {
     expect(originFilter(reader({}), [])).toEqual([
       { tags: ["origin:unclassed"], match: "any_strict" },
+      { not: { tags: ["origin:under-repair"], match: "any" } },
     ]);
   });
 });

@@ -18,12 +18,19 @@ let root: string;
 let dir: string;
 let bank: FakeMemoryBank;
 let store: ReturnType<typeof mockAgentStore>;
+let clock: number;
 
 beforeEach(async () => {
+  clock = Date.parse("2026-07-01T00:00:00Z");
   root = await mkdtemp(join(tmpdir(), "memory-cli-"));
   dir = join(root, "audit");
   bank = new FakeMemoryBank([
-    { id: TURN, tags: LABELS, facts: [{ id: "turn-fact", text: "the secret text" }] },
+    {
+      id: TURN,
+      tags: LABELS,
+      text: "the secret source",
+      facts: [{ id: "turn-fact", text: "the secret text", context: "the secret aside" }],
+    },
     { id: "staged", tags: LABELS, facts: [{ id: "staged-fact", source: "live_retain" }] },
     { id: "classed", tags: [...LABELS, "profile_class:open"], facts: [{ id: "classed-fact" }] },
   ]);
@@ -40,7 +47,7 @@ afterEach(() => rm(root, { recursive: true }));
 
 async function run(...argv: string[]) {
   const { io, out, err } = captureIo();
-  let clock = Date.parse("2026-07-01T00:00:00Z");
+  clock += 60_000;
   const cli = memoryCli(io, async () => ({
     runInTx: fakeRunInTx,
     store,
@@ -121,12 +128,24 @@ describe("cogmo memory review", () => {
     expect(out).toContain(TURN);
     expect(out).not.toContain("secret");
     const file = join(dir, `review-${group}.txt`);
-    expect(await readFile(file, "utf8")).toContain("the secret text");
+    const text = await readFile(file, "utf8");
+    for (const secret of ["the secret text", "the secret aside", "the secret source"]) {
+      expect(text).toContain(secret);
+    }
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(await run("review", "--dir", dir, "--group", group)).toMatchObject({
       code: 1,
       err: `error: ${file} is there already`,
     });
+  });
+
+  it("refuses a document whose text isn't the audited one", async () => {
+    await run("audit", "--dir", dir);
+    bank.documents = bank.documents.map((d) => ({ ...d, contentHash: "hash of other" }));
+    const { code, err } = await run("review", "--dir", dir, "--document", "staged");
+    expect(code).toBe(1);
+    expect(err).toContain("changed since the audit: 1 (staged)");
+    expect(await readdir(dir)).toEqual(["inventory-1.json"]);
   });
 
   it.each([
@@ -168,6 +187,30 @@ describe("cogmo memory decide and repair", () => {
     expect(JSON.parse(await readFile(join(dir, "withheld.json"), "utf8"))).toMatchObject({
       factIds: ["staged-fact"],
     });
+
+    // Another run of the same audit rebuilds nothing; one after a new audit does.
+    const clears = () => bank.calls.filter((c) => c === "clear").length;
+    expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
+    expect(clears()).toBe(1);
+    await run("audit", "--dir", dir);
+    expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
+    expect(clears()).toBe(2);
+  });
+
+  it("asks again about a document that changed after the repair, whose label is the repair's", async () => {
+    await run("audit", "--dir", dir);
+    await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+    await run("decide", "--dir", dir, "--document", TURN, "--origin", "unclassed");
+    expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
+    bank.facts = bank.facts.map((f) =>
+      f.id === "turn-fact" || f.id === "classed-fact" ? { ...f, text: "edited" } : f,
+    );
+
+    const { out } = await run("audit", "--dir", dir);
+
+    expect(out).toContain("2 document(s) need a decision");
+    expect(out.match(/changed_since_decision/g)).toHaveLength(2);
+    expect((await run("repair", "--dir", dir, "--apply")).err).toContain("no decision yet on 2");
   });
 
   it("shows a decision in the next audit", async () => {
@@ -209,6 +252,8 @@ describe("cogmo memory decide and repair", () => {
   it("exits nonzero and names what is wrong when the bank doesn't verify", async () => {
     await run("audit", "--dir", dir);
     await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+    expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
+    await rm(join(dir, "withheld.json"));
     bank.observations.push({ id: "orphan", text: "x", tags: [], sourceIds: [] });
 
     const { code, err } = await run("repair", "--dir", dir, "--apply");

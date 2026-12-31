@@ -3,7 +3,8 @@
  * does (`update_document`, `relabelled_unit_tags`, `_resolve_obs_tags_list`):
  * a relabel gives each fact what its document's tags gained and takes what they
  * lost, deletes the observations built from a fact it moved and queues every
- * fact of them. The model behind it merges all facts of one scope.
+ * fact of them. The model behind it merges all facts of one scope, their texts
+ * included.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -15,6 +16,7 @@ import type {
   BankFact,
   BankObservation,
   BankUnavailable,
+  DocumentText,
   MemoryBank,
 } from "../memory/memory-bank.js";
 import { observationTags } from "./hindsight-model.js";
@@ -25,9 +27,12 @@ export interface SeedDocument {
   /** Omitted: `per_tag`, as facts were retained before they had one origin. */
   scopes?: string;
   createdAt?: string;
+  /** What the facts were extracted from. */
+  text?: string;
   facts: ReadonlyArray<{
     id: string;
     text?: string;
+    context?: string;
     tags?: ReadonlyArray<string>;
     source?: string;
   }>;
@@ -57,8 +62,8 @@ export class FakeMemoryBank implements MemoryBank {
   readonly failing = new Set<string>();
   /** Hindsight takes a request to consolidate and does nothing. */
   idle = false;
-  /** Hindsight answers a request to clear observations and deletes none. */
-  keepObservations = false;
+  /** The model writes what it read of an observation into one that cites only the new fact. */
+  citesOnlyNew = false;
   /** How many of the next requests fail. */
   down = 0;
   /** The consolidation never ends. */
@@ -82,6 +87,7 @@ export class FakeMemoryBank implements MemoryBank {
         id: d.id,
         tags: d.tags,
         observationScopes: d.scopes ?? "per_tag",
+        contentHash: `hash of ${d.text ?? d.id}`,
         createdAt: d.createdAt ?? "2026-06-01T00:00:00Z",
       },
     ];
@@ -93,6 +99,7 @@ export class FakeMemoryBank implements MemoryBank {
           documentId: d.id,
           kind: "world",
           text: f.text ?? `text of ${f.id}`,
+          context: f.context ?? null,
           tags: f.tags ?? d.tags,
           source: f.source ?? "conversation",
           mentionedAt: "2026-06-01T00:00:00Z",
@@ -121,6 +128,16 @@ export class FakeMemoryBank implements MemoryBank {
       documents: this.documents,
       facts: this.facts,
       observations: this.observations,
+    });
+  }
+
+  async readDocument(
+    _bankId: string,
+    documentId: string,
+  ): Promise<Result<DocumentText, BankUnavailable>> {
+    return this.#answer("read document", () => {
+      const hash = this.documents.find((d) => d.id === documentId)?.contentHash ?? null;
+      return { text: hash?.replace("hash of ", "") ?? null, contentHash: hash };
     });
   }
 
@@ -156,12 +173,11 @@ export class FakeMemoryBank implements MemoryBank {
     if (moved.length > 0 && !this.loseSubmissions) this.#open = 1;
   }
 
-  async clearObservations(_bankId: string, factId: string): Promise<Result<void, BankUnavailable>> {
+  async clearObservations(): Promise<Result<void, BankUnavailable>> {
     return this.#answer("clear observations", () => {
-      this.#called(`clear ${factId}`);
-      if (this.keepObservations) return;
-      this.#invalidate([factId]);
-      this.#open = 1;
+      this.#called("clear");
+      this.observations = [];
+      this.facts = this.facts.map((f) => ({ ...f, consolidation: "pending" }));
     });
   }
 
@@ -215,14 +231,17 @@ export class FakeMemoryBank implements MemoryBank {
       typeof scopes === "string" ? scopes : undefined,
     )) {
       const key = [...tags].sort().join();
-      const same = this.observations.find((o) => [...o.tags].sort().join() === key);
+      const same = this.observations.findLast((o) => [...o.tags].sort().join() === key);
       const made: BankObservation = {
         id: `observation-${++this.#made}`,
-        text: `an observation of ${key}`,
+        text: R.unique([...(same?.text.split("; ") ?? []), fact.text]).join("; "),
         tags,
-        sourceIds: R.unique([...(same?.sourceIds ?? []), fact.id]),
+        sourceIds: this.citesOnlyNew ? [fact.id] : R.unique([...(same?.sourceIds ?? []), fact.id]),
       };
-      this.observations = [...this.observations.filter((o) => o !== same), made];
+      this.observations = [
+        ...this.observations.filter((o) => this.citesOnlyNew || o !== same),
+        made,
+      ];
     }
   }
 }

@@ -6,7 +6,7 @@
  */
 
 import type { TagGroup } from "../memory/provider.js";
-import { originTag, UNCLASSED_ORIGIN } from "./memory-tags.js";
+import { originTag, UNCLASSED_ORIGIN, UNDER_REPAIR } from "./memory-tags.js";
 import type { ProfileClass } from "./store/index.js";
 import type { ProfileMemoryScope } from "./store/schema.js";
 
@@ -39,7 +39,8 @@ function clearedClasses(
 
 /**
  * The origin part of a reader's filter: a leaf for the origins it may read, and
- * one that hides a fact carrying an uncleared restricted class beside them. A
+ * one that hides a fact carrying an uncleared restricted class beside them, or
+ * one a repair is halfway through. A
  * deleted class beside an origin it may read goes unseen, since the registry
  * no longer names it: writers give one origin, so only older facts carry two.
  */
@@ -60,8 +61,6 @@ export function originFilter(
   if (admitted.length === 0) return [...NOTHING];
   return [
     { tags: admitted, match: "any_strict" },
-    ...(denied.length > 0
-      ? [{ not: { tags: denied.map((c) => originTag(c.name)), match: "any" as const } }]
-      : []),
+    { not: { tags: [UNDER_REPAIR, ...denied.map((c) => originTag(c.name))], match: "any" } },
   ];
 }

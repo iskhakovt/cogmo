@@ -93,7 +93,7 @@ async function legacyBank(): Promise<{ bankId: string; args: RepairArgs; before:
     speakers: {},
     ...before,
   };
-  const documents = reviewDocuments(audited);
+  const documents = reviewDocuments(audited, []);
   const decisions = CASES.flatMap((name) => {
     const { decided } = LEGACY[name];
     return decided === undefined
@@ -111,7 +111,21 @@ async function legacyBank(): Promise<{ bankId: string; args: RepairArgs; before:
 }
 
 function deps(over: Partial<RepairDeps> = {}): RepairDeps {
-  return { bank, sleep: (ms) => sleep(ms), now: () => Date.now(), progress: () => {}, ...over };
+  let cleared = false;
+  return {
+    bank,
+    journal: {
+      recordDecision: async () => {},
+      areObservationsCleared: async () => cleared,
+      setObservationsCleared: async (value) => {
+        cleared = value;
+      },
+    },
+    sleep: (ms) => sleep(ms),
+    now: () => new Date(),
+    progress: () => {},
+    ...over,
+  };
 }
 
 /** The cases a reader recalls, by kind of row. */
@@ -152,7 +166,8 @@ describe.concurrent("repairing a bank older than the one-origin rule", () => {
     // As stored: the outsider gets the open half of the fact of two classes.
     expect((await seen(bankId, OUTSIDER)).observations).toContain("both");
 
-    const repaired = expectOk(await repairBank(deps(), args));
+    const run = deps();
+    const repaired = expectOk(await repairBank(run, args));
 
     expect(repaired.relabelled).toBe(CASES.length);
     expect(await seen(bankId, OUTSIDER)).toEqual({ facts: ["plain"], observations: ["plain"] });
@@ -161,12 +176,15 @@ describe.concurrent("repairing a bank older than the one-origin rule", () => {
 
     const after = expectOk(await bank.read(bankId));
     expect(identities(after)).toEqual(identities(before));
+    expect(
+      after.observations.filter((o) => before.observations.some((b) => b.id === o.id)),
+    ).toEqual([]);
     const withheld = after.facts.filter((f) => f.documentId === "gone").map((f) => f.id);
     expect(withheld).not.toHaveLength(0);
     expect([...repaired.withheldFactIds].sort()).toEqual(withheld.sort());
 
     // The second run finds nothing to do and verifies the same bank.
-    expect(expectOk(await repairBank(deps(), args)).relabelled).toBe(0);
+    expect(expectOk(await repairBank(run, args)).relabelled).toBe(0);
     expect(expectOk(await bank.read(bankId))).toEqual(after);
   });
 

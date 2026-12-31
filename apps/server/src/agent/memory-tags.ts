@@ -14,6 +14,12 @@ import type { ClassifiedMemory } from "./evolution/memory-extraction-schema.js";
  */
 export const UNCLASSED_ORIGIN = "origin:unclassed";
 
+/**
+ * On a document while a repair takes its origins apart (`relabelSteps`). No
+ * reader is cleared for a fact that carries it, whatever origins it has beside it.
+ */
+export const UNDER_REPAIR = "origin:under-repair";
+
 /** The tag naming who a fact comes from: a profile class, or null for a profile without one. */
 export function originTag(profileClass: string | null): string {
   return profileClass === null ? UNCLASSED_ORIGIN : `profile_class:${profileClass}`;

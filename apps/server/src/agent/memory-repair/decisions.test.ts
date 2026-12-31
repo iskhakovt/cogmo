@@ -1,53 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { DecisionSchema, decide, decisionOn, parseOrigin } from "./decisions.js";
-import type { ReviewedDocument } from "./review.js";
 
 const NOW = new Date("2026-07-01T00:00:00Z");
 
-function document(id: string, factIds: ReadonlyArray<string>): ReviewedDocument {
-  return {
-    id,
-    facts: factIds.map((factId) => ({
-      id: factId,
-      documentId: id,
-      kind: "world",
-      text: "",
-      tags: [],
-      source: null,
-      mentionedAt: null,
-      occurredStart: null,
-      occurredEnd: null,
-      consolidation: "done",
-    })),
-    origins: [],
-    problem: "no_origin",
-    source: "",
-    speakers: [],
-    createdAt: null,
-    beforeClasses: false,
-  };
-}
-
 describe("decisionOn", () => {
-  const doc = document("d", ["f1", "f2"]);
+  const doc = { id: "d", digest: "as reviewed" };
+  const other = { id: "other", digest: "x" };
 
   it("is the last one made on the document", () => {
     const decisions = [
       decide([doc], "origin:unclassed", NOW),
-      decide([doc, document("other", [])], null, NOW),
-      decide([document("other", [])], "origin:unclassed", NOW),
+      decide([doc, other], null, NOW),
+      decide([other], "origin:unclassed", NOW),
     ];
     expect(decisionOn(doc, decisions)).toEqual({ kind: "withheld" });
     expect(decisionOn(doc, decisions.slice(0, 1))).toEqual({
       kind: "origin",
       origin: "origin:unclassed",
     });
+    expect(decisionOn(doc, decisions.slice(2))).toEqual({ kind: "none" });
   });
 
-  it("holds for the facts it was made on, in any order, and no others", () => {
-    const decisions = [decide([doc], "origin:unclassed", NOW)];
-    expect(decisionOn(document("d", ["f2", "f1"]), decisions).kind).toBe("origin");
-    expect(decisionOn(document("d", ["f1", "f3"]), decisions)).toEqual({ kind: "none" });
+  it("is outdated once the document isn't what the last one was made on", () => {
+    const changed = { ...doc, digest: "changed" };
+    const first = decide([doc], "origin:unclassed", NOW);
+    expect(decisionOn(changed, [first])).toEqual({ kind: "outdated" });
+    expect(decisionOn(doc, [first, decide([changed], null, NOW)])).toEqual({ kind: "outdated" });
   });
 
   it("survives being saved", () => {

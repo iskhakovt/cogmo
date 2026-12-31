@@ -91,7 +91,7 @@ export function memoryCli(io: CliIo, loadDeps: LoadDeps<MemoryCliDeps>) {
         description:
           "List a group's or a document's ids and dates, and write its text to a new file in the audit's directory.",
         args: { dir, group, document },
-        handler: async (args) => review(args, io),
+        handler: async (args) => review(args, await loadDeps(), io),
       }),
       decide: command({
         name: "decide",
@@ -152,7 +152,7 @@ async function openAudit(path: string): Promise<Result<AuditState, AuditDirError
     files,
     inventory: inventory.value,
     decisions: decisions.value,
-    documents: reviewDocuments(inventory.value),
+    documents: reviewDocuments(inventory.value, decisions.value),
   });
 }
 
@@ -183,7 +183,7 @@ async function audit(
     `${inventory.documents.length} documents, ${inventory.facts.length} facts, ${inventory.observations.length} observations of user ${only.id}: ${file}`,
   );
 
-  const documents = reviewDocuments(inventory);
+  const documents = reviewDocuments(inventory, decisions.value);
   const groups = groupDocuments(documents);
   if (groups.length > 0) {
     io.out(
@@ -229,6 +229,7 @@ function groupLine(g: ReviewGroup, decisions: ReadonlyArray<Decision>): string {
 function decisionText(decision: DocumentDecision): string {
   return match(decision)
     .with({ kind: "none" }, () => "-")
+    .with({ kind: "outdated" }, () => "changed since")
     .with({ kind: "withheld" }, () => "withhold")
     .with({ kind: "origin" }, ({ origin }) => origin)
     .exhaustive();
@@ -238,7 +239,12 @@ function undecided(
   documents: ReadonlyArray<ReviewedDocument>,
   decisions: ReadonlyArray<Decision>,
 ): ReadonlyArray<ReviewedDocument> {
-  return documents.filter((d) => d.problem !== null && decisionOn(d, decisions).kind === "none");
+  return documents.filter((d) =>
+    match(decisionOn(d, decisions))
+      .with({ kind: P.union("none", "outdated") }, () => d.problem !== null)
+      .with({ kind: P.union("withheld", "origin") }, () => false)
+      .exhaustive(),
+  );
 }
 
 interface Selection {
@@ -263,14 +269,18 @@ function selected(
   return null;
 }
 
-async function review(args: { dir: string } & Selection, io: CliIo): Promise<number> {
+async function review(
+  args: { dir: string } & Selection,
+  deps: Pick<MemoryCliDeps, "bank">,
+  io: CliIo,
+): Promise<number> {
   if ((args.group === undefined) === (args.document === undefined)) {
     io.err("error: give either --group or --document");
     return EXIT_USAGE;
   }
   const state = await openAudit(args.dir);
   if (state.isErr()) return dirError(state.error, io);
-  const { files, documents, decisions } = state.value;
+  const { files, inventory, documents, decisions } = state.value;
   const chosen = selected(args, documents, io);
   if (chosen === null) return 1;
 
@@ -287,8 +297,17 @@ async function review(args: { dir: string } & Selection, io: CliIo): Promise<num
       ].join("\t"),
     );
   }
-  const name = args.group ?? sha8(chosen.map((d) => d.id).join());
-  const written = await files.writeText(`review-${name}.txt`, chosen.map(documentText).join("\n"));
+  const texts: string[] = [];
+  for (const d of chosen) {
+    const source = await deps.bank.readDocument(inventory.userId, d.id);
+    if (source.isErr()) return repairError(source.error, io);
+    if (source.value.contentHash !== d.contentHash) {
+      return repairError({ kind: "changed_since_audit", ids: [d.id] }, io);
+    }
+    texts.push(documentText(d, source.value.text));
+  }
+  const name = args.group ?? sha8(chosen.map((d) => `${d.id} ${d.digest}`).join());
+  const written = await files.writeText(`review-${name}.txt`, texts.join("\n"));
   if (written.isErr()) return dirError(written.error, io);
   io.out(`The text is in ${written.value}`);
   return 0;
@@ -298,12 +317,21 @@ function sha8(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 8);
 }
 
-function documentText(d: ReviewedDocument): string {
+/** All a reader could be told of a document: its facts, what was said beside them, and its text. */
+function documentText(d: ReviewedDocument, source: string | null): string {
+  const indented = (text: string) => text.replaceAll("\n", "\n    ");
   const facts = d.facts.map((f) => {
     const when = f.occurredStart ?? f.mentionedAt ?? "no date";
-    return `  ${f.id}  ${when}  ${f.tags.join(" ") || "no tags"}\n    ${f.text.replaceAll("\n", "\n    ")}`;
+    return `  ${f.id}  ${when}  ${f.tags.join(" ") || "no tags"}\n    ${indented(f.text)}${
+      f.context === null ? "" : `\n    context: ${indented(f.context)}`
+    }`;
   });
-  return [`${d.id}  written ${d.createdAt ?? "at an unknown time"}`, ...facts, ""].join("\n");
+  return [
+    `${d.id}  written ${d.createdAt ?? "at an unknown time"}`,
+    ...facts,
+    `  source text\n    ${indented(source ?? "not kept by Hindsight")}`,
+    "",
+  ].join("\n");
 }
 
 async function decideOn(
@@ -367,14 +395,29 @@ async function repair(
       const changed = some.filter(([id]) => changing.has(id)).length;
       io.out([origin, some.length, changed].join("\t"));
     }
-    io.out("Nothing was changed. Back up Hindsight, then pass --apply.");
+    io.out(
+      `Nothing was changed. --apply also rebuilds all ${inventory.observations.length} observations. Back up Hindsight, then pass it.`,
+    );
     return 0;
   }
+  const progress = await files.repairProgress();
+  if (progress.isErr()) return dirError(progress.error, io);
+  const { takenAt } = inventory;
+  let observationsCleared =
+    progress.value?.takenAt === takenAt && progress.value.observationsCleared;
   const repaired = await repairBank(
     {
       bank: deps.bank,
       sleep: deps.sleep,
-      now: () => deps.now().getTime(),
+      now: deps.now,
+      journal: {
+        recordDecision: (decision) => files.appendDecision(decision),
+        areObservationsCleared: async () => observationsCleared,
+        setObservationsCleared: async (cleared) => {
+          await files.saveRepairProgress({ takenAt, observationsCleared: cleared });
+          observationsCleared = cleared;
+        },
+      },
       progress: (line) => io.out(line),
     },
     {

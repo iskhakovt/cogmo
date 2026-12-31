@@ -4,6 +4,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type {
@@ -30,6 +31,7 @@ export const InventorySchema = z.object({
         id: z.string(),
         tags: TagsSchema,
         observationScopes: z.union([z.string(), z.array(TagsSchema).readonly()]).nullable(),
+        contentHash: z.string().nullable(),
         createdAt: z.string().nullable(),
       }),
     )
@@ -41,6 +43,7 @@ export const InventorySchema = z.object({
         documentId: z.string().nullable(),
         kind: z.string(),
         text: z.string(),
+        context: z.string().nullable(),
         tags: TagsSchema,
         source: z.string().nullable(),
         mentionedAt: z.string().nullable(),
@@ -75,20 +78,43 @@ export function notQuiet(error: BankError): NotQuiet {
     .exhaustive();
 }
 
-/** The bank's contents, with no operation waiting or running that could still change them. */
+/** The bank's contents while nothing changes them. */
 export async function readQuietBank(
   bank: Pick<MemoryBank, "read" | "countOpenOperations">,
   bankId: string,
 ): Promise<Result<BankContents, NotQuiet>> {
-  const before = await checkQuiet(bank, bankId);
-  if (before.isErr()) return err(before.error);
   const contents = (await bank.read(bankId)).mapErr(notQuiet);
   if (contents.isErr()) return err(contents.error);
-  return (await checkQuiet(bank, bankId)).map(() => contents.value);
+  return (await confirmQuiet(bank, bankId, contents.value)).map(() => contents.value);
+}
+
+/**
+ * Whether `contents`, just read, are the bank's and nothing is about to change
+ * them: no operation is open, and a second read finds the same rows. A write
+ * that ended after the first read left no operation open, and shows only there.
+ */
+export async function confirmQuiet(
+  bank: Pick<MemoryBank, "read" | "countOpenOperations">,
+  bankId: string,
+  contents: BankContents,
+): Promise<Result<void, NotQuiet>> {
+  const quiet = await checkQuiet(bank, bankId);
+  if (quiet.isErr()) return err(quiet.error);
+  const again = (await bank.read(bankId)).mapErr(notQuiet);
+  if (again.isErr()) return err(again.error);
+  return R.isDeepEqual(byId(contents), byId(again.value)) ? ok(undefined) : err({ kind: "busy" });
+}
+
+function byId(bank: BankContents): BankContents {
+  return {
+    documents: R.sortBy(bank.documents, (d) => d.id),
+    facts: R.sortBy(bank.facts, (f) => f.id),
+    observations: R.sortBy(bank.observations, (o) => o.id),
+  };
 }
 
 /** Whether no operation waits or runs. */
-export async function checkQuiet(
+async function checkQuiet(
   bank: Pick<MemoryBank, "countOpenOperations">,
   bankId: string,
 ): Promise<Result<void, NotQuiet>> {

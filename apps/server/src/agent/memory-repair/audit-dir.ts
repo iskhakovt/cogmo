@@ -7,7 +7,7 @@
 import { appendFile, chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { err, ok, type Result } from "neverthrow";
-import type { z } from "zod";
+import { z } from "zod";
 import { type Decision, DecisionSchema } from "./decisions.js";
 import { type Inventory, InventorySchema } from "./inventory.js";
 
@@ -20,6 +20,11 @@ export type AuditDirError =
 
 const INVENTORY = /^inventory-(\d+)\.json$/;
 const DECISIONS = "decisions.jsonl";
+const PROGRESS = "repair.json";
+
+/** Kept for one audit: after another, whatever was cleared before it may have been restored. */
+const ProgressSchema = z.object({ takenAt: z.iso.datetime(), observationsCleared: z.boolean() });
+type Progress = z.infer<typeof ProgressSchema>;
 
 export class AuditDir {
   readonly #dir: string;
@@ -81,6 +86,15 @@ export class AuditDir {
       return err({ kind: "exists", file: join(this.#dir, file) });
     }
     return ok(join(this.#dir, file));
+  }
+
+  async repairProgress(): Promise<Result<Progress | null, AuditDirError>> {
+    const text = await readFile(join(this.#dir, PROGRESS), "utf8").catch(missing);
+    return text === null ? ok(null) : this.#parse(PROGRESS, ProgressSchema, text);
+  }
+
+  async saveRepairProgress(progress: Progress): Promise<void> {
+    await this.writeResult(PROGRESS, progress);
   }
 
   /** Write a repair's result over the last one's; its path. */

@@ -45,7 +45,7 @@ function audited(bank: FakeMemoryBank): Inventory {
 }
 
 function decisions(inventory: Inventory, origins: Record<string, string | null>): Decision[] {
-  const documents = reviewDocuments(inventory);
+  const documents = reviewDocuments(inventory, []);
   return Object.entries(origins).map(([id, origin]) =>
     decide(
       documents.filter((d) => d.id === id),
@@ -60,22 +60,33 @@ const DECIDED = { plain: UNCLASSED, both: SEALED, gone: null, mixed: SEALED };
 function setup() {
   const bank = new FakeMemoryBank(LEGACY);
   let clock = 0;
+  let cleared = false;
+  const recorded: Decision[] = [];
   const deps: RepairDeps = {
     bank,
-    now: () => clock,
+    journal: {
+      recordDecision: async (decision) => {
+        recorded.push(decision);
+      },
+      areObservationsCleared: async () => cleared,
+      setObservationsCleared: async (value) => {
+        cleared = value;
+      },
+    },
+    now: () => new Date(clock),
     sleep: async (ms) => {
       clock += ms;
       bank.tick();
     },
     progress: () => {},
   };
-  return { bank, deps };
+  return { bank, deps, recorded };
 }
 
 const WAIT = { settleMs: 600_000, pollMs: 5_000 };
 
 async function legacyRepair() {
-  const { bank, deps } = setup();
+  const { bank, deps, recorded } = setup();
   const inventory = audited(bank);
   const args = {
     audited: inventory,
@@ -83,7 +94,7 @@ async function legacyRepair() {
     decisions: decisions(inventory, DECIDED),
     ...WAIT,
   };
-  return { bank, deps, args, before: bank.contents() };
+  return { bank, deps, recorded, args, before: bank.contents() };
 }
 
 function tagsByFact(bank: FakeMemoryBank): Record<string, string[]> {
@@ -166,8 +177,10 @@ describe("repairBank", () => {
 
   it("asks again when Hindsight lost the consolidation, and when one failed", async () => {
     const { bank, deps, args } = await legacyRepair();
-    bank.loseSubmissions = true;
     bank.failing.add("plain-1");
+    bank.beforeCall = (call) => {
+      if (call === "clear") bank.failing.add("plain-1");
+    };
 
     expectOk(await repairBank(deps, args));
 
@@ -250,28 +263,28 @@ describe("repairBank", () => {
     expect(tagsByFact(bank)).toEqual(REPAIRED);
   });
 
-  it("fails on a stale observation that three clears leave in place", async () => {
+  it("fails on an observation whose tags aren't its fact's", async () => {
     const { bank, deps, args } = await legacyRepair();
     expectOk(await repairBank(deps, args));
     bank.observations.push({ id: "stale", text: "x", tags: [OPEN], sourceIds: ["sealed-1"] });
-    bank.keepObservations = true;
 
     expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({
       kind: "not_verified",
       issues: [{ kind: "observation_tags", id: "stale" }],
     });
-    expect(bank.calls.filter((c) => c === "clear sealed-1")).toHaveLength(3);
   });
 
-  it("clears an observation that survived with other tags than its facts", async () => {
+  it("deletes observations it finds with other tags than their facts, or no fact", async () => {
     const { bank, deps, args } = await legacyRepair();
-    expectOk(await repairBank(deps, args));
-    bank.observations.push({ id: "stale", text: "x", tags: [OPEN], sourceIds: ["sealed-1"] });
+    bank.observations.push(
+      { id: "stale", text: "x", tags: [OPEN], sourceIds: ["sealed-1"] },
+      { id: "orphan", text: "x", tags: [OPEN], sourceIds: [] },
+    );
 
     expectOk(await repairBank(deps, args));
 
-    expect(bank.calls).toContain("clear sealed-1");
     expect(bank.observations.map((o) => o.id)).not.toContain("stale");
+    expect(bank.observations.map((o) => o.id)).not.toContain("orphan");
   });
 
   it.each([
@@ -279,15 +292,95 @@ describe("repairBank", () => {
     { sources: "one the bank doesn't hold", sourceIds: ["nowhere"] },
   ])("fails on an observation with $sources for a source", async ({ sourceIds }) => {
     const { bank, deps, args } = await legacyRepair();
+    expectOk(await repairBank(deps, args));
     bank.observations.push({ id: "orphan", text: "x", tags: [OPEN], sourceIds });
 
-    const error = (await repairBank(deps, args))._unsafeUnwrapErr();
-
-    expect(error).toEqual({
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({
       kind: "not_verified",
       issues: [{ kind: "observation_sources", id: "orphan" }],
     });
   });
+
+  it("keeps no text that a rebuilt observation took from one of another origin", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.observations.push({
+      id: "stale",
+      text: "text of sealed-1",
+      tags: [...LABELS, UNCLASSED],
+      sourceIds: ["sealed-1"],
+    });
+    bank.citesOnlyNew = true;
+
+    expectOk(await repairBank(deps, args));
+
+    const open = bank.observations.filter((o) => o.tags.includes(UNCLASSED));
+    expect(open).not.toHaveLength(0);
+    expect(open.filter((o) => o.text.includes("sealed"))).toEqual([]);
+  });
+
+  it("deletes the observations again for a decision made after they were rebuilt", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    expectOk(await repairBank(deps, args));
+    const [, ...rest] = args.decisions;
+    const other = [...rest, ...decisions(args.audited, { plain: SEALED })];
+
+    expectOk(await repairBank(deps, { ...args, decisions: other }));
+
+    expect(bank.calls.filter((c) => c === "clear")).toHaveLength(2);
+  });
+
+  it("doesn't delete the rebuilt observations again when a run timed out on them", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.beforeCall = (call) => {
+      bank.stuck = call === "consolidate";
+    };
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toMatchObject({
+      kind: "not_settled",
+    });
+    bank.stuck = false;
+
+    expectOk(await repairBank(deps, args));
+
+    expect(bank.calls.filter((c) => c === "clear")).toHaveLength(1);
+  });
+
+  it("writes down the origin of a document it relabels without a decision, before it does", async () => {
+    const { bank, deps, recorded, args } = await legacyRepair();
+    let atFirstCall: number | undefined;
+    bank.beforeCall = () => {
+      atFirstCall ??= recorded.length;
+    };
+
+    expectOk(await repairBank(deps, args));
+
+    expect(atFirstCall).toBe(1);
+    expect(recorded.map((d) => [d.origin, d.documents.map((x) => x.id)])).toEqual([
+      [SEALED, ["sealed"]],
+    ]);
+  });
+
+  // The relabel reaches whatever the document holds by then, and labels it as decided.
+  it.each(["plain", "sealed"])(
+    "leaves %s undecided when it was replaced just before its relabel",
+    async (id) => {
+      const { bank, deps, recorded, args } = await legacyRepair();
+      bank.beforeCall = (call) => {
+        if (call !== `relabel ${id}`) return;
+        bank.beforeCall = () => {};
+        bank.retain({ id, tags: [...LABELS, SEALED], facts: [{ id: "replaced" }] });
+      };
+      expect((await repairBank(deps, args))._unsafeUnwrapErr()).toMatchObject({
+        kind: "not_verified",
+      });
+
+      const again = { ...args, audited: audited(bank) };
+      const known = [...args.decisions, ...recorded];
+      expect((await repairBank(deps, { ...again, decisions: known }))._unsafeUnwrapErr()).toEqual({
+        kind: "undecided",
+        documentIds: [id],
+      });
+    },
+  );
 
   it("fails when a fact arrives while it runs", async () => {
     const { bank, deps, args } = await legacyRepair();
@@ -315,6 +408,28 @@ describe("repairBank", () => {
       const settled = bank.facts.every((f) => f.consolidation === "done");
       if (bank.calls.length > 0 && settled) await bank.consolidate();
       return contents;
+    };
+
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
+  });
+
+  it("doesn't call a bank verified that a write changed after it was read", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    const count = bank.countOpenOperations.bind(bank);
+    let settled = false;
+    const read = bank.read.bind(bank);
+    bank.read = async () => {
+      const contents = await read();
+      settled = bank.calls.includes("clear") && bank.facts.every((f) => f.consolidation === "done");
+      return contents;
+    };
+    bank.countOpenOperations = async () => {
+      // Began and ended since the read, so no operation is left open.
+      if (settled) {
+        bank.retain({ id: "gone", tags: [...LABELS, UNCLASSED], facts: [{ id: "gone-1" }] });
+        bank.tick();
+      }
+      return count();
     };
 
     expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
@@ -403,6 +518,22 @@ describe("previewRepair", () => {
         bank.facts = bank.facts.map((f) => (f.id === "both-1" ? { ...f, text: "edited" } : f));
       },
       ids: ["both-1"],
+    },
+    {
+      change: "a fact whose context was edited since",
+      by: (bank: FakeMemoryBank) => {
+        bank.facts = bank.facts.map((f) => (f.id === "both-1" ? { ...f, context: "more" } : f));
+      },
+      ids: ["both-1"],
+    },
+    {
+      change: "a document whose text was replaced since",
+      by: (bank: FakeMemoryBank) => {
+        bank.documents = bank.documents.map((d) =>
+          d.id === "both" ? { ...d, contentHash: "other" } : d,
+        );
+      },
+      ids: ["both"],
     },
     {
       change: "an undecided document given another origin since",

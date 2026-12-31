@@ -11,17 +11,21 @@ export interface BankDocument {
   tags: ReadonlyArray<string>;
   /** How the document's facts are grouped into observations; null: the server's default. */
   observationScopes: string | ReadonlyArray<ReadonlyArray<string>> | null;
+  /** Of the text the facts were extracted from, which a reflection can quote. */
+  contentHash: string | null;
   createdAt: string | null;
 }
 
 export type Consolidation = "pending" | "done" | "failed";
 
-/** A retained fact. Its text and dates never change; its tags do. */
+/** A retained fact. A repair changes its tags alone; Hindsight's API can edit its text in place. */
 export interface BankFact {
   id: string;
   documentId: string | null;
   kind: string;
   text: string;
+  /** What the writer said beside the text, which a reflection can quote. */
+  context: string | null;
   tags: ReadonlyArray<string>;
   /** `metadata.source`, as the writer set it. */
   source: string | null;
@@ -45,6 +49,11 @@ export interface BankContents {
   observations: ReadonlyArray<BankObservation>;
 }
 
+export interface DocumentText {
+  text: string | null;
+  contentHash: string | null;
+}
+
 export type BankError =
   /** Something wrote to the bank between two pages of a read. */
   | { kind: "changing" }
@@ -56,6 +65,8 @@ export type BankUnavailable = Extract<BankError, { kind: "unavailable" }>;
 export interface MemoryBank {
   /** Every document, fact and observation. Consistent only while nothing writes. */
   read(bankId: string): Promise<Result<BankContents, BankError>>;
+  /** The text a document's facts were extracted from. Null text: the bank keeps none. */
+  readDocument(bankId: string, documentId: string): Promise<Result<DocumentText, BankUnavailable>>;
   /** How many operations wait or run, waits between retries included. */
   countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>>;
   /**
@@ -69,8 +80,8 @@ export interface MemoryBank {
     documentId: string,
     tags: ReadonlyArray<string>,
   ): Promise<Result<void, BankUnavailable>>;
-  /** Delete the observations built from a fact and consolidate their facts again. */
-  clearObservations(bankId: string, factId: string): Promise<Result<void, BankUnavailable>>;
+  /** Delete every observation, with its history, and leave every fact to be consolidated again. */
+  clearObservations(bankId: string): Promise<Result<void, BankUnavailable>>;
   /** Start consolidating what waits, facts whose consolidation failed included. */
   consolidate(bankId: string): Promise<Result<void, BankUnavailable>>;
 }

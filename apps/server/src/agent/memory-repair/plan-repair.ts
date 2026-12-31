@@ -2,13 +2,13 @@
 
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { BankContents, BankFact } from "../../memory/memory-bank.js";
-import { originTag } from "../memory-tags.js";
+import { UNDER_REPAIR } from "../memory-tags.js";
 import { type Decision, type DocumentDecision, decisionOn } from "./decisions.js";
 import type { Inventory } from "./inventory.js";
 import { isOrigin, liveOrigins, originsOf, sameTags, withOrigin } from "./origins.js";
-import { type ReviewedDocument, reviewDocuments } from "./review.js";
+import { factContent, type ReviewedDocument, reviewDocuments } from "./review.js";
 
 export type PlanError =
   /** The bank isn't the audited one: these documents or facts came, went or changed. */
@@ -19,6 +19,7 @@ export type PlanError =
   | { kind: "facts_without_document"; factIds: ReadonlyArray<string> };
 
 export interface RepairPlan {
+  documents: ReadonlyArray<ReviewedDocument>;
   /** Every document's one origin, null where it is withheld. */
   targets: ReadonlyMap<string, string | null>;
   /** The documents whose labels or scoping differ from their target. */
@@ -43,7 +44,10 @@ export function planRepair(input: RepairInput): Result<RepairPlan, PlanError> {
   const { audited, current, decisions } = input;
   const orphans = current.facts.filter((f) => f.documentId === null).map((f) => f.id);
   if (orphans.length > 0) return err({ kind: "facts_without_document", factIds: orphans });
-  const documents = reviewDocuments({ ...current, classes: input.classes, speakers: {} });
+  const documents = reviewDocuments(
+    { ...current, classes: input.classes, speakers: {} },
+    decisions,
+  );
   const decided = documents.map((document) => {
     const decision = decisionOn(document, decisions);
     return { document, target: targetOf(document, decision), isDecided: decision.kind !== "none" };
@@ -67,15 +71,14 @@ export function planRepair(input: RepairInput): Result<RepairPlan, PlanError> {
 
   const targets = new Map(decided.map(({ document, target }) => [document.id, target ?? null]));
   const facts = R.groupBy(current.facts, (f) => f.documentId ?? undefined);
-  const restricted = input.classes.filter((c) => c.restricted).map((c) => originTag(c.name));
   const relabel = current.documents
     .map(({ id, tags, observationScopes }): Relabel => {
-      const steps = relabelSteps(tags, facts[id] ?? [], targets.get(id) ?? null, restricted);
+      const steps = relabelSteps(tags, facts[id] ?? [], targets.get(id) ?? null);
       const rescope = steps.length === 0 && observationScopes !== "combined";
       return { documentId: id, steps: rescope ? [tags] : steps };
     })
     .filter((r) => r.steps.length > 0);
-  return ok({ targets, relabel });
+  return ok({ documents, targets, relabel });
 }
 
 /** The origin a document is to have: as decided, or the one it has where nothing is wrong. */
@@ -86,7 +89,9 @@ function targetOf(
   return match(decision)
     .with({ kind: "origin" }, ({ origin }) => origin)
     .with({ kind: "withheld" }, () => null)
-    .with({ kind: "none" }, () => (document.problem === null ? document.origins[0] : undefined))
+    .with({ kind: P.union("none", "outdated") }, () =>
+      document.problem === null ? document.origins[0] : undefined,
+    )
     .exhaustive();
 }
 
@@ -96,15 +101,14 @@ function targetOf(
  * them, so that dropping them reaches every fact, and then drops the target too
  * if it had it, so that every fact gains it.
  *
- * With its facts' origins the document takes every restricted class. So no step
- * shows a reader a fact that neither the facts as they were nor the target does,
- * and a run that dies between two leaves none open.
+ * With its facts' origins the document takes `UNDER_REPAIR`, which hides them from
+ * every reader until the last step drops it, so a run that dies between two
+ * leaves none open.
  */
 function relabelSteps(
   tags: ReadonlyArray<string>,
   facts: ReadonlyArray<BankFact>,
   target: string | null,
-  restricted: ReadonlyArray<string>,
 ): ReadonlyArray<ReadonlyArray<string>> {
   const final = withOrigin(tags, target);
   const own = originsOf(tags);
@@ -112,14 +116,14 @@ function relabelSteps(
     return sameTags(final, tags) ? [] : [final];
   }
   const labels = withOrigin(tags, null);
-  const all = R.unique([...own, ...facts.flatMap((f) => originsOf(f.tags)), ...restricted]);
+  const all = R.unique([...own, ...facts.flatMap((f) => originsOf(f.tags)), UNDER_REPAIR]);
   const hadTarget = target !== null && own.includes(target);
-  return [[...labels, ...all], ...(hadTarget ? [labels] : []), final];
+  return [[...labels, ...all], ...(hadTarget ? [[...labels, UNDER_REPAIR]] : []), final];
 }
 
 /**
  * The documents and facts that came, went or changed since the audit, in
- * anything a repair leaves alone: ids, text, dates and the tags beside the origin.
+ * anything a repair leaves alone: ids, content, dates and the tags beside the origin.
  */
 export function changedSince(
   audited: Pick<BankContents, "documents" | "facts">,
@@ -127,16 +131,12 @@ export function changedSince(
 ): ReadonlyArray<string> {
   const labels = (tags: ReadonlyArray<string>) => tags.filter((t) => !isOrigin(t)).sort();
   return [
-    ...differing(audited.documents, current.documents, (d) => [labels(d.tags), d.createdAt]),
-    ...differing(audited.facts, current.facts, (f) => [
-      f.documentId,
-      f.kind,
-      f.text,
-      labels(f.tags),
-      f.mentionedAt,
-      f.occurredStart,
-      f.occurredEnd,
+    ...differing(audited.documents, current.documents, (d) => [
+      labels(d.tags),
+      d.contentHash,
+      d.createdAt,
     ]),
+    ...differing(audited.facts, current.facts, (f) => [labels(f.tags), factContent(f)]),
   ];
 }
 
