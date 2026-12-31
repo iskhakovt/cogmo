@@ -15,6 +15,7 @@ import { describeLlmCatalogError } from "../agent/store/errors.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { type CacheDialect, CacheDialectSchema } from "../llm/cache-dialect.js";
+import type { KeyValidation, ProviderEndpoint } from "../llm/validate-provider-key.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import {
   defaultCacheDialect,
@@ -29,6 +30,7 @@ export interface ProviderCliDeps {
   runInTx: Transactor;
   agentStore: AgentStore;
   secretsStore: SecretsStore;
+  validateProviderKey: (endpoint: ProviderEndpoint) => Promise<KeyValidation>;
 }
 
 const cacheDialect = choice(CacheDialectSchema.options, "dialect");
@@ -160,24 +162,24 @@ async function addProviderCmd(
   const dialect = defaultCacheDialect(providerType, cacheDialect);
 
   const deps = await loadDeps();
+  const endpoint = { type: adapterType, ...(baseUrl && { baseUrl }), apiKey };
+  const validation = await deps.validateProviderKey(endpoint);
   const added = await addProvider(deps, {
     name,
-    type: adapterType,
-    ...(baseUrl && { baseUrl }),
-    apiKey,
+    ...endpoint,
     ...(dialect && { cacheDialect: dialect }),
+    validation,
   });
   if (added.isErr()) {
     io.err(`Failed to add provider: ${describeLlmCatalogError(added.error)}`);
     return 1;
   }
-  const result = added.value;
 
-  if (!result.validation.valid) {
-    io.err(`Warning: API key validation failed (${result.validation.error ?? "unknown"})`);
+  if (!validation.valid) {
+    io.err(`Warning: API key validation failed (${validation.error ?? "unknown"})`);
     io.err("Provider saved anyway — first chat will surface any real failure.");
   }
-  io.out(`Added provider "${name}" (id=${result.providerId}).`);
+  io.out(`Added provider "${name}" (id=${added.value.providerId}).`);
   io.out(`Next: cogmo model add <model-id> --provider ${name}`);
   return 0;
 }

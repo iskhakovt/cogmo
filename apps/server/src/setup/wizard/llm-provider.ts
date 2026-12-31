@@ -5,7 +5,7 @@
  */
 
 import * as p from "@clack/prompts";
-import { addProvider, validateProviderKey } from "../../agent/provider/add-provider.js";
+import { addProvider } from "../../agent/provider/add-provider.js";
 import { describeLlmCatalogError } from "../../agent/store/errors.js";
 import { defaultCacheDialect, PROVIDER_BASE_URLS, type ProviderType } from "../providers.js";
 import { stepAddModelsForProvider, stepAddModelToExisting } from "./llm-models.js";
@@ -124,7 +124,7 @@ export async function stepConfigureProvider(deps: WizardDeps): Promise<void> {
   s.start("Validating API key...");
   const endpoint = { type: adapterType, ...(baseUrl && { baseUrl }), apiKey } as const;
   const validation = await retryPrompt(
-    () => validateProviderKey(endpoint),
+    () => deps.validateProviderKey(endpoint),
     `validate the "${providerType}" API key`,
   );
   if (validation.valid) {

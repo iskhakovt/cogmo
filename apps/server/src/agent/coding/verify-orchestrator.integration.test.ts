@@ -58,7 +58,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { type FlowHarness, startFlowHarness, until } from "../../temporal/test/harness.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
-import { idlePresubmitDeps, parkCodingTaskAt } from "../../test/coding-fixtures.js";
+import { idlePresubmitDeps, parkCodingTaskAt, writeAsPlanRun } from "../../test/coding-fixtures.js";
 import {
   createGiteaRepo,
   deleteGiteaBranch,
@@ -388,16 +388,10 @@ async function seedTask(verifyCommand: string): Promise<{ taskId: string; branch
   const branch = `cogmo/${task.id}`;
   await execFileP("git", ["-C", worktreePath, "checkout", "-q", "-b", branch]);
   const { stdout: head } = await execFileP("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
-  await parkCodingTaskAt(runInTx, store, task.id, "planning");
-  await runInTx((tx) =>
-    store.setTaskWorktreeAssignment(tx, task.id, {
-      type: "host-path",
-      branch,
-      worktreePath,
-      baseSha: head.trim(),
-    }),
-  );
-  await runInTx((tx) => store.setTaskPlan(tx, task.id, "1. add a file\n2. verify"));
+  await writeAsPlanRun(runInTx, store, task.id, {
+    worktreeAssignment: { type: "host-path", branch, worktreePath, baseSha: head.trim() },
+    plan: "1. add a file\n2. verify",
+  });
   await parkCodingTaskAt(runInTx, store, task.id, "pending_verify");
   return { taskId: task.id, branch };
 }

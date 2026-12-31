@@ -1,6 +1,7 @@
 import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../db/index.js";
+import { serversNamingSecret } from "../mcp/secret-servers.js";
 import { DrizzleMcpStore } from "../mcp/store/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "./encryption.js";
@@ -31,7 +32,16 @@ const store = (name: string, plaintext: string) =>
   runInTx((tx) => secretsStore.putSecret(tx, { name, plaintext, description: "a key" }));
 const stored = (name: string) => runInTx((tx) => secretsStore.getSecret(tx, name));
 const replace = (name: string, readValue: ReplaceSecretDeps["readValue"]) =>
-  replaceSecret({ runInTx, secretsStore, mcpStore, readValue }, { name });
+  replaceSecret(
+    {
+      runInTx,
+      secretsStore,
+      isNamedByMcpServer: async (tx, secret) =>
+        (await serversNamingSecret(tx, mcpStore, secret)).length > 0,
+      readValue,
+    },
+    { name },
+  );
 
 describe("replaceSecret", () => {
   it("replaces the value in the same row, unvalidated, and no other's", async () => {

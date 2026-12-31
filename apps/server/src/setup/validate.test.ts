@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type ValidationResult,
-  validateAnthropicKey,
   validateClaudeCodeOauthToken,
   validateGitHubPat,
   validateHindsight,
-  validateOpenAICompatibleKey,
   validateTavilyKey,
   validateTelegramToken,
 } from "./validate.js";
@@ -24,52 +22,6 @@ function mockFetchError(message: string) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-describe("validateAnthropicKey", () => {
-  it("returns valid on 200", async () => {
-    vi.stubGlobal("fetch", mockFetch(200));
-    const result = await validateAnthropicKey("sk-ant-test");
-    expect(result.valid).toBe(true);
-  });
-
-  it("returns invalid on 401", async () => {
-    vi.stubGlobal("fetch", mockFetch(401));
-    const result = await validateAnthropicKey("bad-key");
-    expect(result).toEqual({ valid: false, error: "Invalid API key" });
-  });
-
-  it("returns error on network failure", async () => {
-    vi.stubGlobal("fetch", mockFetchError("ECONNREFUSED"));
-    const result = await validateAnthropicKey("sk-ant-test");
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain("ECONNREFUSED");
-  });
-
-  it("uses custom base URL", async () => {
-    const f = mockFetch(200);
-    vi.stubGlobal("fetch", f);
-    await validateAnthropicKey("key", "https://custom.api.com");
-    expect(f).toHaveBeenCalledWith(
-      "https://custom.api.com/v1/models",
-      expect.objectContaining({ headers: expect.objectContaining({ "x-api-key": "key" }) }),
-    );
-  });
-});
-
-describe("validateOpenAICompatibleKey", () => {
-  it("returns valid on 200", async () => {
-    vi.stubGlobal("fetch", mockFetch(200));
-    const result = await validateOpenAICompatibleKey("key", "https://openrouter.ai/api/v1");
-    expect(result.valid).toBe(true);
-  });
-
-  it("strips trailing slash from base URL", async () => {
-    const f = mockFetch(200);
-    vi.stubGlobal("fetch", f);
-    await validateOpenAICompatibleKey("key", "https://api.openai.com/v1/");
-    expect(f).toHaveBeenCalledWith("https://api.openai.com/v1/models", expect.any(Object));
-  });
 });
 
 describe("validateTelegramToken", () => {
@@ -213,35 +165,6 @@ describe("validateClaudeCodeOauthToken", () => {
 });
 
 describe("validate* small uncovered branches", () => {
-  it("validateAnthropicKey: surfaces unexpected status (non-401, non-2xx)", async () => {
-    vi.stubGlobal("fetch", mockFetch(500));
-    const { validateAnthropicKey: v } = await import("./validate.js");
-    const result = await v("key");
-    expect(result).toEqual({ valid: false, error: "Unexpected response: 500" });
-  });
-
-  it("validateOpenAICompatibleKey: 401 → invalid", async () => {
-    vi.stubGlobal("fetch", mockFetch(401));
-    const { validateOpenAICompatibleKey: v } = await import("./validate.js");
-    const result = await v("key", "https://example.com/v1");
-    expect(result).toEqual({ valid: false, error: "Invalid API key" });
-  });
-
-  it("validateOpenAICompatibleKey: surfaces unexpected status", async () => {
-    vi.stubGlobal("fetch", mockFetch(502));
-    const { validateOpenAICompatibleKey: v } = await import("./validate.js");
-    const result = await v("key", "https://example.com/v1");
-    expect(result).toEqual({ valid: false, error: "Unexpected response: 502" });
-  });
-
-  it("validateOpenAICompatibleKey: catch returns connection failure", async () => {
-    vi.stubGlobal("fetch", mockFetchError("nope"));
-    const { validateOpenAICompatibleKey: v } = await import("./validate.js");
-    const result = await v("key", "https://example.com/v1");
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain("nope");
-  });
-
   it("validateTelegramToken: catch returns connection failure", async () => {
     vi.stubGlobal("fetch", mockFetchError("dns"));
     const { validateTelegramToken: v } = await import("./validate.js");
@@ -278,8 +201,6 @@ describe("validate* small uncovered branches", () => {
 
 describe("validate* fetch validators: a non-Error rejection", () => {
   const validators: ReadonlyArray<[string, () => Promise<ValidationResult>]> = [
-    ["validateAnthropicKey", () => validateAnthropicKey("key")],
-    ["validateOpenAICompatibleKey", () => validateOpenAICompatibleKey("key", "https://x.test/v1")],
     ["validateTelegramToken", () => validateTelegramToken("token")],
     ["validateTavilyKey", () => validateTavilyKey("key")],
     ["validateGitHubPat", () => validateGitHubPat("pat")],

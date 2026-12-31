@@ -15,6 +15,7 @@ import {
   type CodingTaskRow,
   type CodingTaskStatus,
   isTerminalCodingTaskStatus,
+  type OwnedTaskFields,
 } from "../agent/coding/store/index.js";
 import { codingTasks } from "../agent/coding/store/schema.js";
 import type {
@@ -348,6 +349,31 @@ export const REFUSED_PRESUBMIT_VERDICT = {
   findings: ["ruff: skills/echo/skill.py:1:1: E501 Line too long"],
 } as const satisfies PresubmitVerdict;
 
+/** The run {@link writeAsPlanRun} claims an unclaimed task for. */
+export const PLAN_RUN = "plan-run-1";
+
+/**
+ * Writes `fields` as the run that owns the task at `planning`. A `queued` task,
+ * or an unclaimed one at `planning`, is claimed for the write first.
+ */
+export async function writeAsPlanRun(
+  runInTx: Transactor,
+  store: CodingStore,
+  taskId: string,
+  fields: OwnedTaskFields,
+): Promise<void> {
+  await runInTx(async (tx) => {
+    const held = (await store.getTaskClaim(tx, taskId))?.claimedByRunId ?? null;
+    if (held === null) {
+      await store.transitionTaskStatus(tx, taskId, "queued", "planning", { claim: PLAN_RUN });
+    }
+    const written = await store.setOwnedTaskFields(tx, taskId, held ?? PLAN_RUN, fields);
+    if (written.kind !== "written") {
+      throw new Error(`writeAsPlanRun: task ${taskId} read ${written.kind}`);
+    }
+  });
+}
+
 /**
  * Drives a task row from its current status to `status` through the store's
  * own writers, so the row carries the per-state data its CHECKs tie to each
@@ -355,8 +381,9 @@ export const REFUSED_PRESUBMIT_VERDICT = {
  * metadata at `pr_open`, and at `pending_fix` the first pass granted on
  * {@link REFUSED_PRESUBMIT_VERDICT}. A `failed` row records
  * `unexpected_error`; a `cancelled` row `user_cancelled`. The claim writers
- * are called without a run id, so `claimed_by_run_id` stays null, bar a
- * `pending_fix` row, whose `verifying` claim is the refusing run's.
+ * are called without a run id, so `claimed_by_run_id` stays null up to
+ * `planning`; the plan is {@link PLAN_RUN}'s write, whose claim stays unless the
+ * row had one, and a `pending_fix` row holds the refusing run's.
  */
 export async function parkCodingTaskAt(
   runInTx: Transactor,
@@ -383,7 +410,7 @@ export async function parkCodingTaskAt(
   let from = row.status;
   for (const to of path) {
     if (to === "awaiting_approval" && row.plan === null) {
-      await runInTx((tx) => store.setTaskPlan(tx, taskId, "1. step\n2. step"));
+      await writeAsPlanRun(runInTx, store, taskId, { plan: "1. step\n2. step" });
     }
     if (to === "pr_open") {
       await runInTx((tx) => store.attachTaskPr(tx, taskId, PARKED_PR_METADATA));

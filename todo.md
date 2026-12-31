@@ -131,11 +131,8 @@
 
 Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) and Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
 
-- [ ] `p2` C — provider key checks out of `setup/validate.ts`, so `add-provider.ts` stops importing the wizard, and MCP answering which servers name a secret. (deep review A3)
 - [ ] `p2` D — the doubles left, one PR each:
-  - The coding task's unconditional setters.
   - The conversation's name.
-  - The model call's outcome.
   - Networks and volumes.
 - [ ] `p1` G — the label travels with everything derived from a labelled source, with the list of writers kept as a test. The class of learned rules and the repair of memories without an origin change what a reader sees, so they stay separate follow-ups (Memory & evolution).
 - [ ] `p2` H — learning runs one way: the Observer holds its own inbox, and a steering rule names the turn that contradicted it.

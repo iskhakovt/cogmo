@@ -11,11 +11,6 @@ import { addProvider } from "./add-provider.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 
-vi.mock("../../setup/validate.js", () => ({
-  validateAnthropicKey: vi.fn().mockResolvedValue({ valid: true }),
-  validateOpenAICompatibleKey: vi.fn().mockResolvedValue({ valid: true }),
-}));
-
 interface StubSetup {
   putSecret?: ReturnType<typeof vi.fn>;
   markValidated?: ReturnType<typeof vi.fn>;
@@ -45,6 +40,7 @@ describe("addProvider — transaction atomicity", () => {
       name: "anthropic",
       type: "anthropic",
       apiKey: "sk-ant-test-1234567890",
+      validation: { valid: true },
     });
     // One runInTx wraps all three store writes — otherwise the bot's
     // concern fires: a failing createProvider would leave the secret
@@ -75,6 +71,7 @@ describe("addProvider — transaction atomicity", () => {
       name: "anthropic",
       type: "anthropic",
       apiKey: "sk-ant-test-1234567890",
+      validation: { valid: true },
     });
 
     expect(result._unsafeUnwrapErr()).toEqual({
@@ -84,39 +81,17 @@ describe("addProvider — transaction atomicity", () => {
     expect(deps.runInTx).toHaveBeenCalledTimes(1);
   });
 
-  it("takes a validation the caller already has instead of checking the key live", async () => {
-    const { validateOpenAICompatibleKey } = await import("../../setup/validate.js");
-    const deps = makeDeps();
-
-    const result = await addProvider(deps, {
-      name: "openrouter",
-      type: "openai_compatible",
-      baseUrl: "https://openrouter.ai/api/v1",
-      apiKey: "sk-or-test-1234567890",
-      validation: { valid: true },
-    });
-
-    expect(validateOpenAICompatibleKey).not.toHaveBeenCalled();
-    expect(expectOk(result).validation).toEqual({ valid: true });
-    expect(deps.markValidated).toHaveBeenCalledWith(FAKE_TX, "llm_provider:openrouter");
-  });
-
-  it("skips markValidated when the live key validation fails", async () => {
-    const { validateAnthropicKey } = await import("../../setup/validate.js");
-    vi.mocked(validateAnthropicKey).mockResolvedValueOnce({
-      valid: false,
-      error: "Invalid API key",
-    });
+  it("saves a key that failed its check without marking it validated", async () => {
     const deps = makeDeps();
     const result = await addProvider(deps, {
       name: "anthropic",
       type: "anthropic",
       apiKey: "sk-ant-bad-1234567890",
+      validation: { valid: false, error: "Invalid API key" },
     });
-    expect(expectOk(result).validation.valid).toBe(false);
+    expectOk(result);
     expect(deps.markValidated).not.toHaveBeenCalled();
-    // putSecret + createProvider still run — the wizard prompts "save
-    // anyway?" semantics live at the caller, not in this domain function.
+    // Whether to save it was the caller's decision.
     expect(deps.putSecret).toHaveBeenCalled();
     expect(deps.createProvider).toHaveBeenCalled();
   });
@@ -175,7 +150,12 @@ describe("addProvider — cache dialect", () => {
     cacheDialect?: CacheDialect;
   }): Promise<unknown> {
     const deps = makeDeps();
-    await addProvider(deps, { name: "p", apiKey: "sk-test-1234567890", ...args });
+    await addProvider(deps, {
+      name: "p",
+      apiKey: "sk-test-1234567890",
+      validation: { valid: true },
+      ...args,
+    });
     const call = expectDefined(deps.createProvider.mock.calls[0], "createProvider call");
     return call[1].attrs;
   }
