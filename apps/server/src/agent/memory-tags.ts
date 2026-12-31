@@ -1,8 +1,7 @@
 /**
- * The labels every fact is retained with, and how Hindsight scopes the
- * observations it builds from it (design/memory.md → Memory Access Control via
- * Tags). The Observer's turns and the drain both build their items here, so a
- * fact carries exactly one origin tag and its observations carry all its tags.
+ * The labels every fact is retained with (design/memory.md → Memory Access
+ * Control via Tags). Both memory writers, the Observer's turns and the drain,
+ * take them from here.
  */
 
 import type { RetainBatchItem } from "../memory/provider.js";

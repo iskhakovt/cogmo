@@ -140,8 +140,7 @@ function fire(
   );
 }
 
-// Mirrors `migrate-untagged-memories.integration.test.ts` — pass through
-// to `db.transaction`, which yields the Drizzle Transaction type the
+// Pass through to `db.transaction`, which yields the Drizzle Transaction type the
 // store methods expect.
 const fakeRunInTx: import("../../db/index.js").Transactor = (cb) => db.transaction((tx) => cb(tx));
 

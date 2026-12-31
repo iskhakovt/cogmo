@@ -34,7 +34,7 @@ The minimum useful system: talk to it, it remembers things.
 - [x] Channel registry — table-driven adapter discovery via `AdapterModule` + `satisfies` barrel
 - [x] Direct channel adapter — registered clients over HTTP, reply feed
 - [x] Memory: Hindsight integration — `retain()`, `recall()`, `reflect()`
-- [x] Memory: 4 networks (world, bank, opinion, observation) — tag-based classification (`network:world/bank/opinion/observation`), Observer extraction with `chatTyped()`, `retainBatch` with `observation_scopes: "per_tag"`
+- [x] Memory: 4 networks (world, bank, opinion, observation) — tag-based classification (`network:world/bank/opinion/observation`), Observer extraction with `chatTyped()`, `retainBatch` with `observation_scopes: "combined"`
 - [x] Memory: route intention gate — profile-level `auto_recall` setting; the heuristic gate skips greetings, acks and continuations. `llm` behaves as `always` until an LLM gate is built (todo.md)
 - [x] `memory_recall` and `memory_retain` tools for the agent
 - [x] Core memory blocks — DB table, `core_memory_update`/`core_memory_read` tools, injected into system prompt

@@ -6,9 +6,9 @@ import { users } from "./users.js";
 
 /**
  * Who staged a `pending_memories` row: the agent's `memory_retain`
- * (`live_retain`) or a skill's `ctx.memory.remember` (`skill`). Nothing stages
- * a `migration` row; the value stays for the rows that carry it. The drain copies it into Hindsight's
- * `metadata.source`.
+ * (`live_retain`) or a skill's `ctx.memory.remember` (`skill`);
+ * `migration` marks historical rows only. The drain copies it into
+ * Hindsight's `metadata.source`.
  */
 export const pendingMemorySource = pgEnum("pending_memory_source", [
   "live_retain",

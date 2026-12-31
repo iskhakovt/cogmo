@@ -81,7 +81,7 @@ Each integration file gets its own state from `test/integration-setup-per-file.t
 | Skills bare repo | a fresh directory under `inject("skillsRoot")`, since every `bootstrap()` initializes and registers the repo there | `COGMO_SKILLS_PATH` |
 | Temporal task queue | `cogmo-test-<uuid>` in place of the app's fixed name (`src/temporal/task-queue.ts`), polled only by the file's own worker | `fileTemporal()` |
 
-Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace per worker slot (`slot-<n>`), which the per-file setup picks by `VITEST_POOL_ID`; `fileTemporal()` also returns its address and the slot's namespace. Every file shares one Hindsight (partitioned by bank, so by user), RustFS, the Docker daemon, and the MCP echo and Telegram mocks.
+Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace per worker slot (`slot-<n>`), which the per-file setup picks by `VITEST_POOL_ID`; `fileTemporal()` also returns its address and the slot's namespace. Every file shares one Hindsight (partitioned by bank, so by user; `startMockHindsight` in `src/test/mock-hindsight.ts` gives a file its own, with no model behind it), RustFS, the Docker daemon, and the MCP echo and Telegram mocks.
 
 `process.env` mutations in Vitest `globalSetup` propagate to test workers (worker env = `{ ...process.env, ...config.env }`): container URLs and `COGMO_MASTER_KEY` are set there, per-file values by the per-file setup. Static values (`NODE_ENV`) go in `vitest.config.ts` `test.env`. Test files use normal top-level imports — `createEnv()` in `env.ts` sees all values.
 
