@@ -14,7 +14,7 @@
 const STORES = "/store/";
 const WIRING = "^src/(boot/|main\\.ts$|db/schemas\\.ts$|temporal/workflows\\.ts$)";
 
-/** Each vendor library, and the files that adapt it. */
+/** Each vendor library, and the files that adapt it. Temporal is imported beside use cases on purpose. */
 const VENDORS = [
   { vendor: "grammy", home: "^src/transport/adapters/telegram/" },
   { vendor: "@anthropic-ai/sdk", home: "^src/llm/" },
