@@ -282,17 +282,10 @@ describe("DrizzleSandboxStore", () => {
       expect(row?.resourceLimits.cpus).toBe(1e-10);
     });
 
-    it("refuses the Docker id of a reaped network, since Docker never reuses one", async () => {
-      const params = objectInsert(await seedInstance(), "dup-net");
-      const row = await tx((trx) => store.insertNetwork(trx, params));
-      await tx((trx) => store.transitionNetworkStatus(trx, { id: row.id, reason: "gone" }));
-
-      expect(
-        await violatedConstraint(
-          tx((trx) => store.insertNetwork(trx, params)),
-          "23505",
-        ),
-      ).toBe("uq_sandbox_objects_network");
+    it("enforces unique docker_id", async () => {
+      const instanceId = await seedInstance();
+      await insertTaskContainer({ instanceId, dockerId: "dup" });
+      await expect(insertTaskContainer({ instanceId, dockerId: "dup" })).rejects.toThrow();
     });
 
     describe("transitionContainerStatus", () => {
@@ -682,32 +675,17 @@ describe("DrizzleSandboxStore", () => {
   });
 
   describe("networks", () => {
-    it("enforces unique docker_id", async () => {
-      const instanceId = await seedInstance();
-      await tx((trx) =>
-        store.insertNetwork(trx, {
-          dockerId: "dup-net",
-          parentId: null,
-          rootTaskId: TASK_ID,
-          depth: 0,
-          labels: labels(),
-          ttlExpiresAt: new Date(),
-          instanceId,
-        }),
-      );
-      await expect(
-        tx((trx) =>
-          store.insertNetwork(trx, {
-            dockerId: "dup-net",
-            parentId: null,
-            rootTaskId: TASK_ID,
-            depth: 0,
-            labels: labels(),
-            ttlExpiresAt: new Date(),
-            instanceId,
-          }),
+    it("refuses the Docker id of a reaped network, since Docker never reuses one", async () => {
+      const params = objectInsert(await seedInstance(), "dup-net");
+      const row = await tx((trx) => store.insertNetwork(trx, params));
+      await tx((trx) => store.transitionNetworkStatus(trx, { id: row.id, reason: "gone" }));
+
+      expect(
+        await violatedConstraint(
+          tx((trx) => store.insertNetwork(trx, params)),
+          "23505",
         ),
-      ).rejects.toThrow();
+      ).toBe("uq_sandbox_objects_network");
     });
 
     it("listCreatedNetworksForTask returns only the task's created rows of the instance", async () => {
