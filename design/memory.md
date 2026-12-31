@@ -161,7 +161,7 @@ turn_origins (
 )
 ```
 
-Rows are only ever added: one in the transaction that writes the turn's user row, chat and pipeline stage alike, and one as the turn's view is built, under the profile it is built with. The two are the same row unless the class changed in between. A preparation that finds no row for a user row already written adds `unknown`, since nothing says under which class that was. Each is written for the user row's cursor and for the reply's, which differ when the turn's last message was deleted first. A turn with several origins has none it can be given, and reads as `unknown`, as does one with no row.
+Rows are only ever added: one in the transaction that writes the turn's user row, chat and pipeline stage alike, and one as the turn's view is built, under the profile it is built with. The two are the same row unless the class changed in between. Where a message on the turn's cursor was written before origins were recorded, its own user row or an earlier turn's, it adds `unknown`, since nothing says under which class that was. Each is written for the user row's cursor and for the reply's, which differ when the turn's last message was deleted first. A turn with several origins has none it can be given, and reads as `unknown`, as does one with no row.
 
 | Made from a turn | Its origin |
 |-|-|

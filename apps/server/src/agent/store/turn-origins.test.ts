@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
@@ -113,18 +114,47 @@ describe("DrizzleTurnOriginStore", () => {
   });
 
   it.each([
+    { where: "its reply's cursor", deleted: true },
+    { where: "its own cursor", deleted: false },
+  ])("has no origin for $where when an older message there has none", async ({ deleted }) => {
+    const conversation = await seedConversation(tx);
+    const legacy = await turn(conversation);
+    const next = await turn(conversation, deleted ? legacy.cursor : undefined);
+    if (!deleted) {
+      await db
+        .update(messages)
+        .set({ lastInboundMessageId: legacy.cursor })
+        .where(eq(messages.id, next.userMessageId));
+      await db
+        .update(turns)
+        .set({ inboundIds: [legacy.cursor] })
+        .where(eq(turns.id, next.turnId));
+    }
+
+    await tx((trx) => store.recordTurnOrigin(trx, next.turnId, UNCLASSED));
+    await tx((trx) => store.confirmTurnOrigin(trx, next.turnId, UNCLASSED));
+
+    const origins = await tx((trx) =>
+      store.getTurnOrigins(trx, conversation.conversationId, [legacy.cursor, next.cursor]),
+    );
+    expect(origins.get(legacy.cursor)).toEqual(UNKNOWN);
+    if (deleted) expect(origins.get(next.cursor)).toEqual(UNCLASSED);
+  });
+
+  it.each([
     { recorded: "the same origin", origins: [SEALED], read: SEALED },
     { recorded: "another", origins: [UNCLASSED], read: UNKNOWN },
     // Its user row is older than the record.
     { recorded: "none", origins: [], read: UNKNOWN },
-  ])("confirms a turn that recorded $recorded as $read.kind", async ({ origins, read }) => {
+    { recorded: "none, now unknown", origins: [], now: UNKNOWN, read: UNKNOWN },
+  ])("confirms a turn that recorded $recorded as $read.kind", async ({ origins, now, read }) => {
     const { turnId, userMessageId } = await turn(await seedConversation(tx));
     for (const origin of origins) {
       await tx((trx) => store.recordTurnOrigin(trx, turnId, origin));
     }
 
-    await tx((trx) => store.confirmTurnOrigin(trx, turnId, SEALED));
-    await tx((trx) => store.confirmTurnOrigin(trx, turnId, SEALED));
+    await tx((trx) => store.confirmTurnOrigin(trx, turnId, now ?? SEALED));
+    await tx((trx) => store.confirmTurnOrigin(trx, turnId, now ?? SEALED));
 
     expect(await tx((trx) => store.getTurnOriginByMessage(trx, userMessageId))).toEqual(read);
   });
