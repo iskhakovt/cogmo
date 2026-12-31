@@ -1,0 +1,1 @@
+A coding task's worktree, session, container and plan have one writer, `CodingStore.setOwnedTaskFields`, which writes only for the run that owns the task. The four setters that wrote them without a claim, which only tests called, are gone.

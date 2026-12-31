@@ -79,7 +79,7 @@ function says(text: string): Turn {
   return { frames: [{ type: "text_delta", text }], stopReason: "end_turn" };
 }
 
-function calls(...names: string[]): Turn {
+function calls(...names: string[]): Extract<Turn, { frames: ContentFrame[] }> {
   return {
     frames: names.map((name, i) => ({
       type: "tool_start",
@@ -265,7 +265,32 @@ describe("llmIteration", () => {
   );
 
   it.each([
-    { name: "awaiting tools", script: calls("tool_a"), expected: { kind: "tools" } },
+    {
+      name: "awaiting tools, an unknown one answered",
+      script: calls("tool_a", "tool_gone", "tool_a"),
+      expected: { kind: "tools", calls: [{ position: 0 }, { position: 2 }] },
+    },
+    {
+      name: "calls past the cap",
+      script: calls(...Array.from({ length: 66 }, () => "tool_a")),
+      expected: {
+        kind: "tools",
+        calls: Array.from({ length: 64 }, (_, position) => ({ position })),
+      },
+    },
+    {
+      name: "a call the output cap cut off",
+      script: { ...calls("tool_a", "tool_a"), stopReason: "max_tokens" } satisfies Turn,
+      expected: { kind: "tools", calls: [{ position: 0 }] },
+    },
+    {
+      name: "whole calls before prose the output cap cut",
+      script: {
+        frames: [...calls("tool_a").frames, { type: "text_delta", text: "and th" }],
+        stopReason: "max_tokens",
+      } satisfies Turn,
+      expected: { kind: "tools", calls: [{ position: 0 }] },
+    },
     { name: "a final reply", script: says("hi"), expected: { kind: "final" } },
     {
       name: "a continuation",
@@ -285,12 +310,28 @@ describe("llmIteration", () => {
       script: { frames: [], stopReason: "refusal" } satisfies Turn,
       expected: { kind: "degrade", reason: "refusal" },
     },
+    {
+      name: "a degrade of a reply cut off before any text",
+      script: { frames: [], stopReason: "max_tokens" } satisfies Turn,
+      expected: { kind: "degrade", reason: "max_tokens" },
+    },
+    {
+      name: "a degrade of a stream that failed",
+      script: { error: new RefusalError("refused") } satisfies Turn,
+      expected: { kind: "degrade", reason: "refusal" },
+    },
   ])(
-    "returns $name stored by an earlier attempt, with no provider call and no write",
+    "returns what the first attempt returned, $name, from the outcome it stored, with no provider call and no write",
     async ({ script, expected }) => {
       const prep = await turnPreparation(tx);
       const { turnId } = await preparedTurn(db, tx, prep, "question");
-      await run(deps(prep, scripted(script).provider, streams().router), turnId, 1, 11);
+      const first = await run(
+        deps(prep, scripted(script).provider, streams().router),
+        turnId,
+        1,
+        11,
+      );
+      expect(expectOk(first)).toMatchObject(expected);
       const again = scripted();
       const s = streams();
       const claim = vi.spyOn(store, "claimIteration");
@@ -303,7 +344,7 @@ describe("llmIteration", () => {
         12,
       );
 
-      expect(expectOk(result)).toMatchObject(expected);
+      expect(expectOk(result)).toEqual(expectOk(first));
       expect(again.chatStream).not.toHaveBeenCalled();
       expect(claim).not.toHaveBeenCalled();
       expect(record).not.toHaveBeenCalled();
