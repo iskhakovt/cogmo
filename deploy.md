@@ -9,7 +9,7 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 | PostgreSQL | **18** | One instance shared by Cogmo and Hindsight; Temporal's databases can sit on it too. CI tests against PG 18 (`pgvector/pgvector:pg18`). 15 to 17 work for experiments only, once you run [`init-db.sql`](apps/server/scripts/init-db.sql) from the repo on Cogmo's database: it adds a stand-in for PG 18's `uuidv7()` whose ids aren't in order. |
 | pgvector | latest | Postgres extension for vector storage. The `pgvector/pgvector:pg18` image bundles it. |
 | Temporal | Server 1.33.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). |
-| [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
+| [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.3 or later 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
 | Docker | latest | For pulling and running the image. |
 
@@ -298,7 +298,7 @@ Hindsight and Temporal answer anything that can reach them unless they are keyed
 
 A dependency that can't be reached or answers inconclusively (a 404 from a wrong base path, a 502 from a restarting proxy) is retried for up to 60 seconds, then boot fails. The Hindsight version, S3 bucket and Temporal namespace checks behave the same way. The checks run concurrently, so a dependency that stays down shows up within about a minute as a restart loop with the reason logged.
 
-`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, `cogmo temporal rebuild` the Temporal check, and `cogmo model refresh`, `cogmo turn resume` and `cogmo turn abandon` that check before they send anything; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` containing `user:password@`, and `serve` and each command that works on the database, `setup`, `seed` and `skills egress-check` aside, a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
+`cogmo temporal rebuild` runs the Temporal check too, and `cogmo model refresh`, `cogmo turn resume` and `cogmo turn abandon` that check before they send anything; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` containing `user:password@`, and `serve` and each command that works on the database, `setup`, `seed` and `skills egress-check` aside, a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
 
 ### Hindsight
 
@@ -488,7 +488,7 @@ The image entrypoint dispatches based on the first arg:
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `temporal rebuild` | Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work. See [Losing Temporal's databases](#losing-temporals-databases). |
 | `observer backlog` | List the conversations with turns the Observer hasn't read and how many each has. Changes nothing without `--send`, which has a running `serve` read them, oldest conversation first, as far as the Observer's daily budget of about 400 extraction calls allows; run it again the next day for the rest. |
-| `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
+| `migrate-skills-remote` | One-off data migration; run `cogmo migrate-skills-remote --help`. |
 
 `serve` logs to stdout. Every other command logs to stderr, so its stdout carries only its output.
 
@@ -780,15 +780,16 @@ docker stop cogmo && docker rm cogmo
 
 ### Upgrading Hindsight to 1.4
 
-Cogmo accepts Hindsight 1.3 and 1.4 from 3.0.0 on. 2.20 to 2.23 accept only 1.3, and older releases only what came before it, so the order matters:
+Cogmo accepts Hindsight 1.3.3 to 1.4. Before 1.3.3 Hindsight merges facts whose labels only overlap, so a restricted class's fact could end up in another's observation. Cogmo 3.0 accepts 1.3.0 to 1.4 and 2.20 to 2.23 only 1.3, and older releases only what came before it, so the order matters:
 
-1. Upgrade Cogmo to 3.x, still on Hindsight 1.3, and confirm it runs. From a release that refuses 1.3, go through 2.23 first.
-2. Back up Hindsight's database.
-3. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: the default model for some providers changed in 1.3.2.
-4. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)). It runs five migrations, all first shipped in 1.3.3. They add tables and columns and change none that hold memories.
-5. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
+1. Back up Hindsight's database.
+2. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: the default model for some providers changed in 1.3.2.
+3. On a Hindsight before 1.3.3, start the last 1.3 patch. It runs five migrations, which add tables and columns and change none that hold memories. From 1.3.3 on they have run already.
+4. Upgrade Cogmo to its current release and confirm it runs. From a release that refuses 1.3, go through 2.23 first.
+5. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)).
+6. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
 
-**Going back to 1.3.** Start the 1.3 image on the same database. 1.3.1 logs that the database is at a newer revision, skips its migrations and starts. Retain and recall were tested across 1.3.1 → 1.4.1 → 1.3.1; consolidation was not. Cogmo itself stays on 3.x: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
+**Going back to 1.3.** Start a 1.3 image, 1.3.3 or later, on the same database. An older 1.3 logs that the database is at a newer revision, skips its migrations and starts. Retain and recall were tested across 1.3.1 → 1.4.1 → 1.3.1; consolidation was not. Cogmo itself stays on 3.x: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
 
 ### Upgrading to the Temporal major
 

@@ -11,6 +11,7 @@ import type { Transactor } from "../../../db/index.js";
 import { logger } from "../../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../../memory/provider.js";
 import { loggableError } from "../../../util/loggable-error.js";
+import { memoryLabels } from "../../memory-tags.js";
 import { type AgentStore, bindsUnseenUserRule, type OpenTurn } from "../../store/index.js";
 import type { ObservationStatusValue } from "../../store/schema.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
@@ -159,14 +160,8 @@ function retainItems(extraction: TurnExtraction, cursor: string, saidAt: Date): 
     content: m.fact,
     documentId: `observer:turn:${cursor}:${i}`,
     ...(m.context !== undefined && { context: m.context }),
-    tags: [
-      `network:${m.network}`,
-      `compartment:${m.compartment}`,
-      `trust:${m.trust}`,
-      ...(profileClass === null ? [] : [`profile_class:${profileClass}`]),
-    ],
+    ...memoryLabels(m, profileClass),
     metadata: { source: "conversation" },
-    observationScopes: "per_tag",
     timestamp: saidAt,
   }));
 }

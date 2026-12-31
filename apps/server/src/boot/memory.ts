@@ -30,8 +30,7 @@ export function createMemory(): {
 }
 
 /**
- * Verify Hindsight's key enforcement and version. Also run by the memory CLIs
- * (`migrate-memories`, `backfill`), which clear and rewrite banks.
+ * Verify Hindsight's key enforcement and version.
  */
 export async function verifyHindsight(core: CoreDeps, context: BootProbeContext): Promise<void> {
   await runHindsightChecks(context, {

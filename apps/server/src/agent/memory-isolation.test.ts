@@ -1,0 +1,182 @@
+/**
+ * Memory isolation over a small universe, exhaustively: every fact both
+ * writers can write, every reader, recall and reflect, with and without a
+ * caller's filter. Real: the writers and the service's filter. Modelled:
+ * Hindsight (`test/hindsight-model.ts`). Expected: `test/memory-policy.ts`.
+ */
+
+import * as R from "remeda";
+import { beforeAll, describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { MemoryProvider } from "../memory/provider.js";
+import { observationTags, passesFilter, type TagFilter } from "../test/hindsight-model.js";
+import { mayRead, type PolicyClass, type Reader } from "../test/memory-policy.js";
+import { drainItem, observerItem, type WrittenFact } from "../test/written-facts.js";
+import { MemoryNetworkSchema, MemoryTrustSchema } from "./evolution/memory-extraction-schema.js";
+import { createService, type Service } from "./service.js";
+import { pendingMemorySource } from "./store/schema.js";
+
+const CLASSES: ReadonlyArray<PolicyClass> = [
+  { name: "open", restricted: false },
+  { name: "sealed", restricted: true },
+];
+const COMPARTMENTS = ["personal", "work"];
+const TRUSTS = MemoryTrustSchema.options;
+const SPEAKERS = [null, ...CLASSES.map((c) => c.name)];
+
+function nonEmptySubsets<T>(items: ReadonlyArray<T>): T[][] {
+  return R.range(1, 1 << items.length).map((mask) =>
+    items.filter((_, i) => (mask & (1 << i)) !== 0),
+  );
+}
+
+const FACTS: ReadonlyArray<WrittenFact> = MemoryNetworkSchema.options.flatMap((network) =>
+  COMPARTMENTS.flatMap((compartment) =>
+    TRUSTS.flatMap((trust) =>
+      SPEAKERS.map((profileClass) => ({
+        id: `${network}-${compartment}-${trust}-${profileClass}`,
+        text: "a fact",
+        network,
+        compartment,
+        trust,
+        profileClass,
+      })),
+    ),
+  ),
+);
+
+const SCOPES: ReadonlyArray<Reader["scope"]> = [
+  null,
+  ...nonEmptySubsets(COMPARTMENTS).flatMap((compartments) =>
+    nonEmptySubsets(TRUSTS).flatMap((trust) => [
+      { compartments, trust },
+      ...nonEmptySubsets(CLASSES.map((c) => c.name)).map((profileClasses) => ({
+        compartments,
+        trust,
+        profileClasses,
+      })),
+    ]),
+  ),
+];
+const READERS: ReadonlyArray<Reader> = SCOPES.flatMap((scope) =>
+  SPEAKERS.map((speakerClass) => ({ scope, speakerClass })),
+);
+
+/** Filters a tool, a skill or the model may pass; none widens what the reader sees. */
+const CALLER_FILTERS: ReadonlyArray<TagFilter> = [
+  { tags: ["profile_class:sealed"], tagsMatch: "any" },
+  { tagGroups: [{ or: [{ tags: ["profile_class:sealed", "origin:unclassed"], match: "any" }] }] },
+];
+
+/** The filter a reader's call reaches Hindsight with. */
+async function sentFilter(
+  reader: Reader,
+  via: "recall" | "reflect",
+  caller: TagFilter | undefined,
+): Promise<TagFilter> {
+  let sent: TagFilter = {};
+  const memory = mock<MemoryProvider>({
+    recall: async (_bankId, _query, options) => {
+      sent = options ?? {};
+      return { memories: [] };
+    },
+    reflect: async (_bankId, _query, options) => {
+      sent = options ?? {};
+      return { answer: "" };
+    },
+  });
+  const service = createService(
+    memory,
+    "bank",
+    reader.scope,
+    reader.speakerClass,
+    CLASSES.filter((c) => c.restricted).map((c) => c.name),
+    mock<Service["files"]>(),
+    mock<Service["coreMemory"]>(),
+    async () => {
+      throw new Error("no staging here");
+    },
+  );
+  await service.memory[via]("query", caller);
+  return sent;
+}
+
+describe.each([
+  ...pendingMemorySource.enumValues.map((source) => ({
+    writer: `the drain (${source})`,
+    write: async (fact: WrittenFact) => drainItem(fact, source),
+  })),
+  { writer: "the Observer", write: observerItem },
+])("facts $writer writes", ({ write }) => {
+  let rows: ReadonlyArray<{
+    fact: WrittenFact;
+    tags: ReadonlyArray<string>;
+    observations: ReadonlyArray<ReadonlyArray<string>>;
+    scopes: string | undefined;
+  }>;
+
+  beforeAll(async () => {
+    rows = await Promise.all(
+      FACTS.map(async (fact) => {
+        const item = await write(fact);
+        return {
+          fact,
+          tags: item.tags ?? [],
+          observations: observationTags(item.tags ?? [], item.observationScopes),
+          scopes: item.observationScopes,
+        };
+      }),
+    );
+  });
+
+  it("carry exactly their labels and ask for observations with every tag", () => {
+    for (const { fact, tags, scopes } of rows) {
+      expect(tags).toEqual([
+        `network:${fact.network}`,
+        `compartment:${fact.compartment}`,
+        `trust:${fact.trust}`,
+        fact.profileClass === null ? "origin:unclassed" : `profile_class:${fact.profileClass}`,
+      ]);
+      expect(scopes).toBe("combined");
+    }
+  });
+
+  it.each(["recall", "reflect"] as const)(
+    "reach exactly the readers allowed them through %s, as facts and as observations",
+    async (via) => {
+      const wrong: string[] = [];
+      for (const reader of READERS) {
+        const filter = await sentFilter(reader, via, undefined);
+        for (const { fact, tags, observations } of rows) {
+          const allowed = mayRead(reader, fact, CLASSES);
+          if (
+            passesFilter(filter, tags) !== allowed ||
+            observations.some((o) => passesFilter(filter, o) !== allowed)
+          ) {
+            wrong.push(`${JSON.stringify(reader)} and ${fact.id}`);
+          }
+        }
+      }
+      expect(wrong).toEqual([]);
+    },
+  );
+
+  it.each(["recall", "reflect"] as const)(
+    "stay hidden from the others whatever filter a %s caller passes",
+    async (via) => {
+      const leaked: string[] = [];
+      for (const reader of READERS) {
+        for (const caller of CALLER_FILTERS) {
+          const filter = await sentFilter(reader, via, caller);
+          for (const { fact, tags, observations } of rows) {
+            if (mayRead(reader, fact, CLASSES)) continue;
+            if ([tags, ...observations].some((t) => passesFilter(filter, t))) {
+              leaked.push(`${JSON.stringify(reader)} and ${fact.id}`);
+            }
+          }
+        }
+      }
+      expect(leaked).toEqual([]);
+    },
+  );
+});

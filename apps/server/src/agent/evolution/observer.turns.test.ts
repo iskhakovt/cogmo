@@ -353,7 +353,7 @@ describe("runObserver over the facts it has already retained", () => {
       expect.objectContaining({
         content: HOMELAB_FACT.fact,
         documentId: `observer:turn:${cursor}:0`,
-        tags: ["network:world", "compartment:technical", "trust:first-party"],
+        tags: ["network:world", "compartment:technical", "trust:first-party", "origin:unclassed"],
       }),
     ]);
   });

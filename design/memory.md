@@ -18,8 +18,6 @@ What the agent knows about its user lives in two stores: **core memory**, a few 
 | `recall()` | Vector, keyword, graph and temporal search; returns ranked facts | Auto-recall, `memory_recall`, skills |
 | `reflect()` | An agentic loop inside Hindsight that synthesizes an answer. It writes nothing and makes LLM calls of its own | `memory_reflect`, for questions that need several facts joined. `budget` defaults to `low` |
 
-`cogmo backfill profile-class` also writes to Hindsight, adding class tags to stored memories.
-
 ## Core Memory vs Hindsight `[confirmed]`
 
 **Core memory** is a few keyed blocks (`core_memory_blocks`) rendered in the system prompt's `# User` section, so it needs no retrieval. Only the agent writes it, through `core_memory_update`. **Hindsight** holds everything else. The Observer fills it at idle from every conversation except a [private profile's](agents.md#private-profiles-confirmed), whether or not the agent called `memory_retain`.
@@ -119,13 +117,13 @@ Tags are assigned at extraction, never by the agent. `network`, `compartment` an
 
 ## Memory Access Control via Tags `[confirmed]`
 
-Access control uses the same tags. Every memory carries one of each, except that an unclassed profile's writes have no class tag:
+Access control uses the same tags. Both writers, the Observer and the drain, give every fact one of each (`memoryLabels`, `src/agent/memory-tags.ts`):
 
 | Dimension | Purpose | Tags |
 |-|-|-|
 | **Compartment** | Areas of life | `compartment:` `personal`, `work`, `health`, `financial`, `technical`, `misc`, or a [custom one](#custom-compartments) |
 | **Trust tier** | What a third-party profile may see | `trust:first-party`: only profiles the user controls, and the classifier's choice when in doubt. `trust:any`: safe for a third-party profile |
-| **Profile class** | Which persona wrote it | `profile_class:<name>`, stamped from the writing profile, not classified |
+| **Origin** | Which persona wrote it | `profile_class:<name>`, or `origin:unclassed` for a profile without a class. Stamped from the writing profile, not classified |
 
 A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust, profileClasses? } | null`, `ProfileMemoryScopeSchema`). The `Service` folds it into a `tag_groups` filter on every recall and reflect: AND across dimensions, OR within. Retain isn't scoped, since tags are assigned later.
 
@@ -149,7 +147,7 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 
 **Known gaps**
 
-- **Consolidated observations escape the filter.** Retains use `observation_scopes: "per_tag"`, and Hindsight then writes one observation per tag, carrying only that tag. An observation built from a restricted class's facts therefore also exists under `network:*`, `compartment:*` and `trust:*` with no class tag, and a profile with a null `memory_scope` can recall it. A scoped profile can't: no single-tag observation satisfies its AND. Read in Hindsight's source, not reproduced.
+- **Observations consolidated under `per_tag` escape the filter.** Facts retained with `observation_scopes: "per_tag"` have one observation per tag, carrying only that tag, so one built from a restricted class's facts exists without its class tag, and a profile with a null `memory_scope` can recall it. Facts retained now don't ([Observation Scoping](#observation-scoping-confirmed)).
 - **Untagged rows are excluded too.** Hindsight's `any` also matches a row with no tags, so while any restricted class applies, a wholly untagged row is hidden from an unscoped profile. That errs on the closed side.
 
 ### Custom compartments
@@ -159,15 +157,6 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 - `/compartments [list|add <name> <description>|rm <name>]`. A core name is refused.
 - A profile scope naming an unknown one fails with `compartment_unknown`.
 - `rm` stops future classification only; existing tags stay.
-
-### Reclassifying stored memories
-
-| Command | Does |
-|-|-|
-| `cogmo migrate-memories <bankId>` | Clears the bank and restages every memory for the drain to classify again, so recall misses each one until an idle fire takes it, 100 a fire. **It drops the memory's `profile_class:*` tag, dates and metadata,** so a restricted class's memories come back visible to others |
-| `cogmo backfill profile-class --tag=<a,b>` | Clears the bank and retains every memory again, adding the class tags to those that carry none, and keeping labels, date and metadata. A memory that already has a class gets no second one, and a bank where all do is left alone. Its document id and [observation scoping](#observation-scoping-confirmed) are not kept |
-
-Both write a backup before they clear anything.
 
 ### Live Retains via Staging `[confirmed]`
 
@@ -180,7 +169,7 @@ pending_memories (
   profile_id    UUID REFERENCES profiles(id) ON DELETE SET NULL,  -- staging profile; the drain tags its class
   content       TEXT NOT NULL,
   context       TEXT,                   -- nullable: optional caller-supplied context
-  source        pending_memory_source NOT NULL,  -- enum: 'live_retain' | 'migration' | 'skill'
+  source        pending_memory_source NOT NULL,  -- enum: 'live_retain' | 'skill' | 'migration' (restaged from a bank; nothing writes it)
   skill_name    TEXT,                   -- the staging skill; set iff source = 'skill' (CHECK)
   created_at    TIMESTAMPTZ NOT NULL,
 )
@@ -191,7 +180,7 @@ pending_memories (
 - **Rules withhold a row.** A `live_retain` or `skill` row is classified under the live `memory`-category rules its staging profile sees ("Don't save anything about my health"). A withheld one is deleted without a retain and counted ([evolution.md](evolution.md#observer-and-consolidation-confirmed) → Observer and Consolidation).
 - **A failed classification** leaves the row pending for the next fire, with no count: an outage reads as a drain of 0.
 - **Repeats are safe.** Retain and delete span two systems, so a delete that fails repeats the retain. Each row goes under its id as `document_id`, which Hindsight upserts, and its content never changes, so one copy remains.
-- **Provenance.** `metadata.source` is the row's source, and `metadata.skill` the skill's name. Hindsight can't filter on metadata, so there is no audit or purge per skill, and `migrate-memories` loses both.
+- **Provenance.** `metadata.source` is the row's source, and `metadata.skill` the skill's name. Hindsight can't filter on metadata, so there is no audit or purge per skill.
 
 ## Core Memory Scope by Profile Class `[confirmed]`
 
@@ -307,7 +296,9 @@ The facts are stored on the turn's row before any is retained, under document id
 
 ### Observation Scoping `[confirmed]`
 
-Retains use `observation_scopes: "per_tag"`: Hindsight consolidates each of a fact's tags into observations of that tag alone, so a world fact and a preference about one entity stay apart in the `network:*` observations. From 1.3.3 a fact merges only into observations of exactly its own scope. The cost is the [restricted-class gap](#restricted-classes).
+Retains use `observation_scopes: "combined"`: Hindsight consolidates a fact only with facts of exactly the same tags, and the observation carries them all. Before 1.3.3 it merged facts whose tags only overlapped, so `cogmo.hindsightCompat` starts there. A filter that hides a fact therefore hides every observation built from it. The cost is that facts of different networks, compartments, trust or origins are never synthesized into one observation; a recall still returns them side by side.
+
+`src/agent/memory-isolation.test.ts` checks every fact the writers can write against every kind of reader, over a model of the two Hindsight behaviours this rests on. `memory-isolation.integration.test.ts` checks seven readers against a real server.
 
 ### Why Post-Conversation, Not Real-Time `[confirmed]`
 

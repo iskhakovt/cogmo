@@ -692,6 +692,17 @@ describe("boot check cancellation", () => {
 });
 
 describe("loadHindsightCompat", () => {
+  it.each([
+    { version: "1.3.2", accepted: false, why: "merges facts whose tags only overlap" },
+    { version: "1.3.3", accepted: true, why: "merges facts of the same tags only" },
+  ])("accepts $version: $accepted, since it $why", async ({ version, accepted }) => {
+    const memory = mock<HindsightMemoryProvider>();
+    memory.getServerVersion.mockResolvedValue(version);
+    const checked = checkHindsightVersion(memory, loadHindsightCompat(), context());
+    if (accepted) await expect(checked).resolves.toBeUndefined();
+    else await expect(checked).rejects.toThrow("1.3.2");
+  });
+
   it("reads cogmo.hindsightCompat from the project package.json as a valid semver range", () => {
     const range = loadHindsightCompat();
     // Real package.json should pin a valid node-semver range.

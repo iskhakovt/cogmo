@@ -149,13 +149,13 @@ describe("HindsightMemoryProvider", () => {
       {
         content: "homelab IP is 10.0.10.10",
         tags: ["network:world"],
-        observationScopes: "per_tag",
+        observationScopes: "combined",
       },
       {
         content: "user prefers tables over prose",
         tags: ["network:bank"],
         context: "style preference",
-        observationScopes: "per_tag",
+        observationScopes: "combined",
       },
     ]);
 
@@ -167,14 +167,14 @@ describe("HindsightMemoryProvider", () => {
           content: "homelab IP is 10.0.10.10",
           document_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
           tags: ["network:world"],
-          observation_scopes: "per_tag",
+          observation_scopes: "combined",
         },
         {
           content: "user prefers tables over prose",
           document_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
           tags: ["network:bank"],
           context: "style preference",
-          observation_scopes: "per_tag",
+          observation_scopes: "combined",
         },
       ],
       { async: true },

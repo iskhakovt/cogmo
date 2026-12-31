@@ -416,7 +416,7 @@ An outage therefore warns about two to three minutes after the first failed turn
 
 Hindsight runs consolidation and retains as operations, one consolidation per bank at a time. A consolidation left in `processing` by a worker that died holds its bank, and nothing is consolidated after it, while retain and recall go on working. A stuck retain of one document holds later retains of the same document, and a stuck mental-model refresh later ones of that model.
 
-**Signal.** `GET /v1/default/banks/{bank}/operations?status=processing` lists them over HTTP at both ends of `hindsightCompat` (read from the 1.3.0 and 1.4.1 servers), each with its id, type and `updated_at`. The worker moves `updated_at` at every claim and after every batch, so its age, not the operation's, tells a long consolidation from a stuck one (`started_at` is missing from 1.3.0). Parent batches are left out: no worker runs one, so theirs doesn't move. Each tick starts one read under `CachedRead`'s rules with a 10 s deadline. A bank that doesn't exist has no operations.
+**Signal.** `GET /v1/default/banks/{bank}/operations?status=processing` lists them over HTTP on every server in `hindsightCompat` (read from 1.3.0 and 1.4.1), each with its id, type and `updated_at`. The worker moves `updated_at` at every claim and after every batch, so its age, not the operation's, tells a long consolidation from a stuck one (`started_at` is missing from 1.3.0). Parent batches are left out: no worker runs one, so theirs doesn't move. Each tick starts one read under `CachedRead`'s rules with a 10 s deadline. A bank that doesn't exist has no operations.
 
 | Condition | Status | `reason` | `output` |
 |-|-|-|-|
