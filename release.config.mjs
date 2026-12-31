@@ -13,6 +13,7 @@ export default {
       "@semantic-release/release-notes-generator",
       {
         preset: "conventionalcommits",
+        presetConfig: { formatIssueUrl: pullRequestUrl },
         parserOpts: { referenceActions: [] },
         writerOpts: { finalizeContext: withoutReferences },
       },
@@ -23,6 +24,14 @@ export default {
     ["@semantic-release/github", { successCommentCondition: false }],
   ],
 };
+
+/**
+ * The link for a `#1` in a subject. It is the squash-merged PR's number, which
+ * the preset would link as an issue.
+ */
+function pullRequestUrl(context, reference) {
+  return `${context.host}/${context.owner}/${context.repository}/pull/${reference.issue}`;
+}
 
 /**
  * The notes' context without each commit's references, which the preset would
