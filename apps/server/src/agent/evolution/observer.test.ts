@@ -1145,7 +1145,13 @@ describe("runObserver results", () => {
         corrections: NO_CORRECTIONS,
         consolidation: null,
         memories: { extracted: 1, byNetwork: { bank: 1 }, skippedForUnseenRules: 0 },
-        drained: { drained: 1, byNetwork: { bank: 1 }, withheld: 0, deferredToFirstParty: 0 },
+        drained: {
+          drained: 1,
+          byNetwork: { bank: 1 },
+          withheld: 0,
+          deferredToFirstParty: 0,
+          unclassified: 0,
+        },
         failedPhases: [],
         turns: {
           corrections: { remaining: 0, modelCalls: 1 },
@@ -1320,6 +1326,20 @@ describe("runObserver rules", () => {
       "pending-1",
     ]);
     expect(recordedPayload(deps)).toMatchObject({ drained: { drained: 0, withheld: 1 } });
+  });
+
+  it("counts the rows an outage left unclassified, and keeps them", async () => {
+    const deps = observerDeps({ provider: routedProvider({ classification: UNAVAILABLE }) });
+
+    const result = await fire(exhaustedRetriesStep(), deps, {
+      triggeredBy: "idle",
+      runId: "run-1",
+    });
+
+    const left = { drained: { drained: 0, withheld: 0, unclassified: 1 } };
+    expect(result).toMatchObject(left);
+    expect(recordedPayload(deps)).toMatchObject(left);
+    expect(deps.agentStore.deletePendingMemories).not.toHaveBeenCalled();
   });
 
   it("classifies on a third-party fire only what its own profile staged", async () => {

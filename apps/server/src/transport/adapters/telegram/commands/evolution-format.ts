@@ -25,9 +25,11 @@ export function formatEvolutionDigest(
     const memoryDelta = m.extracted;
     const withheld = e.payload.drained.withheld;
     const deferred = e.payload.drained.deferredToFirstParty;
+    const { unclassified } = e.payload.drained;
     const withheldNote =
       (withheld > 0 ? `, ${withheld} withheld` : "") +
-      (deferred > 0 ? `, ${deferred} deferred` : "");
+      (deferred > 0 ? `, ${deferred} deferred` : "") +
+      (unclassified > 0 ? `, ${unclassified} not classified` : "");
     const tag = match(e.triggeredBy)
       .with("idle", () => "")
       .with("manual", () => " [manual]")
@@ -150,13 +152,14 @@ export function formatEvolutionDetail(event: EvolutionEventEntry, now: Date): st
       );
     }
   }
-  const { deferredToFirstParty } = payload.drained;
+  const { deferredToFirstParty, unclassified } = payload.drained;
   if (phaseFailed(event, "drain")) {
     lines.push("", `Pending drain: ${PHASE_FAILED}; undrained rows stay pending`);
   } else if (
     payload.drained.drained > 0 ||
     payload.drained.withheld > 0 ||
-    deferredToFirstParty > 0
+    deferredToFirstParty > 0 ||
+    unclassified > 0
   ) {
     lines.push("", `Pending drained: ${payload.drained.drained}`);
     for (const [network, count] of Object.entries(payload.drained.byNetwork)) {
@@ -167,6 +170,9 @@ export function formatEvolutionDetail(event: EvolutionEventEntry, now: Date): st
     }
     if (deferredToFirstParty > 0) {
       lines.push(`  deferred to a first-party fire: ${deferredToFirstParty}`);
+    }
+    if (unclassified > 0) {
+      lines.push(`  classification failed, still pending: ${unclassified}`);
     }
   }
   return lines.join("\n");

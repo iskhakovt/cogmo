@@ -48,7 +48,7 @@ function makeEvent(overrides: Partial<EvolutionEventEntry> = {}): EvolutionEvent
       },
       consolidation: null,
       memories: { extracted: 3, byNetwork: { semantic: 2, episodic: 1 }, skippedForUnseenRules: 0 },
-      drained: { drained: 0, byNetwork: {}, withheld: 2, deferredToFirstParty: 1 },
+      drained: { drained: 0, byNetwork: {}, withheld: 2, deferredToFirstParty: 1, unclassified: 4 },
       messageCount: 10,
       profileId: "prof-9",
       durationMs: 1234,
@@ -76,7 +76,9 @@ describe("SystemScreen", () => {
     // Evolution row: trigger + the corrections summary cell.
     await expect.element(page.getByText("manual")).toBeVisible();
     await expect.element(page.getByText("+2 / ↻1 / ↑1 / ✕1 / ↺0")).toBeVisible();
-    await expect.element(page.getByText("3 (2 withheld, 1 deferred)")).toBeVisible();
+    await expect
+      .element(page.getByText("3 (2 withheld, 1 deferred, 4 not classified)"))
+      .toBeVisible();
   });
 
   it("opens a detail drawer for the clicked evolution event and closes it again", async () => {
@@ -89,6 +91,7 @@ describe("SystemScreen", () => {
     await expect.element(page.getByText("event e1abc234")).toBeVisible();
     await expect.element(page.getByText("conv-123")).toBeVisible();
     await expect.element(page.getByText("deferred to a first-party fire")).toBeVisible();
+    await expect.element(page.getByText("classification failed, still pending")).toBeVisible();
     await expect.element(page.getByText("prof-9")).toBeVisible();
 
     await page.getByRole("button", { name: "Close" }).click();

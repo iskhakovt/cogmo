@@ -44,7 +44,13 @@ describe("DrizzleEvolutionEventStore", () => {
         },
         consolidation: null,
         memories: { extracted: 3, byNetwork: { world: 1, bank: 2 }, skippedForUnseenRules: 0 },
-        drained: { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0 },
+        drained: {
+          drained: 0,
+          byNetwork: {},
+          withheld: 0,
+          deferredToFirstParty: 0,
+          unclassified: 0,
+        },
         messageCount: 12,
         profileId: "11111111-1111-7111-8111-111111111111",
       };
@@ -62,6 +68,7 @@ describe("DrizzleEvolutionEventStore", () => {
       const {
         withheld: _withheld,
         deferredToFirstParty: _deferred,
+        unclassified: _unclassified,
         ...drained
       } = samplePayload().drained;
       const payload = { ...samplePayload(), corrections, memories, drained };
@@ -78,6 +85,7 @@ describe("DrizzleEvolutionEventStore", () => {
       expect(read.memories.skippedForUnseenRules).toBe(0);
       expect(read.drained.withheld).toBe(0);
       expect(read.drained.deferredToFirstParty).toBe(0);
+      expect(read.drained.unclassified).toBe(0);
     });
 
     it("records and lists events newest-first per user", async () => {

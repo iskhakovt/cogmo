@@ -28,7 +28,7 @@ describe("handleLearned", () => {
       },
       consolidation: null,
       memories: { extracted: overrides?.memories ?? 0, byNetwork: {}, skippedForUnseenRules: 0 },
-      drained: { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0 },
+      drained: { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0, unclassified: 0 },
       messageCount: 8,
       profileId: "11111111-1111-7111-8111-111111111111",
     };
@@ -80,7 +80,12 @@ describe("handleLearned", () => {
               payload: {
                 ...payload,
                 corrections: { ...payload.corrections, retired: 2 },
-                drained: { ...payload.drained, withheld: 4, deferredToFirstParty: 5 },
+                drained: {
+                  ...payload.drained,
+                  withheld: 4,
+                  deferredToFirstParty: 5,
+                  unclassified: 6,
+                },
               },
               createdAt: new Date("2026-05-30T08:00:00Z"),
             },
@@ -91,7 +96,9 @@ describe("handleLearned", () => {
     const ctx = mkCtx();
     await handleLearned(transport, ctx);
     const reply = (ctx.reply.mock.calls[0]?.[0] ?? "") as string;
-    expect(reply).toContain("3 rule change(s), 0 memory write(s), 4 withheld, 5 deferred");
+    expect(reply).toContain(
+      "3 rule change(s), 0 memory write(s), 4 withheld, 5 deferred, 6 not classified",
+    );
   });
 
   it("tags a follow-up fire, and says what it left and why in the digest and the detail", async () => {
@@ -221,6 +228,7 @@ describe("handleReflect", () => {
             withheld: 0,
             skippedForUnseenRules: 0,
             deferredToFirstParty: 0,
+            unclassified: 0,
             turnsLeft: 0,
             followUp: "none",
             followUpSent: true,
@@ -254,6 +262,7 @@ describe("handleReflect", () => {
             withheld: 2,
             skippedForUnseenRules: 0,
             deferredToFirstParty: 0,
+            unclassified: 0,
             turnsLeft: 0,
             followUp: "none",
             followUpSent: true,
@@ -281,6 +290,7 @@ describe("handleReflect", () => {
             withheld: 0,
             skippedForUnseenRules: 2,
             deferredToFirstParty: 3,
+            unclassified: 3,
             turnsLeft: 0,
             followUp: "none",
             followUpSent: true,
@@ -292,7 +302,36 @@ describe("handleReflect", () => {
     await handleReflect(transport, ctx);
     const digest = (ctx.reply.mock.calls[1]?.[0] ?? "") as string;
     expect(digest).toContain(
-      "Memories: 0 extracted, 2 turn(s) held (a user's memory rule a profile can't see), 0 drained, 3 deferred.",
+      "Memories: 0 extracted, 2 turn(s) held (a user's memory rule a profile can't see), 0 drained, 3 deferred, 3 not classified (they stay pending).",
+    );
+  });
+
+  it("reports memories it could not classify when nothing else happened", async () => {
+    const transport = transportWith({
+      evolution: {
+        triggerReflection: vi.fn().mockResolvedValue(
+          ok({
+            status: "processed",
+            eventId: "019e2900-0000-7000-8000-0000000000ff",
+            ruleChanges: { extracted: 0, reinforced: 0, promoted: 0, retired: 0, reset: 0 },
+            memoryCount: 0,
+            drained: 0,
+            withheld: 0,
+            skippedForUnseenRules: 0,
+            deferredToFirstParty: 0,
+            unclassified: 3,
+            turnsLeft: 0,
+            followUp: "none",
+            followUpSent: true,
+          }),
+        ),
+      },
+    });
+    const ctx = mkCtx();
+    await handleReflect(transport, ctx);
+    const digest = (ctx.reply.mock.calls[1]?.[0] ?? "") as string;
+    expect(digest).toContain(
+      "Memories: 0 extracted, 0 drained, 3 not classified (they stay pending).",
     );
   });
 
@@ -348,6 +387,7 @@ describe("handleReflect", () => {
               withheld: 0,
               skippedForUnseenRules: 0,
               deferredToFirstParty: 0,
+              unclassified: 0,
               turnsLeft,
               followUp,
               followUpSent,
@@ -399,6 +439,7 @@ describe("handleReflect", () => {
             withheld: 0,
             skippedForUnseenRules: 0,
             deferredToFirstParty: 0,
+            unclassified: 0,
             turnsLeft: 0,
             followUp: "none",
             followUpSent: true,
@@ -468,6 +509,7 @@ describe("handleLearned detail rendering", () => {
     withheld?: number;
     skipped?: number;
     deferred?: number;
+    unclassified?: number;
   }) {
     return {
       corrections: {
@@ -489,6 +531,7 @@ describe("handleLearned detail rendering", () => {
         byNetwork: {},
         withheld: overrides.withheld ?? 0,
         deferredToFirstParty: overrides.deferred ?? 0,
+        unclassified: overrides.unclassified ?? 0,
       },
       messageCount: 8,
       profileId: "11111111-1111-7111-8111-111111111111",
@@ -530,6 +573,13 @@ describe("handleLearned detail rendering", () => {
     expect(quiet).not.toContain("reset:");
     expect(quiet).not.toContain("Pending drained");
     expect(quiet).not.toContain("profile can't see");
+  });
+
+  it("shows a drain that classified nothing as one, not as nothing to do", async () => {
+    const reply = await detailOf(makePayload({ unclassified: 3 }));
+
+    expect(reply).toContain("Pending drained: 0");
+    expect(reply).toContain("  classification failed, still pending: 3");
   });
 
   it("shows turns held and rows deferred for rules the profile can't see", async () => {

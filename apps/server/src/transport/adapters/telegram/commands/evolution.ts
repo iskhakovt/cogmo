@@ -137,6 +137,7 @@ export async function handleReflect(
         withheld,
         skippedForUnseenRules,
         deferredToFirstParty,
+        unclassified,
         turnsLeft,
         followUp,
         followUpSent,
@@ -163,11 +164,13 @@ export async function handleReflect(
         drained === 0 &&
         withheld === 0 &&
         skippedForUnseenRules === 0 &&
-        deferredToFirstParty === 0
+        deferredToFirstParty === 0 &&
+        unclassified === 0
           ? "no memories"
           : `${extraction}, ${drained} drained` +
             (withheld > 0 ? `, ${withheld} withheld` : "") +
-            (deferredToFirstParty > 0 ? `, ${deferredToFirstParty} deferred` : "");
+            (deferredToFirstParty > 0 ? `, ${deferredToFirstParty} deferred` : "") +
+            (unclassified > 0 ? `, ${unclassified} not classified (they stay pending)` : "");
       return ctx.reply(
         `Reflected. Rules: ${ruleSummary}. Memories: ${memorySummary}.\n` +
           turnsLeftLine(turnsLeft, followUp, followUpSent) +

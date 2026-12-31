@@ -134,7 +134,9 @@ Index: `(user_id, created_at DESC)`, for `/learned`.
 
 **Payload** (`EvolutionEventPayloadSchema`, `agent/evolution/event-schema.ts`): the corrections, consolidation, memories and drain counts, the message count, the fire's profile and its duration; `turns`, per turn phase the turns left to read (null when they couldn't be listed) and the model calls, which the daily budget sums; and `followUp`, what reads the turns left (`none`, `immediate`, `delayed`, `daily_budget`, `chain_budget`). Fields added later default or stay optional, so older rows parse. `failedPhases` lists the phases that failed after their retries. A listed phase's counts are an empty fallback, not a finding, except a turn walk's (`corrections`, `memories`), which count the turns it finished. A row without the field is from before outcomes were recorded, and unknown is not success.
 
-**What the row misses:** a failed classification in the drain, which reads as a clean 0 ([observation.md](observation.md#failure-modes-confirmed) row p), and any per-item reasoning.
+A row the drain couldn't classify is counted as `unclassified` and stays pending ([observation.md](observation.md#failure-modes-confirmed) row p); on a row from before the count it reads as 0.
+
+**What the row misses:** any per-item reasoning.
 
 ### Observer integration
 
@@ -149,7 +151,7 @@ Phases fail independently: a step out of attempts is logged, its phase reports t
 
 ### Read surface (`/learned`)
 
-`/learned` lists the user's last 10 events: rule changes (resets included), memory writes, withheld and deferred rows, failed phases, and the turns left with what reads them; a follow-up fire is tagged `[follow-up]`. `/learned <id>` shows one in full. The web cockpit's evolution table shows the same, except the tag and the turns left.
+`/learned` lists the user's last 10 events: rule changes (resets included), memory writes, withheld and deferred rows, those whose classification failed, failed phases, and the turns left with what reads them; a follow-up fire is tagged `[follow-up]`. `/learned <id>` shows one in full. The web cockpit's evolution table shows the same, except the tag and the turns left.
 
 Not built, on purpose: a "noted" pill on the next reply (noise on every fire), undo of one rule, and per-item reasoning, which the extractors would have to return.
 
