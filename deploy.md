@@ -88,7 +88,7 @@ Cogmo writes runtime state under `/var/lib/cogmo` inside the container:
 |-|-|
 | `/var/lib/cogmo/skills` | Bare git repository for the skill library. Authoritative — losing it means losing every registered skill. |
 | `/var/lib/cogmo/repos` | Git clones of the repos registered with `/repo add`, which coding tasks branch from. Keep it: Cogmo doesn't clone a lost one again. |
-| `/var/lib/cogmo/worktrees` | One clone per coding task. Holds the unpushed work of tasks still running, and of failed or cancelled ones whose work couldn't be pushed. |
+| `/var/lib/cogmo/worktrees` | One clone per coding task. A daily clean-up deletes an ended task's clone after 14 days, only when everything in it is on the remote; the rest, with work that exists nowhere else, stay until you delete them. |
 | `/var/lib/cogmo/askpass` | Short-lived credential helpers for git over HTTPS. Regenerable. |
 | `/var/lib/cogmo/sockets` | Per-task Docker API proxy sockets. Regenerable. |
 

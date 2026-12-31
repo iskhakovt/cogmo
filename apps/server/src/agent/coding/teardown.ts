@@ -14,10 +14,6 @@
  * refs/cogmo-wip/<id>:wip-<id>` → `git checkout wip-<id>` →
  * `git reset --soft HEAD~1` to unstage the WIP commit and continue
  * editing.
- *
- * The bootstrap "no remote yet" case (the tar fallback in Worktree
- * persistence) never arises for repos registered via `/repo add`, which
- * always have a remote URL.
  */
 
 import { existsSync } from "node:fs";

@@ -48,6 +48,7 @@ Tables are documented in the design doc that owns their domain:
 | `boundary_pending` | [transport/sessions.md](transport/sessions.md#schema) → Boundary Hold | Open resume / start-fresh prompts; `boundary-janitor` scans `expires_at`. |
 | `coding_repos` | [coding-delegation.md](coding-delegation.md#task-model-confirmed) → Task Model | Repos registered for coding delegation: remote, verify command, token target. |
 | `coding_tasks` | [coding-delegation.md](coding-delegation.md#task-model-confirmed) → Task Model, [Task lifecycle](coding-delegation.md#task-lifecycle-confirmed) | One coding task: `status` lifecycle, worktree assignment, CLI session, PR metadata, idempotency key. |
+| `coding_leftovers` | [coding-delegation.md](coding-delegation.md#clean-up-of-ended-tasks-confirmed) | One ended task's clone in the daily clean-up: `waiting`, `removed` or `kept` with the reason, and whether the owner was told. |
 | `cogmo_instances` | [sandbox.md](sandbox.md#data-model-confirmed) | One row per sandbox client a process builds; containers' lineage root, closed on shutdown or by the next boot's reconcile. |
 | `containers` | [sandbox.md](sandbox.md#data-model-confirmed) | Local-Docker task containers and their children: lineage (`parent_id`, `root_task_id`, `depth`), limits, TTL, `status` with a reaped reason. |
 | `networks`, `volumes` | [sandbox.md](sandbox.md#data-model-confirmed) | Docker networks and volumes the proxy creates for a task, with the containers' lineage columns and a `created` / `reaped` status. |
