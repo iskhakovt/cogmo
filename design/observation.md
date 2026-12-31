@@ -52,14 +52,14 @@ Residual: a conversation with turns from before the `turns` table may hold two a
 
 `renderTurn` (`observation/turns.ts`) includes the turn row, the tool rounds (`[Tool: name(input)] → result`) and the replies, with the truncation notice. Images and documents render as `[Image: name]` and `[Document: name]`. Forwarded text stays inside its `<forwarded_message>` element. Left out: harness prompts, thinking, and the turn context, since extracting recalled memories would feed them back into themselves.
 
-**Context.** The prompt holds the turn in `<turn>`, after an `<earlier_conversation>` holding the one answered turn before it: that turn's user text and final reply, each cut to 1,500 characters, head and tail. A correction in turn N reacts to turn N−1's reply.
+**Context.** The prompt holds the turn in `<turn>`, after an `<earlier_conversation>` holding the one answered turn before it: that turn's user text and final reply, each cut to 1,500 characters, head and tail. The memories prompt gets it only when both turns hold [the words of one known origin](memory.md#whose-words-a-turn-holds-confirmed). A correction in turn N reacts to turn N−1's reply.
 
 **Evidence.** Each extracted item carries a short verbatim quote, compared with case, whitespace and quote marks folded:
 
 | Phase | The quote must appear in |
 |-|-|
 | Corrections | The turn's user text, typed or transcribed. Forwarded text and documents don't count |
-| Memories | Any rendered text of the turn, tool results and forwarded text included |
+| Memories | Any rendered text of the turn, tool results and forwarded text included. The results of `memory_recall` and `memory_reflect` aren't rendered |
 
 An item that fails is dropped and counted. So an item the model read in the context isn't counted again. The quote filters; it is never a key.
 
@@ -162,9 +162,9 @@ stateDiagram-v2
 | `extracted`, `held_extracted` | `applied` | `settleOwedWrites`, in `cogmo memory repair` with `serve` stopped, for a turn whose document Hindsight holds: the retain was taken, and another would put back the origin the owner corrected ([memory.md](memory.md#repairing-older-memories-confirmed)) | `… AND status IN ('extracted', 'held_extracted')` |
 | `pending`, `extracted` | the same, or `failed` | `recordTurnAttempt` | `… AND status = $from AND attempts = $seen` |
 
-**The stored extraction** (`observation/turn-extraction.ts`) holds the items, the run id, how many items the evidence check dropped, and the profile it ran under, with that profile's class and whether it saw the user's rules. It is written once, by `pending → extracted`, and never rewritten or cleared.
+**The stored extraction** (`observation/turn-extraction.ts`) holds the items, the run id, how many items the evidence check dropped, and the profile it ran under, with whether it saw the user's rules. It is written once, by `pending → extracted`, and never rewritten or cleared.
 
-**Keys.** Item `i` retains under the document id `observer:turn:<turn_cursor>:<i>`. A retain replaces by document id and the stored items never change, so a re-send, which needs no model call, names the same documents with the same content. `network:`, `compartment:` and `trust:` tags come from the item, `profile_class:` from the extraction.
+**Keys.** Item `i` retains under the document id `observer:turn:<turn_cursor>:<i>`. A retain replaces by document id and the stored items never change, so a re-send, which needs no model call, names the same documents with the same content. `network:`, `compartment:` and `trust:` tags come from the item, the origin from the turn's [`turn_origins` row](memory.md#whose-words-a-turn-holds-confirmed).
 
 #### Held
 
@@ -244,14 +244,14 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | d | Hindsight acknowledges, then the step fails before `applied` commits | `extracted` | The retry re-sends the same documents. Residual: a rule binding the extracting profile set in between moves the row to `held_extracted` with its facts already retained |
 | e | A counted failure, and a crash after its count commits | `attempts + 1`, or `failed` | The re-run is the next attempt, so a crash can spend one early |
 | f | A failure that isn't the turn's, for as long as its cause lasts | Unchanged | The conversation's walk stalls at that turn, and delayed follow-ups retry it within the chain's budget. Residual: a request the provider will always reject for a reason the classifier doesn't place (an overflow worded otherwise), or a batch Hindsight always refuses, stalls it for good. [Step 1b](#pauses-and-counted-refusals) decides it |
-| g | A turn that keeps failing outside the extraction and its inputs (a throw while loading the provider, the compartments or the class reads as `extraction_unavailable`, row f; a provider that isn't configured as `config`) | `failed` after 3 fires | It holds the later turns for 3 fires, each up to 2 attempts of 3 provider calls. A memories turn can take a fourth: a step that stored its extraction before failing moved the row past the status the plan read, so that fire counts nothing. A memories row can reach `failed` with its facts retained |
+| g | A turn that keeps failing outside the extraction and its inputs (a throw while loading the provider, or the compartments reads as `extraction_unavailable`, row f; a provider that isn't configured as `config`) | `failed` after 3 fires | It holds the later turns for 3 fires, each up to 2 attempts of 3 provider calls. A memories turn can take a fourth: a step that stored its extraction before failing moved the row past the status the plan read, so that fire counts nothing. A memories row can reach `failed` with its facts retained |
 | h | Two fires at once: `/reflect` beside a lane run | Each row moves once | Both may call the model for one turn. The second's guarded write raises `40001`, retries and finds the row moved: `taken`. Residual: one duplicate model call; and a retain beside a run that moves the row to `held_extracted` or `failed` leaves its facts retained |
 | h′ | Between the release of held turns and discovery, which commit separately | Rows released, no plan recorded | The step's retry finds nothing to release and plans the released rows, up to the cap; its count of releases reads 0 |
 | i | A turn's reply commits after discovery's snapshot | Not discovered | The next fire's anti-join finds it |
 | j | A follow-up budget spent, or held turns, in a conversation nobody returns to | Unchanged | [Residual](#how-far-a-fire-reads-confirmed) |
 | k | A rule merged or retired between extraction and apply | `applied` | Counted as `unknownRuleReinforcementsSkipped` |
 | l | A memory rule set after the extraction read the rules, under a profile that sees them | `applied` | Residual: it binds from the next turn on |
-| m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the rules and carry the class of the later profile |
+| m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the later profile's rules. They keep the class the turn was spoken under |
 | n | Hindsight accepts an async retain, then fails to process it | `applied` | Residual ([liveness.md](liveness.md) watches stuck operations) |
 | o | `recordObserverEvent` commits, then its attempt fails | One audit row | The row is keyed on `evolution_events.run_id`, so the retry returns it. Residual: a call scheduled by a release without the key carries no run id, and its retry inserts a second row |
 | p | The classifier fails for a staged row in the drain | The row stays staged | Residual: no count and no failed phase, so an outage reads as a drain of 0, and a row that always fails takes a place in every batch |
@@ -339,7 +339,7 @@ None of this is built, except where marked. `todo.md` calls it step 1b.
 
 ### The turn's own profile and channels
 
-Extraction uses the profile stamped on the turn's rows, for the model, the visible rules and the class tag, and the channel types in its turn context, falling back to the conversation's active channels only for a turn row with no stored context: an empty set would make a channel's correction global. A `/profile` switch then affects only later turns (row m).
+Extraction uses the profile stamped on the turn's rows, for the model and the visible rules, and the channel types in its turn context, falling back to the conversation's active channels only for a turn row with no stored context: an empty set would make a channel's correction global. A `/profile` switch then affects only later turns (row m).
 
 ### Context budget
 

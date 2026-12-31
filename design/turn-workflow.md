@@ -343,7 +343,7 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 | `routeWake` | `interrupt` \| `notify_paused` \| `deferred` \| `forwarded` \| `none` | 30 s | 10 | Defer's appends; the request's unique index; the owed event's id |
 | `admitTurn` | `admitted { turnId, admittedAt }` \| `none` \| `deferred` \| `settled` \| `cooldown { notify, lastErroredAt }` | 30 s | 5 | Replay by `execution_key` and status |
 | `notifyInCooldown`, `notifyPaused`, `notifyTurnFailure` | — | 30 s | 3 | Best-effort |
-| `prepareTurn` | `prepared { voice }` \| `turn_failed` | Heartbeat, 10 min | 3 | The user row, summary, snapshot and turn-context rows, `turn_inputs` |
+| `prepareTurn` | `prepared { voice }` \| `turn_failed` | Heartbeat, 10 min | 3 | The user row with the turn's [origin](memory.md#whose-words-a-turn-holds-confirmed), summary, snapshot and turn-context rows, `turn_inputs` |
 | `llmIteration` | `tools { calls }` \| `continue` \| `final` \| `truncated` \| `degrade { reason }` \| `interrupted` \| `stale` \| `turn_failed` | Heartbeat, 15 min, `WAIT_CANCELLATION_COMPLETED` | 3 | `(turn_id, n)` and the lease |
 | `toolCall` | `ok` \| `rejected` \| `error` \| `stale` | Heartbeat, 15 min | 3 for `retry: "safe"` and `"in_settle"`, 1 for `"once"` | The row and lease; the tool's own key |
 | `completeIteration` | `continue` \| `degrade { reason }` \| `turn_failed` | 1 min | 5 | The guarded transition |

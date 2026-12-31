@@ -905,6 +905,8 @@ If it reports `changed since the audit`, something wrote to the bank. Audit agai
 
 If it says Hindsight took some turns only in part, the facts it lacks are in the file it names, and nothing stores them: tell Cogmo again what you want kept.
 
+Conversations the Observer hadn't read when you upgraded, and memories still waiting to be classified, are stored without an origin and hidden, since nothing recorded which class they were spoken under. Once it has read them, do all of this again for those.
+
 The directory holds memory text. Delete it once you have nothing left to decide.
 
 ### Rolling back with a skill draft open

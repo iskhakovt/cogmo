@@ -123,7 +123,7 @@ Access control uses the same tags. Both writers, the Observer and the drain, giv
 |-|-|-|
 | **Compartment** | Areas of life | `compartment:` `personal`, `work`, `health`, `financial`, `technical`, `misc`, or a [custom one](#custom-compartments) |
 | **Trust tier** | What a third-party profile may see | `trust:first-party`: only profiles the user controls, and the classifier's choice when in doubt. `trust:any`: safe for a third-party profile |
-| **Origin** | Which persona wrote it | `profile_class:<name>`, or `origin:unclassed` for a profile without a class. Stamped from the writing profile, not classified. A fact whose profile was deleted before its retain, is another user's or was never named gets none: its origin is unknown, which is not unclassed |
+| **Origin** | Which persona wrote it | `profile_class:<name>`, or `origin:unclassed` for a profile without a class. Not classified: it is [recorded when the words are said](#whose-words-a-turn-holds-confirmed). A fact whose origin nothing recorded gets none: it is unknown, which is not unclassed |
 
 A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust, profileClasses? } | null`, `ProfileMemoryScopeSchema`). The `Service` folds it into a `tag_groups` filter on every recall and reflect: AND across dimensions, OR within. Retain isn't scoped, since tags are assigned later.
 
@@ -137,13 +137,50 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 ] }
 ```
 
-- **The filter says what a reader may see.** Every leaf that admits is `any_strict`, so a memory without a dimension's tag, without an origin, or only of a class since deleted reaches nobody. A turn reads what its profile's grants admit both when it loaded the profile and in the registry's snapshot, so a grant edited meanwhile never widens it.
+- **The filter says what a reader may see.** Every leaf that admits is `any_strict`, so a memory without a dimension's tag, without an origin, or only of a class since deleted reaches nobody. A turn reads only what its profile may read three times over: as the turn loaded it, as the registry has it now, and as the class [the turn was recorded under](#whose-words-a-turn-holds-confirmed). So a grant or a class edited meanwhile never widens it.
 - **The origins a reader gets** (`originFilter`, `src/agent/memory-access.ts`). With `profileClasses` set: the classes it lists and the profile's own. Otherwise: unclassed facts, open classes and the profile's own. Only classes in the registry count, so a grant ends with its class.
 - **A profile always reads its own class,** within its compartments and trust. A profile meant to write without recalling takes no class and lists what to read in `memory_scope`.
 - **Caller filters** (`tags`, `tagsMatch`, `tagGroups`) join the same AND, so a tool can narrow and never widen.
 - **Setting it:** `/profile scope <name>` shows it, `clear` removes it, `compartments=work,technical trust=first-party [classes=general]` sets it. A class the user doesn't have is refused with `unknown_profile_class`.
 
 **Reflect runs its searches inside Hindsight,** which applies the filter to its observation search, its recall and `expand`, the read of a memory by id. It doesn't apply it to the read of a mental model, so every reflect sends `exclude_mental_models`. `memory-isolation.integration.test.ts` plays the model of a reflect, asks for every memory by id and checks each request the server sends it. A Hindsight bump runs it against the new version.
+
+### Whose words a turn holds `[confirmed]`
+
+A profile can change class, or go, between a turn and the retain of its facts. So the origin is recorded as the turn is prepared, and everything made from the turn takes it from there (`speakerOrigin`, `src/agent/memory-tags.ts`):
+
+```
+turn_origins (
+  id               UUIDv7 PK,
+  conversation_id  UUID NOT NULL REFERENCES conversations(id),
+  turn_cursor      UUID NOT NULL,           -- messages.last_inbound_message_id; no FK
+  origin           memory_origin NOT NULL,  -- enum: 'class' | 'unclassed' | 'unknown'
+  profile_class    TEXT,                    -- the class's name; set iff origin = 'class' (CHECK)
+  created_at       TIMESTAMPTZ NOT NULL,
+  UNIQUE NULLS NOT DISTINCT (conversation_id, turn_cursor, origin, profile_class)
+)
+```
+
+Rows are only ever added: one in the transaction that writes the turn's user row, chat and pipeline stage alike, and one as the turn's view is built, under the profile it is built with. The two are the same row unless the class changed in between. A turn with several origins has none it can be given, and reads as `unknown`, as does one with no row.
+
+| Made from a turn | Its origin |
+|-|-|
+| A fact the Observer extracts | The turn's, read at the retain: after a hold, a retry or a restart too |
+| A row `memory_retain` stages | The turn's, copied to the `pending_memories` row |
+| A row a skill stages in a turn | The same |
+| A row a skill run outside a turn stages | Its profile's as the run was set up; `unknown` if the class changed meanwhile |
+
+What a profile only heard doesn't become its own:
+
+- **Memories read back.** The Observer's prompt and its evidence check leave out the results of `memory_recall` and `memory_reflect`, so a fact another class wrote isn't extracted again as this turn's.
+- **The turn before.** It is given as context only if both turns have the same known origin. Otherwise a pronoun could pull another class's detail into this turn's fact.
+
+| Fault | Leaves | Why it is safe |
+|-|-|-|
+| The class changes between the user row and the view, or before a retried preparation | two origins | The view may hold core memory of both, so the facts are `unknown` and reach nobody |
+| The class changes while the turn runs | the turn's recorded origin | Its tools read as the old class and the new, and stage as the old |
+| The profile is deleted before the Observer runs or the drain | the recorded origin | Nothing reads the profile's class again |
+| The turn or staged row is older than the record | no origin | The fact reaches nobody. [`cogmo memory`](#repairing-older-memories-confirmed) lists it for the owner |
 
 ### Restricted classes
 
@@ -207,7 +244,7 @@ Class labels govern Hindsight's facts and observations. These are shared, whatev
 - **Files, attachments, and skill and pipeline definitions** belong to the user, and every profile with the tools reads them.
 - **Learned rules** are extracted from any conversation and shown to all ([evolution.md](evolution.md#open-questions), `todo.md`).
 - **Core memory** has [scopes of its own](#core-memory-scope-by-profile-class-confirmed); blocks older than those carry no writer.
-- **What a cleared profile repeats** belongs to the conversation it repeats it in.
+- **What a cleared profile repeats** belongs to the conversation it repeats it in. So does what a skill or a sub-agent repeats of a memory it read.
 - **The bank itself.** Ranking, entity names and counts are computed over all of a user's facts, and the operator and Hindsight's model providers see everything.
 
 ### Custom compartments
@@ -226,7 +263,9 @@ Class labels govern Hindsight's facts and observations. These are shared, whatev
 pending_memories (
   id            UUIDv7 PK,
   user_id       UUID NOT NULL REFERENCES users(id),
-  profile_id    UUID REFERENCES profiles(id) ON DELETE SET NULL,  -- staging profile; the drain tags its class
+  profile_id    UUID REFERENCES profiles(id) ON DELETE SET NULL,  -- staging profile, whose rules the drain applies
+  origin        memory_origin NOT NULL,  -- whose words it holds, recorded as it was staged
+  profile_class TEXT,                   -- the class's name; set iff origin = 'class' (CHECK)
   content       TEXT NOT NULL,
   context       TEXT,                   -- nullable: optional caller-supplied context
   source        pending_memory_source NOT NULL,  -- enum: 'live_retain' | 'skill' | 'migration' (restaged from a bank; nothing writes it)
