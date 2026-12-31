@@ -130,8 +130,10 @@ export class HindsightMemoryBank implements MemoryBank {
     return Result.combine([before, all, after, Result.combine(ended)]).map(
       ([first, counted, last, endedPages]) => {
         const open = counted.total - R.sumBy(endedPages, (page) => page.total);
-        const isNew = last.newest !== first.newest;
-        return { open: Math.max(open, isNew ? 1 : 0), last: last.newest };
+        // Hindsight orders them by when their transactions began, so one that
+        // was slow to commit shows in the total and not as the newest.
+        const isNew = last.newest !== first.newest || last.total !== counted.total;
+        return { open: Math.max(open, isNew ? 1 : 0), last: last.newest, total: last.total };
       },
     );
   }

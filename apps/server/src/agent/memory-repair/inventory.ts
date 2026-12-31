@@ -10,6 +10,7 @@ import { z } from "zod";
 import type {
   BankContents,
   BankError,
+  BankOperations,
   BankUnavailable,
   MemoryBank,
 } from "../../memory/memory-bank.js";
@@ -97,18 +98,19 @@ export async function readQuietBank(
   const after = await quietSince(bank, bankId);
   if (after.isErr()) return err(after.error);
   const isStill =
-    after.value === before.value && R.isDeepEqual(byId(first.value), byId(second.value));
+    R.isDeepEqual(after.value, before.value) &&
+    R.isDeepEqual(byId(first.value), byId(second.value));
   return isStill ? ok(second.value) : err({ kind: "busy" });
 }
 
-/** The operation a bank with none open accepted last. */
+/** The operations of a bank with none open. */
 async function quietSince(
   bank: Pick<MemoryBank, "readOperations">,
   bankId: string,
-): Promise<Result<string | null, NotQuiet>> {
+): Promise<Result<BankOperations, NotQuiet>> {
   const operations = await bank.readOperations(bankId);
   if (operations.isErr()) return err(operations.error);
-  return operations.value.open > 0 ? err({ kind: "busy" }) : ok(operations.value.last);
+  return operations.value.open > 0 ? err({ kind: "busy" }) : ok(operations.value);
 }
 
 function byId(bank: BankContents): BankContents {

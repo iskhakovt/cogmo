@@ -10,7 +10,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
-import type { MemoryBank } from "../../memory/memory-bank.js";
+import type { BankOperations, MemoryBank } from "../../memory/memory-bank.js";
 import { type Decision, decide, decisionOn } from "./decisions.js";
 import { type Inventory, type NotQuiet, notQuiet, readQuietBank } from "./inventory.js";
 import { type PlanError, planRepair, type RepairPlan } from "./plan-repair.js";
@@ -147,11 +147,22 @@ async function clearObservations(
   args: RepairArgs,
   bankId: string,
 ): Promise<Result<void, RepairError>> {
-  const quiet = await waitForOperations(deps, args, bankId);
-  if (quiet.isErr()) return err(quiet.error);
+  const deadline = deps.now().getTime() + args.settleMs;
   deps.progress("Deleting every observation, to have them rebuilt from the corrected facts.");
-  const cleared = await deps.bank.clearObservations(bankId);
-  if (cleared.isErr()) return err(cleared.error);
+  for (;;) {
+    const quiet = await waitForOperations(deps, args, bankId);
+    if (quiet.isErr()) return err(quiet.error);
+    const cleared = await deps.bank.clearObservations(bankId);
+    if (cleared.isErr()) return err(cleared.error);
+    // A consolidation that read an observation before the delete can write one
+    // after it. Its operation was there by the delete, whatever the wait saw.
+    const after = await deps.bank.readOperations(bankId);
+    if (after.isErr()) return err(after.error);
+    if (R.isDeepEqual(after.value, quiet.value)) break;
+    if (deps.now().getTime() >= deadline) {
+      return err(await notSettled(deps, bankId, after.value.open));
+    }
+  }
   await deps.journal.setObservationsCleared(true);
   return ok(undefined);
 }
@@ -163,13 +174,17 @@ async function waitForOperations(
   deps: RepairDeps,
   args: RepairArgs,
   bankId: string,
-): Promise<Result<void, NotSettled>> {
+): Promise<Result<BankOperations, NotSettled>> {
   const deadline = deps.now().getTime() + args.settleMs;
   for (;;) {
-    const open = (await deps.bank.readOperations(bankId)).map((o) => o.open);
-    if (open.isOk() && open.value === 0) return ok(undefined);
+    const operations = await deps.bank.readOperations(bankId);
+    if (operations.isOk() && operations.value.open === 0) return ok(operations.value);
     if (deps.now().getTime() >= deadline) {
-      return err(open.isErr() ? open.error : await notSettled(deps, bankId, open.value));
+      return err(
+        operations.isErr()
+          ? operations.error
+          : await notSettled(deps, bankId, operations.value.open),
+      );
     }
     await deps.sleep(args.pollMs);
   }

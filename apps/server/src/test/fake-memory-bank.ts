@@ -123,6 +123,12 @@ export class FakeMemoryBank implements MemoryBank {
     this.#consolidate();
   }
 
+  /** An operation no count saw ends, having written `observation`. */
+  endUnseen(observation: BankObservation): void {
+    this.#accepted++;
+    this.observations.push(observation);
+  }
+
   async read(): Promise<Result<BankContents, BankError>> {
     return this.#answer("read", () => this.contents());
   }
@@ -149,6 +155,7 @@ export class FakeMemoryBank implements MemoryBank {
     return this.#answer("list operations", () => ({
       open: this.#open,
       last: this.#accepted === 0 ? null : `operation-${this.#accepted}`,
+      total: this.#accepted,
     }));
   }
 

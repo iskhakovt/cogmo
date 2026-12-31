@@ -149,7 +149,11 @@ describe("HindsightMemoryBank.read", () => {
       facts: [],
       observations: [],
     });
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 0, last: null });
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({
+      open: 0,
+      last: null,
+      total: 0,
+    });
     detail = "Not Found";
     expect((await bank.read("bank"))._unsafeUnwrapErr()).toEqual({
       kind: "unavailable",
@@ -189,7 +193,11 @@ describe("HindsightMemoryBank.readOperations", () => {
         status,
       })),
     );
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 3, last: "operation-0" });
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({
+      open: 3,
+      last: "operation-0",
+      total: 6,
+    });
   });
 
   it.each([
@@ -218,7 +226,11 @@ describe("HindsightMemoryBank.readOperations", () => {
             { id: "first", status: "completed" },
           ];
     });
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 1, last: "second" });
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({
+      open: 1,
+      last: "second",
+      total: 2,
+    });
   });
 
   it("counts one accepted between an answer's total and its list", async () => {
@@ -234,6 +246,24 @@ describe("HindsightMemoryBank.readOperations", () => {
       return { body: { operations: matching.slice(0, 1), total: matching.length } };
     });
     expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
+  });
+
+  it("counts one that was slow to commit, which sorts behind the newest", async () => {
+    let requests = 0;
+    const bank = await serveOperations(() => {
+      requests += 1;
+      return requests <= 2
+        ? [{ id: "newest", status: "processing" }]
+        : [
+            { id: "newest", status: "cancelled" },
+            { id: "slow", status: "pending" },
+          ];
+    });
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({
+      open: 1,
+      last: "newest",
+      total: 2,
+    });
   });
 
   it("takes a record deleted while it counts for an open operation", async () => {

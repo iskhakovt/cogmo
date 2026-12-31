@@ -56,6 +56,8 @@ export interface BankOperations {
   open: number;
   /** The one accepted last, whatever became of it. */
   last: string | null;
+  /** How many Hindsight keeps, ended ones included. The same `last` and `total`: none was accepted since. */
+  total: number;
 }
 
 export interface DocumentText {
