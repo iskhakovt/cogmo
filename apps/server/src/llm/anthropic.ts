@@ -1038,10 +1038,10 @@ function fromAnthropicStopReason(
       return "max_tokens";
     case "server_timeout":
       // The API stopped the request at its time limit, so the reply is cut off
-      // as at the output cap: the text is kept and marked, a trailing tool call
-      // doesn't run, structured output is refused. Only a request that enables
-      // `resumption` gets this instead of a `timeout_error`, and the adapter
-      // enables none, so there is no token to continue the turn with.
+      // wherever it had got to, and callers treat it as cut off at the output
+      // cap. Anthropic sends this instead of a `timeout_error` only to a
+      // request that enables `resumption`, and the adapter enables none, so
+      // there is no token to continue the turn with.
       return "max_tokens";
     case "model_context_window_exceeded":
       // Input plus output overran the model's context window. Its own

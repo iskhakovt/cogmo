@@ -117,7 +117,7 @@ The loop classifies each iteration at three points (`agent/repair.ts`):
 | Context overflow | 0 | Degrades, even with partial text, which would otherwise persist as a finished answer. Compaction runs only before the loop, and every in-loop repair makes the request longer. The next turn compacts. Compact-and-retry is in `todo.md` |
 | Refusal | 0 | Degrades. It is policy, not a slip, and re-routing a safety refusal to another model silently is the wrong shape. A profile's fallback chain could opt in later ([providers.md](providers.md)) |
 
-**Anthropic's `server_timeout` is read as `max_tokens`.** The API stopped the request at its time limit, so the reply is cut off in the same way, and the notice names the output limit. Only a request that enables `resumption` gets it, and the adapter enables none; elsewhere the limit is a `timeout_error`, a Class A failure.
+**Anthropic's `server_timeout` is read as `max_tokens`.** The API stopped the request at its time limit, so the reply is cut off in the same way, and the notice names the output limit. Anthropic sends it only to a request that enables `resumption`, and the adapter enables none; otherwise the limit is a `timeout_error`, a Class A failure.
 
 **Refusals are detected only from an explicit signal:** `stop_reason: "refusal"` on Anthropic; `finish_reason: "content_filter"`, a filled `refusal` field or a 400 with a content-policy code on OpenAI-compatible routes.
 
