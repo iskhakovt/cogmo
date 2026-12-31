@@ -4,7 +4,14 @@ import type { Transactor } from "../../../db/index.js";
 import type { MemoryProvider } from "../../../memory/provider.js";
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAgentStore } from "../../../test/factories.js";
-import type { AgentStore, MemoryRule, OpenTurn, TurnObservation } from "../../store/index.js";
+import type { MemoryOrigin } from "../../memory-tags.js";
+import type {
+  AgentStore,
+  MemoryRule,
+  OpenTurn,
+  SpokenMessage,
+  TurnObservation,
+} from "../../store/index.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
 import { retainTurnMemories } from "./retain-turn-memories.js";
 import type { StoredMemory, TurnExtraction } from "./turn-extraction.js";
@@ -59,11 +66,21 @@ const EXTRACTION: TurnExtraction = {
   phase: "memories",
   runId: "run-0",
   profileId: "profile-extracting",
-  profileClass: "assistant",
   seesUserRules: true,
   items: [HOMELAB, TRAINS],
   dropped: { noEvidence: 2 },
 };
+
+function userRow(over: Partial<SpokenMessage>): SpokenMessage {
+  return {
+    id: "message-1",
+    role: "user",
+    content: "hello",
+    cursor: "cursor-1",
+    origin: { kind: "unclassed" },
+    ...over,
+  };
+}
 
 function setup(opts: {
   extraction?: TurnExtraction;
@@ -80,6 +97,9 @@ function setup(opts: {
     getTurnObservation: vi.fn().mockResolvedValue(row),
     getMessageCreatedAt: vi.fn().mockResolvedValue(SAID_AT),
     getMemoryRules: vi.fn().mockResolvedValue(opts.rules ?? []),
+    listTurnMessages: vi
+      .fn()
+      .mockResolvedValue([userRow({ origin: { kind: "class", name: "assistant" } })]),
     ...opts.store,
   });
   const memory = mock<Pick<MemoryProvider, "retainBatch">>();
@@ -162,33 +182,19 @@ describe("retainTurnMemories", () => {
     });
   });
 
-  it("tags the unclassed origin when the extraction recorded no class", async () => {
-    const { memory, run } = setup({ extraction: { ...EXTRACTION, profileClass: null } });
-
-    await run();
-
-    const [, items] = expectDefined(memory.retainBatch.mock.calls[0], "retain");
-    expect(items.map((i) => i.tags)).toEqual([
-      ["network:world", "compartment:technical", "trust:first-party", "origin:unclassed"],
-      ["network:bank", "compartment:personal", "trust:first-party", "origin:unclassed"],
-    ]);
-  });
-
-  it.each([
-    { whose: "the user's own", profile: { userId: "user-1" }, origin: ["origin:unclassed"] },
-    { whose: "the org's", profile: { userId: null }, origin: ["origin:unclassed"] },
-    { whose: "another user's", profile: { userId: "user-2" }, origin: [] },
-    { whose: "a deleted", profile: undefined, origin: [] },
-  ])("tags what $whose profile without a class said: $origin", async ({ profile, origin }) => {
-    const { memory, run } = setup({
-      extraction: { ...EXTRACTION, profileClass: null },
-      store: { getProfile: vi.fn().mockResolvedValue(profile) },
+  it.each<{ origin: MemoryOrigin; tags: string[] }>([
+    { origin: { kind: "unclassed" }, tags: ["origin:unclassed"] },
+    { origin: { kind: "unknown" }, tags: [] },
+  ])("tags the origin the turn's rows recorded: $origin.kind", async ({ origin, tags }) => {
+    const { store, memory, run } = setup({
+      store: { listTurnMessages: vi.fn().mockResolvedValue([userRow({ origin })]) },
     });
 
     await run();
 
     const [, items] = expectDefined(memory.retainBatch.mock.calls[0], "retain");
-    expect(items.map((i) => i.tags?.slice(3))).toEqual([origin, origin]);
+    expect(items.map((i) => i.tags?.slice(3))).toEqual([tags, tags]);
+    expect(store.listTurnMessages).toHaveBeenCalledWith(FAKE_TX, "conv-1", ["cursor-1"]);
   });
 
   it("applies a turn with no facts without a retain", async () => {

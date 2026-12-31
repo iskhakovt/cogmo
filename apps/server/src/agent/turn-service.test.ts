@@ -9,6 +9,7 @@ import {
   mockMemoryProvider,
 } from "../test/factories.js";
 import { passesFilter } from "../test/hindsight-model.js";
+import { originOf } from "./memory-tags.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import { buildTurnService, type TurnServiceArgs } from "./turn-service.js";
@@ -34,6 +35,7 @@ const conversationFiles = mockFilesService();
 
 const noNamespaces: Omit<TurnServiceArgs, "userId" | "profile"> = {
   conversationId: "conv-1",
+  userMessageId: "message-1",
   coreMemoryScope: { kind: "unclassed" },
   coding: undefined,
   skills: undefined,
@@ -92,6 +94,43 @@ describe("buildTurnService", () => {
     expect(passesFilter(filter, [...labels, "profile_class:intimate"])).toBe(false);
     expect(passesFilter(filter, [...labels, "profile_class:general"])).toBe(false);
   });
+
+  it.each([
+    // A turn's user row has the class it began under, whatever class the call loads the profile with.
+    { from: "a turn", row: "general", loaded: "general", now: "general", origin: "class" },
+    { from: "a turn", row: null, loaded: null, now: null, origin: "unclassed" },
+    { from: "a turn", row: "intimate", loaded: null, now: null, origin: "unknown" },
+    { from: "a turn", row: null, loaded: "intimate", now: "intimate", origin: "unknown" },
+    // A run outside a turn has no row.
+    { from: "a run", loaded: "general", now: "general", origin: "class" },
+    { from: "a run", loaded: null, now: null, origin: "unclassed" },
+    { from: "a run", loaded: "general", now: null, origin: "unknown" },
+  ])(
+    "stages from $from recorded under $row, its class $loaded then $now, as $origin",
+    async ({ row, loaded, now, origin }) => {
+      const { deps, agentStore, profile } = await harness();
+      const begun = { ...profile, profileClass: loaded };
+      vi.mocked(agentStore.getProfile).mockResolvedValue(begun);
+      const service = await buildTurnService(deps, {
+        userId: "user-7",
+        profile: begun,
+        ...noNamespaces,
+        userMessageId: row === undefined ? null : "message-1",
+      });
+      if (row !== undefined) {
+        vi.mocked(agentStore.getMessageOrigin).mockResolvedValue(originOf(row));
+      }
+      vi.mocked(agentStore.getProfile).mockResolvedValue({ ...profile, profileClass: now });
+
+      await service.memory.stageRetain("a fact");
+
+      const [, staged] = expectDefined(
+        vi.mocked(agentStore.stagePendingMemory).mock.calls[0],
+        "the staged row",
+      );
+      expect(staged.origin.kind).toBe(origin);
+    },
+  );
 
   it("reads what a grant admits once the turn loaded it", async () => {
     const { deps, agentStore, memory, profile } = await harness();
@@ -194,7 +233,7 @@ describe("buildTurnService", () => {
     expect(agentStore.upsertCoreMemoryBlock).not.toHaveBeenCalled();
   });
 
-  it("stages live retains with the speaking profile's id snapshotted", async () => {
+  it("stages live retains with the speaking profile's id", async () => {
     const { deps, agentStore, profile } = await harness();
 
     const service = await buildTurnService(deps, { userId: "user-7", profile, ...noNamespaces });
@@ -203,6 +242,7 @@ describe("buildTurnService", () => {
     expect(agentStore.stagePendingMemory).toHaveBeenCalledWith(expect.anything(), {
       userId: "user-7",
       profileId: "profile-1",
+      origin: { kind: "unclassed" },
       content: "likes tea",
       context: "chat",
       source: "live_retain",
@@ -222,6 +262,7 @@ describe("buildTurnService", () => {
     expect(agentStore.stagePendingMemory).toHaveBeenCalledWith(expect.anything(), {
       userId: "user-7",
       profileId: "profile-1",
+      origin: { kind: "unclassed" },
       content: "the build is green",
       context: "from skill 'ci_watch'",
       source: "skill",

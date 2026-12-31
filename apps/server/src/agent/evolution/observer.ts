@@ -461,8 +461,8 @@ async function drainPending(
     return { phase: done(nothingDrained({ deferredToFirstParty, unclassified })), staged };
   }
 
-  // Each row is tagged with its own staging profile's class, so a batch that
-  // mixes rows staged by different profiles keeps each one's speaker
+  // Each row is tagged with the origin recorded when it was staged, so a batch
+  // that mixes rows staged by different profiles keeps each one's speaker
   // isolation whichever conversation's fire drains it. A batch that is all
   // withheld has nothing to retain. The delete and the counts take the rows
   // the retain read, and the withheld ones: a classified row it left out is

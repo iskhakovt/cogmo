@@ -103,6 +103,7 @@ export async function prepareTurnView(
     coreMemoryScope,
     model: snapshot.model,
     stageTools: frozen.stageTools,
+    userMessageId: transcript.turn.id,
     retainWriter: deps.runInTx,
   });
 

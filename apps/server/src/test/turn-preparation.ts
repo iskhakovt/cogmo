@@ -12,7 +12,9 @@ import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import type { InboundContent } from "../agent/conversation/inbound-content.js";
+import { turnOriginOf } from "../agent/evolution/observation/turns.js";
 import { buildTurnInputs, type PrepareTurnDeps } from "../agent/handle-message/prepare-turn.js";
+import type { MemoryOrigin } from "../agent/memory-tags.js";
 import type { PromptSource } from "../agent/prompt.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import type { FrozenTurnInputsValue, MessageRole } from "../agent/store/schema.js";
@@ -39,7 +41,7 @@ import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { inboundMessages } from "../transport/store/schema.js";
 import { seedConversation, seedSession, TEST_MODEL } from "./agent-store-fixtures.js";
-import { expectDefined } from "./assertions.js";
+import { expectDefined, expectOk } from "./assertions.js";
 import {
   mockAttachmentStore,
   mockDeliveryRouter,
@@ -322,6 +324,55 @@ export async function offerEveryTool(db: Database, prep: Pick<TurnPreparation, "
     .update(profiles)
     .set({ toolSet: ["*"] })
     .where(eq(profiles.id, prep.stamp.profileId));
+}
+
+/** Move the seeded profile to a class of its own user's, as `/profile class` does. */
+export async function moveToClass(
+  tx: Transactor,
+  prep: Pick<TurnPreparation, "conversationId" | "stamp">,
+  profileClass: string,
+): Promise<void> {
+  const store = new DrizzleAgentStore();
+  const { profileId } = prep.stamp;
+  await tx(async (trx) => {
+    const { userId } = expectDefined(
+      await store.getConversation(trx, prep.conversationId),
+      "conversation",
+    );
+    // An org profile has no class.
+    await trx.update(profiles).set({ userId }).where(eq(profiles.id, profileId));
+    const params = { userId, name: profileClass, description: "a class" };
+    expectOk(await store.createProfileClass(trx, params));
+    expectOk(await store.setProfileClass(trx, profileId, profileClass));
+  });
+}
+
+/** Write the turn's reply row as Complete does, on its last inbound. */
+export async function replyTo(
+  tx: Transactor,
+  prep: Pick<TurnPreparation, "conversationId" | "stamp">,
+  turnId: string,
+): Promise<void> {
+  const { inboundIds } = await readOpenTurn(tx, turnId);
+  await tx((trx) =>
+    new DrizzleAgentStore().insertMessages(trx, {
+      conversationId: prep.conversationId,
+      messages: [{ role: "assistant", content: "the reply" }],
+      ...prep.stamp,
+      lastInboundMessageId: expectDefined(inboundIds.at(-1), "inbound"),
+      lastMessageOutputTokens: 5,
+    }),
+  );
+}
+
+/** The origin the Observer reads for the turn the open turn `turnId`'s reply is on. */
+export async function observedOrigin(tx: Transactor, turnId: string): Promise<MemoryOrigin> {
+  const { conversationId, inboundIds } = await readOpenTurn(tx, turnId);
+  const cursor = expectDefined(inboundIds.at(-1), "inbound");
+  const rows = await tx((trx) =>
+    new DrizzleAgentStore().listTurnMessages(trx, conversationId, [cursor]),
+  );
+  return turnOriginOf(rows, cursor);
 }
 
 /** How many rows each table `prepareTurn` writes holds. */

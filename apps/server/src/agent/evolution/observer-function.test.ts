@@ -197,7 +197,6 @@ describe("a turn step's inputs", () => {
       "the compartments don't load",
       { listCustomCompartments: vi.fn().mockRejectedValue(new Error("connection reset")) },
     ],
-    ["the profile is gone", { getProfile: vi.fn().mockResolvedValue(undefined) }],
   ])("fails as extraction_unavailable when %s, extracting nothing", async (_l, overrides) => {
     const provider = mockProvider();
     const calls = createObserverCalls(deps(overrides, mockResolver(provider)));

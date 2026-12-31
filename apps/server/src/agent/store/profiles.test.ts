@@ -557,6 +557,7 @@ describe("DrizzleProfileStore", () => {
           pending.stagePendingMemory(trx, {
             userId: u,
             profileId,
+            origin: { kind: "unclassed" },
             content: "fact",
             source: "live_retain",
           }),

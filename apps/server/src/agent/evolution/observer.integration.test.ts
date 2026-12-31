@@ -6,8 +6,7 @@
  * makes the right DB writes/reads and asks the memory layer to retain the
  * right shape" — Hindsight's async extraction pipeline is orthogonal and
  * skipping it removes a fixture-record dependency. The real-PG part is
- * load-bearing: composite-FK enforcement on `profiles.profile_class`, the
- * pending_memories LEFT JOIN that derives `profileClass`, and real
+ * load-bearing: composite-FK enforcement on `profiles.profile_class` and real
  * transactions are exactly what unit-level mocks gloss over.
  *
  * Why a stub provider over llmock fixtures: the test verifies Observer's
@@ -32,6 +31,7 @@ import { fileDatabaseUrl } from "../../test/integration-file.js";
 import { createIsolatedUser } from "../../test/isolated-user.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { channelSessions, channels } from "../../transport/store/schema.js";
+import { originTag } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
   conversations,
@@ -212,6 +212,7 @@ async function seedConversation(opts: {
     profileId,
     model: "claude-sonnet-4-6",
     lastInboundMessageId: expectDefined(cursors[Math.floor(i / 2)], "turn cursor"),
+    origin: originTag(opts.profileClass ?? null),
     outputTokens: -1,
   }));
   if (rows.length > 0) {
@@ -612,9 +613,14 @@ describe("runObserver — real PG + recording memory mock", () => {
       [userId, "dnd", "tabletop campaign notes"],
     );
     const { conversationId, profileId } = await seedConversation({ messageCount: 4 });
-    await pgClient.unsafe(
-      `INSERT INTO pending_memories (user_id, profile_id, content, source) VALUES ($1, $2, $3, 'live_retain')`,
-      [userId, profileId, "campaign uses Stars Without Number"],
+    await fakeRunInTx((tx) =>
+      store.stagePendingMemory(tx, {
+        userId,
+        profileId,
+        origin: { kind: "unclassed" },
+        content: "campaign uses Stars Without Number",
+        source: "live_retain",
+      }),
     );
 
     const stub = buildStubProvider({
@@ -647,12 +653,15 @@ describe("runObserver — real PG + recording memory mock", () => {
 
   it("drains pending_memories: retains via memory.retainBatch with source=live_retain and clears the staged rows", async () => {
     const { conversationId, profileId } = await seedConversation({ messageCount: 4 });
-    // Stage a row directly — same shape `memory_retain` produces in
-    // production. `profile_id` set so the LEFT JOIN-derived
-    // `profileClass` on the read carries the staging profile's class.
-    await pgClient.unsafe(
-      `INSERT INTO pending_memories (user_id, profile_id, content, source) VALUES ($1, $2, $3, 'live_retain')`,
-      [userId, profileId, "user prefers tabs over spaces"],
+    // The row `memory_retain` stages.
+    await fakeRunInTx((tx) =>
+      store.stagePendingMemory(tx, {
+        userId,
+        profileId,
+        origin: { kind: "unclassed" },
+        content: "user prefers tabs over spaces",
+        source: "live_retain",
+      }),
     );
 
     const stub = buildStubProvider({
@@ -705,9 +714,15 @@ describe("runObserver — real PG + recording memory mock", () => {
   it("drains a skill's staged row with source=skill and the skill's name in metadata", async () => {
     const { conversationId, profileId } = await seedConversation({ messageCount: 4 });
     // The shape a skill's `ctx.memory.remember` stages.
-    await pgClient.unsafe(
-      `INSERT INTO pending_memories (user_id, profile_id, content, source, skill_name) VALUES ($1, $2, $3, 'skill', 'ci_watch')`,
-      [userId, profileId, "the build is green"],
+    await fakeRunInTx((tx) =>
+      store.stagePendingMemory(tx, {
+        userId,
+        profileId,
+        origin: { kind: "unclassed" },
+        content: "the build is green",
+        source: "skill",
+        skillName: "ci_watch",
+      }),
     );
 
     const stub = buildStubProvider({ extractionMemories: [] });
@@ -741,8 +756,7 @@ describe("runObserver — real PG + recording memory mock", () => {
     // pending row is staged by profile-A (classed `intimate`); the
     // Observer fire is on a conversation under profile-B (unclassed).
     // The retained row must carry `profile_class:intimate`, not
-    // profile-B's (null) class — this comes from
-    // `getPendingMemories`'s LEFT JOIN, which is real-PG load-bearing.
+    // profile-B's (null) class: the origin recorded with the row.
     await pgClient.unsafe(
       `INSERT INTO profile_classes (user_id, name, description) VALUES ($1, $2, $3)`,
       [userId, "intimate", "for emotional topics"],
@@ -763,9 +777,14 @@ describe("runObserver — real PG + recording memory mock", () => {
     // Profile-B: unclassed, hosts the conversation that fires the Observer.
     const { conversationId } = await seedConversation({ messageCount: 4 });
     // Stage the pending row under profile-A's lineage.
-    await pgClient.unsafe(
-      `INSERT INTO pending_memories (user_id, profile_id, content, source) VALUES ($1, $2, $3, 'live_retain')`,
-      [userId, profileAId, "wife's birthday is March 15"],
+    await fakeRunInTx((tx) =>
+      store.stagePendingMemory(tx, {
+        userId,
+        profileId: profileAId,
+        origin: { kind: "class", name: "intimate" },
+        content: "wife's birthday is March 15",
+        source: "live_retain",
+      }),
     );
 
     const stub = buildStubProvider({
@@ -797,9 +816,14 @@ describe("runObserver — real PG + recording memory mock", () => {
 
   it("classifier failure on a staged row leaves it in pending_memories — partial-failure recovery", async () => {
     const { conversationId, profileId } = await seedConversation({ messageCount: 4 });
-    await pgClient.unsafe(
-      `INSERT INTO pending_memories (user_id, profile_id, content, source) VALUES ($1, $2, $3, 'live_retain')`,
-      [userId, profileId, "this row will not classify"],
+    await fakeRunInTx((tx) =>
+      store.stagePendingMemory(tx, {
+        userId,
+        profileId,
+        origin: { kind: "unclassed" },
+        content: "this row will not classify",
+        source: "live_retain",
+      }),
     );
 
     // Stub provider rejects the classifier prompt — simulates an LLM

@@ -114,3 +114,9 @@ export const memoryReflect = defineTool({
 });
 
 export const memoryTools = [memoryRecall, memoryRetain, memoryReflect];
+
+/** The tools whose results are stored memories, read back. */
+export const MEMORY_READ_TOOLS: ReadonlySet<string> = new Set([
+  memoryRecall.name,
+  memoryReflect.name,
+]);

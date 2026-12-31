@@ -2,7 +2,7 @@ import { and, asc, count, eq, inArray, isNull, notExists, or, type SQL } from "d
 import { alias } from "drizzle-orm/pg-core";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
-import { type MemoryOrigin, originOf } from "../memory-tags.js";
+import { type MemoryOrigin, originFrom, recordedOrigin } from "../memory-tags.js";
 import { pendingMemories, profiles } from "./schema.js";
 
 /** Mirrors the `pending_memory_source` PG enum. */
@@ -25,10 +25,7 @@ export type PendingMemoryOrigin = { source: UnnamedMemorySource } | SkillMemoryO
 
 /**
  * A memory write awaiting Observer classification before retention to
- * Hindsight. `origin` is the staging profile's, read with a JOIN on
- * `profiles`. It is `unknown` where the row names no profile that could say:
- * a `migration` row, one whose staging profile was deleted (`profile_id` SET
- * NULL), or one that points at another user's. `profileId` is the staging profile, whose
+ * Hindsight. `origin` is whose words it holds, as recorded when it was staged. `profileId` is the staging profile, whose
  * `memory`-category rules the drain applies; null where it has none or it
  * belongs to another user.
  * `skillName` names the staging skill on a `skill` row and is null otherwise.
@@ -85,8 +82,8 @@ export interface PendingMemoryStore {
   /**
    * Insert a single row into the staging table. Returns the new row id.
    *
-   * `profileId` is the profile that staged the row, whose class is the fact's
-   * origin. Pass `null` where there is none: the origin is then unknown. A `skill` row names
+   * `profileId` is the profile that staged the row, null where there is none,
+   * and `origin` whose words it holds. A `skill` row names
    * its skill in `skillName`, and no other source carries one
    * (`chk_pending_memories_skill_name`).
    */
@@ -95,6 +92,7 @@ export interface PendingMemoryStore {
     params: {
       userId: string;
       profileId: string | null;
+      origin: MemoryOrigin;
       content: string;
       context?: string;
     } & PendingMemoryOrigin,
@@ -132,6 +130,7 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
     params: {
       userId: string;
       profileId: string | null;
+      origin: MemoryOrigin;
       content: string;
       context?: string;
     } & PendingMemoryOrigin,
@@ -142,6 +141,7 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
         .values({
           userId: params.userId,
           profileId: params.profileId,
+          origin: recordedOrigin(params.origin),
           content: params.content,
           context: params.context ?? null,
           source: params.source,
@@ -178,15 +178,14 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
         context: pendingMemories.context,
         source: pendingMemories.source,
         profileId: stagingProfiles.id,
-        profileClass: stagingProfiles.profileClass,
+        origin: pendingMemories.origin,
         skillName: pendingMemories.skillName,
         createdAt: pendingMemories.createdAt,
       })
       .from(pendingMemories)
-      // The staging profile, whose memory rules the drain applies and whose
-      // class is the row's origin: the user's own or an org profile (`user_id`
-      // NULL, which has no class). The foreign key doesn't check the owner, so
-      // a row that points at another user's profile joins none.
+      // The staging profile, whose memory rules the drain applies: the user's
+      // own or an org profile (`user_id` NULL). The foreign key doesn't check
+      // the owner, so a row that points at another user's profile joins none.
       .leftJoin(
         stagingProfiles,
         and(
@@ -200,10 +199,7 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
       // insertion order for callers that care (drain FIFO, tests).
       .orderBy(asc(pendingMemories.createdAt), asc(pendingMemories.id));
     const rows = await (limit !== undefined ? base.limit(limit) : base);
-    return rows.map(({ profileClass, ...row }) => ({
-      ...row,
-      origin: row.profileId === null ? { kind: "unknown" } : originOf(profileClass),
-    }));
+    return rows.map((row) => ({ ...row, origin: originFrom(row.origin) }));
   }
 
   async deletePendingMemories(tx: Transaction, ids: ReadonlyArray<string>): Promise<void> {

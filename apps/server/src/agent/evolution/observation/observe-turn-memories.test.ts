@@ -7,11 +7,12 @@ import type { LlmProvider } from "../../../llm/provider.js";
 import type { MemoryProvider } from "../../../memory/provider.js";
 import { assertStatus, expectDefined } from "../../../test/assertions.js";
 import { mockAgentStore, mockProvider } from "../../../test/factories.js";
+import type { MemoryOrigin } from "../../memory-tags.js";
 import type {
   AgentStore,
   MemoryRule,
   OpenTurn,
-  TurnMessage,
+  SpokenMessage,
   TurnObservation,
 } from "../../store/index.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
@@ -50,30 +51,53 @@ const OPERATOR_RULE: MemoryRule = { rule: "Keep facts short.", profileId: null, 
 
 const SAID = "My homelab IP is 10.0.10.10, and where is the NAS?";
 
-/** The turn: the user's question, a tool round, and the reply. */
-function turnRows(earlier: ReadonlyArray<TurnMessage>): TurnMessage[] {
+/** Whose words the rows hold. */
+const ORIGIN: MemoryOrigin = { kind: "class", name: "assistant" };
+
+/** The turn: the user's question, a round of `tool`, and the reply. */
+function turnRows(earlier: ReadonlyArray<SpokenMessage>, tool = "dns_lookup"): SpokenMessage[] {
   return [
     ...earlier,
-    { id: "msg-1", role: "user", content: SAID, cursor: CURSOR },
+    { id: "msg-1", role: "user", content: SAID, cursor: CURSOR, origin: ORIGIN },
     {
       id: "msg-2",
       role: "assistant",
-      content: [{ type: "tool_use", id: "t1", name: "dns_lookup", input: { q: "nas" } }],
+      content: [{ type: "tool_use", id: "t1", name: tool, input: { q: "nas" } }],
       cursor: CURSOR,
+      origin: ORIGIN,
     },
     {
       id: "msg-3",
       role: "user",
       content: [{ type: "tool_result", toolUseId: "t1", content: "nas.lan is 10.0.10.20" }],
       cursor: CURSOR,
+      origin: ORIGIN,
     },
-    { id: "msg-4", role: "assistant", content: "The NAS is at 10.0.10.20.", cursor: CURSOR },
+    {
+      id: "msg-4",
+      role: "assistant",
+      content: "The NAS is at 10.0.10.20.",
+      cursor: CURSOR,
+      origin: ORIGIN,
+    },
   ];
 }
 
-const EARLIER: TurnMessage[] = [
-  { id: "msg-a", role: "user", content: "I'm off to Lisbon next week.", cursor: "cursor-0" },
-  { id: "msg-b", role: "assistant", content: "Enjoy the trip.", cursor: "cursor-0" },
+const EARLIER: SpokenMessage[] = [
+  {
+    id: "msg-a",
+    role: "user",
+    content: "I'm off to Lisbon next week.",
+    cursor: "cursor-0",
+    origin: ORIGIN,
+  },
+  {
+    id: "msg-b",
+    role: "assistant",
+    content: "Enjoy the trip.",
+    cursor: "cursor-0",
+    origin: ORIGIN,
+  },
 ];
 
 const HOMELAB = {
@@ -174,7 +198,6 @@ function setup(opts: {
         turn: TURN,
         fire: opts.fire ?? FIRE,
         runId: "run-1",
-        profileClass: "assistant",
       })
     ).match(
       (outcome) => outcome,
@@ -204,7 +227,6 @@ describe("observeTurnMemories", () => {
     phase: "memories",
     runId: "run-0",
     profileId: "profile-earlier",
-    profileClass: "researcher",
     seesUserRules: true,
     items: [{ ...NAS, network: "world", compartment: "technical", trust: "first-party" }],
     dropped: { noEvidence: 0 },
@@ -295,7 +317,6 @@ describe("observeTurnMemories", () => {
       phase: "memories",
       runId: "run-1",
       profileId: "profile-1",
-      profileClass: "assistant",
       seesUserRules: false,
       items: [HOMELAB],
       dropped: { noEvidence: 1 },
@@ -318,6 +339,20 @@ describe("observeTurnMemories", () => {
     expect(await run()).toMatchObject({ kind: "applied", droppedNoEvidence: 0 });
     expect(storedExtraction(store).items).toEqual([NAS]);
   });
+
+  it.each(["memory_recall", "memory_reflect"])(
+    "neither shows the model what %s returned nor keeps a fact that quotes it",
+    async (tool) => {
+      const { provider, store, run } = setup({
+        provider: answering([HOMELAB, NAS]),
+        store: { listTurnMessages: vi.fn().mockResolvedValue(turnRows([], tool)) },
+      });
+
+      expect(await run()).toMatchObject({ kind: "applied", droppedNoEvidence: 1 });
+      expect(sentTurn(provider)).not.toContain("nas.lan");
+      expect(storedExtraction(store).items).toEqual([HOMELAB]);
+    },
+  );
 
   it("sends the turn alone when no turn was answered before it", async () => {
     const { store, provider, run } = setup({ provider: answering([]) });
@@ -404,7 +439,7 @@ describe("observeTurnMemories", () => {
     expect(store.transitionExtractedTurn).not.toHaveBeenCalled();
   });
 
-  it("retains an `extracted` row's stored facts without reading the turn or calling the model", async () => {
+  it("retains an `extracted` row's stored facts without calling the model", async () => {
     const { store, memory, provider, run } = setup({
       provider: answering([HOMELAB]),
       row: { status: "extracted", attempts: 1, extraction: EXTRACTION },
@@ -412,11 +447,10 @@ describe("observeTurnMemories", () => {
 
     expect(await run()).toEqual({ kind: "applied", byNetwork: { world: 1 }, droppedNoEvidence: 0 });
     expect(provider.chat).not.toHaveBeenCalled();
-    expect(store.listTurnMessages).not.toHaveBeenCalled();
     expect(store.transitionPendingTurn).not.toHaveBeenCalled();
     const [, items] = expectDefined(memory.retainBatch.mock.calls[0], "the retain");
     expect(items.map((i) => i.content)).toEqual([NAS.fact]);
-    expect(items[0]?.tags).toContain("profile_class:researcher");
+    expect(items[0]?.tags).toContain("profile_class:assistant");
     expect(store.transitionExtractedTurn).toHaveBeenCalledWith(FAKE_TX, {
       id: "obs-1",
       to: "applied",

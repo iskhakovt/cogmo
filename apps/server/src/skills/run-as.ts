@@ -44,6 +44,7 @@ export async function resolveSkillRunAs(
     conversationId: null,
     userId: identity.userId,
     profile,
+    userMessageId: null,
     coreMemoryScope: { kind: "none" },
     coding: undefined,
     skills: undefined,

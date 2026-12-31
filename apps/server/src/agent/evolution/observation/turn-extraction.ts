@@ -28,9 +28,8 @@ export const TurnExtractionSchema = z.object({
   phase: z.literal("memories"),
   /** The run that extracted it: a workflow id, or a fresh uuid per `/reflect`. */
   runId: z.string().min(1),
-  /** The profile the extraction ran under, whose class tags every fact. */
+  /** The profile the extraction ran under. */
   profileId: z.string().uuid(),
-  profileClass: z.string().min(1).nullable(),
   /**
    * Whether that profile sees the user's instruction rules, so its prompt
    * listed the user's memory rules: an extraction made without them is held

@@ -120,6 +120,8 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     profile: profile === undefined || (left && profile.private) ? NO_PROFILE_TOOLS : profile,
   });
   const turnTools = bindFrozenTools(inputs.toolTable, live);
+  // Written before the inputs the turn's first iteration ran on.
+  if (turn.userMessageId === null) throw new Error(`toolCall: turn ${turnId} has no user row`);
   const spec = turnTools.get(block.name);
   // `llmIteration` answers a call to a tool the frozen table lacks without running it.
   if (spec === undefined) throw new Error(`toolCall: position ${position} names no frozen tool`);
@@ -136,6 +138,7 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     coreMemoryScope: inputs.coreMemoryScope,
     model,
     stageTools: stageToolsOf(turnTools, live),
+    userMessageId: turn.userMessageId,
     retainWriter: runsInSettle(spec.retry) ? holdForSettle : deps.runInTx,
   });
   const turnKey = turn.inboundIds[0];

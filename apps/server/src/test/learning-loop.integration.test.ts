@@ -460,12 +460,14 @@ describe("learning loop", () => {
         userId: owner,
         profileId: firstParty.id,
         content: STAGED_HEALTH_FACT,
+        origin: { kind: "unclassed" },
         source: "live_retain",
       }),
       allowed: await agentStore.stagePendingMemory(tx, {
         userId: owner,
         profileId: firstParty.id,
         content: STAGED_HOBBY_FACT,
+        origin: { kind: "unclassed" },
         source: "live_retain",
       }),
     }));

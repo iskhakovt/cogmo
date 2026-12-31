@@ -11,7 +11,6 @@ const EXTRACTION: TurnExtraction = {
   phase: "memories",
   runId: "run-1",
   profileId: "profile-1",
-  profileClass: "assistant",
   seesUserRules: true,
   items: [
     {

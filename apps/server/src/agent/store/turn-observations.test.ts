@@ -126,7 +126,6 @@ function extraction(conv: Conversation, runId: string): TurnExtraction {
     phase: "memories",
     runId,
     profileId: conv.profileId,
-    profileClass: "assistant",
     seesUserRules: false,
     items: [
       {

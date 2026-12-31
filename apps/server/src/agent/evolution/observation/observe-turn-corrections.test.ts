@@ -87,7 +87,6 @@ const EXTRACTION: TurnExtraction = {
   phase: "memories",
   runId: "run-1",
   profileId: "profile-1",
-  profileClass: null,
   seesUserRules: true,
   items: [],
   dropped: { noEvidence: 0 },

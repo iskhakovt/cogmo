@@ -31,7 +31,6 @@ function heldExtracted(
     extraction: {
       phase: "memories",
       runId: "run-0",
-      profileClass: null,
       items: [],
       dropped: { noEvidence: 0 },
       ...extraction,

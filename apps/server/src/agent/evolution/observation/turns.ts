@@ -7,8 +7,10 @@
 import * as R from "remeda";
 import { isTurnRowContent } from "../../../llm/content.js";
 import type { TextBlock } from "../../../llm/types.js";
-import type { TurnMessage } from "../../store/index.js";
-import type { StoredContent } from "../../stored-content.js";
+import { commonOrigin, type MemoryOrigin } from "../../memory-tags.js";
+import { MEMORY_READ_TOOLS } from "../../memory-tools.js";
+import type { SpokenMessage, TurnMessage } from "../../store/index.js";
+import type { StoredContent, StoredMessage } from "../../stored-content.js";
 import { formatTranscript } from "../extract-corrections.js";
 
 /** The most characters of one earlier message the context keeps, head and tail. */
@@ -39,11 +41,42 @@ function isTurnRow(row: TurnMessage): boolean {
   return row.role === "user" && isTurnRowContent(row.content);
 }
 
+/**
+ * Whose words the turn `cursor` names holds: the origin all its rows agree on.
+ * Without its user row, as when the turn's last message was deleted before it
+ * ran, nothing says under which class the words it answers were said.
+ */
+export function turnOriginOf(rows: ReadonlyArray<SpokenMessage>, cursor: string): MemoryOrigin {
+  const own = rows.filter((r) => r.cursor === cursor);
+  return own.some(isTurnRow) ? commonOrigin(own.map((r) => r.origin)) : { kind: "unknown" };
+}
+
+/**
+ * The rows without what the turn recalled from memory: a fact read back from it
+ * would come to have been said here, under this turn's origin.
+ */
+function withoutMemoryReads(rows: ReadonlyArray<StoredMessage>): ReadonlyArray<StoredMessage> {
+  const reads = new Set(
+    rows
+      .flatMap(({ content }) => (typeof content === "string" ? [] : content))
+      .filter((b) => b.type === "tool_use")
+      .filter((b) => MEMORY_READ_TOOLS.has(b.name))
+      .map((b) => b.id),
+  );
+  return rows.map(({ role, content }) => ({
+    role,
+    content:
+      typeof content === "string"
+        ? content
+        : content.filter((b) => b.type !== "tool_result" || !reads.has(b.toolUseId)),
+  }));
+}
+
 export function renderTurn(rows: ReadonlyArray<TurnMessage>, cursor: string): RenderedTurn {
   const own = turnRows(rows, cursor);
   const turnRow = own.find(isTurnRow);
   return {
-    transcript: formatTranscript(own),
+    transcript: formatTranscript(withoutMemoryReads(own)),
     userText: turnRow === undefined ? "" : userTextOf(turnRow.content),
   };
 }

@@ -8,10 +8,13 @@ import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { J, O, type SeededRun, stageRunHarness } from "../../test/stage-runs.js";
 import {
+  moveToClass,
   OVER_BUDGET,
+  observedOrigin,
   offerEveryTool,
   preparationRowCounts,
   readOpenTurn,
+  replyTo,
   seedRows,
   summaryResponse,
   type TurnPreparation,
@@ -213,6 +216,23 @@ describe("prepareStageTurn", () => {
       turnContexts: 1,
       turnInputs: 1,
     });
+  });
+
+  it.each([
+    { restarted: "under its class", moved: null, origin: { kind: "class", name: "sealed" } },
+    // Its view was built under another class than its prompt's row was written.
+    { restarted: "under another", moved: "open", origin: { kind: "unknown" } },
+  ])("holds the words of $origin.kind when restarted $restarted", async ({ moved, origin }) => {
+    const { deps, turnId, prep } = await openStage();
+    await moveToClass(tx, prep, "sealed");
+    prep.countTokens.mockRejectedValueOnce(httpError(503));
+    expect((await prepareStageTurn(deps, { turnId, generation: 0 })).isErr()).toBe(true);
+    if (moved !== null) await moveToClass(tx, prep, moved);
+
+    expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));
+    await replyTo(tx, prep, turnId);
+
+    expect(await observedOrigin(tx, turnId)).toEqual(origin);
   });
 
   it("recalls no memory, and pushes nothing", async () => {

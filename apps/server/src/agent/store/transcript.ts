@@ -20,6 +20,7 @@ import type { Transaction } from "../../db/index.js";
 import { NOT_TURN_ROW_JSONPATH } from "../../llm/content.js";
 import { skillRunMessages, skillRuns, skills } from "../../skills/store/schema.js";
 import { inboundMessages } from "../../transport/store/schema.js";
+import { type MemoryOrigin, originFrom, recordedOrigin, speakerOrigin } from "../memory-tags.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
 import {
@@ -125,6 +126,11 @@ export interface TurnMessage extends StoredMessage {
   cursor: string;
 }
 
+/** A turn's row as the Observer reads it, with whose words it holds. */
+export interface SpokenMessage extends TurnMessage {
+  origin: MemoryOrigin;
+}
+
 /**
  * One past turn for the web chat history read — `text` is the message's
  * displayable prose. Mirrored in `@cogmo/contracts`; see that definition for
@@ -198,6 +204,9 @@ export interface TranscriptStore {
     tx: Transaction,
     messageId: string,
   ): Promise<{ profileId: string; model: string } | undefined>;
+
+  /** Whose words the row `messageId` holds. The id is one the caller read, so a missing row throws. */
+  getMessageOrigin(tx: Transaction, messageId: string): Promise<MemoryOrigin>;
 
   /** The content of the row `messageId` and the model it is stamped with; undefined when there is none. */
   getMessage(
@@ -276,7 +285,7 @@ export interface TranscriptStore {
     tx: Transaction,
     conversationId: string,
     cursors: ReadonlyArray<string>,
-  ): Promise<ReadonlyArray<TurnMessage>>;
+  ): Promise<ReadonlyArray<SpokenMessage>>;
 
   /**
    * The cursor of the newest assistant row older than `beforeMessageId`: the
@@ -477,6 +486,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
           role: params.role,
           content: params.content,
           profileId: params.profileId,
+          origin: await writtenOrigin(tx, params),
           model: params.model,
           lastInboundMessageId: params.lastInboundMessageId,
           firstInboundMessageId: params.firstInboundMessageId,
@@ -561,6 +571,14 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return rows[0];
   }
 
+  async getMessageOrigin(tx: Transaction, messageId: string): Promise<MemoryOrigin> {
+    const rows = await tx
+      .select({ origin: messages.origin })
+      .from(messages)
+      .where(eq(messages.id, messageId));
+    return originFrom(single(rows).origin);
+  }
+
   async getMessage(
     tx: Transaction,
     messageId: string,
@@ -588,11 +606,13 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       throw new Error("insertMessages requires at least one message");
     }
     const lastIdx = params.messages.length - 1;
+    const origin = await writtenOrigin(tx, params);
     const values = R.map(params.messages, (msg, i) => ({
       conversationId: params.conversationId,
       role: msg.role,
       content: msg.content,
       profileId: params.profileId,
+      origin,
       model: params.model,
       lastInboundMessageId: params.lastInboundMessageId,
       transcriptHead: msg.transcriptHead ?? null,
@@ -901,14 +921,15 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     tx: Transaction,
     conversationId: string,
     cursors: ReadonlyArray<string>,
-  ): Promise<ReadonlyArray<TurnMessage>> {
+  ): Promise<ReadonlyArray<SpokenMessage>> {
     if (cursors.length === 0) return [];
-    return tx
+    const rows = await tx
       .select({
         id: messages.id,
         role: messages.role,
         content: messages.content,
         cursor: messages.lastInboundMessageId,
+        origin: messages.origin,
       })
       .from(messages)
       .where(
@@ -918,6 +939,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
         ),
       )
       .orderBy(asc(messages.id));
+    return rows.map((row) => ({ ...row, origin: originFrom(row.origin) }));
   }
 
   async findAnsweredCursorBefore(
@@ -1120,4 +1142,23 @@ function settledResultFor(
 function placedText(id: string, text: string | null): string {
   if (text === null) throw new Error(`skill run message ${id} is placed with no text`);
   return text;
+}
+
+/** Whose words a row its profile writes now holds, as the row records it. */
+async function writtenOrigin(
+  tx: Transaction,
+  row: { conversationId: string; profileId: string },
+): Promise<string | null> {
+  const { conversationUserId, ...profile } = single(
+    await tx
+      .select({
+        conversationUserId: conversations.userId,
+        userId: profiles.userId,
+        profileClass: profiles.profileClass,
+      })
+      .from(conversations)
+      .innerJoin(profiles, eq(profiles.id, row.profileId))
+      .where(eq(conversations.id, row.conversationId)),
+  );
+  return recordedOrigin(speakerOrigin(profile, conversationUserId));
 }

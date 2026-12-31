@@ -341,6 +341,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     }),
     getHistoryAfter: vi.fn().mockResolvedValue([]),
     listTurnMessages: vi.fn().mockResolvedValue([]),
+    getMessageOrigin: vi.fn().mockResolvedValue({ kind: "unclassed" }),
     getMessageCreatedAt: vi.fn().mockResolvedValue(new Date("2026-05-05T10:00:00Z")),
     listUserRowsAfter: vi.fn().mockResolvedValue([]),
     findAnsweredCursorBefore: vi.fn().mockResolvedValue(undefined),

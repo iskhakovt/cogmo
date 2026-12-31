@@ -60,6 +60,8 @@ export interface ChatTurnServiceArgs {
   model: string;
   /** The turn's tools a pipeline stage may use, which a stage's tool list is validated against. */
   stageTools: ReadonlyArray<StageTool>;
+  /** The turn's user row. */
+  userMessageId: string;
   /** Where `memory.stageRetain` writes its row (`RetainWriter`). */
   retainWriter: RetainWriter;
 }
@@ -150,6 +152,7 @@ export async function buildChatTurnService(
       conversationId,
       userId,
       profile: args.profile,
+      userMessageId: args.userMessageId,
       coreMemoryScope: args.coreMemoryScope,
       coding: codingService,
       skills: skillsService,

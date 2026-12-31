@@ -123,7 +123,7 @@ Access control uses the same tags. Both writers, the Observer and the drain, giv
 |-|-|-|
 | **Compartment** | Areas of life | `compartment:` `personal`, `work`, `health`, `financial`, `technical`, `misc`, or a [custom one](#custom-compartments) |
 | **Trust tier** | What a third-party profile may see | `trust:first-party`: only profiles the user controls, and the classifier's choice when in doubt. `trust:any`: safe for a third-party profile |
-| **Origin** | Which persona wrote it | `profile_class:<name>`, or `origin:unclassed` for a profile without a class. Stamped from the writing profile, not classified. A fact whose profile was deleted before its retain, is another user's or was never named gets none: its origin is unknown, which is not unclassed |
+| **Origin** | Which persona wrote it | `profile_class:<name>`, or `origin:unclassed` for a profile without a class. Not classified: it is [recorded when the words are written](#whose-words-a-turn-holds-confirmed). A fact whose origin nothing recorded gets none: it is unknown, which is not unclassed |
 
 A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust, profileClasses? } | null`, `ProfileMemoryScopeSchema`). The `Service` folds it into a `tag_groups` filter on every recall and reflect: AND across dimensions, OR within. Retain isn't scoped, since tags are assigned later.
 
@@ -144,6 +144,31 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 - **Setting it:** `/profile scope <name>` shows it, `clear` removes it, `compartments=work,technical trust=first-party [classes=general]` sets it. A class the user doesn't have is refused with `unknown_profile_class`.
 
 **Reflect runs its searches inside Hindsight,** which applies the filter to its observation search, its recall and `expand`, the read of a memory by id. It doesn't apply it to the read of a mental model, so every reflect sends `exclude_mental_models`. `memory-isolation.integration.test.ts` plays the model of a reflect, asks for every memory by id and checks each request the server sends it. A Hindsight bump runs it against the new version.
+
+### Whose words a turn holds `[confirmed]`
+
+A profile can change class, or go, between a turn and the retain of its facts. So each `messages` row records its origin tag in `origin` as it is written, read from its profile in the same transaction. NULL is unknown, as on every row older than the column. No code updates it.
+
+**A turn's origin is what all its rows agree on** (`turnOriginOf`, `src/agent/evolution/observation/turns.ts`): the user row's class as the turn began and the reply's as it ended. A NULL, a disagreement or a missing user row makes it unknown, and its facts reach nobody.
+
+| Case | The turn's origin |
+|-|-|
+| The class changes while the turn runs, or before a stage or a preparation restarts | Unknown: the reply is written under another class than the user row |
+| The class changes, or the profile is deleted, before the Observer or the drain runs | As recorded |
+| The turn's last message was deleted before it ran | Unknown: the reply's cursor has no user row |
+| A user row or a staged row from before the column | Unknown |
+
+A row `memory_retain` or a skill stages keeps the origin in `pending_memories.origin`: the turn's user row's, or for a skill run outside a turn its profile's as the run was set up. It is NULL if the profile has another class by the time it stages.
+
+What a profile only heard doesn't become its own:
+
+- **Memories read back.** The Observer's prompt and its evidence check leave out the results of `memory_recall` and `memory_reflect`, so a fact another class wrote isn't extracted again as this turn's.
+- **The turn before** is context only if both turns have the same known origin. Otherwise a pronoun could pull another class's detail into this turn's fact.
+
+**Residual.** The rows don't show a class that changed and changed back within one turn, or in the moment between a stage loading its profile and writing its prompt. What the turn read as the other class then takes the label its rows agree on. And words are labelled when a turn writes them, not when they were first sent or produced, so a class changed in between labels them with the later one:
+
+- A message that waited, or is answered again after its turn failed.
+- A stage's output, handed to the next stage of a pipeline that waited at a gate.
 
 ### Restricted classes
 
@@ -170,7 +195,7 @@ Class labels govern Hindsight's facts and observations. These are shared, whatev
 - **Files, attachments, and skill and pipeline definitions** belong to the user, and every profile with the tools reads them.
 - **Learned rules** are extracted from any conversation and shown to all ([evolution.md](evolution.md#open-questions), `todo.md`).
 - **Core memory** has [scopes of its own](#core-memory-scope-by-profile-class-confirmed); blocks older than those carry no writer.
-- **What a cleared profile repeats** belongs to the conversation it repeats it in.
+- **What a cleared profile repeats** belongs to the conversation it repeats it in. So does what a skill or a sub-agent repeats of a memory it read.
 - **The bank itself.** Ranking, entity names and counts are computed over all of a user's facts, and the operator and Hindsight's model providers see everything.
 
 ### Custom compartments
@@ -189,7 +214,8 @@ Class labels govern Hindsight's facts and observations. These are shared, whatev
 pending_memories (
   id            UUIDv7 PK,
   user_id       UUID NOT NULL REFERENCES users(id),
-  profile_id    UUID REFERENCES profiles(id) ON DELETE SET NULL,  -- staging profile; the drain tags its class
+  profile_id    UUID REFERENCES profiles(id) ON DELETE SET NULL,  -- staging profile, whose rules the drain applies
+  origin        TEXT,                   -- origin tag of the turn or run that staged it; NULL: unknown
   content       TEXT NOT NULL,
   context       TEXT,                   -- nullable: optional caller-supplied context
   source        pending_memory_source NOT NULL,  -- enum: 'live_retain' | 'skill' | 'migration' (restaged from a bank; nothing writes it)

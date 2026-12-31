@@ -16,6 +16,7 @@ import { createCoreMemoryNamespace } from "./core-memory/core-memory-namespace.j
 import type { CoreMemoryScope } from "./core-memory/scope.js";
 import type { FileWorkspace } from "./files.js";
 import type { ClassPolicy, MemoryReader } from "./memory-access.js";
+import { commonOrigin, type MemoryOrigin, speakerOrigin } from "./memory-tags.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import { withoutSharedWrites } from "./profile/without-shared-writes.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
@@ -32,6 +33,7 @@ export interface TurnServiceDeps {
     | "upsertCoreMemoryBlock"
     | "deleteCoreMemoryBlock"
     | "stagePendingMemory"
+    | "getMessageOrigin"
   >;
   memory: MemoryProvider;
   fileWorkspace: FileWorkspace;
@@ -53,6 +55,8 @@ export interface TurnServiceArgs {
   /** The conversation's user — the memory bank owner. */
   userId: string;
   profile: Profile | undefined;
+  /** The turn's user row; null for a skill run outside a turn. */
+  userMessageId: string | null;
   /** The turn's frozen core-memory scope (`loadCoreMemoryScope`). */
   coreMemoryScope: CoreMemoryScope;
   coding: CodingService | undefined;
@@ -84,12 +88,8 @@ export async function buildTurnService(
       await args.retainWriter(async (tx) => {
         await deps.agentStore.stagePendingMemory(tx, {
           userId,
-          // Snapshot the staging profile so the Observer drain stamps the
-          // right `profile_class:<class>` tag at retain time — without this, a
-          // row staged by an `intimate`-class profile could be drained by an
-          // idle on a `general`-class conversation and end up tagged as
-          // `general`, leaking across speaker isolation.
           profileId: profile?.id ?? null,
+          origin: await stagedOrigin(deps, tx, args),
           content,
           ...(opts?.context !== undefined && { context: opts.context }),
           ...stagingOrigin(opts),
@@ -103,6 +103,24 @@ export async function buildTurnService(
     args.pipelines,
   );
   return profile?.private === true ? withoutSharedWrites(service) : service;
+}
+
+/**
+ * Whose words a write staged now holds: the turn's, or the run's profile's as it
+ * was loaded. Once the profile's class has changed since, they have no one origin.
+ */
+async function stagedOrigin(
+  deps: Pick<TurnServiceDeps, "agentStore">,
+  tx: Transaction,
+  { userId, profile, userMessageId }: TurnServiceArgs,
+): Promise<MemoryOrigin> {
+  if (profile === undefined) return { kind: "unknown" };
+  const begun =
+    userMessageId === null
+      ? speakerOrigin(profile, userId)
+      : await deps.agentStore.getMessageOrigin(tx, userMessageId);
+  const now = speakerOrigin(await deps.agentStore.getProfile(tx, profile.id), userId);
+  return commonOrigin([begun, now]);
 }
 
 /**
