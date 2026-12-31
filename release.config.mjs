@@ -15,7 +15,7 @@ export default {
         preset: "conventionalcommits",
         presetConfig: { formatIssueUrl: pullRequestUrl },
         parserOpts: { referenceActions: [] },
-        writerOpts: { finalizeContext: withoutReferences },
+        writerOpts: { finalizeContext: (context) => withTidyNotes(withoutReferences(context)) },
       },
     ],
     // No comment or label on each released PR. The plugin sends them 3 s apart,
@@ -44,6 +44,29 @@ function withoutReferences(context) {
     commitGroups: context.commitGroups.map((group) => ({
       ...group,
       commits: group.commits.map((commit) => ({ ...commit, references: [] })),
+    })),
+  };
+}
+
+/**
+ * The notes' context with each breaking change as one entry: its `BREAKING
+ * CHANGE:` text without the trailers a squashed body ends in or the line breaks
+ * it was wrapped at, and the PR's link. A `!` alone has the subject as its text.
+ */
+function withTidyNotes(context) {
+  const tidy = ({ text, commit }) => {
+    const entry = text
+      .replace(/\n+(?:🤖 |[A-Z][\w-]*-by: |Claude-Session: )[\s\S]*$/i, "")
+      .replace(/(?<!\n)\n(?![\n*-])/g, " ")
+      .trim();
+    const link = /\(\[#\d+\]\([^)]*\)\)$/.exec(commit.subject ?? "")?.[0];
+    return link && !entry.includes(link) ? `${entry} ${link}` : entry;
+  };
+  return {
+    ...context,
+    noteGroups: context.noteGroups.map((group) => ({
+      ...group,
+      notes: group.notes.map((note) => ({ ...note, text: tidy(note) })),
     })),
   };
 }

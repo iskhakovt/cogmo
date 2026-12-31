@@ -1,1 +1,1 @@
-Release notes link each entry's PR at `/pull/N`. The conventionalcommits preset links every `#N` as an issue, which GitHub only redirects.
+Release notes link each entry's PR at `/pull/N`; the conventionalcommits preset links every `#N` as an issue, which GitHub only redirects. A breaking change is one entry: its `BREAKING CHANGE:` text and the PR's link, without the commit's trailers or hard line breaks.
