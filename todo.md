@@ -137,9 +137,9 @@ Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) an
 - [ ] `p2` C — `llm/resolver.ts` and `voice/resolver.ts` take the store methods they call, not the composite `AgentStore`.
 - [ ] `p2` D — the five doubles, one PR each: the channel identity's wildcard flag, the coding task setters, the conversation's name, the model call's outcome, networks and volumes.
 - [ ] `p2` E — sessions own "the chat used last", and each channel answers "can somebody read this now?".
-- [ ] `p1` G — the label travels with everything derived from a labelled source, with the list of writers kept as a test. The class of learned rules and the repair of memories without an origin (Memory & evolution) are parts of it with entries of their own.
+- [ ] `p1` G — the label travels with everything derived from a labelled source, with the list of writers kept as a test. The class of learned rules and the repair of memories without an origin change what a reader sees, so they stay separate follow-ups (Memory & evolution).
 - [ ] `p2` H — learning runs one way: the Observer holds its own inbox, and a steering rule names the turn that contradicted it.
-- [ ] `p2` I to Q `[proposed]`, after the owner's second look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI). M includes `createService`'s options object (Code style & refactors).
+- [ ] `p2` I to Q `[proposed]`, after the owner's second look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI). Related to M: `createService`'s options object (Code style & refactors).
 
 ### Operator facade (design/operator-facade.md)
 
