@@ -23,7 +23,7 @@ const CLASSES: ReadonlyArray<PolicyClass> = [
 const NETWORKS = MemoryNetworkSchema.options;
 const TRUSTS = MemoryTrustSchema.options;
 const COMPARTMENTS = ["personal", "work", "health"];
-const WRITERS = ["drain", "observer"] as const;
+const WRITERS = ["live_retain", "skill", "observer"] as const;
 
 /**
  * The facts of one world: every class through each writer, with every trust
@@ -86,10 +86,12 @@ const banks = { a: `world-a-${randomUUID()}`, b: `world-b-${randomUUID()}` };
 let stored: ReadonlyArray<StoredRow>;
 
 async function retainWorld(bankId: string, facts: typeof WORLD_A): Promise<void> {
-  const [drained, observed] = R.partition(facts, (f) => f.writer === "drain");
-  await memory.retainBatch(bankId, drained.map(drainItem));
+  const drained = facts.flatMap((f) => (f.writer === "observer" ? [] : [drainItem(f, f.writer)]));
+  await memory.retainBatch(bankId, drained);
   // The Observer retains a turn at a time.
-  for (const fact of observed) await memory.retainBatch(bankId, [await observerItem(fact)]);
+  for (const fact of facts.filter((f) => f.writer === "observer")) {
+    await memory.retainBatch(bankId, [await observerItem(fact)]);
+  }
 }
 
 beforeAll(async () => {

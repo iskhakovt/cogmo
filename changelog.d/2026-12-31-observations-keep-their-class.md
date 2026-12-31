@@ -3,3 +3,5 @@
 This covers what is retained from now on. Observations made earlier keep the labels they have.
 
 **`cogmo migrate-memories` and `cogmo backfill` are removed.** Both rewrote a user's whole memory bank and could turn an observation into a fact without its class.
+
+**Hindsight 1.3.3 is now the oldest version accepted.** Earlier ones merge facts whose labels only overlap. Upgrade Hindsight first.
