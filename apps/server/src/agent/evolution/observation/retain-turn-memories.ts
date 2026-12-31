@@ -174,6 +174,10 @@ function turnOrigin(
   return known ? originOf(extraction.profileClass) : { kind: "unknown" };
 }
 
+export function turnDocumentId(cursor: string, item: number): string {
+  return `observer:turn:${cursor}:${item}`;
+}
+
 /**
  * Item `i` of a turn's extraction retains under `observer:turn:<cursor>:<i>`,
  * dated by the turn: it may be read long after it was said.
@@ -186,7 +190,7 @@ function retainItems(
 ): RetainBatchItem[] {
   return extraction.items.map((m, i) => ({
     content: m.fact,
-    documentId: `observer:turn:${cursor}:${i}`,
+    documentId: turnDocumentId(cursor, i),
     ...(m.context !== undefined && { context: m.context }),
     ...memoryLabels(m, origin),
     metadata: { source: "conversation" },

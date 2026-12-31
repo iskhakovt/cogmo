@@ -352,6 +352,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly transitionPendingTurn = this.#turnObservations.transitionPendingTurn.bind(
     this.#turnObservations,
   );
+  readonly listOwedTurns = this.#turnObservations.listOwedTurns.bind(this.#turnObservations);
   readonly applyRetainedTurns = this.#turnObservations.applyRetainedTurns.bind(
     this.#turnObservations,
   );

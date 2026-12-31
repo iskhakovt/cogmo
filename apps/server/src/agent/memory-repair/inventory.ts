@@ -46,6 +46,7 @@ export const InventorySchema = z.object({
         context: z.string().nullable(),
         tags: TagsSchema,
         metadata: z.record(z.string(), z.unknown()).readonly(),
+        entities: z.string().nullable(),
         mentionedAt: z.string().nullable(),
         occurredStart: z.string().nullable(),
         occurredEnd: z.string().nullable(),

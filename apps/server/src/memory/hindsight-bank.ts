@@ -95,18 +95,21 @@ export class HindsightMemoryBank implements MemoryBank {
   }
 
   async readOperations(bankId: string): Promise<Result<BankOperations, BankUnavailable>> {
-    // The last one first: one accepted after that is still counted as open.
     const newest = await this.#listOperations(bankId, null);
     // One after the other, and what waits twice: an operation goes from waiting
     // to running, or back to be retried, between two counts.
     const waiting = await this.#listOperations(bankId, "pending");
     const running = await this.#listOperations(bankId, "processing");
     const waitingAgain = await this.#listOperations(bankId, "pending");
-    return Result.combine([newest, waiting, running, waitingAgain]).map(
-      ([all, before, during, after]) => ({
-        open: Math.max(before?.total ?? 0, after?.total ?? 0) + (during?.total ?? 0),
-        last: all?.operations[0]?.id ?? null,
-      }),
+    // One that runs can end by starting another, which each count may just miss.
+    const newestAfter = await this.#listOperations(bankId, null);
+    return Result.combine([newest, waiting, running, waitingAgain, newestAfter]).map(
+      ([before, waited, ran, waitedAgain, after]) => {
+        const last = after?.operations[0]?.id ?? null;
+        const counted = Math.max(waited?.total ?? 0, waitedAgain?.total ?? 0) + (ran?.total ?? 0);
+        const isNew = last !== (before?.operations[0]?.id ?? null);
+        return { open: Math.max(counted, isNew ? 1 : 0), last };
+      },
     );
   }
 
@@ -166,6 +169,8 @@ function toFact(row: MemoryRow): BankFact {
     context: row.context ? row.context : null,
     tags: row.tags ?? [],
     metadata: row.metadata ?? {},
+    // In no set order.
+    entities: (row.entities ?? "").split(", ").sort().join(", ") || null,
     mentionedAt: row.mentioned_at ?? null,
     occurredStart: row.occurred_start ?? null,
     occurredEnd: row.occurred_end ?? null,

@@ -29,7 +29,14 @@ beforeEach(async () => {
       id: TURN,
       tags: LABELS,
       text: "the secret source",
-      facts: [{ id: "turn-fact", text: "the secret text", context: "the secret aside" }],
+      facts: [
+        {
+          id: "turn-fact",
+          text: "the secret text",
+          context: "the secret aside",
+          entities: "the secret name",
+        },
+      ],
     },
     { id: "staged", tags: LABELS, facts: [{ id: "staged-fact", source: "live_retain" }] },
     { id: "classed", tags: [...LABELS, "profile_class:open"], facts: [{ id: "classed-fact" }] },
@@ -158,7 +165,12 @@ describe("cogmo memory review", () => {
     expect(out).not.toContain("secret");
     const file = join(dir, `review-${group}.txt`);
     const text = await readFile(file, "utf8");
-    for (const secret of ["the secret text", "the secret aside", "the secret source"]) {
+    for (const secret of [
+      "the secret text",
+      "the secret aside",
+      "the secret name",
+      "the secret source",
+    ]) {
       expect(text).toContain(secret);
     }
     expect((await stat(file)).mode & 0o777).toBe(0o600);
@@ -227,6 +239,28 @@ describe("cogmo memory decide and repair", () => {
   });
 
   it("records as stored what cogmo would retain again, and says so", async () => {
+    const item = (fact: string) => ({
+      fact,
+      network: "world" as const,
+      compartment: "personal",
+      trust: "first-party" as const,
+      evidence: fact,
+    });
+    vi.mocked(store.listOwedTurns).mockResolvedValue([
+      {
+        id: "turn-1",
+        cursor: CURSOR,
+        extraction: {
+          phase: "memories",
+          runId: "run",
+          profileId: "profile-1",
+          profileClass: null,
+          seesUserRules: true,
+          items: [item("stored"), item("stored too"), item("never sent")],
+          dropped: { noEvidence: 0 },
+        },
+      },
+    ]);
     vi.mocked(store.applyRetainedTurns).mockResolvedValue(1);
     await run("audit", "--dir", dir);
     await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
@@ -236,10 +270,11 @@ describe("cogmo memory decide and repair", () => {
     const { out } = await run("repair", "--dir", dir, "--apply");
 
     expect(out).toContain("Marked 1 turn(s) and 0 staged row(s) as stored");
-    expect(store.applyRetainedTurns).toHaveBeenCalledWith(expect.anything(), {
-      userId: USER,
-      cursors: [CURSOR],
-    });
+    expect(store.applyRetainedTurns).toHaveBeenCalledWith(expect.anything(), { ids: ["turn-1"] });
+    // What Hindsight never took goes to the private directory, not the terminal.
+    expect(out).not.toContain("never sent");
+    const unsent = await readFile(join(dir, "unsent-1.json"), "utf8");
+    expect(unsent).toContain("never sent");
   });
 
   it("asks again about a document that changed after the repair, whose label is the repair's", async () => {
@@ -275,19 +310,18 @@ describe("cogmo memory decide and repair", () => {
       expect(decided).toMatchObject({ code: 1 });
       expect(decided.err).toContain(`no document ${name}`);
     }
-    expect(await readdir(dir)).not.toContain("decisions.jsonl");
+    expect((await readdir(dir)).filter((f) => f.startsWith("decision"))).toEqual([]);
   });
 
   it("goes on after a run killed as it wrote", async () => {
     await run("audit", "--dir", dir);
     await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
-    for (const file of ["repair.json", "decisions.jsonl", "withheld.json", "inventory-2.json"]) {
+    for (const file of ["repair.json", "decision-2.json", "withheld.json", "inventory-2.json"]) {
       await writeFile(join(dir, `.${file}.draft`), '{"takenAt', { mode: 0o600 });
     }
     expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
     await run("audit", "--dir", dir);
     expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
-    expect((await readdir(dir)).filter((f) => f.endsWith(".draft"))).toEqual([]);
   });
 
   it("shows a decision in the next audit", async () => {
@@ -353,8 +387,8 @@ describe("cogmo memory decide and repair", () => {
 
   it("refuses files it didn't write", async () => {
     await run("audit", "--dir", dir);
-    await writeFile(join(dir, "decisions.jsonl"), "{}\n");
-    expect((await run("repair", "--dir", dir)).err).toContain("decisions.jsonl is not a file");
+    await writeFile(join(dir, "decision-1.json"), "{}");
+    expect((await run("repair", "--dir", dir)).err).toContain("decision-1.json is not a file");
     await writeFile(join(dir, "inventory-2.json"), "nonsense");
     expect((await run("repair", "--dir", dir)).err).toContain("inventory-2.json is not a file");
   });

@@ -1,9 +1,10 @@
 /**
- * The owner's private directory of one audit: numbered inventories, never
- * overwritten, the decisions, and the texts and results written on request.
+ * The owner's private directory of one audit: numbered inventories and
+ * decisions, never overwritten, and the texts and results written on request.
  * Its files hold memory text, so only the owner of the process can read them.
  */
 
+import { randomUUID } from "node:crypto";
 import {
   chmod,
   link,
@@ -28,8 +29,7 @@ export type AuditDirError =
   | { kind: "unreadable"; file: string }
   | { kind: "exists"; file: string };
 
-const INVENTORY = /^inventory-(\d+)\.json$/;
-const DECISIONS = "decisions.jsonl";
+type Series = "inventory" | "decision" | "unsent";
 const PROGRESS = "repair.json";
 
 /** Kept for one audit: after another, whatever was cleared before it may have been restored. */
@@ -60,28 +60,28 @@ export class AuditDir {
 
   /** Save an inventory beside the earlier ones; its file's name. */
   async saveInventory(inventory: Inventory): Promise<string> {
-    const file = `inventory-${((await this.#inventories()).at(-1) ?? 0) + 1}.json`;
-    await this.#writeNew(file, JSON.stringify(inventory, null, 1));
-    return join(this.#dir, file);
+    return this.#writeNext("inventory", inventory);
   }
 
   async latestInventory(): Promise<Result<Inventory, AuditDirError>> {
-    const last = (await this.#inventories()).at(-1);
+    const last = (await this.#numbered("inventory")).at(-1);
     if (last === undefined) return err({ kind: "no_audit", dir: this.#dir });
-    const file = `inventory-${last}.json`;
-    return this.#parse(file, InventorySchema, await readFile(join(this.#dir, file), "utf8"));
+    return this.#read(`inventory-${last}.json`, InventorySchema);
   }
 
   async appendDecision(decision: Decision): Promise<void> {
-    const earlier = await readFile(join(this.#dir, DECISIONS), "utf8").catch(missing);
-    await this.#replace(DECISIONS, `${earlier ?? ""}${JSON.stringify(decision)}\n`);
+    await this.#writeNext("decision", decision);
+  }
+
+  /** Save facts a repair keeps cogmo from retaining; their file's name. */
+  async saveUnsent(facts: ReadonlyArray<unknown>): Promise<string> {
+    return this.#writeNext("unsent", facts);
   }
 
   async decisions(): Promise<Result<ReadonlyArray<Decision>, AuditDirError>> {
-    const text = await readFile(join(this.#dir, DECISIONS), "utf8").catch(missing);
     const decisions: Decision[] = [];
-    for (const line of (text ?? "").split("\n").filter(Boolean)) {
-      const decision = this.#parse(DECISIONS, DecisionSchema, line);
+    for (const n of await this.#numbered("decision")) {
+      const decision = await this.#read(`decision-${n}.json`, DecisionSchema);
       if (decision.isErr()) return err(decision.error);
       decisions.push(decision.value);
     }
@@ -114,14 +114,31 @@ export class AuditDir {
     return join(this.#dir, file);
   }
 
-  async #inventories(): Promise<number[]> {
-    const files = await readdir(this.#dir);
-    return files
+  /** The numbers of a series' files, in order. */
+  async #numbered(series: Series): Promise<number[]> {
+    const name = new RegExp(`^${series}-(\\d+)\\.json$`);
+    return (await readdir(this.#dir))
       .flatMap((f) => {
-        const n = f.match(INVENTORY)?.[1];
+        const n = f.match(name)?.[1];
         return n === undefined ? [] : [Number(n)];
       })
       .sort((a, b) => a - b);
+  }
+
+  /** Write the next file of a series; its path. A number another process took is passed over. */
+  async #writeNext(series: Series, value: unknown): Promise<string> {
+    for (;;) {
+      const next = ((await this.#numbered(series)).at(-1) ?? 0) + 1;
+      const written = await this.writeText(
+        `${series}-${next}.json`,
+        JSON.stringify(value, null, 1),
+      );
+      if (written.isOk()) return written.value;
+    }
+  }
+
+  async #read<T>(file: string, schema: z.ZodType<T>): Promise<Result<T, AuditDirError>> {
+    return this.#parse(file, schema, await readFile(join(this.#dir, file), "utf8"));
   }
 
   // Every file appears whole: a process killed as it writes leaves only a draft.
@@ -137,8 +154,8 @@ export class AuditDir {
   }
 
   async #draft(file: string, text: string): Promise<string> {
-    const draft = join(this.#dir, `.${file}.draft`);
-    await rm(draft, { force: true });
+    // Two commands may write the same file at once.
+    const draft = join(this.#dir, `.${file}.${randomUUID()}.draft`);
     await writeFile(draft, text, { mode: 0o600, flag: "wx" });
     return draft;
   }

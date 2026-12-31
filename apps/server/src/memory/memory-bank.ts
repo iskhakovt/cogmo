@@ -29,6 +29,8 @@ export interface BankFact {
   tags: ReadonlyArray<string>;
   /** What the writer stored with it, which a reflection reads: `source`, and a skill's name. */
   metadata: Readonly<Record<string, unknown>>;
+  /** The names Hindsight linked it to, which a reflection reads and the text may only hint at. */
+  entities: string | null;
   mentionedAt: string | null;
   occurredStart: string | null;
   occurredEnd: string | null;
@@ -50,7 +52,7 @@ export interface BankContents {
 }
 
 export interface BankOperations {
-  /** How many wait or run, waits between retries included. */
+  /** How many wait or run, waits between retries included. One accepted during the count is open. */
   open: number;
   /** The one accepted last, whatever became of it. */
   last: string | null;

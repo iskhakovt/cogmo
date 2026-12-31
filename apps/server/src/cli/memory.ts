@@ -337,7 +337,9 @@ function documentText(d: ReviewedDocument, source: string | null): string {
     const when = f.occurredStart ?? f.mentionedAt ?? "no date";
     return `  ${f.id}  ${when}  ${f.tags.join(" ") || "no tags"}\n    ${indented(f.text)}${
       f.context === null ? "" : `\n    context: ${indented(f.context)}`
-    }${R.isEmpty(f.metadata) ? "" : `\n    metadata: ${JSON.stringify(f.metadata)}`}`;
+    }${R.isEmpty(f.metadata) ? "" : `\n    metadata: ${JSON.stringify(f.metadata)}`}${
+      f.entities === null ? "" : `\n    names: ${f.entities}`
+    }`;
   });
   return [
     `${referenceOf(d)}  written ${d.createdAt ?? "at an unknown time"}`,
@@ -409,7 +411,7 @@ async function repair(
       io.out([origin, some.length, changed].join("\t"));
     }
     io.out(
-      `Nothing was changed. --apply also rebuilds all ${inventory.observations.length} observations. Back up Hindsight, then pass it.`,
+      `Nothing was changed. --apply also rebuilds all ${inventory.observations.length} observations. Back up Hindsight and cogmo's database, then pass it.`,
     );
     return 0;
   }
@@ -425,6 +427,12 @@ async function repair(
         const { turns, staged } = await settleOwedWrites(deps, {
           userId: inventory.userId,
           documentIds,
+          keepUnsent: async (facts) => {
+            const file = await files.saveUnsent(facts);
+            io.out(
+              `Hindsight took some turns only in part: ${facts.length} fact(s) it doesn't have are in ${file}, and cogmo won't send them again.`,
+            );
+          },
         });
         if (turns + staged > 0) {
           io.out(

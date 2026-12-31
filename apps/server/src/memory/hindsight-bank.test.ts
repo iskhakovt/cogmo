@@ -45,6 +45,7 @@ describe("HindsightMemoryBank.read", () => {
       fact_type: "world",
       document_id: "d",
       metadata: { source: "skill", skill: "notes" },
+      entities: "Porto, Lisbon",
     }));
     const bank = await serve(
       lists({
@@ -71,7 +72,10 @@ describe("HindsightMemoryBank.read", () => {
       { id: "e", tags: [], observationScopes: null, contentHash: null, createdAt: null },
     ]);
     expect(contents.facts.map((f) => f.id)).toEqual(facts.map((f) => f.id));
-    expect(contents.facts[0]?.metadata).toEqual({ source: "skill", skill: "notes" });
+    expect(contents.facts[0]).toMatchObject({
+      metadata: { source: "skill", skill: "notes" },
+      entities: "Lisbon, Porto",
+    });
     expect(contents.observations).toEqual([
       { id: "o", text: "", tags: ["t"], sourceIds: ["fact-0"] },
     ]);
@@ -85,7 +89,10 @@ describe("HindsightMemoryBank.read", () => {
     const bank = await serve(
       lists({ documents: [], memories: [{ id: "f", fact_type: "world", ...row }] }),
     );
-    expect(expectOk(await bank.read("bank")).facts[0]?.consolidation).toBe(state);
+    expect(expectOk(await bank.read("bank")).facts[0]).toMatchObject({
+      consolidation: state,
+      entities: null,
+    });
   });
 
   it("refuses pages that a write moved", async () => {
@@ -149,6 +156,18 @@ describe("HindsightMemoryBank.readOperations", () => {
       return { body: { operations: [], total: isFound ? 1 : 0 } };
     });
     expect(expectOk(await bank.readOperations("bank")).open).toBeGreaterThan(0);
+  });
+
+  it("counts one that another started as it ended, between two counts", async () => {
+    // The first runs while the waiting are counted, and the second while they are counted again.
+    let requests = 0;
+    const bank = await serve((url) => {
+      requests += 1;
+      const isWaitingCount = url.searchParams.get("status") === "pending";
+      const newest = isWaitingCount || requests === 1 ? "first" : "second";
+      return { body: { operations: [{ id: newest }], total: 0 } };
+    });
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 1, last: "second" });
   });
 });
 

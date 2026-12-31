@@ -535,6 +535,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getTurnObservation: vi.fn().mockResolvedValue(undefined),
     transitionPendingTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     recordTurnAttempt: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    listOwedTurns: vi.fn().mockResolvedValue([]),
     applyRetainedTurns: vi.fn().mockResolvedValue(0),
     transitionExtractedTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     releaseHeldTurns: vi.fn().mockResolvedValue(0),
