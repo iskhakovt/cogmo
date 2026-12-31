@@ -48,6 +48,11 @@ describe("classifyTurnFailure", () => {
       httpError(400, "context_length_exceeded: reduce the length"),
       "context_overflow",
     ],
+    [
+      "a 400 about a context_management parameter",
+      httpError(400, "context_management.edits.0: unknown field"),
+      "rejected",
+    ],
     ["a 400 no rule places", httpError(400, "messages.0: invalid content"), "rejected"],
     ["a request too large", httpError(413, "request too large"), "rejected"],
     [
@@ -81,6 +86,16 @@ describe("classifyTurnFailure", () => {
       "a 400 with a key's code",
       Object.assign(httpError(400, "bad key"), { code: "invalid_api_key" }),
     ],
+    [
+      "a 400 for a parameter the model doesn't take",
+      Object.assign(httpError(400, "bad parameter"), { code: "unsupported_parameter" }),
+    ],
+    [
+      "a 400 about the organization",
+      httpError(400, "This organization is on hold. (error_code: organization_on_hold)"),
+    ],
+    ["a 400 for an unknown model", httpError(400, "acme/model is not a valid model ID")],
+    ["a conflict", httpError(409, "conflict")],
     ["a redirect", httpError(304, "not modified")],
     ["a network failure", new Error("ECONNRESET")],
     ["every provider down", new AllProvidersFailedError([])],
