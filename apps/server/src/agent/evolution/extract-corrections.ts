@@ -3,7 +3,7 @@
  * dependencies: `extractTurnCorrections` asks the model for the turn's
  * corrections against the rules the profile sees, and `applyCorrections`
  * writes them inside the caller's transaction, the one that moves the turn's
- * observation row out of `pending` (design/observation.md → Slice 1a).
+ * observation row out of `pending` (design/observation.md → Corrections by Turn).
  * Graduation (the observation threshold) lives in the store's
  * `upsertCorrection`.
  */

@@ -12,6 +12,9 @@ import { loggableError } from "../../util/loggable-error.js";
 import type { McpToolDescriptor } from "../config.js";
 import type { McpSessionEnded } from "../errors.js";
 
+/** The most pages one listing reads: a cursor that repeats would never end it. */
+const MAX_TOOL_PAGES = 100;
+
 /**
  * The connection-shape the rest of the MCP module depends on. Decoupled
  * from the SDK so the pool / adapter / registry can be unit-tested with a
@@ -27,6 +30,7 @@ export interface McpConnection {
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<Result<unknown, McpSessionEnded>>;
+  /** Every tool the server offers, across the pages of `tools/list`. */
   listTools(): Promise<readonly McpToolDescriptor[]>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
@@ -153,12 +157,21 @@ export class SdkMcpConnection implements McpConnection {
 
   async listTools(): Promise<readonly McpToolDescriptor[]> {
     if (this.#closed) throw new Error("MCP connection is closed");
-    const result = await this.#client.listTools();
-    return result.tools.map((t) => ({
-      name: t.name,
-      description: t.description ?? "",
-      inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
-    }));
+    const pages: McpToolDescriptor[][] = [];
+    let cursor: string | undefined;
+    while (pages.length < MAX_TOOL_PAGES) {
+      const result = await this.#client.listTools(cursor === undefined ? {} : { cursor });
+      pages.push(
+        result.tools.map((t) => ({
+          name: t.name,
+          description: t.description ?? "",
+          inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
+        })),
+      );
+      cursor = result.nextCursor;
+      if (cursor === undefined) return pages.flat();
+    }
+    throw new Error(`tools/list did not end after ${MAX_TOOL_PAGES} pages`);
   }
 
   onToolsChanged(cb: () => void): () => void {

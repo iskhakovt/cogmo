@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, ne, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, not, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -13,6 +13,7 @@ import {
 import { aliases, conversations, messages } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import { NOT_TURN_ROW_JSONPATH } from "../../llm/content.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
 import { isClientAddress } from "../direct/client-address.js";
 import {
@@ -398,7 +399,7 @@ export interface TransportStore
   /** Find active sessions with receive='all' for a conversation, a Telegram group's left out. */
   getReceiveAllSessions(tx: Transaction, conversationId: string): Promise<ReadonlyArray<Session>>;
 
-  /** The user a platform handle maps to on a channel: the channel's wildcard identity if it has one, else the handle's own row. */
+  /** The user a platform handle maps to on a channel: a `fixed` channel's wildcard identity if it has one, else the handle's own row. */
   resolveUser(
     tx: Transaction,
     channelId: string,
@@ -1314,11 +1315,19 @@ export class DrizzleTransportStore implements TransportStore {
     platformHandle: string,
   ): Promise<{ identityId: string; userId: string } | undefined> {
     const columns = { identityId: userIdentities.id, userId: userIdentities.userId };
-    // Check wildcard first
+    // A wildcard row counts on a `fixed` channel only: on any other, the
+    // handles are the allowlist (design/transport/identity.md).
     const wildcard = await tx
       .select(columns)
       .from(userIdentities)
-      .where(and(eq(userIdentities.channelId, channelId), eq(userIdentities.isWildcard, true)))
+      .innerJoin(channels, eq(channels.id, userIdentities.channelId))
+      .where(
+        and(
+          eq(userIdentities.channelId, channelId),
+          eq(userIdentities.isWildcard, true),
+          eq(channels.identityMode, "fixed"),
+        ),
+      )
       .limit(1);
     if (wildcard[0]) return wildcard[0];
 
@@ -1477,10 +1486,17 @@ export class DrizzleTransportStore implements TransportStore {
 
     const conversationId = prior.conversationId;
 
+    // Tool results and harness prompts are `user` rows too, and no turn of the user's.
     const userCountRows = await tx
       .select({ value: sql<number>`count(*)::int` })
       .from(messages)
-      .where(and(eq(messages.conversationId, conversationId), eq(messages.role, "user")));
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.role, "user"),
+          not(sql`jsonb_path_exists(${messages.content}, ${NOT_TURN_ROW_JSONPATH}::jsonpath)`),
+        ),
+      );
     const userTurnCount = userCountRows[0]?.value ?? 0;
     if (userTurnCount < minUserTurns) return undefined;
 

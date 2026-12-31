@@ -648,8 +648,9 @@ export async function synthesizeDegradedReply(
     countServerMismatches(response.inputTransformations ?? [], site);
 
     const text = extractText(response.content).trim();
+    const refused = response.stopReason === "refusal";
 
-    if (text.length === 0) {
+    if (refused || text.length === 0) {
       log.warn(
         {
           event: "agent.degrade.synthesis",
@@ -659,9 +660,9 @@ export async function synthesizeDegradedReply(
           tokensOut: response.usage.outputTokens,
           durationMs: Date.now() - start,
           ok: false,
-          fallback: "empty_text",
+          fallback: refused ? "refusal" : "empty_text",
         },
-        "degraded synthesis returned empty text — falling back to fixed string",
+        "degraded synthesis returned no usable text — falling back to fixed string",
       );
       return { text: fallback, ok: false };
     }

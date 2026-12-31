@@ -1,4 +1,5 @@
 import { ok } from "neverthrow";
+import { match } from "ts-pattern";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ContentBlock, Message, StopReason, ToolUseBlock } from "../../llm/types.js";
@@ -81,10 +82,18 @@ function drained(
   };
 }
 
-function result(toolUseId: string, isError: boolean): ContentBlock {
-  return isError
-    ? { type: "tool_result", toolUseId, content: "Error: no", isError: true }
-    : { type: "tool_result", toolUseId, content: "fine" };
+/** The stored result of the call at `position`. */
+function settled(
+  kind: "ok" | "rejected" | "error" | "unknown",
+  position: number,
+): ReplayedToolResult {
+  const outcome = match(kind)
+    .returnType<Extract<ReplayedToolResult, { status: "settled" }>["outcome"]>()
+    .with("ok", () => ({ kind: "ok", content: "fine" }))
+    .with("rejected", "error", (failed) => ({ kind: failed, message: "no" }))
+    .with("unknown", () => ({ kind: "unknown" }))
+    .exhaustive();
+  return { position, status: "settled", outcome };
 }
 
 describe("recordSent", () => {
@@ -348,7 +357,7 @@ describe("closeIteration", () => {
 
   function closeTimes(n: number, toolUses: ToolUseBlock[]): ReturnType<typeof closeIteration> {
     return Array.from({ length: n }).reduce<ReturnType<typeof closeIteration>>(
-      (prev) => closeIteration(prev.control, toolUses, [result("r1", false)], tools),
+      (prev) => closeIteration(prev.control, toolUses, [settled("ok", 0)], tools),
       { kind: "continue", control: initialLoopControl() },
     );
   }
@@ -358,7 +367,7 @@ describe("closeIteration", () => {
     const close = closeIteration(
       counted.control,
       [use("w1", "write", {})],
-      [result("w1", false)],
+      [settled("ok", 0)],
       tools,
     );
     expect(close.kind).toBe("continue");
@@ -366,13 +375,43 @@ describe("closeIteration", () => {
     expect(close.control.classD.cumulative).toEqual(counted.control.classD.cumulative);
   });
 
-  it("counts an errored call to a side-effectful tool as no progress", () => {
+  it.each(["rejected", "error"] as const)(
+    "counts a %s call to a side-effectful tool as no progress",
+    (kind) => {
+      const close = closeIteration(
+        initialLoopControl(),
+        [use("w1", "write", {})],
+        [settled(kind, 0)],
+        tools,
+      );
+      expect(close.control.classD.consecutive?.count).toBe(1);
+    },
+  );
+
+  it("never trips on a repeated call that may have taken effect", () => {
+    const writing = [use("w1", "write", { text: "x" })];
+    const close = Array.from({ length: CLASS_D_CUMULATIVE_LIMIT }).reduce<
+      ReturnType<typeof closeIteration>
+    >((prev) => closeIteration(prev.control, writing, [settled("unknown", 0)], tools), {
+      kind: "continue",
+      control: initialLoopControl(),
+    });
+    expect(close.kind).toBe("continue");
+    expect(close.control.classD).toEqual(initialLoopControl().classD);
+  });
+
+  it("tells calls apart by position when a provider gives them one id", () => {
     const close = closeIteration(
       initialLoopControl(),
-      [use("w1", "write", {})],
-      [result("w1", true)],
+      [use("", "write", {}), use("", "read", { q: "x" })],
+      [settled("unknown", 0), settled("error", 1)],
       tools,
     );
+    expect(close.control.classD.consecutive).toBeNull();
+  });
+
+  it("counts an unsettled call to a side-effect-free tool as no progress", () => {
+    const close = closeIteration(initialLoopControl(), reading, [settled("unknown", 0)], tools);
     expect(close.control.classD.consecutive?.count).toBe(1);
   });
 
@@ -392,7 +431,7 @@ describe("closeIteration", () => {
       (prev, toolUses) =>
         prev.kind === "degrade"
           ? prev
-          : closeIteration(prev.control, toolUses, [result("r1", false)], tools),
+          : closeIteration(prev.control, toolUses, [settled("ok", 0)], tools),
       { kind: "continue", control: initialLoopControl() },
     );
     assertKind(close, "degrade");

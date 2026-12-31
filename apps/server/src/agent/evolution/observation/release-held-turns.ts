@@ -2,7 +2,7 @@
  * `held → pending`, `held_extracted → extracted`: put a conversation's held
  * memories turns back in the plan, a `held` turn once the fire's profile isn't
  * bound and a `held_extracted` one once the profile that extracted it isn't
- * (design/observation.md → Slice 2a → Held).
+ * (design/observation.md → Held).
  */
 
 import * as R from "remeda";

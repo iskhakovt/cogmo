@@ -1,7 +1,7 @@
 /**
  * What a turn's extraction stored on its `turn_observations` row, written
  * once by `pending → extracted` and never rewritten, so a re-run reads the
- * same items back (design/observation.md → Slice 2a → Storage).
+ * same items back (design/observation.md → Memories by Turn).
  */
 
 import { z } from "zod";

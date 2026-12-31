@@ -22,6 +22,7 @@ describe("boundaryOutcomeText", () => {
     ["user_resume_target", "↶ Resuming that conversation."],
     ["user_fresh", "✦ Started a fresh chat."],
     ["user_command", "✦ Started a fresh chat."],
+    ["prompt_failed", "✦ Started a fresh chat."],
     ["waiter_timeout", "✦ No reply — started a fresh chat."],
   ])("maps %s to its settled outcome text", (reason, expected) => {
     expect(boundaryOutcomeText(reason)).toBe(expected);
