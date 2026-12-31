@@ -24,7 +24,7 @@ describe("RepoDialogs", () => {
     const ctx = mkCtx();
     await dlg.start(ctx);
     expect(dlg.has(100)).toBe(true);
-    expect(ctx.reply.mock.calls[0]?.[0]).toMatch(/Step 1\/3 — name/);
+    expect(ctx.reply.mock.calls[0]?.[0]).toMatch(/Step 1\/4 — name/);
   });
 
   it("rejects empty names without consuming the slot", async () => {
@@ -100,15 +100,81 @@ describe("RepoDialogs", () => {
 
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const finalCtx = mkCtx("save");
     await dlg.handleMessage(transport, finalCtx);
 
     expect(cloneAndAdd).toHaveBeenCalledWith({
       name: "notes",
       remoteUrl: "https://github.com/u/notes.git",
+      verifyCommand: "true",
     });
     expect(finalCtx.reply.mock.calls.at(-1)?.[0]).toMatch(/Repo "notes" added/);
+    expect(finalCtx.reply.mock.calls.at(-1)?.[0]).toContain("nothing is checked");
     expect(dlg.has(100)).toBe(false);
+  });
+
+  describe("the check command", () => {
+    async function atCheckStep() {
+      const dlg = new RepoDialogs();
+      const cloneAndAdd = vi.fn(async (input: { name: string; verifyCommand?: string }) =>
+        ok({
+          id: "r1",
+          name: input.name,
+          localPath: "/repos/notes",
+          defaultBranch: "main",
+          remoteUrl: "https://github.com/u/notes.git",
+          verifyCommand: input.verifyCommand ?? "true",
+        }),
+      );
+      const transport = transportWith({
+        repos: {
+          list: vi.fn().mockResolvedValue(ok([])),
+          add: vi.fn(),
+          cloneAndAdd,
+          remove: vi.fn(),
+        },
+      });
+      await dlg.start(mkCtx());
+      await dlg.handleMessage(transport, mkCtx("notes"));
+      const asked = mkCtx("https://github.com/u/notes.git");
+      await dlg.handleMessage(transport, asked);
+      return {
+        asked: asked.reply.mock.calls.at(-1)?.[0],
+        cloneAndAdd,
+        say: async (text: string) => {
+          const ctx = mkCtx(text);
+          await dlg.handleMessage(transport, ctx);
+          return ctx.reply.mock.calls.at(-1)?.[0];
+        },
+      };
+    }
+
+    it("is asked for after the URL, shown at confirm, and registered", async () => {
+      const dialog = await atCheckStep();
+      expect(dialog.asked).toMatch(/Step 3\/4 — check command/);
+
+      expect(await dialog.say("pnpm test && pnpm lint")).toContain(
+        "Check:  pnpm test && pnpm lint",
+      );
+      expect(await dialog.say("save")).toContain("Check: pnpm test && pnpm lint");
+      expect(dialog.cloneAndAdd).toHaveBeenCalledWith({
+        name: "notes",
+        remoteUrl: "https://github.com/u/notes.git",
+        verifyCommand: "pnpm test && pnpm lint",
+      });
+    });
+
+    it.each(["skip", "Skip", "true"])("%s says nothing is checked, before saving", async (text) => {
+      const dialog = await atCheckStep();
+      expect(await dialog.say(text)).toContain("nothing is checked");
+    });
+
+    it("asks again on an empty reply", async () => {
+      const dialog = await atCheckStep();
+      expect(await dialog.say("  ")).toMatch(/command.*skip/i);
+      expect(await dialog.say("make check")).toMatch(/Step 4\/4/);
+    });
   });
 
   it("/cancel at the confirm step clears state", async () => {
@@ -124,6 +190,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("cancel");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply).toHaveBeenCalledWith("Cancelled.");
@@ -143,6 +210,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("yes");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("Reply 'save'"));
@@ -167,6 +235,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("save");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply.mock.calls.at(-1)?.[0]).toMatch(/Authentication failed/);
@@ -196,6 +265,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("save");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply.mock.calls.at(-1)?.[0]).toMatch(/\/var\/lib\/cogmo\/repos\/notes/);
@@ -230,6 +300,7 @@ describe("RepoDialogs", () => {
     // transport-side validator is mocked to reject it. The dialog
     // surfaces whatever the transport returned.
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("save");
     await dlg.handleMessage(transport, ctx);
     const reply = ctx.reply.mock.calls.at(-1)?.[0] as string;
@@ -256,6 +327,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("git@github.com:u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("save");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply.mock.calls.at(-1)?.[0]).toMatch(/not configured/);
@@ -339,6 +411,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("cancel");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply).toHaveBeenCalledWith("Cancelled.");
@@ -358,6 +431,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("save");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply.mock.calls.at(-1)?.[0]).toMatch(/SANDBOX_RUNTIME/);
@@ -378,6 +452,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("save");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply.mock.calls.at(-1)?.[0]).toMatch(/"notes" already exists/);
@@ -396,6 +471,7 @@ describe("RepoDialogs", () => {
     await dlg.start(mkCtx());
     await dlg.handleMessage(transport, mkCtx("notes"));
     await dlg.handleMessage(transport, mkCtx("https://github.com/u/notes.git"));
+    await dlg.handleMessage(transport, mkCtx("skip"));
     const ctx = mkCtx("save");
     await dlg.handleMessage(transport, ctx);
     expect(ctx.reply.mock.calls.at(-1)?.[0]).toMatch(/Something went wrong/);

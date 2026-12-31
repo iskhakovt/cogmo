@@ -3,6 +3,7 @@ import { ENTRYPOINT_RULE, ENTRYPOINT_SIGNATURE } from "../../skills/ast-rules.js
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { FixCause, FixContext } from "./backend.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
+import { hasCheck, NOTHING_CHECKED } from "./verify-command.js";
 
 /**
  * Repo-specific guidance for the skills library. `register` reads a skill
@@ -132,9 +133,22 @@ const NO_SHELL = [
   "  the output and fixes it, twice at most, so check your work by reading it.",
 ].join("\n");
 
+/** What an author with a shell is told of a repo without a check command. */
+const NO_CHECK = [
+  "# Checks",
+  `This repo has no check command, so ${NOTHING_CHECKED} after you. Test the work with what`,
+  "the repo offers, and say plainly what you did not test.",
+].join("\n");
+
 /** How the work is checked: the verify command for an author with a shell, else what replaces it. */
 function verification(repo: CodingRepoRow, heading: string): string[] {
-  return repo.authorRunsCode ? [heading, repo.verifyCommand] : [NO_SHELL];
+  if (!repo.authorRunsCode) return [NO_SHELL];
+  return hasCheck(repo.verifyCommand) ? [heading, repo.verifyCommand] : [NO_CHECK];
+}
+
+/** Whether the author has a verify command to run itself. */
+function authorRunsCheck(repo: CodingRepoRow): boolean {
+  return repo.authorRunsCode && hasCheck(repo.verifyCommand);
 }
 
 /**
@@ -209,8 +223,10 @@ export function buildExecutePrompt(repo: CodingRepoRow): string {
     "# Reminders",
     "- Stay on the current branch and inside /workspace.",
     "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
-    "  Cogmo handles push and PR opening after verifying your work.",
-    ...(repo.authorRunsCode
+    hasCheck(repo.verifyCommand)
+      ? "  Cogmo handles push and PR opening after verifying your work."
+      : "  Cogmo handles push and PR opening.",
+    ...(authorRunsCheck(repo)
       ? [
           "- When you believe the task is done, run the verify command and report",
           "  the result. If it fails, iterate.",
@@ -284,9 +300,9 @@ export function buildFixPrompt(task: CodingTaskRow, repo: CodingRepoRow, fix: Fi
       ? [
           "- Commit on top of the branch. Do not amend, rebase or reset the commits already on it.",
           "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
-          "- Run the verify command and iterate until it passes.",
         ]
       : []),
+    ...(authorRunsCheck(repo) ? ["- Run the verify command and iterate until it passes."] : []),
     ...earlierFindings(task, "Bring none of them back while you fix what failed."),
     repoConvention(repo),
     ...verification(repo, "# Verify command"),

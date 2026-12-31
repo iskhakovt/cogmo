@@ -170,6 +170,23 @@ describe("buildFixPrompt", () => {
   });
 });
 
+describe("a repo with no check command", () => {
+  const unchecked = repo({ verifyCommand: "true" });
+  const failed: FixContext = {
+    cause: { kind: "install_failed", output: "exit 1" },
+    tokenBudgetLeft: 42_000,
+  };
+
+  it.each([
+    ["plan", buildPlanPrompt(task(), unchecked)],
+    ["execute", buildExecutePrompt(unchecked)],
+    ["fix", buildFixPrompt(task({ plan: "p" }), unchecked, failed)],
+  ])("the %s prompt says nothing is checked, and names no verify command", (_, out) => {
+    expect(out).toContain("nothing is checked");
+    expect(out).not.toMatch(/verify command|after verifying/i);
+  });
+});
+
 describe("a seeded task", () => {
   const findings = "ruff: skills/echo/skill.py:1:1: E501\ntests: ```assert 1 == 2```";
   const from = { commitSha: "a".repeat(40), path: "skills/echo" };

@@ -60,7 +60,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   const { taskId, chatId, bot, registry } = args;
   const editIntervalMs = args.editIntervalMs ?? 500;
 
-  const state: ProgressFormatInput = { goal: "", phase: "planning", body: "" };
+  const state: ProgressFormatInput = { goal: "", phase: "planning", body: "", checked: true };
   // The plan shows once, from the snapshot or the notice; a keyboard only
   // while the row's gate is open.
   const plan = { shown: false, approved: false };
@@ -109,6 +109,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   async function applySnapshot(snapshot: CodingProgressSnapshot | null): Promise<void> {
     if (snapshot === null) return;
     state.goal = snapshot.goal;
+    state.checked = snapshot.checked;
     plan.approved = snapshot.planApproved;
     await match(snapshot)
       .with({ status: "awaiting_approval", plan: P.string }, ({ plan: body }) =>

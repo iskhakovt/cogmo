@@ -6,6 +6,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "refactor steering rules to support per-channel scoping",
       phase: "planning",
+      checked: true,
       body: "## Plan\n1. Step",
     });
     expect(out).toContain("🧠 Planning");
@@ -17,6 +18,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "awaiting_approval",
+      checked: true,
       body: "## Plan",
     });
     expect(out).toMatch(/Plan ready/);
@@ -26,6 +28,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "executing",
+      checked: true,
       body: "Adding foo()...\n",
       lastActivity: "Edit ✓ — wrote foo.ts",
     });
@@ -37,6 +40,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "planning",
+      checked: true,
       body: "",
       lastActivity: "Read foo.ts",
     });
@@ -47,6 +51,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "executing",
+      checked: true,
       body: "",
       tokens: { input: 1234, output: 567 },
     });
@@ -59,6 +64,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "failed",
+      checked: true,
       body: "",
       failureReason: "claude exit code 2",
     });
@@ -70,6 +76,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "x".repeat(200),
       phase: "planning",
+      checked: true,
       body: "",
     });
     const headerLine = out.split("\n")[0] ?? "";
@@ -84,6 +91,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "executing",
+      checked: true,
       body: long,
     });
     expect(out).toContain(tail);
@@ -95,6 +103,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "planning",
+      checked: true,
       body: "",
     });
     // No blank-line-then-body: just the header line(s).
@@ -103,14 +112,14 @@ describe("formatProgressMessage", () => {
 
   it("goal of exactly 80 chars is rendered verbatim (no ellipsis)", () => {
     const goal = "x".repeat(80);
-    const out = formatProgressMessage({ goal, phase: "planning", body: "" });
+    const out = formatProgressMessage({ goal, phase: "planning", checked: true, body: "" });
     expect(out).toBe(`🧠 Planning — ${goal}`);
     expect(out).not.toContain("…");
   });
 
   it("goal of 81 chars triggers truncation (off-by-one canary)", () => {
     const goal = "x".repeat(81);
-    const out = formatProgressMessage({ goal, phase: "planning", body: "" });
+    const out = formatProgressMessage({ goal, phase: "planning", checked: true, body: "" });
     // 79 retained chars + single ellipsis char.
     expect(out).toBe(`🧠 Planning — ${"x".repeat(79)}…`);
   });
@@ -119,6 +128,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "x".repeat(5000),
       phase: "planning",
+      checked: true,
       body: "",
     });
     const headerLine = out.split("\n")[0] ?? "";
@@ -137,6 +147,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "line one\nline two",
       phase: "planning",
+      checked: true,
       body: "",
     });
     expect(out).toBe("🧠 Planning — line one\nline two");
@@ -148,7 +159,7 @@ describe("formatProgressMessage", () => {
     // current progress subscriber sends without parse_mode, so raw
     // `<`/`>`/`&`/emoji round-trip through Telegram unparsed.
     const goal = '<script>alert(&"x")</script> 🎉';
-    const out = formatProgressMessage({ goal, phase: "planning", body: "" });
+    const out = formatProgressMessage({ goal, phase: "planning", checked: true, body: "" });
     expect(out).toBe(`🧠 Planning — ${goal}`);
   });
 
@@ -158,6 +169,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "planning",
+      checked: true,
       body: "",
     });
     expect(out).toBe("🧠 Planning — g");
@@ -169,6 +181,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "executing",
+      checked: true,
       body: "",
       tokens: { input: 0, output: 0 },
     });
@@ -182,6 +195,7 @@ describe("formatProgressMessage", () => {
     const out = formatProgressMessage({
       goal: "g",
       phase: "failed",
+      checked: true,
       body: "",
       failureReason: "exit 2\nstderr: boom",
     });

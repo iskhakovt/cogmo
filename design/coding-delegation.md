@@ -68,7 +68,7 @@ The prompts are templates in `src/agent/coding/prompt.ts`.
 | What failed | — | — | register's findings, or the output of the install command or the suite, fenced |
 | Findings of an earlier attempt, for a seeded draft task ([The seed](#the-seed-confirmed)) | yes, fenced as data | no | yes |
 | Environment | the root is `/workspace`, the branch is checked out, no edits | stay on the branch and inside `/workspace`; no push and no PR, which Cogmo does | commit on top of the branch, don't rewrite its commits |
-| The verify command | for context | run it, and iterate until it passes | the same |
+| The verify command, or that nothing is checked ([Repo Registry](#repo-registry-confirmed)) | for context | run it, and iterate until it passes | the same |
 | Budget | the task's token target | — | the tokens left of it |
 | Ending | a `## Plan` section | — | — |
 
@@ -80,7 +80,7 @@ The prompts are templates in `src/agent/coding/prompt.ts`.
 
 **Cogmo runs no retry loop around the CLI.** Its own loop already edits, tests and fixes. Three things stand in for one:
 
-1. The prompt tells an author with a shell to run the verify command and iterate.
+1. The prompt tells an author with a shell to run the verify command and iterate. On a repo without one it says that nothing is checked, and asks the author to say what it did not test.
 2. Each session is capped at 30 minutes, and at 5 without output ([Per-callsite exec timeouts](#per-callsite-exec-timeouts-confirmed)), over a bounded number of sessions ([What a task can cost](#what-a-task-can-cost)). No budget ends a task: `task_token_budget` is a line in the prompt, and nothing reads `task_wall_time_seconds`.
 3. Cogmo runs the checks itself after the session. A failure goes to a fresh execute session, at most twice per task ([Tests without credentials](#tests-without-credentials-confirmed)); so does a register refusal on the skills repo ([Skills-repo pre-submit](#skills-repo-pre-submit-confirmed)).
 
@@ -1138,14 +1138,15 @@ Signing is per invocation: `git -c gpg.format=ssh -c user.signingkey=<path>`. No
 
 A repo must be registered before Cogmo works on it, in Telegram with `/repo add`, `/repo list` and `/repo remove`. There is no CLI command.
 
-- `/repo add` alone opens a dialog: name, URL, confirm. Cogmo then clones it into `${COGMO_REPOS_DIR}/<name>` with the default identity's PAT, through a one-shot askpass helper on the host (`src/secrets/git-askpass.ts`).
-- `/repo add <name> <path> <url>` registers a clone that exists.
+- `/repo add` alone opens a dialog: name, URL, check command (`skip` for none), confirm. Cogmo then clones it into `${COGMO_REPOS_DIR}/<name>` with the default identity's PAT, through a one-shot askpass helper on the host (`src/secrets/git-askpass.ts`).
+- `/repo add <name> <path> <url> [<check command>]` registers a clone that exists. The command is the rest of the message, as typed.
+
+The check command is stored as `verify_command`. Without one the column holds the no-op `true`: verify runs it and passes, so **nothing is checked**. The reply to `/repo add`, `/repo list`, the author's prompts, the progress message after execute and the pull request each say so (`src/agent/coding/verify-command.ts`). Changing the command later takes an edit in the database.
 
 `/repo add` sets none of these:
 
 | Column | Today |
 |-|-|
-| `verify_command` | the no-op `true`, so **verify passes without testing anything** until the operator sets it in the database |
 | the allowed backends | `claude`, and not read |
 | the devcontainer | null, since nothing parses one yet `[proposed]`. A task runs the row's `image` when it has one, else `COGMO_DEVBASE_IMAGE` |
 
@@ -1172,7 +1173,7 @@ A repo must be registered before Cogmo works on it, in Telegram with `/repo add`
 
 ## Progress UX `[confirmed]`
 
-One message per task, edited in place: the plan with its keyboard, then the execute session's text and tool calls. It ends at execute: verify publishes nothing, and its outcome isn't rendered. `[proposed]` A status header with the repo, the branch, the step and the tokens. Diffs are never rendered; the PR is the place for them.
+One message per task, edited in place: the plan with its keyboard, then the execute session's text and tool calls. It ends at execute, saying that verify is next or that nothing is checked: verify publishes nothing, and its outcome isn't rendered. `[proposed]` A status header with the repo, the branch, the step and the tokens. Diffs are never rendered; the PR is the place for them.
 
 ### Progress stream `[confirmed]`
 

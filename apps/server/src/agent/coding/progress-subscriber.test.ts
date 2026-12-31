@@ -58,6 +58,7 @@ const PLANNING: CodingProgressSnapshot = {
   plan: null,
   planApproved: false,
   failure: null,
+  checked: true,
 };
 
 function start(args?: { editIntervalMs?: number; snapshot?: CodingProgressSnapshot | null }): {
@@ -113,6 +114,21 @@ describe("startCodingProgressSubscriber", () => {
     expect(bot.edits).toHaveLength(1);
     expect(expectDefined(bot.edits[0], "first edit").text).toContain("Hello world");
   });
+
+  it.each([
+    { checked: true, says: "awaiting verify" },
+    { checked: false, says: "nothing is checked" },
+  ])(
+    "a finished execute says $says when the repo's check is $checked",
+    async ({ checked, says }) => {
+      const { execute, bot } = start({ snapshot: { ...PLANNING, status: "executing", checked } });
+
+      await execute.complete(true);
+      await tick();
+
+      expect(expectDefined(bot.sent[0], "message").text).toContain(says);
+    },
+  );
 
   it("plan_finalized attaches the inline keyboard with Approve / Revise / Cancel", async () => {
     const { plan, bot } = start();

@@ -2,10 +2,11 @@
  * Multi-turn FSM for `/repo add` (no positional args).
  *
  * Mirrors `profile-dialog.ts`: in-memory per-chat state, text-based input,
- * dropped on bot restart. Three steps:
+ * dropped on bot restart. Four steps:
  *   name      → user types repo name; uniqueness checked here so the
  *               operator catches collisions before pasting a URL
- *   remoteUrl → user types the git remote
+ *   remote    → user types the git remote
+ *   check     → user types the command that checks a task's work, or "skip"
  *   confirm   → user types "save" → clone + register, or "cancel"
  *
  * Cloning is delegated to `Transport.repos.cloneAndAdd` which threads the
@@ -14,16 +15,18 @@
  */
 
 import { parseRemoteUrl } from "../../../agent/coding/open-pr.js";
+import { describeCheck, NO_CHECK_COMMAND } from "../../../agent/coding/verify-command.js";
 import type { RepoSummary, Transport, TransportError } from "../../transport.js";
 import type { TelegramCommandContext } from "./commands/reply.js";
 
-type Step = "name" | "remote" | "confirm";
+type Step = "name" | "remote" | "check" | "confirm";
 
 interface DialogState {
   step: Step;
   draft: {
     name?: string;
     remoteUrl?: string;
+    verifyCommand?: string;
   };
 }
 
@@ -41,7 +44,7 @@ export class RepoDialogs {
       [
         "Adding a repo.",
         "",
-        "Step 1/3 — name. Reply with a short identifier (letters, digits, `.-_`).",
+        "Step 1/4 — name. Reply with a short identifier (letters, digits, `.-_`).",
         "Or /cancel to abort.",
       ].join("\n"),
     );
@@ -65,6 +68,9 @@ export class RepoDialogs {
           return true;
         case "remote":
           await this.#handleRemote(ctx, state, text);
+          return true;
+        case "check":
+          await this.#handleCheck(ctx, state, text);
           return true;
         case "confirm":
           await this.#handleConfirm(transport, ctx, state, text);
@@ -104,7 +110,7 @@ export class RepoDialogs {
     state.step = "remote";
     await ctx.reply(
       [
-        "Step 2/3 — git remote URL.",
+        "Step 2/4 — git remote URL.",
         "",
         "Examples:",
         "  https://github.com/user/repo.git",
@@ -142,13 +148,34 @@ export class RepoDialogs {
       return;
     }
     state.draft.remoteUrl = text;
+    state.step = "check";
+    await ctx.reply(
+      [
+        "Step 3/4 — check command.",
+        "",
+        "Cogmo runs it on a task's work before it opens the pull request, for example:",
+        "  pnpm install && pnpm test",
+        "",
+        "Reply with the command, 'skip' for none, or /cancel.",
+      ].join("\n"),
+    );
+  }
+
+  async #handleCheck(ctx: TelegramCommandContext, state: DialogState, text: string): Promise<void> {
+    if (!text) {
+      await ctx.reply("Reply with the check command, 'skip' for none, or /cancel.");
+      return;
+    }
+    const verifyCommand = text.toLowerCase() === "skip" ? NO_CHECK_COMMAND : text;
+    state.draft.verifyCommand = verifyCommand;
     state.step = "confirm";
     await ctx.reply(
       [
-        "Step 3/3 — confirm.",
+        "Step 4/4 — confirm.",
         "",
         `Name:   ${state.draft.name}`,
-        `Remote: ${text}`,
+        `Remote: ${state.draft.remoteUrl}`,
+        `Check:  ${describeCheck(verifyCommand)}`,
         "",
         "Reply 'save' to clone and register, or /cancel to abort.",
       ].join("\n"),
@@ -172,16 +199,16 @@ export class RepoDialogs {
       return;
     }
 
-    const { name, remoteUrl } = state.draft;
-    if (!name || !remoteUrl) {
-      // Defensive: the FSM advances into `confirm` only after both are set.
+    const { name, remoteUrl, verifyCommand } = state.draft;
+    if (!name || !remoteUrl || !verifyCommand) {
+      // Defensive: the FSM advances into `confirm` only after all are set.
       this.#state.delete(ctx.chat.id);
       await ctx.reply("Internal error: incomplete draft.");
       return;
     }
 
     await ctx.reply("Cloning…");
-    const res = await transport.repos.cloneAndAdd({ name, remoteUrl });
+    const res = await transport.repos.cloneAndAdd({ name, remoteUrl, verifyCommand });
     this.#state.delete(ctx.chat.id);
     if (res.isErr()) {
       await ctx.reply(friendlyError(res.error));
@@ -196,7 +223,7 @@ function formatSuccess(repo: RepoSummary): string {
     `Repo "${repo.name}" added.`,
     `Path: ${repo.localPath}`,
     `Remote: ${repo.remoteUrl}`,
-    `Verify: ${repo.verifyCommand} (default — update via SQL until /repo edit ships)`,
+    `Check: ${describeCheck(repo.verifyCommand)}`,
   ].join("\n");
 }
 
