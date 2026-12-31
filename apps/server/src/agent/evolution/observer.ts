@@ -263,8 +263,10 @@ function leftBy(
 }
 
 /** A drain that retained and withheld nothing. */
-function nothingDrained(deferredToFirstParty: number): DrainPendingResult {
-  return { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty };
+function nothingDrained(
+  left: Pick<DrainPendingResult, "deferredToFirstParty" | "unclassified">,
+): DrainPendingResult {
+  return { drained: 0, byNetwork: {}, withheld: 0, ...left };
 }
 
 /** A phase whose step failed after its retries: logged, and reported as `fallback`. */
@@ -417,7 +419,13 @@ async function drainPending(
 ): Promise<{ phase: SettledPhase<DrainPendingResult>; staged: number }> {
   const { fire, model } = args;
   const fail = (failure: StepFailure) =>
-    failedPhase(log, fire.conversationId, "drain", nothingDrained(0), failure);
+    failedPhase(
+      log,
+      fire.conversationId,
+      "drain",
+      nothingDrained({ deferredToFirstParty: 0, unclassified: 0 }),
+      failure,
+    );
   const done = (result: DrainPendingResult): SettledPhase<DrainPendingResult> => ({
     phase: "drain",
     result,
@@ -432,7 +440,12 @@ async function drainPending(
   const staged = ids.length;
   if (staged === 0) {
     return {
-      phase: done(nothingDrained(loaded.value.deferredToFirstParty)),
+      phase: done(
+        nothingDrained({
+          deferredToFirstParty: loaded.value.deferredToFirstParty,
+          unclassified: 0,
+        }),
+      ),
       staged,
     };
   }
@@ -441,11 +454,11 @@ async function drainPending(
     c.classifyPendingMemoryBatch({ fire, model, ids }).then(settledValue),
   );
   if (!classified.ok) return { phase: fail(classified.failure), staged };
-  const { classified: rows, withheld } = classified.value;
+  const { classified: rows, withheld, unclassified = 0 } = classified.value;
   const deferredToFirstParty =
     loaded.value.deferredToFirstParty + classified.value.deferredToFirstParty;
   if (rows.length === 0 && withheld.length === 0) {
-    return { phase: done(nothingDrained(deferredToFirstParty)), staged };
+    return { phase: done(nothingDrained({ deferredToFirstParty, unclassified })), staged };
   }
 
   // Each row is tagged with its own staging profile's class, so a batch that
@@ -473,6 +486,7 @@ async function drainPending(
       byNetwork: R.countBy(drained, (r) => r.tags.network),
       withheld: withheld.length,
       deferredToFirstParty,
+      unclassified,
     }),
     staged,
   };

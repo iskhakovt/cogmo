@@ -446,14 +446,14 @@ describe("drainPendingMemories", () => {
 
     const result = await drainPendingMemories(deps);
 
-    expect(result.drained).toBe(1);
+    expect(result).toMatchObject({ drained: 1, unclassified: 1 });
     expect(deps.memory.retainBatch).toHaveBeenCalledWith("user-1", [
       expect.objectContaining({ content: "fact A" }),
     ]);
     expect(deps.store.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), ["pm-good"]);
   });
 
-  it("returns zeros and skips IO when every classification fails", async () => {
+  it("counts the rows and skips IO when every classification fails", async () => {
     const rows = [pending({ id: "pm-1" }), pending({ id: "pm-2" })];
     const deps: DrainPendingDeps = {
       provider: mockProvider({
@@ -473,7 +473,13 @@ describe("drainPendingMemories", () => {
 
     const result = await drainPendingMemories(deps);
 
-    expect(result).toEqual({ drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty: 0 });
+    expect(result).toEqual({
+      drained: 0,
+      byNetwork: {},
+      withheld: 0,
+      deferredToFirstParty: 0,
+      unclassified: 2,
+    });
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
     expect(deps.store.deletePendingMemories).not.toHaveBeenCalled();
   });

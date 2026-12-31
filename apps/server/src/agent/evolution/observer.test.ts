@@ -1145,7 +1145,13 @@ describe("runObserver results", () => {
         corrections: NO_CORRECTIONS,
         consolidation: null,
         memories: { extracted: 1, byNetwork: { bank: 1 }, skippedForUnseenRules: 0 },
-        drained: { drained: 1, byNetwork: { bank: 1 }, withheld: 0, deferredToFirstParty: 0 },
+        drained: {
+          drained: 1,
+          byNetwork: { bank: 1 },
+          withheld: 0,
+          deferredToFirstParty: 0,
+          unclassified: 0,
+        },
         failedPhases: [],
         turns: {
           corrections: { remaining: 0, modelCalls: 1 },
