@@ -7,6 +7,7 @@ import { createSkillsService, type RequestDraft } from "../../skills/skills-serv
 import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import type { IsSomeoneThere } from "../../transport/someone-there.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { CodingService } from "../coding/service.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
@@ -30,6 +31,7 @@ export interface ChatTurnServiceDeps {
   relay: Pick<OwedEventRelay, "wake">;
   agentStore: AgentStore;
   transportStore: TransportStore;
+  isSomeoneThere: IsSomeoneThere;
   memory: MemoryProvider;
   fileWorkspace: FileWorkspace;
   resolveProvider: LlmProviderResolver;
@@ -131,6 +133,7 @@ export async function buildChatTurnService(
               runStore: deps.pipelineRunStore,
               agentStore: deps.agentStore,
               transportStore: deps.transportStore,
+              isSomeoneThere: deps.isSomeoneThere,
               owedEvents: deps.owedEvents,
               relay: deps.relay,
               gateChannelTypes: deps.pipelineGateChannelTypes ?? new Set<string>(),

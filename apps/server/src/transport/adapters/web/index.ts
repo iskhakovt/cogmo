@@ -275,6 +275,8 @@ class WebUiAdapter implements StreamingAdapter {
  */
 const web: AdapterModule = {
   channelType: "web",
+  // A tab whose stream has ended shows nothing, whatever session its address still has.
+  isSomeoneThere: (platformAddress, streams) => streams.has(platformAddress),
   setup: async (deps) => {
     if (!deps.webStream) {
       throw new Error("web adapter requires a WebStreamRegistry (deps.webStream)");

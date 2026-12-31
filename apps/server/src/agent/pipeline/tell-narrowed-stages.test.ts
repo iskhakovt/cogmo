@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx, mockTransportStore } from "../../test/factories.js";
+import { someoneThere } from "../../test/someone-there.js";
 import { captureLogLines } from "../../test/telegram/harness.js";
 import type { ChannelActions } from "../../transport/channel-actions.js";
 import type { ReachableChannel } from "../../transport/store/index.js";
@@ -58,7 +59,14 @@ function setup(owed: PipelineDefinitionRow[], chats: ReachableChannel[]) {
     outcome: "posted",
   });
   const run = () =>
-    tellNarrowedStages({ runInTx: fakeRunInTx, store, agentStore, transportStore, channelActions });
+    tellNarrowedStages({
+      runInTx: fakeRunInTx,
+      store,
+      agentStore,
+      transportStore,
+      isSomeoneThere: someoneThere(() => false),
+      channelActions,
+    });
   return { run, store, channelActions };
 }
 

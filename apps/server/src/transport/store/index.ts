@@ -15,7 +15,6 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { NOT_TURN_ROW_JSONPATH } from "../../llm/content.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
-import { isClientAddress } from "../direct/client-address.js";
 import {
   type DirectClientStore,
   DrizzleDirectClientStore,
@@ -484,8 +483,9 @@ export interface TransportStore
    * on a group's conversation: these callers send private text no member asked
    * for. Nor is an address another profile or user is active at. A `receive:
    * "all"` address is a Web UI tab, which chooses the conversation it shows and
-   * may be closed for good, so tabs are returned only for a user no other
-   * channel reaches.
+   * may be closed for good, so a caller picks its chats through
+   * `findReachableChats` (`transport/sessions/reachable-chats.ts`), which says
+   * when a tab counts.
    */
   findReachableChannelsForUserProfile(
     tx: Transaction,
@@ -673,15 +673,6 @@ function finishedOriginal(row: {
     .otherwise(({ state }) => {
       throw new Error(`attachment original ${row.originalPath} is ${state} after its transition`);
     });
-}
-
-/**
- * Whether someone can read what is sent to the address: a Direct address
- * outside a client's has no feed. A channel type this build has no adapter
- * for counts: setup creates none, and its liveness check always warns.
- */
-export function hasReader({ channelType, platformAddress }: ReachableChannel): boolean {
-  return channelType !== "direct" || isClientAddress(platformAddress);
 }
 
 export class DrizzleTransportStore implements TransportStore {
@@ -1687,14 +1678,12 @@ export class DrizzleTransportStore implements TransportStore {
         desc(eq(channelSessions.status, "active")),
         desc(channelSessions.id),
       );
-    const reachable = newest
+    return newest
       .filter((row) => row.isPrivate)
       .map(({ status, sessionId, conversationId, openedAt, isPrivate: _isPrivate, ...chat }) => ({
         ...chat,
         current: status === "active" ? { sessionId, conversationId, openedAt } : null,
       }));
-    const notTabs = reachable.filter((channel) => channel.receive !== "all");
-    return notTabs.some(hasReader) ? notTabs : reachable;
   }
 
   async claimAttachmentDecode(

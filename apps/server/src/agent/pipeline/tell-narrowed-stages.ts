@@ -10,10 +10,11 @@ import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { ChannelActions } from "../../transport/channel-actions.js";
 import {
-  hasReader,
-  type ReachableChannel,
-  type TransportStore,
-} from "../../transport/store/index.js";
+  findReachableChats,
+  type ReachableChatsDeps,
+} from "../../transport/sessions/reachable-chats.js";
+import type { IsSomeoneThere } from "../../transport/someone-there.js";
+import type { ReachableChannel } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { DEFAULT_STAGE_TOOLS, stageToolPatterns } from "./stage-tool-list.js";
 import type { PipelineDefinitionRow, PipelineStore } from "./store/index.js";
@@ -22,7 +23,8 @@ export interface TellNarrowedStagesDeps {
   runInTx: Transactor;
   store: Pick<PipelineStore, "listOwedToolNotices" | "markToolNoticesSent">;
   agentStore: Pick<AgentStore, "listProfiles">;
-  transportStore: Pick<TransportStore, "findReachableChannelsForUserProfile">;
+  transportStore: ReachableChatsDeps["transportStore"];
+  isSomeoneThere: IsSomeoneThere;
   channelActions: ChannelActions;
 }
 
@@ -66,13 +68,11 @@ function privateChatsOf(
     const chats: ReachableChannel[] = [];
     // A chat is in reach of the profile it is on.
     for (const profile of await deps.agentStore.listProfiles(tx, userId)) {
-      chats.push(
-        ...(await deps.transportStore.findReachableChannelsForUserProfile(tx, userId, profile.id)),
-      );
+      chats.push(...(await findReachableChats(deps, tx, { userId, profileId: profile.id })));
     }
     return R.pipe(
       chats,
-      R.filter(hasReader),
+      R.filter(deps.isSomeoneThere),
       R.uniqueBy((chat) => `${chat.channelId}:${chat.platformAddress}`),
       R.sortBy([(chat) => chat.current?.openedAt.getTime() ?? 0, "desc"]),
     );

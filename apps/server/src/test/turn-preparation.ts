@@ -51,6 +51,7 @@ import {
   mockProvider,
   TEST_PREFIX_VIOLATION,
 } from "./factories.js";
+import { someoneThere } from "./someone-there.js";
 
 /** More tokens than any compaction threshold of the test model. */
 export const OVER_BUDGET = 10_000_000;
@@ -107,6 +108,7 @@ export async function turnPreparation(
     publisher: mock<EventPublisher>(),
     agentStore: new DrizzleAgentStore(),
     transportStore: new DrizzleTransportStore(),
+    isSomeoneThere: someoneThere(() => false),
     resolveProvider: constantResolver(provider),
     tools,
     memory: mockMemoryProvider(),

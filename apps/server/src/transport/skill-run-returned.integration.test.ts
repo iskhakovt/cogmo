@@ -28,6 +28,7 @@ import {
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js";
 import { seedReturnedRun } from "../test/skill-run-fixtures.js";
+import { someoneThere } from "../test/someone-there.js";
 import { captureLogLines } from "../test/telegram/harness.js";
 import {
   createSkillRunReturnedActivities,
@@ -75,7 +76,7 @@ beforeAll(async () => {
         return { kind: "performed", action: action.kind, outcome: "posted" } as never;
       },
     },
-    isTabOpen: () => false,
+    isSomeoneThere: someoneThere(() => false),
     idleTimeoutMs: 5 * 60_000,
     clock: () => new Date(),
   });

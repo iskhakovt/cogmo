@@ -9,7 +9,7 @@ export interface RotateSessionsDeps {
 export interface RotateSessionsArgs {
   /** A conversation the caller opened in this transaction for the same user and profile. */
   conversationId: string;
-  /** `findReachableChannelsForUserProfile` for that user and profile. */
+  /** Chats from `findReachableChats` for that user and profile. */
   channels: ReadonlyArray<Pick<ReachableChannel, "channelId" | "platformAddress" | "receive">>;
 }
 

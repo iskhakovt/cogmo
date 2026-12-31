@@ -150,4 +150,9 @@ export interface AdapterModule {
    * with checkpoints can reach the user through a channel of this type.
    */
   pipelineGates?: true;
+  /**
+   * Whether someone can read what is sent to the address now. `streams` are
+   * the Web UI connections this process holds. Undefined = always.
+   */
+  isSomeoneThere?: (platformAddress: string, streams: Pick<WebStreamRegistry, "has">) => boolean;
 }

@@ -5,6 +5,7 @@ import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import { expectOk } from "../test/assertions.js";
 import { captureIo, mockTransportStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { someoneThere } from "../test/someone-there.js";
 import { type CliIo, runCli } from "./run.js";
 import { type SchedulesCliDeps, schedulesCli } from "./schedules.js";
 
@@ -50,7 +51,7 @@ function deps(over: Partial<SchedulesCliDeps> = {}): SchedulesCliDeps {
       }),
     }),
     owedEvents: new DrizzleOwedEventStore(),
-    isTabOpen: () => false,
+    isSomeoneThere: someoneThere(() => false),
     idleTimeoutMs: 5 * 60_000,
     clock: () => NOW,
     ...over,

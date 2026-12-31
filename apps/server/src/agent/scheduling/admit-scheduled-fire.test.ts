@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Transactor } from "../../db/index.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { RecordOutcome } from "../../temporal/store/index.js";
+import { someoneThere } from "../../test/someone-there.js";
 import type { ScheduledTask, ScheduledTaskFire } from "../store/index.js";
 import {
   type AdmitScheduledFireDeps,
@@ -98,7 +99,7 @@ function deps(w: World): AdmitScheduledFireDeps {
   const log = (call: string) => w.calls.push(call);
   return {
     runInTx,
-    isTabOpen: () => false,
+    isSomeoneThere: someoneThere(() => false),
     idleTimeoutMs,
     clock: () => {
       log("clock");

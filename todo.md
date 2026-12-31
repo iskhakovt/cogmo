@@ -131,8 +131,14 @@
 
 Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) and Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
 
+<<<<<<< HEAD
 - [ ] `p1` B — one guard for a private conversation, shared by history, alias and resume.
 - [ ] `p2` E — sessions own "the chat used last", and each channel answers "can somebody read this now?".
+=======
+- [ ] `p2` D — the doubles left, one PR each:
+  - The conversation's name.
+  - Networks and volumes.
+>>>>>>> origin/main
 - [ ] `p1` G — the label travels with everything derived from a labelled source, with the list of writers kept as a test. The class of learned rules and the repair of memories without an origin change what a reader sees, so they stay separate follow-ups (Memory & evolution).
 - [ ] `p2` H — learning runs one way: the Observer holds its own inbox, and a steering rule names the turn that contradicted it.
 - [ ] `p2` I to Q `[proposed]`, after the owner's second look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI). Related to M: `createService`'s options object (Code style & refactors).
@@ -351,7 +357,7 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 - [ ] `p2` Queue scheduled fires that find no reachable channel instead of skipping them (`no_reachable_channel`): keep the `scheduled_task_fires` row open and deliver when the user next opens a session. Design first: how late is too late ("call mom at 3pm" at midnight is worse than dropped), how missed reminders of one task collapse, and an idempotent drain. It serves users who have only the Web UI.
 - [ ] `p3` Keep a reminder a boundary hold swallows. A fire that moves a chat with a hold open on it loses its reply there when the hold resolves fresh, since that opens a session continuing none ([design/transport/sessions.md](design/transport/sessions.md) → Failure modes).
 - [ ] `p3` Narrow which chats a system move takes. A fire's rotation and a pipeline's start move every chat the user has used on the profile (`findReachableChannelsForUserProfile`), one ended long ago included, and a pipeline's start every Web UI tab, closed ones too, when they have nothing else.
-- [ ] `p3` Keep a profile switch made as a scheduled fire rotates the chat. A switch committed between the fire's reads and its move is undone: the rotation writes the user's row and the sessions, and the switch only the conversation (`holdDestination`, `src/agent/scheduling/destination.ts`). Share-lock the conversations of the chats being moved, as a fire that keeps one does.
+- [ ] `p3` Keep a profile switch made as a scheduled fire rotates the chat. A switch committed between the fire's reads and its move is undone: the rotation writes the user's row and the sessions, and the switch only the conversation (`holdDestination`, `src/transport/sessions/last-chat.ts`). Share-lock the conversations of the chats being moved, as a fire that keeps one does.
 - [ ] `p3` Decide a scheduled fire again when a Web UI tab reconnects while it is admitted. With every tab closed the fire keeps the newest conversation, and a tab that comes back to an older one in that instant doesn't show the message. Compare the open tabs before the reads and before the writes, not only the ones the decision counted.
 - [ ] `p3` Order a pipeline's first stage after its acknowledgement past the 30 s origin wait. A starting turn that runs longer can answer after the stage has begun in the same chat ([design/stage-workflow.md](design/stage-workflow.md) → the origin wait).
 - [ ] `p3` Tell an open Web UI tab about a conversation a scheduled fire or a pipeline start opened: a notification with a link, or a list of conversations. Today such a rotation takes the tabs of a user no other channel reaches: an open tab jumps to the new conversation when something is written there, and closed tabs get active sessions ([design/transport/sessions.md](design/transport/sessions.md) → Web UI Sessions). Decide first whether a reminder may reach such a user only once they next open the Web UI.
