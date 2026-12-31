@@ -128,27 +128,46 @@ Access control uses the same tags. Both writers, the Observer and the drain, giv
 A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust, profileClasses? } | null`, `ProfileMemoryScopeSchema`). The `Service` folds it into a `tag_groups` filter on every recall and reflect: AND across dimensions, OR within. Retain isn't scoped, since tags are assigned later.
 
 ```
-// memory_scope = {compartments: ["work","technical"], trust: ["first-party"]}
+// memory_scope = {compartments: ["work"], trust: ["first-party"]}, one restricted class
 { and: [
-    { tags: ["compartment:work", "compartment:technical"], match: "any_strict" },
-    { tags: ["trust:first-party"], match: "any_strict" }
+    { tags: ["compartment:work"], match: "any_strict" },
+    { tags: ["trust:first-party"], match: "any_strict" },
+    { tags: ["origin:unclassed", "profile_class:<each open class>"], match: "any_strict" },
+    { not: { tags: ["profile_class:<restricted>"], match: "any" } }
 ] }
 ```
 
-- **`any_strict` excludes a memory without the tag,** so an untagged row never reaches a scoped profile.
-- **A null scope** sees everything except restricted classes it doesn't speak as.
+- **The filter says what a reader may see.** Every leaf that admits is `any_strict`, so a memory without a dimension's tag, without an origin, or of a class since deleted reaches nobody.
+- **The origins a reader gets** (`originFilter`, `src/agent/memory-access.ts`). With `profileClasses` set: the classes it lists and the profile's own. Otherwise: unclassed facts, open classes and the profile's own. Only classes in the registry count, so a grant ends with its class.
+- **A profile always reads its own class,** within its compartments and trust. A profile meant to write without recalling takes no class and lists what to read in `memory_scope`.
 - **Caller filters** (`tags`, `tagsMatch`, `tagGroups`) join the same AND, so a tool can narrow and never widen.
-- **The class filter never excludes a profile's own class.** The opt-in leaf, present only when `profileClasses` is set, is `scope.profileClasses ∪ {own class}`, and the exclusion below skips the own class too. Compartment and trust still apply to it. Self-recall belongs to the actor, not to configuration. A profile meant to write without recalling takes a null class and lists what to read in `memory_scope`.
-- **Setting it:** `/profile scope <name>` shows it, `clear` removes it, `compartments=work,technical trust=first-party [classes=general]` sets it.
+- **Setting it:** `/profile scope <name>` shows it, `clear` removes it, `compartments=work,technical trust=first-party [classes=general]` sets it. A class the user doesn't have is refused with `unknown_profile_class`.
+
+**Reflect runs its searches inside Hindsight,** which applies the filter to its observation search, its recall and `expand`, the read of a memory by id. It doesn't apply it to the read of a mental model, so every reflect sends `exclude_mental_models`. `memory-isolation.integration.test.ts` plays the model of a reflect, asks for every memory by id and checks each request the server sends it. A Hindsight bump runs it against the new version.
 
 ### Restricted classes
 
-`profile_classes.restricted` hides a class's memories from every profile that neither lists the class in `memory_scope.profileClasses` nor speaks as it. The Service adds `{ not: { tags: ["profile_class:<r>", …], match: "any" } }` over the restricted classes the profile hasn't opted into. `/classes restrict|unrestrict <name>` sets the flag, and existing memories follow it, since the filter reads tags already there. `/classes rm` is refused while a profile uses the class, whatever the flag.
+`profile_classes.restricted` hides a class's memories from every profile that neither lists the class in `memory_scope.profileClasses` nor speaks as it. The `not` leaf also hides a memory that carries an open origin beside the restricted one. `/classes restrict|unrestrict <name>` sets the flag, and existing memories follow it, since the filter reads tags already there. So unrestricting opens what the class has remembered, and needs a confirmation.
 
-**Known gaps**
+A memory keeps its class tag after the class is gone, so a class made again under the name takes the old memories with it. The registry therefore keeps names and grants together:
 
-- **Observations consolidated under `per_tag` escape the filter.** Facts retained with `observation_scopes: "per_tag"` have one observation per tag, carrying only that tag, so one built from a restricted class's facts exists without its class tag, and a profile with a null `memory_scope` can recall it. Facts retained now don't ([Observation Scoping](#observation-scoping-confirmed)).
-- **Untagged rows are excluded too.** Hindsight's `any` also matches a row with no tags, so while any restricted class applies, a wholly untagged row is hidden from an unscoped profile. That errs on the closed side.
+| Change | Refused while |
+|-|-|
+| `/classes rm c` | `c` is restricted, a profile has it, or a memory scope names it |
+| `/classes add c` | a memory scope names `c` already |
+| Saving a scope | it names a class the user doesn't have. The save holds the classes it names (`holdProfileClasses`), so one racing a delete sees its outcome, or the delete sees the scope |
+
+**Known gap.** Facts retained with `observation_scopes: "per_tag"` have one observation per tag, carrying only that tag. Without an origin these reach nobody, like the facts of an unclassed profile retained without `origin:unclassed`.
+
+### What the labels don't cover
+
+Class labels govern Hindsight's facts and observations. These are shared, whatever class made them:
+
+- **Files, attachments, and skill and pipeline definitions** belong to the user, and every profile with the tools reads them.
+- **Learned rules** are extracted from any conversation and shown to all ([evolution.md](evolution.md#open-questions), `todo.md`).
+- **Core memory** has [scopes of its own](#core-memory-scope-by-profile-class-confirmed); blocks older than those carry no writer.
+- **What a cleared profile repeats** belongs to the conversation it repeats it in.
+- **The bank itself.** Ranking, entity names and counts are computed over all of a user's facts, and the operator and Hindsight's model providers see everything.
 
 ### Custom compartments
 
@@ -260,14 +279,14 @@ core_memory_blocks (
 
 ### Class Lifecycle
 
-Two commands delete blocks. Both confirm first, in Transport, so every channel gets it:
+Two commands delete blocks. Both ask first, in Transport, so every channel gets it:
 
 | Command | Deletes | Behaviour |
 |-|-|-|
-| `/classes rm c` | `c`'s blocks, through the FK's cascade | Lists their keys and deletes only on confirmation; a class without blocks deletes at once. It fails while a profile uses the class. |
-| `/classes unrestrict r` | `r`'s `identity` override | Names it and, on confirmation, deletes it in the flag change's transaction, so no unrestricted class shadows the shared block. |
+| `/classes rm c` | `c`'s blocks, through the FK's cascade | Lists their keys and deletes only on confirmation; a class without blocks deletes at once. [Refused](#restricted-classes) while the class is restricted or in use. |
+| `/classes unrestrict r` | `r`'s `identity` override | Always asks, since the class's memories open to the user's other profiles. Says whether an override goes too, and deletes it in the flag change's transaction, so no unrestricted class shadows the shared block. |
 
-- **Confirmation contract.** `profileClasses.delete` and `setRestricted` take `{ confirm }`. Unconfirmed, a call that would delete blocks returns `profile_class_has_blocks` with their keys and changes nothing. A class in use reports `profile_class_in_use` first.
+- **Confirmation contract.** `profileClasses.delete` and `setRestricted` take `{ confirm }`. Unconfirmed, a delete of a class with blocks returns `profile_class_has_blocks` with their keys, unrestricting returns `profile_class_unrestrict_unconfirmed`, and neither changes anything. A refusal that no confirmation lifts comes first.
 - **Race.** An `r` turn already running when `/classes unrestrict r` lands can still write an override. An unrestricted class's reads leave it out, and running the command again deletes it.
 
 ### Alternatives Considered
