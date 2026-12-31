@@ -133,11 +133,11 @@ The fire reads its run by key before it looks at the skill: a run in flight is w
 
 S12 (`todo.md`) moves scheduled skills onto the scheduler that fires prompts ([scheduling.md → Skills on this scheduler](scheduling.md#skills-on-this-scheduler-proposed)), so a skill's fire is a row and why a digest didn't run is a query. For a scheduled skill that changes:
 
-- **A late fire** is for the latest due slot, with the earlier ones counted, and is skipped once past its deadline.
+- **A late tick** fires the latest due slot and counts the earlier ones. A fire past its deadline is skipped.
 - **The fire ends when its run is inserted**, in that transaction. What follows is the run's, under the state machine above.
 - **A run that ends in a [pausing kind](#run-failures-confirmed) is fired once more.** The transaction that finishes it, the sweeper's included, inserts the slot's second fire, `attempt` 1, with the first's deadline. It is `retry_owed` until a backoff ends; the tick then owes its event, whose id gains `:retry`, or skips it as expired. Only a later slot supersedes it, since the first attempt has already dispatched its own.
-- **The second run's key** gains `:retry` too, while its `ctx.run()["key"]` is the first's, so a write the first may have made carries the same `Idempotency-Key`.
-- **A `sandbox_unavailable`** is retried within the fire, as `wasm_packages_unavailable` is.
+- **The second run's key** gains `:retry` too, while its `ctx.run()["key"]` is the first's, so a skill that sends it as `Idempotency-Key` repeats the first's value.
+- **A `sandbox_unavailable`** is retried within the fire, as a `wasm_packages_unavailable` that a retry can clear is.
 
 ## Scheduled results `[confirmed]`
 

@@ -284,10 +284,10 @@ A schedule supplies dated slots and says how late one may start. A fire records 
 **Settled by the rules above:**
 
 - Slot, missed count and deadline: [Lateness](#lateness), with `next_occurrence`.
-- An older fire delivered after a newer one is `superseded`, by a `last_dispatched_for` that a deploy leaves alone.
-- A schedule with no later occurrence fires its final slot and is exhausted. The skill stays enabled and callable.
+- A fire delivered after a later slot was dispatched is `superseded`, unless it has expired; a deploy leaves `last_dispatched_for` alone.
+- A schedule with no later occurrence fires its final slot and is disabled; the skill itself stays enabled and callable.
 
-**The one addition** is a second fire of a slot after a pausing failure ([skills-runs.md → Fires as rows](skills-runs.md#fires-as-rows-proposed)), so a fire's key gains `attempt`, always 0 for a prompt, whose turn pauses and resumes by itself.
+**The one addition** is a second fire of a slot after a pausing failure ([skills-runs.md → Fires as rows](skills-runs.md#fires-as-rows-proposed)), so a fire's key gains `attempt` and its states `retry_owed`. A prompt's fire uses neither, since its turn pauses and resumes by itself.
 
 **Kept separate:**
 
@@ -297,10 +297,10 @@ A schedule supplies dated slots and says how late one may start. A fire records 
 **Open until S12 starts:**
 
 - **The shape.** Starting point: a target on `scheduled_tasks`, a prompt or a skill, exactly one, which adds no table. The alternative is a common schedule table that both point at. It wins if skills need exceptions throughout what a task row carries today: a required owner (a disabled skill has no run-as), the per-user cap, `list_tasks` and `/schedules`.
-- **A fire nothing claims, or whose dispatch fails for good.** A prompt's stays `owed` for the [operator](#unresolved-fires); a skill's failed dispatch ends as `handler_failed`. One answer for both, or a redelivery for skills, under a new event id, since the engine drops a repeated one.
+- **A fire nothing claims, or whose dispatch fails for good.** A prompt's stays `owed` for the [operator](#unresolved-fires); a skill's failed dispatch is closed, as `handler_failed` when no run holds its key. One answer for both, or a redelivery for skills, under a new event id, since the engine drops a repeated one within its retention.
 - **Where a skill's own skip reasons live**, on the fire or on the run's tombstone. One skip has one record.
 - **The claim's reads:** the run-as, version and schedule are read in transactions apart from the run's insert.
-- **A changed `USER_TIMEZONE`.** A task stores its zone; a skill's schedule follows the setting at each tick.
+- **A changed `USER_TIMEZONE`.** A task stores its zone; a skill keeps its `next_run_at` and takes every later slot from the setting.
 - **One tick or two.** Neither kind's failure may hold up the other's slots.
 - **The upgrade:** existing skills' `next_run_at`, and events owed before fires had rows.
 
