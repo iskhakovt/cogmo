@@ -2,7 +2,7 @@
 
 /**
  * The conversation write on two real connections (design/turn-batching.md →
- * Testing): PGlite has one, so the unit tier cannot. The winner holds its
+ * States): PGlite has one, so the unit tier cannot. The winner holds its
  * transaction open until the loser, run through the transactor, waits on the
  * conversation row's lock; the loser's REPEATABLE READ snapshot predates the
  * winner's commit, so its write fails with `40001` and it decides again on
