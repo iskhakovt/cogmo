@@ -128,21 +128,6 @@ describe("cogmo memory audit", () => {
     expect(err).toContain("Stop `cogmo serve`");
   });
 
-  it("refuses a bank that a write changed as it was read", async () => {
-    const read = bank.read.bind(bank);
-    bank.read = async () => {
-      const contents = await read();
-      // Began and ended since the read, so no operation is left open.
-      bank.retain({ id: "late", tags: LABELS, facts: [] });
-      bank.tick();
-      return contents;
-    };
-    const { code, err } = await run("audit", "--dir", dir);
-    expect(code).toBe(1);
-    expect(err).toContain("something writes to it");
-    expect(await readdir(dir)).toEqual([]);
-  });
-
   it("asks which user where there are several", async () => {
     vi.mocked(store.listUsers).mockResolvedValue([{ id: USER }, { id: OTHER }]);
     expect(await run("audit", "--dir", dir)).toMatchObject({
@@ -372,6 +357,18 @@ describe("cogmo memory decide and repair", () => {
     expect(code).toBe(1);
     expect(err).toContain("observation_sources: 1 (orphan)");
     expect(await readdir(dir)).not.toContain("withheld.json");
+  });
+
+  it("exits nonzero while Hindsight consolidates by itself, and says how to stop it", async () => {
+    await run("audit", "--dir", dir);
+    await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+    bank.automatic = true;
+
+    const { code, err } = await run("repair", "--dir", dir, "--apply");
+
+    expect(code).toBe(1);
+    expect(err).toContain("HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION=false");
+    expect(bank.calls).toEqual([]);
   });
 
   it("exits nonzero when Hindsight doesn't finish in time", async () => {

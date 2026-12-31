@@ -10,7 +10,7 @@ import { type Inventory, type NotQuiet, readQuietBank } from "./inventory.js";
 export interface AuditDeps {
   runInTx: Transactor;
   store: Pick<AgentStore, "listProfileClasses" | "listTurnSpeakers">;
-  bank: Pick<MemoryBank, "read" | "readOperations">;
+  bank: Pick<MemoryBank, "read" | "countOpenOperations">;
   now: () => Date;
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { assertKind, expectOk } from "../../test/assertions.js";
 import { FakeMemoryBank, type SeedDocument } from "../../test/fake-memory-bank.js";
 import { type Decision, decide } from "./decisions.js";
@@ -150,6 +150,31 @@ describe("repairBank", () => {
     );
   });
 
+  it("refuses a Hindsight that consolidates by itself, and changes nothing", async () => {
+    const { bank, deps, args, before } = await legacyRepair();
+    bank.automatic = true;
+
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({
+      kind: "consolidates_by_itself",
+    });
+
+    expect(bank.calls).toEqual([]);
+    expect(bank.contents()).toEqual(before);
+  });
+
+  it("starts no consolidation until every label is right and every observation deleted", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    // Queued before the repair, and free to read an observation as it was.
+    await bank.consolidate();
+    const earlier = bank.calls.length;
+
+    expectOk(await repairBank(deps, args));
+
+    const calls = bank.calls.slice(earlier);
+    expect(calls.slice(-2)).toEqual(["clear", "consolidate"]);
+    expect(calls.filter((c) => c === "consolidate")).toHaveLength(1);
+  });
+
   it("changes nothing the second time", async () => {
     const { bank, deps, args } = await legacyRepair();
     expectOk(await repairBank(deps, args));
@@ -218,7 +243,6 @@ describe("repairBank", () => {
 
   it("gives up on a quiet bank that ignores five requests to consolidate", async () => {
     const { bank, deps, args } = await legacyRepair();
-    bank.loseSubmissions = true;
     bank.idle = true;
 
     const error = (await repairBank(deps, args))._unsafeUnwrapErr();
@@ -323,41 +347,6 @@ describe("repairBank", () => {
     expect(open.filter((o) => o.text.includes("sealed"))).toEqual([]);
   });
 
-  it("deletes the observations again when a consolidation it hadn't seen ran across the delete", async () => {
-    const { bank, deps, args } = await legacyRepair();
-    const unseen = {
-      id: "late",
-      text: "text of sealed-1",
-      tags: [...LABELS, UNCLASSED],
-      sourceIds: ["plain-1"],
-    };
-    const clear = vi.spyOn(bank, "clearObservations").mockImplementationOnce(async () => {
-      const cleared = await FakeMemoryBank.prototype.clearObservations.call(bank);
-      bank.endUnseen(unseen);
-      return cleared;
-    });
-
-    expectOk(await repairBank(deps, args));
-
-    expect(clear).toHaveBeenCalledTimes(2);
-    const open = bank.observations.filter((o) => o.tags.includes(UNCLASSED));
-    expect(open).not.toHaveLength(0);
-    expect(open.filter((o) => o.text.includes("sealed"))).toEqual([]);
-  });
-
-  it("gives up on a bank that keeps consolidating across the delete", async () => {
-    const { bank, deps, args } = await legacyRepair();
-    bank.clearObservations = async () => {
-      const cleared = await FakeMemoryBank.prototype.clearObservations.call(bank);
-      bank.endUnseen({ id: "late", text: "x", tags: [], sourceIds: [] });
-      await deps.sleep(args.settleMs);
-      return cleared;
-    };
-    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toMatchObject({
-      kind: "not_settled",
-    });
-  });
-
   it("deletes the observations again for a decision made after they were rebuilt", async () => {
     const { bank, deps, args } = await legacyRepair();
     expectOk(await repairBank(deps, args));
@@ -452,31 +441,6 @@ describe("repairBank", () => {
 
     expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
   });
-
-  // Each begins and ends between two of the last check's requests, so none is open.
-  it.each([
-    { write: "before", at: "read", after: 1 },
-    { write: "after", at: "read", after: 2 },
-  ])(
-    "doesn't call a bank verified that a write changed $write its second read",
-    async ({ after }) => {
-      const { bank, deps, args } = await legacyRepair();
-      expectOk(await repairBank(deps, args));
-      const read = bank.read.bind(bank);
-      let reads = 0;
-      bank.read = async () => {
-        const contents = await read();
-        // The run's plan reads twice and its wait once.
-        if (++reads === 3 + after) {
-          bank.retain({ id: "gone", tags: [...LABELS, UNCLASSED], facts: [{ id: "gone-1" }] });
-          bank.tick();
-        }
-        return contents;
-      };
-
-      expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
-    },
-  );
 
   it("has the writes owed for the bank's documents recorded as done before it relabels one", async () => {
     const { bank, deps, settled, args } = await legacyRepair();

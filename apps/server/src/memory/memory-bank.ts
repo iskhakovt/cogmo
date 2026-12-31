@@ -51,19 +51,6 @@ export interface BankContents {
   observations: ReadonlyArray<BankObservation>;
 }
 
-export interface BankOperations {
-  /** How many wait or run, waits between retries included. One accepted during the count is open. */
-  open: number;
-  /** How many Hindsight keeps, ended ones included. */
-  total: number;
-  /**
-   * The ids of the newest hundred. While these and `total` stay the same, no
-   * operation was accepted: pruning an old one can make up for a new one in
-   * the total alone.
-   */
-  newest: ReadonlyArray<string>;
-}
-
 export interface DocumentText {
   text: string | null;
   contentHash: string | null;
@@ -82,12 +69,18 @@ export interface MemoryBank {
   read(bankId: string): Promise<Result<BankContents, BankError>>;
   /** The text a document's facts were extracted from. Null text: the bank keeps none. */
   readDocument(bankId: string, documentId: string): Promise<Result<DocumentText, BankUnavailable>>;
-  readOperations(bankId: string): Promise<Result<BankOperations, BankUnavailable>>;
+  /** How many operations wait or run, waits between retries included, in one reading. */
+  countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>>;
+  /**
+   * Whether Hindsight starts consolidations of its own: after a retain or a
+   * relabel, and from its maintenance loop. If not, only `consolidate` does.
+   */
+  consolidatesByItself(bankId: string): Promise<Result<boolean, BankUnavailable>>;
   /**
    * Set a document's tags and ask for `combined` observations, in one
    * transaction. Each of its facts loses the tags the document dropped and
    * gains the ones it gained; the observations this makes stale are deleted and
-   * their facts consolidated again.
+   * their facts left to be consolidated again.
    */
   relabelDocument(
     bankId: string,

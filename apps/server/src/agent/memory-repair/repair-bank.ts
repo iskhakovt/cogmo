@@ -10,7 +10,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
-import type { BankOperations, MemoryBank } from "../../memory/memory-bank.js";
+import type { MemoryBank } from "../../memory/memory-bank.js";
 import { type Decision, decide, decisionOn } from "./decisions.js";
 import { type Inventory, type NotQuiet, notQuiet, readQuietBank } from "./inventory.js";
 import { type PlanError, planRepair, type RepairPlan } from "./plan-repair.js";
@@ -54,6 +54,8 @@ export interface RepairArgs {
 export type RepairError =
   | PlanError
   | NotQuiet
+  /** Hindsight starts consolidations the repair doesn't ask for, one of which could run across its delete. */
+  | { kind: "consolidates_by_itself" }
   | { kind: "not_settled"; openOperations: number; waitingFacts: number; failedFacts: number }
   | { kind: "not_verified"; issues: ReadonlyArray<RepairIssue> };
 
@@ -78,7 +80,10 @@ export async function repairBank(
 ): Promise<Result<Repaired, RepairError>> {
   const { bank, journal, progress } = deps;
   const bankId = args.audited.userId;
-  // What an earlier run started may still be running.
+  const automatic = await bank.consolidatesByItself(bankId);
+  if (automatic.isErr()) return err(automatic.error);
+  if (automatic.value) return err({ kind: "consolidates_by_itself" });
+  // What was queued before may still be running. Nothing but this repair adds to it.
   const quiet = await waitForOperations(deps, args, bankId);
   if (quiet.isErr()) return err(quiet.error);
 
@@ -101,8 +106,15 @@ export async function repairBank(
   }
 
   if (!(await journal.areObservationsCleared())) {
-    const cleared = await clearObservations(deps, args, bankId);
+    // Consolidation gives its model the observations of the same scope with the
+    // text of their sources, so one that names a source of another origin can
+    // hand that text on to an observation that names none, which no check of tags
+    // and sources finds. None was running since the bank was found quiet, so none
+    // can write back what it read before the delete.
+    progress("Deleting every observation, to have them rebuilt from the corrected facts.");
+    const cleared = await bank.clearObservations(bankId);
     if (cleared.isErr()) return err(cleared.error);
+    await journal.setObservationsCleared(true);
   }
   const settled = await settle(deps, args, bankId);
   if (settled.isErr()) return err(settled.error);
@@ -136,37 +148,6 @@ async function recordTargets(
   }
 }
 
-/**
- * Delete every observation once every label is right. Consolidation gives its
- * model the observations of the same scope with the text of their sources, so
- * one that names a source of another origin can hand that text on to an
- * observation that names none, which no check of tags and sources finds.
- */
-async function clearObservations(
-  deps: RepairDeps,
-  args: RepairArgs,
-  bankId: string,
-): Promise<Result<void, RepairError>> {
-  const deadline = deps.now().getTime() + args.settleMs;
-  deps.progress("Deleting every observation, to have them rebuilt from the corrected facts.");
-  for (;;) {
-    const quiet = await waitForOperations(deps, args, bankId);
-    if (quiet.isErr()) return err(quiet.error);
-    const cleared = await deps.bank.clearObservations(bankId);
-    if (cleared.isErr()) return err(cleared.error);
-    // A consolidation that read an observation before the delete can write one
-    // after it. Its operation was there by the delete, whatever the wait saw.
-    const after = await deps.bank.readOperations(bankId);
-    if (after.isErr()) return err(after.error);
-    if (R.isDeepEqual(after.value, quiet.value)) break;
-    if (deps.now().getTime() >= deadline) {
-      return err(await notSettled(deps, bankId, after.value.open));
-    }
-  }
-  await deps.journal.setObservationsCleared(true);
-  return ok(undefined);
-}
-
 type NotSettled = NotQuiet | Extract<RepairError, { kind: "not_settled" }>;
 
 /** Wait until no operation is open. A poll that fails is taken again until the time is up. */
@@ -174,26 +155,22 @@ async function waitForOperations(
   deps: RepairDeps,
   args: RepairArgs,
   bankId: string,
-): Promise<Result<BankOperations, NotSettled>> {
+): Promise<Result<void, NotSettled>> {
   const deadline = deps.now().getTime() + args.settleMs;
   for (;;) {
-    const operations = await deps.bank.readOperations(bankId);
-    if (operations.isOk() && operations.value.open === 0) return ok(operations.value);
+    const open = await deps.bank.countOpenOperations(bankId);
+    if (open.isOk() && open.value === 0) return ok(undefined);
     if (deps.now().getTime() >= deadline) {
-      return err(
-        operations.isErr()
-          ? operations.error
-          : await notSettled(deps, bankId, operations.value.open),
-      );
+      return err(open.isErr() ? open.error : await notSettled(deps, bankId, open.value));
     }
     await deps.sleep(args.pollMs);
   }
 }
 
 /**
- * Wait until no operation is open and every fact is consolidated. Hindsight accepts a relabel even when it fails to
- * submit the consolidation, and a fact can fail one, so a quiet bank with facts
- * left is asked again. A request that fails is made again until the time is up.
+ * Have every fact consolidated. A consolidation can be lost and a fact can fail
+ * one, so a bank with no operation open and facts left is asked again. A request
+ * that fails is made again until the time is up.
  */
 async function settle(
   deps: RepairDeps,
@@ -204,7 +181,7 @@ async function settle(
   let fewest = Number.POSITIVE_INFINITY;
   let idle = 0;
   for (;;) {
-    const open = (await deps.bank.readOperations(bankId)).map((o) => o.open);
+    const open = await deps.bank.countOpenOperations(bankId);
     let failure: NotQuiet | null = open.isErr() ? open.error : null;
     if (open.isOk() && open.value === 0) {
       const contents = await deps.bank.read(bankId);

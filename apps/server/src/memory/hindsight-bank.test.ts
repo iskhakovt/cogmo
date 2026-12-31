@@ -149,11 +149,8 @@ describe("HindsightMemoryBank.read", () => {
       facts: [],
       observations: [],
     });
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({
-      open: 0,
-      total: 0,
-      newest: [],
-    });
+    expect(expectOk(await bank.countOpenOperations("bank"))).toBe(0);
+    expect(expectOk(await bank.consolidatesByItself("bank"))).toBe(false);
     detail = "Not Found";
     expect((await bank.read("bank"))._unsafeUnwrapErr()).toEqual({
       kind: "unavailable",
@@ -175,140 +172,53 @@ describe("HindsightMemoryBank.readDocument", () => {
   });
 });
 
-describe("HindsightMemoryBank.readOperations", () => {
-  /** A bank whose operations have `statuses`, newest first. */
-  const serveOperations = (
-    statuses: () => ReadonlyArray<{ id: string; status: string }>,
-  ): Promise<HindsightMemoryBank> =>
-    serve((url) => {
-      const asked = url.searchParams.get("status");
-      const matching = statuses().filter((o) => asked === null || o.status === asked);
-      return {
-        body: {
-          operations: matching.slice(0, Number(url.searchParams.get("limit"))),
-          total: matching.length,
-        },
-      };
-    });
-
-  it("counts whatever has not ended, and names the one accepted last", async () => {
-    const bank = await serveOperations(() =>
-      ["completed", "pending", "failed", "processing", "cancelled", "paused"].map((status, i) => ({
-        id: `operation-${i}`,
-        status,
-      })),
-    );
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({
-      open: 3,
-      total: 6,
-      newest: R.times(6, (i) => `operation-${i}`),
-    });
-  });
-
-  it.each([
-    { from: "pending", to: "processing" },
-    { from: "processing", to: "pending" },
-  ])("counts one that goes from $from to $to and back with every request", async ({ from, to }) => {
-    let requests = 0;
-    const bank = await serveOperations(() => {
-      requests += 1;
-      return [
-        { id: "ended", status: "completed" },
-        { id: "retried", status: requests % 2 === 1 ? from : to },
-      ];
-    });
-    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
-  });
-
-  it("counts one that another started as it ended", async () => {
-    let requests = 0;
-    const bank = await serveOperations(() => {
-      requests += 1;
-      return requests <= 2
-        ? [{ id: "first", status: "processing" }]
-        : [
-            { id: "second", status: "pending" },
-            { id: "first", status: "completed" },
-          ];
-    });
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({
-      open: 1,
-      total: 2,
-      newest: ["second", "first"],
-    });
-  });
-
-  it("counts one accepted between an answer's total and its list", async () => {
-    // The second is accepted as the first answer is made, and the first has ended by the next.
-    let requests = 0;
+describe("HindsightMemoryBank.countOpenOperations", () => {
+  it("counts whatever has not ended, from a count made for it", async () => {
+    const asked: string[] = [];
     const bank = await serve((url) => {
-      requests += 1;
-      const second = { id: "second", status: "processing" };
-      const first = { id: "first", status: requests === 1 ? "processing" : "completed" };
-      if (requests === 1) return { body: { operations: [second], total: 1 } };
-      const asked = url.searchParams.get("status");
-      const matching = [second, first].filter((o) => asked === null || o.status === asked);
+      asked.push(url.pathname + url.search);
       return {
         body: {
-          operations: matching.slice(0, Number(url.searchParams.get("limit"))),
-          total: matching.length,
+          operations_by_status: {
+            completed: 9,
+            failed: 8,
+            cancelled: 7,
+            pending: 1,
+            processing: 2,
+            paused: 4,
+          },
         },
       };
     });
-    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
+    expect(expectOk(await bank.countOpenOperations("bank"))).toBe(7);
+    expect(asked).toEqual(["/v1/default/banks/bank/stats?refresh=true"]);
   });
 
-  it("counts one that was slow to commit, which sorts behind the newest", async () => {
-    let requests = 0;
-    const bank = await serveOperations(() => {
-      requests += 1;
-      return requests <= 2
-        ? [{ id: "newest", status: "processing" }]
-        : [
-            { id: "newest", status: "cancelled" },
-            { id: "slow", status: "pending" },
-          ];
-    });
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({
-      open: 1,
-      total: 2,
-      newest: ["newest", "slow"],
+  it("doesn't take an answer without the counts for none", async () => {
+    const bank = await serve(() => ({ body: {} }));
+    expect((await bank.countOpenOperations("bank"))._unsafeUnwrapErr()).toMatchObject({
+      kind: "unavailable",
     });
   });
+});
 
-  it("counts one that was slow to commit as an old one was pruned", async () => {
-    let requests = 0;
-    const bank = await serveOperations(() => {
-      requests += 1;
-      const newest = { id: "newest", status: "completed" };
-      const slow = { id: "slow", status: "pending" };
-      const old = { id: "old", status: "completed" };
-      if (requests <= 2) return [newest, old];
-      return requests <= 5 ? [newest, slow, old] : [newest, slow];
-    });
-    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
+describe("HindsightMemoryBank.consolidatesByItself", () => {
+  it.each([
+    { config: { enable_auto_consolidation: false }, automatic: false },
+    { config: { enable_auto_consolidation: true }, automatic: true },
+    { config: {}, automatic: true },
+  ])("reads $config as $automatic", async ({ config, automatic }) => {
+    const bank = await serve(() => ({ body: { bank_id: "bank", config, overrides: {} } }));
+    expect(expectOk(await bank.consolidatesByItself("bank"))).toBe(automatic);
   });
 
-  it("counts one that was slow to commit behind the newest hundred", async () => {
-    const newer = R.times(100, (i) => ({ id: `operation-${i}`, status: "completed" }));
-    let requests = 0;
-    const bank = await serveOperations(() => {
-      requests += 1;
-      return requests <= 5 ? newer : [...newer, { id: "slow", status: "pending" }];
+  it("passes a failure on", async () => {
+    const bank = await serve(() => ({ status: 503, body: {} }));
+    expect((await bank.consolidatesByItself("bank"))._unsafeUnwrapErr()).toEqual({
+      kind: "unavailable",
+      operation: "read the bank's config",
+      status: 503,
     });
-    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
-  });
-
-  it("takes a record deleted while it counts for an open operation", async () => {
-    let requests = 0;
-    const bank = await serveOperations(() => {
-      requests += 1;
-      return [
-        { id: "kept", status: "completed" },
-        ...(requests <= 2 ? [{ id: "pruned", status: "completed" }] : []),
-      ];
-    });
-    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
   });
 });
 
