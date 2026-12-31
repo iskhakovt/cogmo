@@ -34,7 +34,7 @@ beforeEach(async () => {
           id: "turn-fact",
           text: "the secret text",
           context: "the secret aside",
-          entities: ["the secret name"],
+          entities: ["the secret; name", "another"],
         },
       ],
     },
@@ -168,7 +168,7 @@ describe("cogmo memory review", () => {
     for (const secret of [
       "the secret text",
       "the secret aside",
-      "the secret name",
+      'names: ["the secret; name","another"]',
       "the secret source",
     ]) {
       expect(text).toContain(secret);

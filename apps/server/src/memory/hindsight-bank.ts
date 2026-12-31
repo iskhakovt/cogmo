@@ -118,15 +118,18 @@ export class HindsightMemoryBank implements MemoryBank {
   }
 
   async readOperations(bankId: string): Promise<Result<BankOperations, BankUnavailable>> {
+    // The newest before the total: Hindsight counts before it lists, so one
+    // answer's total can lack the newest it names.
     const before = await this.#listOperations(bankId, null);
+    const all = await this.#listOperations(bankId, null);
     // What has ended stays ended, while an open one goes back and forth between
     // waiting and running. So count those: whatever else there was is open.
     const ended: Array<Result<OperationPage, BankUnavailable>> = [];
     for (const status of ENDED) ended.push(await this.#listOperations(bankId, status));
     const after = await this.#listOperations(bankId, null);
-    return Result.combine([before, after, Result.combine(ended)]).map(
-      ([first, last, endedPages]) => {
-        const open = first.total - R.sumBy(endedPages, (page) => page.total);
+    return Result.combine([before, all, after, Result.combine(ended)]).map(
+      ([first, counted, last, endedPages]) => {
+        const open = counted.total - R.sumBy(endedPages, (page) => page.total);
         const isNew = last.newest !== first.newest;
         return { open: Math.max(open, isNew ? 1 : 0), last: last.newest };
       },

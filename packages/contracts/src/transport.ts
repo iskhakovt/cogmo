@@ -237,6 +237,8 @@ export type TriggerReflectionOutcome =
       skippedForUnseenRules: number;
       /** Staged rows left pending for a first-party fire. */
       deferredToFirstParty: number;
+      /** Staged rows whose classification failed, left pending. */
+      unclassified: number;
       /** Turns this fire left to read; null when they couldn't be listed. */
       turnsLeft: number | null;
       /** What reads them next. */

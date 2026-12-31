@@ -254,7 +254,7 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the later profile's rules. They keep the class the turn was spoken under |
 | n | Hindsight accepts an async retain, then fails to process it | `applied` | Residual ([liveness.md](liveness.md) watches stuck operations) |
 | o | `recordObserverEvent` commits, then its attempt fails | One audit row | The row is keyed on `evolution_events.run_id`, so the retry returns it. Residual: a call scheduled by a release without the key carries no run id, and its retry inserts a second row |
-| p | The classifier fails for a staged row in the drain | The row stays staged | Residual: no count and no failed phase, so an outage reads as a drain of 0, and a row that always fails takes a place in every batch |
+| p | The classifier fails for a staged row in the drain | The row stays staged | The fire counts it as `unclassified`, with no failed phase. Residual: a row that always fails takes a place in every batch |
 | q | A worker rebuilds the workflow, or a deploy finds one open | Unchanged | It replays. A changed step result is additive, and changed steps go behind `patched()` |
 | r | A worker shutting down on a step's last attempt | `attempts + 1` | Residual: read as `internal`, so a deploy can count against a turn |
 
