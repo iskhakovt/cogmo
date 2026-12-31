@@ -1,0 +1,1 @@
+`/profile switch` also counts messages that still wait for an answer: they belong to the conversation's present profile, so a profile that isn't cleared for its restricted class can't take the conversation over while one waits.
