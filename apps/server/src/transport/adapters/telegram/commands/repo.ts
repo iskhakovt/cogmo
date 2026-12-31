@@ -2,7 +2,7 @@
 
 import { describeCheck } from "../../../../agent/coding/verify-command.js";
 import type { Transport } from "../../../transport.js";
-import { packTelegramMessages } from "../message-limit.js";
+import { fitTelegramMessage, packTelegramMessages } from "../message-limit.js";
 import type { RepoDialogs } from "../repo-dialog.js";
 import { errorMessage, type TelegramCommandContext } from "./reply.js";
 
@@ -72,10 +72,12 @@ export async function handleRepo(
       return;
     }
     await ctx.reply(
-      `Repo "${res.value.name}" added.\n` +
-        `Path: ${res.value.localPath}\n` +
-        `Remote: ${res.value.remoteUrl}\n` +
-        `Check: ${describeCheck(res.value.verifyCommand)}`,
+      fitTelegramMessage(
+        `Repo "${res.value.name}" added.\n` +
+          `Check: ${describeCheck(res.value.verifyCommand)}\n` +
+          `Remote: ${res.value.remoteUrl}\n` +
+          `Path: ${res.value.localPath}`,
+      ),
     );
     return;
   }

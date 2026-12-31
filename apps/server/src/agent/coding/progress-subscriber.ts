@@ -188,10 +188,13 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
         delete state.lastActivity;
         return postOrEdit();
       })
-      .with({ kind: "execute_complete" }, (e) => {
+      .with({ kind: "execute_complete" }, async (e) => {
         state.phase = setPhase(e.ok, "pending_verify", "failed");
         delete state.lastActivity;
         if (e.tokens) state.tokens = e.tokens;
+        // The repo's check may have changed since the task began.
+        const now = await args.snapshot().catch(() => null);
+        state.checked = now?.checked ?? null;
         return postOrEdit();
       })
       .with({ kind: "failed" }, (e) => {

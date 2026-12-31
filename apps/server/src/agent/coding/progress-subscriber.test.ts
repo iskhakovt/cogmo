@@ -130,6 +130,19 @@ describe("startCodingProgressSubscriber", () => {
     },
   );
 
+  it("a finished execute reads the repo's check again", async () => {
+    const read = { ...PLANNING, status: "executing" as const, checked: false };
+    const { execute, bot } = start({ snapshot: read });
+    await execute.started();
+    await tick();
+    read.checked = true;
+
+    await execute.complete(true);
+    await tick();
+
+    expect(expectDefined(bot.edits.at(-1), "last edit").text).toContain("awaiting verify");
+  });
+
   it("a finished execute claims no check when the task couldn't be read", async () => {
     const registry = CodingStreamingRegistry.create({
       endedTasks: async () => new Set(),

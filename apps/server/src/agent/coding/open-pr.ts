@@ -36,7 +36,7 @@ import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import { PrMetadataSchema, type TaskFailure } from "./types.js";
-import { hasCheck, NOTHING_CHECKED } from "./verify-command.js";
+import { NOTHING_CHECKED } from "./verify-command.js";
 
 const log = logger.child({ component: "coding.open-pr" });
 
@@ -147,17 +147,14 @@ export function truncateTitle(goal: string): string {
   return `${flat.slice(0, TITLE_MAX_CHARS - 1)}…`;
 }
 
-export function buildBody(params: {
-  plan: string;
-  verifyCommand: string;
-  verifyOutput: string;
-}): string {
+export function buildBody(params: { plan: string; verifyOutput: string | null }): string {
   // The body is public. The plan is the CLI's unmasked text, and a run
   // resumed on a newer build replays verify output an older one captured.
   const plan = redactSecretsInText(params.plan).trim() || "_(no plan recorded)_";
-  const checks = hasCheck(params.verifyCommand)
-    ? [BODY_VERIFY_HEADER, "", ...fencedOutput(params.verifyOutput)]
-    : [BODY_CHECKS_HEADER, "", `This repo has no check command, so ${NOTHING_CHECKED}.`];
+  const checks =
+    params.verifyOutput === null
+      ? [BODY_CHECKS_HEADER, "", `This repo has no check command, so ${NOTHING_CHECKED}.`]
+      : [BODY_VERIFY_HEADER, "", ...fencedOutput(params.verifyOutput)];
   return [BODY_PLAN_HEADER, "", plan, "", ...checks, "", BODY_FOOTER, ""].join("\n");
 }
 
@@ -385,10 +382,8 @@ export interface OpenPrParams {
   goal: string;
   /** The plan text; empty when planning was skipped. */
   plan: string;
-  /** The repo's check, which the body says is missing when there is none. */
-  verifyCommand: string;
-  /** The suite's output, fenced in the body. */
-  verifyOutput: string;
+  /** The suite's output, fenced in the body; null when no check ran, which the body says. */
+  verifyOutput: string | null;
   /** Aborts the request: its outcome is then ambiguous. */
   signal?: AbortSignal;
 }
@@ -484,8 +479,7 @@ export async function openPullRequest(
     base: repo.defaultBranch,
     goal: task.goal,
     plan: task.plan ?? "",
-    verifyCommand: repo.verifyCommand,
-    verifyOutput: task.verifyOutput ?? "",
+    verifyOutput: task.verifyOutput,
     signal: requestSignal(deps, signal),
   });
   return match(created)

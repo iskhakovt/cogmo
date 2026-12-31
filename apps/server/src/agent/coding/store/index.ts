@@ -219,7 +219,7 @@ export interface CodingTaskRow {
   installRetryAt: Date | null;
   /** Fix passes granted after failed suites and pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
   presubmitFixPasses: number;
-  /** The suite's masked output, for the PR body; set at `verifying`, cleared by a hand-back to a fix pass. */
+  /** The suite's masked output, for the PR body, null when the repo has no check command; set at `verifying`, cleared by a hand-back to a fix pass. */
   verifyOutput: string | null;
   createdAt: Date;
 }
@@ -301,7 +301,7 @@ export interface OwnedTaskFields {
   sessionId?: string;
   containerId?: string;
   plan?: string;
-  verifyOutput?: string;
+  verifyOutput?: string | null;
   publishedCommit?: PublishedCommit;
   verifyFindings?: VerifyFindings;
   installRetryAt?: Date;

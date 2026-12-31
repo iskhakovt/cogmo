@@ -147,7 +147,7 @@ coding_tasks (
   idempotency_key         TEXT UNIQUE,                        -- Submission idempotency; null where the caller doesn't retry
   presubmit_fix_passes    SMALLINT NOT NULL DEFAULT 0,        -- fix passes granted, 0 to 2
   presubmit_verdict       JSONB,     -- PresubmitVerdictSchema: the latest dry run's verdict (skills repo)
-  verify_output           TEXT,                               -- the suite's masked output, its last 8,192 characters, for the PR body
+  verify_output           TEXT,                               -- the suite's masked output, its last 8,192 characters, for the PR body; null past verify when the repo has no check command
   verify_findings         JSONB,     -- VerifyFindingsSchema: why the latest install or suite handed the task back
   published_commit        JSONB,     -- PublishedCommitSchema: { commitSha, treeSha } of the last push
   install_retry_at        TIMESTAMPTZ,                        -- A fault that is not the author's

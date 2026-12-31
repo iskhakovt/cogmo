@@ -194,6 +194,24 @@ describe("handleRepo", () => {
       expect(reply).not.toContain("nothing is checked");
     });
 
+    it("keeps the confirmation of a long path within a message", async () => {
+      const added = {
+        id: "r1",
+        name: "r",
+        localPath: `/${"p".repeat(4000)}`,
+        defaultBranch: "main",
+        remoteUrl: "https://github.com/u/r",
+        verifyCommand: "x".repeat(400),
+      };
+      const transport = transportWith({
+        repos: { list: vi.fn(), add: vi.fn().mockResolvedValue(ok(added)), remove: vi.fn() },
+      });
+      const ctx = mkCtx(`add r ${added.localPath} ${added.remoteUrl} ${added.verifyCommand}`);
+      await handleRepo(transport, ctx);
+      const [text] = expectDefined(ctx.reply.mock.calls[0], "reply");
+      expect(String(text).length).toBeLessThanOrEqual(4096);
+    });
+
     it("reports name collision via repo_name_taken", async () => {
       const transport = transportWith({
         repos: {

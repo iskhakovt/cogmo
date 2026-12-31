@@ -447,7 +447,7 @@ export async function insertCodingTaskAt(
         remoteUrl: "https://github.com/example/fixture.git",
         devcontainer: null,
         allowedBackends: ["claude"],
-        verifyCommand: "true",
+        verifyCommand: "pnpm test",
         authorRunsCode: true,
         verifyInstallCommand: null,
         taskTokenBudget: 200_000,

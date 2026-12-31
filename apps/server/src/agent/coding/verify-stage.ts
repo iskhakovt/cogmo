@@ -28,6 +28,7 @@ import { CONTAINER_NOT_LIVE, liveRunContainer } from "./task-sandbox.js";
 import { watchedWork } from "./task-watch.js";
 import { PRESUBMIT_FIX_PASSES, type VerifyFindings } from "./types.js";
 import { runVerifyStreaming, type VerifyResult } from "./verify.js";
+import { hasCheck } from "./verify-command.js";
 
 const log = logger.child({ component: "coding.verify-stage" });
 
@@ -59,7 +60,10 @@ export interface RunVerifyArgs extends RunOwner {
 /** What a suite that ran decides: go on, or hand the task back for a fix pass. */
 export type VerifyDecision = "passed" | "hand_back";
 
-type Suite = { kind: "verdict"; verdict: VerifyResult } | { kind: "not_live" };
+/** The suite's result; `checked` is whether the command it ran checks anything. */
+type Verdict = VerifyResult & { checked: boolean };
+
+type Suite = { kind: "verdict"; verdict: Verdict } | { kind: "not_live" };
 
 export async function runVerify(
   deps: RunVerifyDeps,
@@ -85,7 +89,10 @@ export async function runVerify(
         // cancellation for any abort; an abort with neither is a bug.
         throw new Error("verify suite aborted with no abort signalled");
       }
-      return { kind: "verdict", verdict: verified.value };
+      return {
+        kind: "verdict",
+        verdict: { ...verified.value, checked: hasCheck(repo.verifyCommand) },
+      };
     },
   );
   if (watched.isErr()) return err(watched.error);
@@ -111,7 +118,7 @@ function verifyFailure(verdict: VerifyResult): {
 async function recordVerdict(
   deps: OwnedWriteDeps,
   args: RunVerifyArgs,
-  verdict: VerifyResult,
+  verdict: Verdict,
 ): Promise<Result<VerifyDecision, RunExit>> {
   const failure = verdict.ok ? null : verifyFailure(verdict);
   const { fixPass } = args;
@@ -122,7 +129,7 @@ async function recordVerdict(
   type Recorded = { result: Result<VerifyDecision, RunExit>; refused: ReadonlyArray<unknown> };
   const { result, refused } = await deps.runInTx(async (tx) => {
     const written = await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
-      verifyOutput: verdict.output,
+      verifyOutput: verdict.ok && !verdict.checked ? null : verdict.output,
       ...(findings !== null && { verifyFindings: findings }),
     });
     return match(written)
