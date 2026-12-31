@@ -62,6 +62,20 @@ async function run(...argv: string[]) {
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
+/** A document's reference, as a review of its group lists it. */
+async function referenceOf(id: string): Promise<string> {
+  const { out } = await run("audit", "--dir", dir);
+  for (const line of out.split("\n")) {
+    const [group] = line.split("\t");
+    if (!/^[0-9a-f]{8}$/.test(group ?? "")) continue;
+    const review = await run("review", "--dir", dir, "--group", group ?? "");
+    const found = `${review.out}\n`.match(new RegExp(`^${id}@[0-9a-f]{12}`, "m"));
+    await rm(join(dir, `review-${group}.txt`));
+    if (found !== null) return found[0];
+  }
+  throw new Error(`no review lists ${id}`);
+}
+
 /** The group the last audit put a document in. */
 async function groupOf(source: string): Promise<string> {
   const { out } = await run("audit", "--dir", dir);
@@ -108,12 +122,13 @@ describe("cogmo memory audit", () => {
   });
 
   it("refuses a bank that a write changed as it was read", async () => {
-    const count = bank.countOpenOperations.bind(bank);
-    bank.countOpenOperations = async () => {
+    const read = bank.read.bind(bank);
+    bank.read = async () => {
+      const contents = await read();
       // Began and ended since the read, so no operation is left open.
       bank.retain({ id: "late", tags: LABELS, facts: [] });
       bank.tick();
-      return count();
+      return contents;
     };
     const { code, err } = await run("audit", "--dir", dir);
     expect(code).toBe(1);
@@ -154,9 +169,9 @@ describe("cogmo memory review", () => {
   });
 
   it("refuses a document whose text isn't the audited one", async () => {
-    await run("audit", "--dir", dir);
+    const staged = await referenceOf("staged");
     bank.documents = bank.documents.map((d) => ({ ...d, contentHash: "hash of other" }));
-    const { code, err } = await run("review", "--dir", dir, "--document", "staged");
+    const { code, err } = await run("review", "--dir", dir, "--document", staged);
     expect(code).toBe(1);
     expect(err).toContain("changed since the audit: 1 (staged)");
     expect(await readdir(dir)).toEqual(["inventory-1.json"]);
@@ -211,10 +226,26 @@ describe("cogmo memory decide and repair", () => {
     expect(clears()).toBe(2);
   });
 
-  it("asks again about a document that changed after the repair, whose label is the repair's", async () => {
+  it("records as stored what cogmo would retain again, and says so", async () => {
+    vi.mocked(store.applyRetainedTurns).mockResolvedValue(1);
     await run("audit", "--dir", dir);
     await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
-    await run("decide", "--dir", dir, "--document", TURN, "--origin", "unclassed");
+    await run("repair", "--dir", dir);
+    expect(store.applyRetainedTurns).not.toHaveBeenCalled();
+
+    const { out } = await run("repair", "--dir", dir, "--apply");
+
+    expect(out).toContain("Marked 1 turn(s) and 0 staged row(s) as stored");
+    expect(store.applyRetainedTurns).toHaveBeenCalledWith(expect.anything(), {
+      userId: USER,
+      cursors: [CURSOR],
+    });
+  });
+
+  it("asks again about a document that changed after the repair, whose label is the repair's", async () => {
+    const turn = await referenceOf(TURN);
+    await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+    await run("decide", "--dir", dir, "--document", turn, "--origin", "unclassed");
     expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
     bank.facts = bank.facts.map((f) =>
       f.id === "turn-fact" || f.id === "classed-fact" ? { ...f, text: "edited" } : f,
@@ -227,9 +258,41 @@ describe("cogmo memory decide and repair", () => {
     expect((await run("repair", "--dir", dir, "--apply")).err).toContain("no decision yet on 2");
   });
 
+  it("doesn't take a decision for a document that another audit found changed since its review", async () => {
+    const staged = await referenceOf("staged");
+    bank.facts = bank.facts.map((f) => (f.id === "staged-fact" ? { ...f, text: "edited" } : f));
+    await run("audit", "--dir", dir);
+    for (const name of [staged, "staged"]) {
+      const decided = await run(
+        "decide",
+        "--dir",
+        dir,
+        "--document",
+        name,
+        "--origin",
+        "unclassed",
+      );
+      expect(decided).toMatchObject({ code: 1 });
+      expect(decided.err).toContain(`no document ${name}`);
+    }
+    expect(await readdir(dir)).not.toContain("decisions.jsonl");
+  });
+
+  it("goes on after a run killed as it wrote", async () => {
+    await run("audit", "--dir", dir);
+    await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+    for (const file of ["repair.json", "decisions.jsonl", "withheld.json", "inventory-2.json"]) {
+      await writeFile(join(dir, `.${file}.draft`), '{"takenAt', { mode: 0o600 });
+    }
+    expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
+    await run("audit", "--dir", dir);
+    expect((await run("repair", "--dir", dir, "--apply")).code).toBe(0);
+    expect((await readdir(dir)).filter((f) => f.endsWith(".draft"))).toEqual([]);
+  });
+
   it("shows a decision in the next audit", async () => {
-    await groupOf("conversation");
-    await run("decide", "--dir", dir, "--document", "staged", "--origin", "withhold");
+    const staged = await referenceOf("staged");
+    await run("decide", "--dir", dir, "--document", staged, "--origin", "withhold");
     const { out } = await run("audit", "--dir", dir);
     expect(out).toContain("1 document(s) need a decision");
     expect(out.split("\n").find((l) => l.includes("live_retain"))).toMatch(/\twithhold$/);

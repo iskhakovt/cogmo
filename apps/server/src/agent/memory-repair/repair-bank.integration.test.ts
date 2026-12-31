@@ -147,6 +147,7 @@ function deps(over: Partial<RepairDeps> = {}): RepairDeps {
         cleared = value;
       },
     },
+    settleOwedWrites: async () => {},
     sleep: (ms) => sleep(ms),
     now: () => new Date(),
     progress: () => {},

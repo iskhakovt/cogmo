@@ -188,6 +188,16 @@ export interface TurnObservationStore {
     params: { id: string; to: "applied" | "held_extracted" },
   ): Promise<TurnTransition>;
 
+  /**
+   * Move the user's memories turns of `cursors` that are `extracted` or
+   * `held_extracted` to `applied`: their documents are in Hindsight already.
+   * Returns how many moved.
+   */
+  applyRetainedTurns(
+    tx: Transaction,
+    params: { userId: string; cursors: ReadonlyArray<string> },
+  ): Promise<number>;
+
   /** Move the conversation's `held` memories rows to `pending`. Returns how many moved. */
   releaseHeldTurns(tx: Transaction, params: { conversationId: string }): Promise<number>;
 
@@ -441,6 +451,32 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
       .returning({ id: turnObservations.id });
     if (moved.length > 0) return { kind: "transitioned" };
     return { kind: "stale", status: await this.#statusOf(tx, params.id) };
+  }
+
+  async applyRetainedTurns(
+    tx: Transaction,
+    params: { userId: string; cursors: ReadonlyArray<string> },
+  ): Promise<number> {
+    if (params.cursors.length === 0) return 0;
+    const applied = await tx
+      .update(turnObservations)
+      .set({ status: "applied", updatedAt: sql`now()` })
+      .where(
+        and(
+          inArray(turnObservations.turnCursor, [...params.cursors]),
+          eq(turnObservations.phase, "memories"),
+          inArray(turnObservations.status, ["extracted", "held_extracted"]),
+          inArray(
+            turnObservations.conversationId,
+            tx
+              .select({ id: conversations.id })
+              .from(conversations)
+              .where(eq(conversations.userId, params.userId)),
+          ),
+        ),
+      )
+      .returning({ id: turnObservations.id });
+    return applied.length;
   }
 
   async releaseHeldTurns(tx: Transaction, params: { conversationId: string }): Promise<number> {

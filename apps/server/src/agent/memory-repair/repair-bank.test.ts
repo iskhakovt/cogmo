@@ -62,6 +62,7 @@ function setup() {
   let clock = 0;
   let cleared = false;
   const recorded: Decision[] = [];
+  const settled: string[][] = [];
   const deps: RepairDeps = {
     bank,
     journal: {
@@ -73,6 +74,10 @@ function setup() {
         cleared = value;
       },
     },
+    settleOwedWrites: async (documentIds) => {
+      bank.beforeCall("settle owed writes");
+      settled.push([...documentIds]);
+    },
     now: () => new Date(clock),
     sleep: async (ms) => {
       clock += ms;
@@ -80,13 +85,13 @@ function setup() {
     },
     progress: () => {},
   };
-  return { bank, deps, recorded };
+  return { bank, deps, recorded, settled };
 }
 
 const WAIT = { settleMs: 600_000, pollMs: 5_000 };
 
 async function legacyRepair() {
-  const { bank, deps, recorded } = setup();
+  const { bank, deps, recorded, settled } = setup();
   const inventory = audited(bank);
   const args = {
     audited: inventory,
@@ -94,7 +99,7 @@ async function legacyRepair() {
     decisions: decisions(inventory, DECIDED),
     ...WAIT,
   };
-  return { bank, deps, recorded, args, before: bank.contents() };
+  return { bank, deps, recorded, settled, args, before: bank.contents() };
 }
 
 function tagsByFact(bank: FakeMemoryBank): Record<string, string[]> {
@@ -347,8 +352,8 @@ describe("repairBank", () => {
   it("writes down the origin of a document it relabels without a decision, before it does", async () => {
     const { bank, deps, recorded, args } = await legacyRepair();
     let atFirstCall: number | undefined;
-    bank.beforeCall = () => {
-      atFirstCall ??= recorded.length;
+    bank.beforeCall = (call) => {
+      if (call.startsWith("relabel")) atFirstCall ??= recorded.length;
     };
 
     expectOk(await repairBank(deps, args));
@@ -413,26 +418,40 @@ describe("repairBank", () => {
     expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
   });
 
-  it("doesn't call a bank verified that a write changed after it was read", async () => {
-    const { bank, deps, args } = await legacyRepair();
-    const count = bank.countOpenOperations.bind(bank);
-    let settled = false;
-    const read = bank.read.bind(bank);
-    bank.read = async () => {
-      const contents = await read();
-      settled = bank.calls.includes("clear") && bank.facts.every((f) => f.consolidation === "done");
-      return contents;
-    };
-    bank.countOpenOperations = async () => {
-      // Began and ended since the read, so no operation is left open.
-      if (settled) {
-        bank.retain({ id: "gone", tags: [...LABELS, UNCLASSED], facts: [{ id: "gone-1" }] });
-        bank.tick();
-      }
-      return count();
-    };
+  // Each begins and ends between two of the last check's requests, so none is open.
+  it.each([
+    { write: "before", at: "read", after: 1 },
+    { write: "after", at: "read", after: 2 },
+  ])(
+    "doesn't call a bank verified that a write changed $write its second read",
+    async ({ after }) => {
+      const { bank, deps, args } = await legacyRepair();
+      expectOk(await repairBank(deps, args));
+      const read = bank.read.bind(bank);
+      let reads = 0;
+      bank.read = async () => {
+        const contents = await read();
+        // The run's plan reads twice and its wait once.
+        if (++reads === 3 + after) {
+          bank.retain({ id: "gone", tags: [...LABELS, UNCLASSED], facts: [{ id: "gone-1" }] });
+          bank.tick();
+        }
+        return contents;
+      };
 
-    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
+      expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
+    },
+  );
+
+  it("has the writes owed for the bank's documents recorded as done before it relabels one", async () => {
+    const { bank, deps, settled, args } = await legacyRepair();
+    const order: string[] = [];
+    bank.beforeCall = (call) => order.push(call);
+
+    expectOk(await repairBank(deps, args));
+
+    expect(settled).toEqual([LEGACY.map((d) => d.id)]);
+    expect(order[0]).toBe("settle owed writes");
   });
 
   it("fails when a document it corrected is retained again under its id", async () => {
@@ -523,6 +542,15 @@ describe("previewRepair", () => {
       change: "a fact whose context was edited since",
       by: (bank: FakeMemoryBank) => {
         bank.facts = bank.facts.map((f) => (f.id === "both-1" ? { ...f, context: "more" } : f));
+      },
+      ids: ["both-1"],
+    },
+    {
+      change: "a fact given other metadata since",
+      by: (bank: FakeMemoryBank) => {
+        bank.facts = bank.facts.map((f) =>
+          f.id === "both-1" ? { ...f, metadata: { ...f.metadata, note: "more" } } : f,
+        );
       },
       ids: ["both-1"],
     },

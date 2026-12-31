@@ -36,12 +36,16 @@ import {
   type ReviewGroup,
   reviewDocuments,
 } from "../agent/memory-repair/review.js";
+import {
+  type SettleOwedWritesDeps,
+  settleOwedWrites,
+} from "../agent/memory-repair/settle-owed-writes.js";
 import type { AgentStore } from "../agent/store/index.js";
 import { identifier, intAtLeast, optionalOption, uuid } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
 export interface MemoryCliDeps extends Omit<AuditDeps, "store" | "bank"> {
-  store: AuditDeps["store"] & Pick<AgentStore, "listUsers">;
+  store: AuditDeps["store"] & SettleOwedWritesDeps["store"] & Pick<AgentStore, "listUsers">;
   bank: RepairDeps["bank"];
   sleep: RepairDeps["sleep"];
 }
@@ -64,7 +68,7 @@ const group = optionalOption({
 const document = optionalOption({
   long: "document",
   type: identifier("document-id"),
-  description: "One document.",
+  description: "One document, as `review` lists it: its id, `@` and a digest of what it held.",
 });
 
 export function memoryCli(io: CliIo, loadDeps: LoadDeps<MemoryCliDeps>) {
@@ -247,12 +251,21 @@ function undecided(
   );
 }
 
+/** A document as it was reviewed. One changed since has another reference. */
+function referenceOf(d: ReviewedDocument): string {
+  return `${d.id}@${d.digest.slice(0, 12)}`;
+}
+
 interface Selection {
   group: string | undefined;
   document: string | undefined;
 }
 
-/** The documents a command names, or null once it has said why there are none. */
+/**
+ * The documents a command names, or null once it has said why there are none. A
+ * group's id and a document's reference both cover the content, so a command
+ * never reaches what another audit found since under the same name.
+ */
 function selected(
   { group, document }: Selection,
   documents: ReadonlyArray<ReviewedDocument>,
@@ -261,10 +274,10 @@ function selected(
   const found =
     group !== undefined
       ? groupDocuments(documents).find((g) => g.id === group)?.documents
-      : documents.filter((d) => d.id === document);
+      : documents.filter((d) => referenceOf(d) === document);
   if (found !== undefined && found.length > 0) return found;
   io.err(
-    `error: the last audit has no ${group !== undefined ? `group ${group}` : `document ${document}`}`,
+    `error: the last audit has no ${group !== undefined ? `group ${group}` : `document ${document}`}. Take the name from it, or from a review of it`,
   );
   return null;
 }
@@ -288,7 +301,7 @@ async function review(
   for (const d of chosen) {
     io.out(
       [
-        d.id,
+        referenceOf(d),
         d.facts.length,
         d.problem ?? "-",
         d.origins.join(" ") || "-",
@@ -324,10 +337,10 @@ function documentText(d: ReviewedDocument, source: string | null): string {
     const when = f.occurredStart ?? f.mentionedAt ?? "no date";
     return `  ${f.id}  ${when}  ${f.tags.join(" ") || "no tags"}\n    ${indented(f.text)}${
       f.context === null ? "" : `\n    context: ${indented(f.context)}`
-    }`;
+    }${R.isEmpty(f.metadata) ? "" : `\n    metadata: ${JSON.stringify(f.metadata)}`}`;
   });
   return [
-    `${d.id}  written ${d.createdAt ?? "at an unknown time"}`,
+    `${referenceOf(d)}  written ${d.createdAt ?? "at an unknown time"}`,
     ...facts,
     `  source text\n    ${indented(source ?? "not kept by Hindsight")}`,
     "",
@@ -408,6 +421,17 @@ async function repair(
   const repaired = await repairBank(
     {
       bank: deps.bank,
+      settleOwedWrites: async (documentIds) => {
+        const { turns, staged } = await settleOwedWrites(deps, {
+          userId: inventory.userId,
+          documentIds,
+        });
+        if (turns + staged > 0) {
+          io.out(
+            `Marked ${turns} turn(s) and ${staged} staged row(s) as stored: the bank has them.`,
+          );
+        }
+      },
       sleep: deps.sleep,
       now: deps.now,
       journal: {
