@@ -259,7 +259,7 @@ Be specific — preserve names, paths, and values, not abstractions.`;
  * The summarization request every compaction path sends: a chat or stage
  * turn's Strategy 2 and the manual `/compact` driver. Shared so the fork's
  * shape cannot drift between them (design/context-management.md → Strategy 2
- * → Fork shape). It sends the `system` and `tools` the turn sends with
+ * → The summarization request). It sends the `system` and `tools` the turn sends with
  * `toolChoice: "none"`, so the thinking blocks the prefix replays stay valid,
  * appends its instruction as a user message, and carries the summarization
  * model's own Strategy 1 intent, triggered at the fork's budget: the model's

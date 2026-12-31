@@ -1,6 +1,5 @@
 /**
- * One phase's walk through its planned turns (design/observation.md → Slice 1a
- * → One fire, Slice 2a → One fire): discovery and the plan in one step, then
+ * One phase's walk through its planned turns (design/observation.md → The walk): discovery and the plan in one step, then
  * one step per turn, oldest first, stopping at the first outcome that isn't a
  * clean move, so a later turn is never applied ahead of an earlier one that
  * can still succeed. A step that failed after its retries, discovery's or a

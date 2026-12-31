@@ -3,7 +3,7 @@
  * recover the task a retry already inserted, or admit a new one against the
  * repo's concurrency cap.
  * A task left `queued` owes its `coding/task/start`, recorded in the
- * admission's transaction (design/owed-events.md → Rollout).
+ * admission's transaction (design/owed-events.md → Inventory).
  */
 
 import { match } from "ts-pattern";

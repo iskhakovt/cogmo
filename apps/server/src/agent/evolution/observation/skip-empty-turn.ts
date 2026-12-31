@@ -1,7 +1,7 @@
 /**
  * `pending → skipped (empty)`: a turn with nothing an item could quote (no
  * user text for corrections, no rendered text for memories) is skipped before
- * any model call (design/observation.md → Slice 1a → Transitions, Slice 2a).
+ * any model call (design/observation.md → State Machine).
  */
 
 import { match } from "ts-pattern";
