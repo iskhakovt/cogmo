@@ -85,6 +85,7 @@ async function seed() {
     privateId,
     groupId,
     userId,
+    strangerId,
     channelId,
     conversations: createConversations({
       ...deps,
@@ -103,18 +104,21 @@ async function seed() {
 type Seeded = Awaited<ReturnType<typeof seed>>;
 
 const ADDRESS = "chat-1";
+const NOTHING = { ownersAlias: undefined, strangersAlias: undefined, chatIsOn: undefined };
 
 const USES = [
   {
     use: "history",
     run: (s: Seeded, handle: string, id: string) => s.conversations.getMessages(handle, id),
     owner: () => [expect.objectContaining({ role: "assistant", text: "hello" })],
+    wrote: () => ({}),
     group: "history of a non-private conversation stays in its own thread",
   },
   {
     use: "alias",
     run: (s: Seeded, handle: string, id: string) => s.conversations.setAlias(handle, id, "work"),
     owner: () => undefined,
+    wrote: () => ({ ownersAlias: "work" }),
     group: "aliases are not allowed on non-private conversations",
   },
   {
@@ -122,28 +126,29 @@ const USES = [
     run: (s: Seeded, handle: string, id: string) =>
       s.sessions.resumeConversation(ADDRESS, handle, { conversationId: id }),
     owner: (s: Seeded) => expect.objectContaining({ conversationId: s.privateId }),
+    wrote: (s: Seeded) => ({ chatIsOn: s.privateId }),
     group: "cannot resume non-private conversation",
   },
 ];
 
-describe.each(USES)("$use of a conversation", ({ run, owner, group }) => {
+describe.each(USES)("$use of a conversation", ({ run, owner, wrote, group }) => {
   let s: Seeded;
   beforeEach(async () => {
     s = await seed();
   });
 
-  /** What a refused call must leave as it was. */
-  async function untouched(conversationId: string) {
-    await tx(async (trx) => {
-      expect(
-        await agentStore.getAliasForConversation(trx, s.userId, conversationId),
-      ).toBeUndefined();
-      expect(await transportStore.resolveSession(trx, s.channelId, ADDRESS)).toBeUndefined();
-    });
+  /** What alias and resume write: each user's name for the conversation, and what the chat is on. */
+  function written(conversationId: string) {
+    return tx(async (trx) => ({
+      ownersAlias: await agentStore.getAliasForConversation(trx, s.userId, conversationId),
+      strangersAlias: await agentStore.getAliasForConversation(trx, s.strangerId, conversationId),
+      chatIsOn: (await transportStore.resolveSession(trx, s.channelId, ADDRESS))?.conversationId,
+    }));
   }
 
   it("is the owner's when it is private", async () => {
     expect(expectOk<unknown, unknown>(await run(s, "owner", s.privateId))).toEqual(owner(s));
+    expect(await written(s.privateId)).toEqual({ ...NOTHING, ...wrote(s) });
   });
 
   it("is refused to a stranger, private or not", async () => {
@@ -151,13 +156,13 @@ describe.each(USES)("$use of a conversation", ({ run, owner, group }) => {
       expect(await run(s, "stranger", id)).toEqual(
         err({ code: "access_denied", reason: "conversation not owned by caller" }),
       );
-      await untouched(id);
+      expect(await written(id)).toEqual(NOTHING);
     }
   });
 
   it("is refused to its owner when it is a group's", async () => {
     expect(await run(s, "owner", s.groupId)).toEqual(err({ code: "access_denied", reason: group }));
-    await untouched(s.groupId);
+    expect(await written(s.groupId)).toEqual(NOTHING);
   });
 
   it("reports one that does not exist", async () => {
