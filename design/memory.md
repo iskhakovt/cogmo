@@ -137,7 +137,7 @@ A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust,
 ] }
 ```
 
-- **The filter says what a reader may see.** Every leaf that admits is `any_strict`, so a memory without a dimension's tag, without an origin, or only of a class since deleted reaches nobody. The profile's grants and the registry are read in one snapshot.
+- **The filter says what a reader may see.** Every leaf that admits is `any_strict`, so a memory without a dimension's tag, without an origin, or only of a class since deleted reaches nobody. A turn reads what its profile's grants admit both when it loaded the profile and in the registry's snapshot, so a grant edited meanwhile never widens it.
 - **The origins a reader gets** (`originFilter`, `src/agent/memory-access.ts`). With `profileClasses` set: the classes it lists and the profile's own. Otherwise: unclassed facts, open classes and the profile's own. Only classes in the registry count, so a grant ends with its class.
 - **A profile always reads its own class,** within its compartments and trust. A profile meant to write without recalling takes no class and lists what to read in `memory_scope`.
 - **Caller filters** (`tags`, `tagsMatch`, `tagGroups`) join the same AND, so a tool can narrow and never widen.

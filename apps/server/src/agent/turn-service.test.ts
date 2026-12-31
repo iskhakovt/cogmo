@@ -8,6 +8,7 @@ import {
   mockFilesService,
   mockMemoryProvider,
 } from "../test/factories.js";
+import { passesFilter } from "../test/hindsight-model.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import { buildTurnService, type TurnServiceArgs } from "./turn-service.js";
@@ -61,36 +62,55 @@ describe("buildTurnService", () => {
     });
   });
 
-  it("reads the profile's grants with the registry, not from the caller's older row", async () => {
-    const { deps, agentStore, memory, profile } = await harness();
-    vi.mocked(agentStore.getProfile).mockResolvedValue({ ...profile, memoryScope: null });
+  const granted = {
+    compartments: ["personal"],
+    trust: ["first-party" as const],
+    profileClasses: ["intimate"],
+  };
 
-    // Since the caller's read, the scope lost its grant and the class was made again.
+  it.each([
+    // The class was removed and made again since the turn loaded its profile.
+    { change: "lost a grant", before: granted, after: null },
+    // The turn's tools were chosen before the grant.
+    { change: "gained a grant", before: null, after: granted },
+  ])("reads only what a profile that $change may read before and after", async (row) => {
+    const { deps, agentStore, memory, profile } = await harness();
+    vi.mocked(agentStore.getProfile).mockResolvedValue({ ...profile, memoryScope: row.after });
+
     const service = await buildTurnService(deps, {
       userId: "user-7",
-      profile: {
-        ...profile,
-        profileClass: "intimate",
-        memoryScope: {
-          compartments: ["personal"],
-          trust: ["first-party"],
-          profileClasses: ["intimate"],
-        },
-      },
+      profile: { ...profile, memoryScope: row.before },
       ...noNamespaces,
     });
     await service.memory.recall("query");
 
-    expect(memory.recall).toHaveBeenCalledWith("user-7", "query", {
-      tagGroups: [
-        {
-          and: [
-            { tags: ["origin:unclassed", "profile_class:general"], match: "any_strict" },
-            { not: { tags: ["profile_class:intimate"], match: "any" } },
-          ],
-        },
-      ],
+    const filter = expectDefined(
+      vi.mocked(memory.recall).mock.calls[0]?.[2],
+      "the recall's options",
+    );
+    const labels = ["compartment:personal", "trust:first-party"];
+    expect(passesFilter(filter, [...labels, "profile_class:intimate"])).toBe(false);
+    expect(passesFilter(filter, [...labels, "profile_class:general"])).toBe(false);
+  });
+
+  it("reads what a grant admits once the turn loaded it", async () => {
+    const { deps, agentStore, memory, profile } = await harness();
+    const current = { ...profile, memoryScope: granted };
+    vi.mocked(agentStore.getProfile).mockResolvedValue(current);
+
+    const service = await buildTurnService(deps, {
+      userId: "user-7",
+      profile: current,
+      ...noNamespaces,
     });
+    await service.memory.recall("query");
+
+    const filter = expectDefined(
+      vi.mocked(memory.recall).mock.calls[0]?.[2],
+      "the recall's options",
+    );
+    const labels = ["compartment:personal", "trust:first-party"];
+    expect(passesFilter(filter, [...labels, "profile_class:intimate"])).toBe(true);
   });
 
   it("gives a conversation's turn that conversation's files, and a run outside one its own", async () => {

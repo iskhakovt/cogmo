@@ -40,8 +40,7 @@ function serviceOver(memory: MemoryProvider, scope: ProfileMemoryScope | null) {
   return createService(
     memory,
     "user-123",
-    scope,
-    null,
+    [{ scope, speakerClass: null }],
     CLASSES,
     stubFiles,
     stubCoreMemory,
@@ -148,7 +147,15 @@ describe("createService — stageRetain", () => {
   it("delegates stageRetain to the injected closure with content and context", async () => {
     const memory = mockMemory();
     const stage = vi.fn().mockResolvedValue(undefined);
-    const svc = createService(memory, "user-123", null, null, [], stubFiles, stubCoreMemory, stage);
+    const svc = createService(
+      memory,
+      "user-123",
+      [{ scope: null, speakerClass: null }],
+      [],
+      stubFiles,
+      stubCoreMemory,
+      stage,
+    );
 
     await svc.memory.stageRetain("a fact", { context: "from morning chat" });
 
@@ -158,7 +165,15 @@ describe("createService — stageRetain", () => {
   it("stageRetain works with no opts", async () => {
     const memory = mockMemory();
     const stage = vi.fn().mockResolvedValue(undefined);
-    const svc = createService(memory, "user-123", null, null, [], stubFiles, stubCoreMemory, stage);
+    const svc = createService(
+      memory,
+      "user-123",
+      [{ scope: null, speakerClass: null }],
+      [],
+      stubFiles,
+      stubCoreMemory,
+      stage,
+    );
 
     await svc.memory.stageRetain("a fact");
 
@@ -168,7 +183,15 @@ describe("createService — stageRetain", () => {
   it("stageRetain does not touch MemoryProvider", async () => {
     const memory = mockMemory();
     const stage = vi.fn().mockResolvedValue(undefined);
-    const svc = createService(memory, "user-123", null, null, [], stubFiles, stubCoreMemory, stage);
+    const svc = createService(
+      memory,
+      "user-123",
+      [{ scope: null, speakerClass: null }],
+      [],
+      stubFiles,
+      stubCoreMemory,
+      stage,
+    );
 
     await svc.memory.stageRetain("a fact");
 

@@ -19,7 +19,6 @@ import { type ClassPolicy, type MemoryReader, originFilter } from "./memory-acce
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import type { SkillMemoryOrigin } from "./store/index.js";
-import type { ProfileMemoryScope } from "./store/schema.js";
 
 /**
  * Service interface — the ACL boundary between tools and external systems.
@@ -169,7 +168,8 @@ export interface Service {
  * Create a scoped Service for a conversation turn.
  *
  * Every recall and reflect goes to `bankId` with the reader's filter: its
- * compartments, its trust levels and the origins it may read. `classes` is the
+ * compartments, its trust levels and the origins it may read. With several
+ * `readers`, only what each of them may read is returned. `classes` is the
  * user's whole registry, so a class missing from it is read by nobody. Tools
  * that use this service can't reach another user's data or widen the filter.
  *
@@ -178,8 +178,7 @@ export interface Service {
 export function createService(
   memory: MemoryProvider,
   bankId: string,
-  memoryScope: ProfileMemoryScope | null,
-  speakerClass: string | null,
+  readers: ReadonlyArray<MemoryReader>,
   classes: ReadonlyArray<ClassPolicy>,
   files: Service["files"],
   coreMemory: Service["coreMemory"],
@@ -189,7 +188,8 @@ export function createService(
   scheduling?: SchedulingService,
   pipelines?: PipelinesService,
 ): Service {
-  const leaves = buildIsolationLeaves({ scope: memoryScope, speakerClass }, classes);
+  if (readers.length === 0) throw new Error("a service reads memory for at least one reader");
+  const leaves = readers.flatMap((reader) => buildIsolationLeaves(reader, classes));
   return {
     memory: {
       recall: (query, opts) => memory.recall(bankId, query, withinScope(leaves, opts ?? {})),
