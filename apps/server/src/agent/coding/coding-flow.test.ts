@@ -645,6 +645,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         plan: null,
         planApproved: false,
         failure: null,
+        checked: true,
       }),
       bot: {
         sendMessage: vi.fn(async (_, text, opts) => {
