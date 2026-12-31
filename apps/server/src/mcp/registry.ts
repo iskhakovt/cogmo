@@ -8,7 +8,7 @@ import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
 import { mcpDescriptorToToolSpec } from "./adapter.js";
-import { pinnedTool } from "./approval.js";
+import { pinnedTools } from "./approval.js";
 import { McpConnectionPool } from "./client/pool.js";
 import type { Runner } from "./client/runner.js";
 import {
@@ -261,7 +261,7 @@ export class McpRegistryImpl implements McpRegistry {
       .andThen((tools) => tools);
     if (listed.isErr()) return err(listed.error);
 
-    const snapshots = listed.value.map(pinnedTool);
+    const snapshots = pinnedTools(listed.value);
 
     // One transaction: upsert all pins (preserving approved status when the
     // hash matches), delete pins for vanished tools, flip server status to

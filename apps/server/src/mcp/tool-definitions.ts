@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { loggableError } from "../util/loggable-error.js";
-import { pinnedTool } from "./approval.js";
+import { pinnedTools } from "./approval.js";
 import type { McpConnection } from "./client/client.js";
 import type { PinnedToolSnapshot } from "./config.js";
 import type { McpSessionEnded } from "./errors.js";
@@ -17,7 +17,7 @@ export type DefinitionVerdict =
   | "withdrawn"
   /** The database couldn't be read or written, so nothing is known of the approval. */
   | "unrecorded"
-  /** The server no longer lists the tool. */
+  /** The server no longer lists the tool, or lists a definition that can't be stored. */
   | "gone";
 
 export interface DefinitionCheckDeps {
@@ -95,7 +95,7 @@ async function listSettled(
       const before = announced;
       const listed = await connection.listTools(opts);
       if (listed.isErr() || announced === before) {
-        return listed.map((tools) => tools.map(pinnedTool));
+        return listed.map(pinnedTools);
       }
     }
   } finally {

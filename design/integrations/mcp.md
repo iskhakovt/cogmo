@@ -54,7 +54,7 @@ Nor does the changed tool run. Before each call, `checkToolDefinition` (`src/mcp
 | was rejected since the turn began | is refused |
 | can't be checked: the listing or the database failed | is refused; a database error never reaches the model, since it can quote the new definition |
 
-A change the server announces (`tools/list_changed`) during the listing starts it over, twice at most. Cancelling the call cancels the listing. NUL and lone surrogates, which `jsonb` can't hold, are pinned as U+FFFD.
+A change the server announces (`tools/list_changed`) during the listing starts it over, twice at most. Cancelling the call cancels the listing. A tool whose definition holds what `jsonb` can't, NUL or a lone surrogate, counts as not listed.
 
 | Approval | Guard | Does |
 |-|-|-|

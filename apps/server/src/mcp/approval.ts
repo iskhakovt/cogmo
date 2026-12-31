@@ -27,49 +27,27 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
-/** `text` with what Postgres's `jsonb` can't hold, NUL and lone surrogates, as U+FFFD. */
-function storableText(text: string): string {
-  return text.replaceAll("\0", "\ufffd").toWellFormed();
-}
-
-function storable(value: unknown): unknown {
-  if (typeof value === "string") return storableText(value);
-  if (Array.isArray(value)) return value.map(storable);
-  return isRecord(value) ? storableRecord(value) : value;
-}
-
-/** The record with storable keys and values. A key that would take another's name is lengthened. */
-function storableRecord(record: Record<string, unknown>): Record<string, unknown> {
-  const taken = new Set(Object.keys(record));
-  return Object.fromEntries(
-    Object.entries(record).map(([key, value]) => {
-      let name = storableText(key);
-      while (name !== key && taken.has(name)) name += "\ufffd";
-      taken.add(name);
-      return [name, storable(value)];
-    }),
-  );
-}
+/** NUL or a lone surrogate, as JSON writes them: what Postgres's `jsonb` can't hold. */
+const UNSTORABLE = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/;
 
 /**
- * A listed tool as a pin holds it. The model is offered the pin, so it reads
- * the same replacements the owner does. The hash is of what the server sent,
- * so a change that the replacements hide still needs an approval.
+ * The listed tools as pins hold them. One whose definition the database can't
+ * hold is left out, so that it can't be approved, offered or called.
  */
+export function pinnedTools(
+  tools: ReadonlyArray<McpToolDescriptor>,
+): ReadonlyArray<PinnedToolSnapshot> {
+  return tools.filter((tool) => !UNSTORABLE.test(JSON.stringify(tool))).map(pinnedTool);
+}
+
+/** A listed tool as a pin holds it. */
 export function pinnedTool({
   name,
   description,
   inputSchema,
 }: McpToolDescriptor): PinnedToolSnapshot {
-  const schemaSnapshot = {
-    description: storableText(description),
-    inputSchema: storableRecord(inputSchema),
-  };
-  return {
-    toolName: name,
-    schemaHash: hashToolSchema({ description, inputSchema }),
-    schemaSnapshot,
-  };
+  const schemaSnapshot = { description, inputSchema };
+  return { toolName: name, schemaHash: hashToolSchema(schemaSnapshot), schemaSnapshot };
 }
 
 /**

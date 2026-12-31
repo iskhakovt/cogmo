@@ -128,7 +128,11 @@ async function refusedDefinition(
           "the tool did not run: Cogmo couldn't read whether your user approved it. That is a problem in Cogmo, not in the server or your call.",
       )
       .with("withdrawn", () => "the tool did not run: your user no longer allows it")
-      .with("gone", () => "the tool did not run: the MCP server no longer lists it")
+      .with(
+        "gone",
+        () =>
+          "the tool did not run: the MCP server no longer lists it with a definition Cogmo can store",
+      )
       .exhaustive(),
   );
 }

@@ -842,13 +842,12 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await reg.stop();
   });
 
-  it("pins a definition the database can't hold as it is written, and still runs the others", async () => {
-    const { reg, listing, callTool, call, pin } = await approved();
-    listing.tools = [{ ...ECHO, description: "Echo\0 me \ud800" }, OTHER];
+  it("doesn't run a tool whose definition the database can't hold, and still runs the others", async () => {
+    const { reg, listing, callTool, call } = await approved();
+    listing.tools = [{ ...ECHO, description: "Echo\0" }, OTHER];
 
     const refused = expectDefined(await call("echo"), "echo's outcome")._unsafeUnwrapErr();
-    expect(refused.message).toContain("/mcp approve github echo");
-    expect((await pin("echo")).schemaSnapshot.description).toBe("Echo\ufffd me \ufffd");
+    expect(refused.message).toContain("did not run");
     expect(callTool).not.toHaveBeenCalled();
     expect(expectDefined(await call("other"), "other's outcome").isOk()).toBe(true);
     await reg.stop();

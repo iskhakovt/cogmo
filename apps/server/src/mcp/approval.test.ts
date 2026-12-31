@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeToolChange, hashToolSchema, pinnedTool } from "./approval.js";
+import { describeToolChange, hashToolSchema, pinnedTools } from "./approval.js";
 
 const baseSnapshot = {
   description: "Create a pull request",
@@ -128,21 +128,25 @@ describe("describeToolChange", () => {
   });
 });
 
-describe("pinnedTool", () => {
-  const listed = (properties: Record<string, unknown>) =>
-    pinnedTool({ name: "t", description: "d", inputSchema: { properties } });
-
-  it("tells apart names that differ only in what the database can't hold", () => {
-    const before = listed({ "a\ufffd": 1 });
-    const after = listed({ "a\0": 2, "a\ufffd": 1 });
-
-    expect(after.schemaHash).not.toBe(before.schemaHash);
-    expect(describeToolChange(before.schemaSnapshot, after.schemaSnapshot)).not.toEqual([]);
-    expect(JSON.stringify(after.schemaSnapshot)).not.toContain("\\u0000");
+describe("pinnedTools", () => {
+  const listed = (description: string, properties: Record<string, unknown> = {}) => ({
+    name: "t",
+    description,
+    inputSchema: { type: "object", properties },
   });
 
-  it("gives another hash to text that is stored the same", () => {
-    const pin = (description: string) => pinnedTool({ name: "t", description, inputSchema: {} });
-    expect(pin("a\0").schemaHash).not.toBe(pin("a\ufffd").schemaHash);
+  it.each([
+    ["a NUL in the description", listed("a\0")],
+    ["a lone surrogate", listed("a\ud800")],
+    ["a NUL after a backslash", listed("a\\\0")],
+    ["a NUL in a property's name", listed("a", { "b\0": {} })],
+  ])("leaves out a tool with %s", (_what, tool) => {
+    expect(pinnedTools([tool, listed("fine")]).map((t) => t.schemaSnapshot.description)).toEqual([
+      "fine",
+    ]);
+  });
+
+  it.each(["a\\u0000", "\ud83d\ude00", "\ufffd"])("keeps %j", (description) => {
+    expect(pinnedTools([listed(description)])).toHaveLength(1);
   });
 });
