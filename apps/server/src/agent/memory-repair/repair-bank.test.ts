@@ -496,6 +496,24 @@ describe("previewRepair", () => {
     expect((await previewRepair({ bank }, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
   });
 
+  it.each([
+    { work: "ended during the read", before: true },
+    { work: "arrived during the read", before: false },
+  ])("refuses a bank whose work $work", async ({ before }) => {
+    const { bank, args } = await legacyRepair();
+    const late = { id: "late", tags: LABELS, facts: [] };
+    if (before) bank.retain(late);
+    const read = bank.read.bind(bank);
+    bank.read = async () => {
+      const contents = await read();
+      if (before) bank.tick();
+      else bank.retain(late);
+      return contents;
+    };
+
+    expect((await previewRepair({ bank }, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
+  });
+
   it("refuses while a document with a disputed origin is undecided", async () => {
     const { bank, args } = await legacyRepair();
     const some = { ...args, decisions: args.decisions.slice(0, 2) };
