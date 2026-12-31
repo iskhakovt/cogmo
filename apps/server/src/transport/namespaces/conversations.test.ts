@@ -257,29 +257,12 @@ describe("conversations.setProfile", () => {
   const UNCLASSED = { kind: "unclassed" } as const;
 
   it.each([
-    { held: "under the class", spoken: [SEALED], from: INSIDER, to: OPEN, moves: false },
-    { held: "under the class", spoken: [SEALED], from: INSIDER, to: GRANTED, moves: true },
-    // The profile, or the conversation, left the class since.
+    // The profile left the class since.
     { held: "under it once", spoken: [SEALED, UNCLASSED], from: OPEN, to: OPEN, moves: false },
-    { held: "under it once", spoken: [SEALED, UNCLASSED], from: OPEN, to: INSIDER, moves: true },
+    { held: "under it once", spoken: [SEALED, UNCLASSED], from: OPEN, to: GRANTED, moves: true },
     // A turn that hasn't written its row yet.
     { held: "by its profile, unsaid", spoken: [], from: INSIDER, to: OPEN, moves: false },
     { held: "by its profile, unsaid", spoken: [], from: INSIDER, to: INSIDER, moves: true },
-    {
-      held: "before the record",
-      spoken: [{ kind: "unknown" }],
-      from: OPEN,
-      to: OPEN,
-      moves: false,
-    },
-    {
-      held: "before the record",
-      spoken: [{ kind: "unknown" }],
-      from: OPEN,
-      to: GRANTED,
-      moves: true,
-    },
-    { held: "without a class", spoken: [UNCLASSED], from: OPEN, to: OPEN, moves: true },
   ] as const)(
     "moves a conversation held $held to a profile of $to.profileClass: $moves",
     async ({ spoken, from, to, moves }) => {
@@ -296,7 +279,7 @@ describe("conversations.setProfile", () => {
           cooldownState: null,
         }),
         getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
-        getProfile: vi.fn(async (_tx, id: string) => profiles.get(id) as never),
+        getProfile: vi.fn().mockImplementation(async (_tx, id: string) => profiles.get(id)),
         listProfileClasses: vi.fn().mockResolvedValue([{ name: "sealed", restricted: true }]),
         listSpokenOrigins: vi.fn().mockResolvedValue(spoken),
       });

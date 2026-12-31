@@ -180,7 +180,7 @@ A conversation's history and a scheduled task's prompt hold the same words as th
 - **Switching.** `/profile switch` checks the target against every origin the conversation's messages recorded, and against the class of its present profile, whose turn may be running. A refusal says why and points to `/new <profile>`.
 - **Scheduled tasks.** `scheduled_tasks.origin` keeps the origin of the turn that made the task. `list_tasks` leaves out a task the profile may not be shown, and `remove_task` answers as for an id that doesn't exist. `/schedules` and the web UI's System page, which only the owner reads, list every task.
 
-**Residuals.** Messages and tasks from before the record are unknown. A profile moved out of a restricted class keeps its conversations, with what was said there.
+**Residuals.** Messages and tasks from before the record are unknown. A profile moved out of a restricted class keeps its conversations, with what was said there. Two copies made for it before the move are labelled as its present class's once a turn reads them: a scheduled task's prompt when it fires, and a scheduled skill's result still waiting to be told.
 
 ### Restricted classes
 
@@ -202,7 +202,7 @@ A memory keeps its class tag after the class is gone, so a class made again unde
 
 ### What the labels don't cover
 
-Class labels govern Hindsight's facts and observations. These are shared, whatever class made them:
+Class labels govern Hindsight's facts and observations and, for a restricted class, [conversations and scheduled tasks](#beyond-memory-confirmed). These are shared, whatever class made them:
 
 - **Files, attachments, and skill and pipeline definitions** belong to the user, and every profile with the tools reads them.
 - **Learned rules** are extracted from any conversation and shown to all ([evolution.md](evolution.md#open-questions), `todo.md`).

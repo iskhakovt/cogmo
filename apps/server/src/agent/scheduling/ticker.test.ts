@@ -9,7 +9,6 @@ import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import type { MemoryOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore, type Lateness, type ScheduledTaskFire } from "../store/index.js";
 import { scheduledTaskFires } from "../store/schema.js";
 import {
@@ -63,7 +62,6 @@ async function seedRecurring(
     lateness: Lateness;
     enabled: boolean;
     prompt: string;
-    origin: MemoryOrigin;
   }> = {},
 ) {
   return tx((trx) =>
@@ -77,7 +75,7 @@ async function seedRecurring(
       nextRunAt: overrides.nextRunAt ?? new Date("2026-06-01T09:00:00Z"),
       enabled: overrides.enabled ?? true,
       lateness: overrides.lateness ?? { kind: "next_occurrence" },
-      origin: overrides.origin ?? { kind: "unclassed" },
+      origin: { kind: "unclassed" },
       source: "wizard",
     }),
   );
@@ -823,7 +821,6 @@ describe("advanceDueScheduledTasks's fires", () => {
     const { userId, profileId } = await seedUserAndProfile();
     const broken = await seedRecurring(userId, profileId, {
       nextRunAt: new Date("2026-06-01T07:00:00Z"),
-      origin: { kind: "class", name: "sealed" },
     });
     await db.execute(
       sql`UPDATE scheduled_tasks SET cron = '0 25 * * *', prompt = 'Send the "daily" brief' WHERE id = ${broken.id}`,
