@@ -13,8 +13,9 @@ absence cost real work in this repo.
   agent told only to fix will fix something that was never broken.
 - **Give the problem and its scale.** Say what goes wrong, how often and over how
   much data, how often the fix will run, and what the owner would do by hand.
-  Name a size at which the agent stops and reports. State what must hold, such as
-  who may read what, but no mechanism and no guarantee beyond the problem's worth.
+  Name a size at which the agent stops and reports. State what must
+  hold and any mechanism a confirmed design already fixes; leave the other choices
+  open, and ask for no guarantee beyond the problem's worth.
 - **Red before green.** "Add a regression test, and state explicitly that you
   confirmed it fails before your change and passes after." The single strongest
   predictor of a sub-agent's work landing without rework.

@@ -1,6 +1,6 @@
 # State Machines
 
-A unit that waits for someone or can stop halfway — a task, a run, a turn under observation, an approval — is an explicit state machine. No transaction spans Postgres, Hindsight, an LLM and Temporal's history, so every crash point leaves the work in *some* state. Name all of those states up front; one nobody named grows later as a boolean or a string outcome. A fact written once is a column. Work needs no states only if an interruption leaves nothing owed, decided or visible, so that a rerun from the start is enough.
+A unit that changes status, waits or can stop halfway — a task, a run, a turn under observation, an approval — is an explicit state machine. No transaction spans Postgres, Hindsight, an LLM and Temporal's history, so every crash point leaves the work in *some* state. Name all of those states up front; one nobody named grows later as a boolean or a string outcome. A write-once fact alone needs no status. Work needs no states only if an interruption leaves nothing owed, decided or visible, so that a rerun from the start is enough.
 
 ## Design before code
 
