@@ -113,7 +113,7 @@ Measured on 2026-12-02 on a rootless Docker daemon, with gVisor release-20260406
 
 #### Hardening `[proposed]`
 
-1. `[confirmed]` **Create fields.** Every container the supervisor creates runs with `no-new-privileges` and `CapDrop: ALL`. A skills worker or one-shot keeps `SETUID`, `SETGID` and `KILL` for its supervisor; none of the three passes a file's permissions. A child gets `no-new-privileges` and a fixed capability set ([Create policy](#create-policy-confirmed)). The default seccomp profile stays, since it denies the new user namespaces many kernel exploits start from.
+1. `[confirmed]` **Create fields.** Every container the supervisor creates runs with `no-new-privileges` and `CapDrop: ALL`. A skills worker or one-shot keeps `SETUID`, `SETGID` and `KILL` for its supervisor; none of the three passes a file's permissions. A child gets `no-new-privileges` and only capabilities from a fixed list ([Create policy](#create-policy-confirmed)). The default seccomp profile stays, since it denies the new user namespaces many kernel exploits start from.
 2. **A uid range per container.** Rootless Podman with `userns = "auto"` maps each container's root to an id that owns nothing; bind mounts would need `:idmap` to keep the worktree's ownership. A spike decides whether Podman becomes the supported engine; Cogmo targets one. The fallback is a second rootless daemon, under another host user, for tasks only.
 3. **The [worker split](#worker-split-proposed).**
 
@@ -411,7 +411,7 @@ The Temporal cron `sandbox-reaper`, every minute, one attempt, `SKIP` on overlap
 2. **Orphans:** every `cogmo.managed` object on the daemon whose instance isn't open, at once; and one of an open instance with no row, once it is **2 minutes** old. That grace covers the gap between a create and its row. The pass also removes a closed instance's egress socket directory, and leaves alone one with no row in this database.
 3. **Stale rows:** this instance's live rows whose container the daemon no longer lists move to `exited`.
 
-Networks and volumes are reaped by the first two passes, after the containers, so endpoints and mounts are gone first. `[residual]` `ttl_expires_at` is fixed at the create and nothing extends it, so the TTL pass would end a session that outlived it while still working. A coding container's is set past the longest its work may take, plus `CODING_TASK_IDLE_TTL_MINUTES` (20). A skills session's is set past its own wall clock, less what an image pull took on the paths that compute it first.
+Networks and volumes are reaped by the first two passes, after the containers, so endpoints and mounts are gone first. `[residual]` `ttl_expires_at` is fixed at the create and nothing extends it, so the TTL pass would end a session that outlived it while still working. A coding session's is set past the longest its work may take, plus `CODING_TASK_IDLE_TTL_MINUTES` (20); a salvage container's is 15 minutes. A skills session's is set past its own wall clock, less what an image pull took on the paths that compute it first.
 
 **The cascade** (`deleteByTaskId`) isn't on the cron: it reaps the task's recorded objects when the task's run releases it.
 
@@ -531,7 +531,7 @@ A FIFO mutex per volume name, in memory, around every path that reads what a nam
 | A `DELETE` or a reap races a create that would adopt the row | the lock orders them. Without it the create could answer 201 for a volume that is then removed |
 | A `DELETE`'s write is lost, and another task then creates the name | that create supersedes the old row |
 | A task resumed on a new instance recreates a name | `unavailable` until the old instance's volume is reaped |
-| A network's insert fails, or it is cut off after its 201 | the proxy tries to remove the network. If that works, a row that commits late moves to `gone` at the next inspect, cap check or reap; if the daemon refuses, the row counts toward the cap until the network is removed |
+| A network's insert fails, or it is cut off after its 201 | the proxy tries to remove the network. If that works, a row that commits late moves to `gone` at the next inspect by its full id, create at the cap or reap; if the daemon refuses, the row counts toward the cap until the network is removed |
 | A named volume's insert fails or is cut off | nothing is removed: the orphan pass takes a rowless one, and a late row is correct. `[residual]` One that commits after the cascade stands until its TTL |
 | Crash between the remove and the transition | on a live instance the row stands, counting toward the cap, until a request names it, the network cap's reconcile, the TTL pass or the cascade. `[residual]` A dead instance's row stays `created` until the task's next cascade or a create of the same name (`todo.md`) |
 | A name an owned row records now holds another task's volume | requests for it get a 404, and the row counts toward the cap until a create or a reap supersedes it, the orphan pass's look at the replacement included |

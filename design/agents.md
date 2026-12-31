@@ -287,7 +287,7 @@ What limits the damage is what a tool may do: [Turn Authority](#turn-authority-c
 Behavioral instructions live in `steering_rules`, one row a rule, and render into the system prompt. A rule is scoped on two axes, `profile_id` and `channel_type`, where null means every one. Its sources, precedence, lifecycle and columns are [evolution.md](evolution.md#precedence-confirmed)'s.
 
 - **Loading.** `loadConversationContext` reads the `live` rules whose profile and user are null or the conversation's, every channel's included; none with a user where the turn's scope has no core memory. `DefaultPromptSource` renders them with the profile's base prompt.
-- **Order** within a section is scope, priority, the rule stated last (`stated_at`), then `id`. The `id` keeps the rendered bytes stable: priorities and dates can be shared, and an in-place update moves a row in the heap.
+- **Order** within a section is `safety` rules first, then scope, priority, the rule stated last (`stated_at`), then `id`. The `id` keeps the rendered bytes stable: priorities and dates can be shared, and an in-place update moves a row in the heap.
 - **Channel rules** carry their channel's label, and the turn context names the channels a reply goes to, so sessions coming and going leave the system prompt as it is. Defaults ("avoid tables on Telegram") are seeded as `seed` rows when a channel is configured. Adapters own only mechanical rendering ([transport/adapters.md](transport/adapters.md)).
 
 ### Observation lineage `[confirmed]`
