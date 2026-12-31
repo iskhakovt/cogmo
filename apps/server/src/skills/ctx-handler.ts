@@ -3,7 +3,7 @@ import { match } from "ts-pattern";
 import { describeFileError } from "../agent/files.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import { isPrivateServerSecret } from "../mcp/private-server-secret.js";
+import { isPrivateServerSecret } from "../mcp/secret-servers.js";
 import type { McpStore } from "../mcp/store/index.js";
 import { isEgressCaSecret } from "../secrets/names.js";
 import type { SecretsStore } from "../secrets/store/index.js";

@@ -30,14 +30,15 @@ function makeDeps() {
     runInTx: fakeRunInTx,
     agentStore: mock<AgentStore>(),
     secretsStore: mock<SecretsStore>(),
+    validateProviderKey: vi.fn<ProviderCliDeps["validateProviderKey"]>(async () => ({
+      valid: true,
+    })),
   };
 }
 
 beforeEach(() => {
   addProviderSpy.mockReset();
-  addProviderSpy.mockResolvedValue(
-    ok({ providerId: "p-1", secretId: "s-1", validation: { valid: true } }),
-  );
+  addProviderSpy.mockResolvedValue(ok({ providerId: "p-1", secretId: "s-1" }));
 });
 
 describe("cogmo provider add — cache dialect", () => {
@@ -56,6 +57,7 @@ describe("cogmo provider add — cache dialect", () => {
       type: "openai_compatible",
       baseUrl: "https://gateway.internal/v1",
       apiKey: "sk-gw-1234567890",
+      validation: { valid: true },
     });
   });
 
@@ -80,6 +82,7 @@ describe("cogmo provider add — cache dialect", () => {
         baseUrl,
         apiKey: "sk-or-1234567890",
         cacheDialect: "openrouter",
+        validation: { valid: true },
       });
     },
   );
@@ -124,6 +127,7 @@ describe("cogmo provider add — cache dialect", () => {
       baseUrl: "https://gateway.internal/v1",
       apiKey: "sk-gw-1234567890",
       cacheDialect: "openrouter",
+      validation: { valid: true },
     });
   });
 
@@ -161,6 +165,31 @@ describe("cogmo provider add — cache dialect", () => {
     expect(code).toBe(2);
     expect(err.join("\n")).toMatch(/--cache-dialect applies to OpenAI-compatible providers only/);
     expect(addProviderSpy).not.toHaveBeenCalled();
+  });
+
+  it("saves a key its live check refused, with a warning", async () => {
+    const deps = makeDeps();
+    const refused = { valid: false, error: "Invalid API key" };
+    deps.validateProviderKey.mockResolvedValue(refused);
+    const { io, out, err } = captureIo();
+
+    const code = await run(["add", "openrouter", "or", "sk-or-1234567890"], deps, io);
+
+    expect(code).toBe(0);
+    expect(deps.validateProviderKey).toHaveBeenCalledWith({
+      type: "openai_compatible",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-1234567890",
+    });
+    expect(addProviderSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: "or", validation: refused }),
+    );
+    expect(err).toEqual([
+      "Warning: API key validation failed (Invalid API key)",
+      "Provider saved anyway — first chat will surface any real failure.",
+    ]);
+    expect(out[0]).toBe('Added provider "or" (id=p-1).');
   });
 
   it("reports a taken name as a failed add, exit 1", async () => {

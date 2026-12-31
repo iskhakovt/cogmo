@@ -11,6 +11,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedProfile, seedUser } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { someoneThere } from "../../test/someone-there.js";
 import { clientAddress } from "../../transport/direct/client-address.js";
 import { resumeSession } from "../../transport/sessions/resume-session.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
@@ -185,6 +186,7 @@ async function askToStart(opts: { gated: boolean; fromTab?: boolean }) {
           transportStore,
           owedEvents: new DrizzleOwedEventStore(),
           relay: { wake: vi.fn() },
+          isSomeoneThere: someoneThere(() => false),
           gateChannelTypes: new Set(["telegram"]),
         },
         {

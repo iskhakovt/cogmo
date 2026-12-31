@@ -5,12 +5,6 @@
  */
 
 import { match } from "ts-pattern";
-import {
-  type DestinationDeps,
-  holdDestination,
-  landingConversation,
-  readDestination,
-} from "../agent/scheduling/destination.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { LoadedRunResult } from "../skills/invoke/load-run-result.js";
@@ -25,6 +19,12 @@ import type {
 } from "../skills/store/run-messages.js";
 import type { ChannelActions } from "./channel-actions.js";
 import { performOnSessions, type SessionAction } from "./perform-on-sessions.js";
+import {
+  type DestinationDeps,
+  holdDestination,
+  landingConversation,
+  readDestination,
+} from "./sessions/last-chat.js";
 import type { TransportStore } from "./store/index.js";
 import type { ChannelAction } from "./types.js";
 

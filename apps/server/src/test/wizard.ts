@@ -7,11 +7,12 @@
  * transactor, so assertions can name `FAKE_TX` directly.
  */
 import * as p from "@clack/prompts";
-import { vi } from "vitest";
+import { type Mock, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { AgentStore } from "../agent/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
 import type { Transactor } from "../db/index.js";
+import type { validateProviderKey } from "../llm/validate-provider-key.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { ReleaseToolchain } from "../skills/toolchain.js";
 import type { TransportStore } from "../transport/store/index.js";
@@ -31,12 +32,15 @@ export function resetClackPrompts(): void {
   vi.mocked(p.isCancel).mockReset().mockReturnValue(false);
 }
 
+type ValidateKey = typeof validateProviderKey;
+
 export interface WizardTestDeps {
   agentStore: MockProxy<AgentStore>;
   secretsStore: MockProxy<SecretsStore>;
   transportStore: MockProxy<TransportStore>;
   runInTx: Transactor;
   bootstrapLock: BootstrapLock;
+  validateProviderKey: Mock<ValidateKey>;
   releaseToolchain: ReleaseToolchain;
 }
 
@@ -53,6 +57,7 @@ export function buildWizardDeps(bootstrapLock: BootstrapLock = (fn) => fn()): Wi
     transportStore,
     runInTx: fakeRunInTx,
     bootstrapLock,
+    validateProviderKey: vi.fn<ValidateKey>().mockResolvedValue({ valid: true }),
     releaseToolchain: { version: "test", entries: [] },
   };
 }

@@ -14,6 +14,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { assertKind, expectOk } from "../../test/assertions.js";
 import { mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { someoneThere } from "../../test/someone-there.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
   createScheduledTaskFireActivities,
@@ -104,7 +105,7 @@ function activities(over: { transport?: Parameters<typeof mockTransportStore>[0]
       ...over.transport,
     }),
     owedEvents: owedStore,
-    isTabOpen: () => false,
+    isSomeoneThere: someoneThere(() => false),
     idleTimeoutMs: 5 * 60_000,
     clock: () => new Date("2026-05-14T09:01:00.000Z"),
     relay,

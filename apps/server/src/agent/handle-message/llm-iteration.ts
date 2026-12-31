@@ -418,7 +418,7 @@ async function streamClaimed(
         }
         signal.throwIfAborted();
         await stream.value.seal();
-        return ok(decided.result);
+        return ok(verdictOf(decided.verdict, tools));
       })
       .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
       .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
@@ -593,17 +593,10 @@ async function ownership(
     const rows = await deps.agentStore.listTurnIterations(tx, args.turnId);
     const row = rows.find((stored) => stored.iteration.iteration === args.iteration);
     if (row === undefined) return settledAs(err({ kind: "stale" }));
-    return match(row.iteration)
-      .returnType<Ownership>()
-      .with({ status: "open" }, ({ lease }): Ownership => {
-        if (lease !== args.lease) return settledAs(err({ kind: "stale" }));
-        return turn.interruptWakeId === null ? { kind: "held" } : { kind: "interrupt" };
-      })
-      .with(
-        { status: P.union("awaiting_tools", "completed", "degraded", "interrupted", "failed") },
-        () => settledAs(ok(verdictOf(row, tools))),
-      )
-      .exhaustive();
+    const stored = storedVerdict(row, tools);
+    if (stored !== null) return settledAs(ok(stored));
+    if (row.iteration.lease !== args.lease) return settledAs(err({ kind: "stale" }));
+    return turn.interruptWakeId === null ? { kind: "held" } : { kind: "interrupt" };
   });
 }
 
@@ -751,14 +744,13 @@ function checkStoredHeads(
 
 type DrainedOutcome = Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
 
-/** What the attempt stores, what it returns, and the truncation notice it appends before the seal. */
+/** What the attempt stores, and the truncation notice it appends before the seal. */
 interface Decided {
   verdict: IterationVerdict;
-  result: LlmIterationVerdict;
   notice: string | null;
 }
 
-/** The loop's decision on a sent request, as the row it stores and the verdict it returns. */
+/** The loop's decision on a sent request, as the row it stores. */
 function decide(
   sent: SentIterationOutcome,
   replay: LoopReplay,
@@ -776,7 +768,6 @@ function decide(
           reason,
           outcome: { kind: "partial", emitted, head: { ...head } },
         },
-        result: { kind: "degrade", reason },
         notice: null,
       };
     })
@@ -829,32 +820,25 @@ function decide(
             );
           }
           const toolUses = content.filter((block) => block.type === "tool_use");
-          const answered = capCalls(intercepted, toolUses.length);
-          const skipped = new Set(answered.map((call) => call.position));
           return {
-            verdict: { status: "awaiting_tools", outcome: outcome([]), intercepted: answered },
-            result: {
-              kind: "tools",
-              calls: toolUses.flatMap((block, position) =>
-                skipped.has(position) ? [] : [callOf(position, block.name, tools)],
-              ),
+            verdict: {
+              status: "awaiting_tools",
+              outcome: outcome([]),
+              intercepted: capCalls(intercepted, toolUses.length),
             },
             notice: null,
           };
         })
         .with({ kind: "continue" }, ({ continuation }) => ({
           verdict: { status: "completed", outcome: outcome([continuation]) },
-          result: { kind: "continue" },
           notice: null,
         }))
         .with({ kind: "final" }, () => ({
           verdict: { status: "completed", outcome: outcome([]) },
-          result: { kind: "final" },
           notice: null,
         }))
         .with({ kind: "truncated" }, ({ notice }) => ({
           verdict: { status: "completed", outcome: outcome([]) },
-          result: { kind: "truncated" },
           notice,
         }))
         .with({ kind: "degrade" }, ({ reason, subtype }) => {
@@ -869,7 +853,6 @@ function decide(
               reason: degraded,
               outcome: { kind: "partial", emitted: drained.emitted, head: { ...head } },
             },
-            result: { kind: "degrade", reason: degraded },
             notice: null,
           };
         })
@@ -928,33 +911,54 @@ function classifierSubtype(
     .exhaustive();
 }
 
+/**
+ * An iteration past `open`, as an attempt stores it or as its row reads back;
+ * `intercepted` holds the positions answered without running.
+ */
+type SettledIteration =
+  | {
+      status: "awaiting_tools";
+      outcome: DrainedOutcome;
+      intercepted: ReadonlyArray<Pick<InterceptedToolCall, "position">>;
+    }
+  | { status: "completed"; outcome: DrainedOutcome }
+  | { status: "degraded"; reason: TurnDegradeReasonValue }
+  | { status: "interrupted" }
+  | { status: "failed" };
+
 /** The verdict a stored row stands for, which a retry or a late attempt returns; null while it is `open`. */
 function storedVerdict(
-  row: TurnIterationWithResults,
+  { iteration, toolResults }: TurnIterationWithResults,
   tools: ToolRegistry,
 ): LlmIterationVerdict | null {
-  return match(row.iteration)
-    .returnType<LlmIterationVerdict | null>()
+  const settled = match(iteration)
+    .returnType<SettledIteration | null>()
     .with({ status: "open" }, () => null)
-    .with(
-      { status: P.union("awaiting_tools", "completed", "degraded", "interrupted", "failed") },
-      () => verdictOf(row, tools),
-    )
+    .with({ status: "awaiting_tools" }, ({ status, outcome }) => ({
+      status,
+      outcome,
+      intercepted: toolResults.filter((result) => result.status === "synthetic"),
+    }))
+    .with({ status: "degraded" }, ({ status, degradeReason }) => ({
+      status,
+      reason: degradeReason,
+    }))
+    .with({ status: P.union("completed", "interrupted", "failed") }, (row) => row)
     .exhaustive();
+  return settled === null ? null : verdictOf(settled, tools);
 }
 
 /**
- * The verdict an iteration's row past `open` stands for. An iteration that
- * awaits its calls returns them; one whose tool round closed returns
- * `continue`, since its calls have run.
+ * The verdict a settled iteration stands for, the same to the attempt that
+ * stored it as to a retry that reads it. An iteration that awaits its calls
+ * returns them; one whose tool round closed returns `continue`, since its
+ * calls have run.
  */
-function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmIterationVerdict {
-  return match(row.iteration)
+function verdictOf(settled: SettledIteration, tools: ToolRegistry): LlmIterationVerdict {
+  return match(settled)
     .returnType<LlmIterationVerdict>()
-    .with({ status: "awaiting_tools" }, ({ outcome }) => {
-      const answered = new Set(
-        row.toolResults.filter((r) => r.status === "synthetic").map((r) => r.position),
-      );
+    .with({ status: "awaiting_tools" }, ({ outcome, intercepted }) => {
+      const answered = new Set(intercepted.map((call) => call.position));
       return {
         kind: "tools",
         calls: outcome.content
@@ -981,21 +985,13 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
           { kind: "degrade" },
           { kind: "repair", instructions: { kind: "stream_replay" } },
           (v) => {
-            throw new Error(
-              `iteration ${row.iteration.iteration} is stored with a ${v.kind} verdict`,
-            );
+            throw new Error(`a completed iteration is stored with a ${v.kind} verdict`);
           },
         )
         .exhaustive();
     })
-    .with({ status: "degraded" }, ({ degradeReason }) => ({
-      kind: "degrade",
-      reason: degradeReason,
-    }))
+    .with({ status: "degraded" }, ({ reason }) => ({ kind: "degrade", reason }))
     .with({ status: "interrupted" }, () => ({ kind: "interrupted" }))
     .with({ status: "failed" }, () => ({ kind: "turn_failed" }))
-    .with({ status: "open" }, () => {
-      throw new Error(`iteration ${row.iteration.iteration} has no stored outcome`);
-    })
     .exhaustive();
 }

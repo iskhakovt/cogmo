@@ -175,8 +175,8 @@ async function insertIdentity(): Promise<string> {
   );
   return insertedId(
     await db.execute(sql`
-      INSERT INTO user_identities (user_id, channel_id, platform_handle, is_wildcard, auto_created)
-      VALUES (${userId}, ${channelId}, 'tg-approver', false, false)
+      INSERT INTO user_identities (user_id, channel_id, platform_handle, auto_created)
+      VALUES (${userId}, ${channelId}, 'tg-approver', false)
       RETURNING id
     `),
     "identity",

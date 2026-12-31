@@ -4,6 +4,7 @@ import type { Transactor } from "../../db/index.js";
 import { OwedEventSchema } from "../../temporal/owed/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { turnFixture } from "../../test/factories.js";
+import { someoneThere } from "../../test/someone-there.js";
 import { clientAddress } from "../../transport/direct/client-address.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
@@ -99,6 +100,7 @@ function makeDeps() {
     transportStore,
     owedEvents: { record },
     relay: { wake },
+    isSomeoneThere: someoneThere(() => false),
     gateChannelTypes: new Set(["telegram"]),
   };
   return { deps, pipelineStore, runStore, agentStore, transportStore, record, wake };

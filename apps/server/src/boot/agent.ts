@@ -49,6 +49,7 @@ import { adapterModules } from "../transport/adapters/index.js";
 import type { ChannelActions } from "../transport/channel-actions.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { postPipelineActivation } from "../transport/post-pipeline-activation.js";
+import type { IsSomeoneThere } from "../transport/someone-there.js";
 import { createDbVoiceResolver } from "../voice/resolver.js";
 import type { BootstrapOptions, CoreDeps } from "./stages.js";
 import type { SessionTiming } from "./transport.js";
@@ -124,8 +125,7 @@ export interface AgentFunctionWiring {
   timing: SessionTiming;
   deliveryRouter: DeliveryRouter;
   channelActions: ChannelActions;
-  /** Whether a Web UI tab streams from this process: `WebStreamRegistry.has`. */
-  isTabOpen: (platformAddress: string) => boolean;
+  isSomeoneThere: IsSomeoneThere;
   codingServiceFactory: (conversationId: string) => CodingService;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
@@ -152,7 +152,7 @@ export function createAgentFunctions(
     timing,
     deliveryRouter,
     channelActions,
-    isTabOpen,
+    isSomeoneThere,
     codingServiceFactory,
     skillRunner,
     mcpRegistry,
@@ -171,6 +171,7 @@ export function createAgentFunctions(
     relay: owedRelay,
     agentStore: core.agentStore,
     transportStore: core.transportStore,
+    isSomeoneThere,
     resolveProvider: core.resolveProvider,
     tools,
     imageToolsLoader,
@@ -323,7 +324,7 @@ export function createAgentFunctions(
         agentStore: core.agentStore,
         transportStore: core.transportStore,
         owedEvents: core.owedEventStore,
-        isTabOpen,
+        isSomeoneThere,
         idleTimeoutMs: timing.idleTimeoutMs,
         clock: () => new Date(),
         relay: owedRelay,

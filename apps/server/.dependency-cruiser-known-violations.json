@@ -126,20 +126,6 @@
     }
   },
   {
-    "type": "dependency",
-    "from": "src/agent/provider/add-provider.ts",
-    "to": "src/setup/validate.ts",
-    "unresolvedTo": "../../setup/validate.js",
-    "dependencyTypes": [
-      "local",
-      "require"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "features-inward"
-    }
-  },
-  {
     "type": "cycle",
     "from": "src/sandbox/index.ts",
     "to": "src/sandbox/supervisor.ts",

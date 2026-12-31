@@ -9,8 +9,10 @@ import {
   FAILED_SUITE_FINDINGS,
   PARKED_PR_METADATA,
   PASSED_PRESUBMIT_VERDICT,
+  PLAN_RUN,
   parkCodingTaskAt,
   REFUSED_PRESUBMIT_VERDICT,
+  writeAsPlanRun,
 } from "../../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../../test/pglite.js";
 import { insertSandboxInstance } from "../../../test/sandbox-instance.js";
@@ -480,7 +482,7 @@ describe("DrizzleCodingStore", () => {
       expect(await tx((trx) => store.getTaskStatuses(trx, []))).toEqual([]);
     });
 
-    it("setTaskWorktreeAssignment persists branch + worktreePath atomically as JSONB", async () => {
+    it("setOwnedTaskFields persists branch + worktreePath atomically as JSONB", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -491,13 +493,13 @@ describe("DrizzleCodingStore", () => {
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
-      await tx((trx) =>
-        store.setTaskWorktreeAssignment(trx, t.id, {
+      await writeAsPlanRun(tx, store, t.id, {
+        worktreeAssignment: {
           type: "host-path",
           branch: "cogmo/abc12345",
           worktreePath: "/var/lib/cogmo/worktrees/cogmo/abc12345",
-        }),
-      );
+        },
+      });
       const reloaded = await tx((trx) => store.getTask(trx, t.id));
       expect(reloaded?.worktreeAssignment).toEqual({
         type: "host-path",
@@ -506,7 +508,7 @@ describe("DrizzleCodingStore", () => {
       });
     });
 
-    it("setTaskWorktreeAssignment is idempotent — second call replaces with the second value", async () => {
+    it("a repeated worktree assignment is idempotent — second call replaces with the second value", async () => {
       // Models the orchestrator-retry path: if `allocateTaskWorktree` runs
       // twice (first attempt persisted assignment then crashed before
       // returning), the second run derives the same branch/path from the
@@ -522,20 +524,20 @@ describe("DrizzleCodingStore", () => {
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
-      await tx((trx) =>
-        store.setTaskWorktreeAssignment(trx, t.id, {
+      await writeAsPlanRun(tx, store, t.id, {
+        worktreeAssignment: {
           type: "host-path",
           branch: "cogmo/aaaa",
           worktreePath: "/p1",
-        }),
-      );
-      await tx((trx) =>
-        store.setTaskWorktreeAssignment(trx, t.id, {
+        },
+      });
+      await writeAsPlanRun(tx, store, t.id, {
+        worktreeAssignment: {
           type: "host-path",
           branch: "cogmo/aaaa",
           worktreePath: "/p1",
-        }),
-      );
+        },
+      });
       const reloaded = await tx((trx) => store.getTask(trx, t.id));
       expect(reloaded?.worktreeAssignment).toEqual({
         type: "host-path",
@@ -544,7 +546,7 @@ describe("DrizzleCodingStore", () => {
       });
     });
 
-    it("setTaskWorktreeAssignment rejects empty branch (Zod schema)", async () => {
+    it("setOwnedTaskFields rejects an assignment with an empty branch (Zod schema)", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -555,13 +557,13 @@ describe("DrizzleCodingStore", () => {
         }),
       );
       await expect(
-        tx((trx) =>
-          store.setTaskWorktreeAssignment(trx, t.id, {
+        writeAsPlanRun(tx, store, t.id, {
+          worktreeAssignment: {
             type: "host-path",
             branch: "",
             worktreePath: "/p",
-          }),
-        ),
+          },
+        }),
       ).rejects.toThrow();
     });
 
@@ -616,7 +618,7 @@ describe("DrizzleCodingStore", () => {
       expect(blank?.failureDetail).toBeNull();
     });
 
-    it("setTaskSessionId / setTaskContainerId / setTaskPlan / attachTaskPr persist their fields", async () => {
+    it("the owning run's session, container and plan, and attachTaskPr, persist", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -626,12 +628,12 @@ describe("DrizzleCodingStore", () => {
           backend: "claude",
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "pushed");
       const containerId = await seedContainer();
 
-      await tx((trx) => store.setTaskSessionId(trx, t.id, "sess-uuid-1"));
-      await tx((trx) => store.setTaskContainerId(trx, t.id, containerId));
-      await tx((trx) => store.setTaskPlan(trx, t.id, "## Plan\n1. ..."));
+      await writeAsPlanRun(tx, store, t.id, { sessionId: "sess-uuid-1" });
+      await writeAsPlanRun(tx, store, t.id, { containerId });
+      await writeAsPlanRun(tx, store, t.id, { plan: "## Plan\n1. ..." });
+      await parkCodingTaskAt(tx, store, t.id, "pushed");
       await tx((trx) =>
         store.attachTaskPr(trx, t.id, {
           url: "https://github.com/user/repo/pull/42",
@@ -913,13 +915,13 @@ describe("DrizzleCodingStore", () => {
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
-      await tx((trx) =>
-        store.setTaskWorktreeAssignment(trx, t.id, {
+      await writeAsPlanRun(tx, store, t.id, {
+        worktreeAssignment: {
           type: "host-path",
           branch: "cogmo/abc",
           worktreePath: "/p",
-        }),
-      );
+        },
+      });
       await db.execute(
         sql`UPDATE coding_tasks SET worktree_assignment = '{"junk":true}'::jsonb WHERE id = ${t.id}`,
       );
@@ -1661,12 +1663,16 @@ describe("DrizzleCodingStore", () => {
 
     it("refuses lifecycle data on a queued task", async () => {
       const id = await seedTask();
-      expect(await violatedCheck(tx((trx) => store.setTaskPlan(trx, id, "1. step")))).toBe(
-        "chk_coding_tasks_queued_bare",
-      );
-      expect(await violatedCheck(tx((trx) => store.setTaskSessionId(trx, id, "sess")))).toBe(
-        "chk_coding_tasks_queued_bare",
-      );
+      expect(
+        await violatedCheck(
+          db.update(codingTasks).set({ plan: "1. step" }).where(eq(codingTasks.id, id)),
+        ),
+      ).toBe("chk_coding_tasks_queued_bare");
+      expect(
+        await violatedCheck(
+          db.update(codingTasks).set({ sessionId: "sess" }).where(eq(codingTasks.id, id)),
+        ),
+      ).toBe("chk_coding_tasks_queued_bare");
       const verdict = JSON.stringify(PASSED_PRESUBMIT_VERDICT);
       expect(
         await violatedCheck(
@@ -1752,13 +1758,13 @@ describe("DrizzleCodingStore", () => {
         const id = await seedDraftTask();
         await parkCodingTaskAt(tx, store, id, "planning");
         const name = (branch: string) =>
-          tx((trx) =>
-            store.setTaskWorktreeAssignment(trx, id, {
+          writeAsPlanRun(tx, store, id, {
+            worktreeAssignment: {
               type: "host-path",
               branch,
               worktreePath: "/worktrees/skills/t",
-            }),
-          );
+            },
+          });
         // The name a release without drafts derives, and another task's.
         for (const branch of [
           `cogmo/${id.replaceAll("-", "").slice(0, 12)}`,
@@ -2451,7 +2457,7 @@ describe("run-token ownership", () => {
         triggerSource: "user",
         planApprovedAt: null,
         presubmitFixPasses: 0,
-        claimedByRunId: null,
+        claimedByRunId: PLAN_RUN,
       },
     ]);
     expect(await tx((trx) => store.listTasksForCutover(trx, new Date(0)))).toEqual([]);
