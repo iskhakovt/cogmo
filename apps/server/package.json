@@ -43,8 +43,8 @@
   "dependencies": {
     "@ai-sdk/fal": "^3.0.102",
     "@ai-sdk/openai-compatible": "^3.0.112",
-    "@anthropic-ai/sdk": "^1.24.0",
-    "@aws-sdk/client-s3": "^3.1195.0",
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
     "@bufbuild/protobuf": "^2.17.0",
     "@clack/prompts": "^1.9.0",
     "@cogmo/connector-proto": "workspace:*",
@@ -93,9 +93,9 @@
     "marked": "^18.4.4",
     "micro-key-producer": "^0.11.0",
     "mime-types": "^3.0.2",
-    "mockttp": "4.7.0",
+    "mockttp": "4.8.0",
     "neverthrow": "^8.2.0",
-    "openai": "^7.80.0",
+    "openai": "^7.82.1",
     "p-retry": "^9.0.0",
     "picomatch": "^4.0.7",
     "pino": "^10.4.0",
@@ -112,7 +112,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@copilotkit/aimock": "^1.61.0",
+    "@copilotkit/aimock": "^1.62.0",
     "@electric-sql/pglite": "^0.6.4",
     "@modelcontextprotocol/server-everything": "^2026.8.31",
     "@noble/curves": "^2.5.2",
