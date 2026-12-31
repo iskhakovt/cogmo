@@ -54,10 +54,14 @@ export interface BankContents {
 export interface BankOperations {
   /** How many wait or run, waits between retries included. One accepted during the count is open. */
   open: number;
-  /** The one accepted last, whatever became of it. */
-  last: string | null;
-  /** How many Hindsight keeps, ended ones included. The same `last` and `total`: none was accepted since. */
+  /** How many Hindsight keeps, ended ones included. */
   total: number;
+  /**
+   * The ids of the newest hundred. While these and `total` stay the same, no
+   * operation was accepted: pruning an old one can make up for a new one in
+   * the total alone.
+   */
+  newest: ReadonlyArray<string>;
 }
 
 export interface DocumentText {

@@ -22,6 +22,9 @@ const PAGE = 500;
 /** How many facts are read singly at once. */
 const FACTS_AT_ONCE = 8;
 
+/** How many operations are named, the most Hindsight lists at once. */
+const NEWEST = 100;
+
 /** The statuses an operation keeps once it has one, short of an operator's retry. */
 const ENDED = ["completed", "failed", "cancelled"] as const;
 
@@ -40,7 +43,7 @@ interface SdkReply<T> {
 
 interface OperationPage {
   total: number;
-  newest: string | null;
+  ids: ReadonlyArray<string>;
 }
 
 /** `MemoryBank` over Hindsight's HTTP API. Each call is one request, or one per page. */
@@ -132,8 +135,8 @@ export class HindsightMemoryBank implements MemoryBank {
         const open = counted.total - R.sumBy(endedPages, (page) => page.total);
         // Hindsight orders them by when their transactions began, so one that
         // was slow to commit shows in the total and not as the newest.
-        const isNew = last.newest !== first.newest || last.total !== counted.total;
-        return { open: Math.max(open, isNew ? 1 : 0), last: last.newest, total: last.total };
+        const isNew = !R.isDeepEqual(last.ids, first.ids) || last.total !== counted.total;
+        return { open: Math.max(open, isNew ? 1 : 0), total: last.total, newest: last.ids };
       },
     );
   }
@@ -145,14 +148,14 @@ export class HindsightMemoryBank implements MemoryBank {
     const res = await sdk.listOperations({
       client: this.#client,
       path: { bank_id: bankId },
-      query: { limit: 1, ...(status !== null && { status }) },
+      query: { limit: status === null ? NEWEST : 1, ...(status !== null && { status }) },
     });
     if (isMissingBank(res.response?.status, res.error, bankId)) {
-      return ok({ total: 0, newest: null });
+      return ok({ total: 0, ids: [] });
     }
     return dataOf("list operations", res).map(({ total, operations }) => ({
       total,
-      newest: operations[0]?.id ?? null,
+      ids: operations.map((o) => o.id),
     }));
   }
 

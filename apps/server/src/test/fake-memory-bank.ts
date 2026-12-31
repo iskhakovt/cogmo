@@ -154,8 +154,8 @@ export class FakeMemoryBank implements MemoryBank {
   async readOperations(): Promise<Result<BankOperations, BankUnavailable>> {
     return this.#answer("list operations", () => ({
       open: this.#open,
-      last: this.#accepted === 0 ? null : `operation-${this.#accepted}`,
       total: this.#accepted,
+      newest: R.times(Math.min(this.#accepted, 100), (i) => `operation-${this.#accepted - i}`),
     }));
   }
 

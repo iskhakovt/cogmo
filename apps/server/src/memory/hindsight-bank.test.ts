@@ -151,8 +151,8 @@ describe("HindsightMemoryBank.read", () => {
     });
     expect(expectOk(await bank.readOperations("bank"))).toEqual({
       open: 0,
-      last: null,
       total: 0,
+      newest: [],
     });
     detail = "Not Found";
     expect((await bank.read("bank"))._unsafeUnwrapErr()).toEqual({
@@ -183,7 +183,12 @@ describe("HindsightMemoryBank.readOperations", () => {
     serve((url) => {
       const asked = url.searchParams.get("status");
       const matching = statuses().filter((o) => asked === null || o.status === asked);
-      return { body: { operations: matching.slice(0, 1), total: matching.length } };
+      return {
+        body: {
+          operations: matching.slice(0, Number(url.searchParams.get("limit"))),
+          total: matching.length,
+        },
+      };
     });
 
   it("counts whatever has not ended, and names the one accepted last", async () => {
@@ -195,8 +200,8 @@ describe("HindsightMemoryBank.readOperations", () => {
     );
     expect(expectOk(await bank.readOperations("bank"))).toEqual({
       open: 3,
-      last: "operation-0",
       total: 6,
+      newest: R.times(6, (i) => `operation-${i}`),
     });
   });
 
@@ -228,8 +233,8 @@ describe("HindsightMemoryBank.readOperations", () => {
     });
     expect(expectOk(await bank.readOperations("bank"))).toEqual({
       open: 1,
-      last: "second",
       total: 2,
+      newest: ["second", "first"],
     });
   });
 
@@ -243,7 +248,12 @@ describe("HindsightMemoryBank.readOperations", () => {
       if (requests === 1) return { body: { operations: [second], total: 1 } };
       const asked = url.searchParams.get("status");
       const matching = [second, first].filter((o) => asked === null || o.status === asked);
-      return { body: { operations: matching.slice(0, 1), total: matching.length } };
+      return {
+        body: {
+          operations: matching.slice(0, Number(url.searchParams.get("limit"))),
+          total: matching.length,
+        },
+      };
     });
     expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
   });
@@ -261,9 +271,32 @@ describe("HindsightMemoryBank.readOperations", () => {
     });
     expect(expectOk(await bank.readOperations("bank"))).toEqual({
       open: 1,
-      last: "newest",
       total: 2,
+      newest: ["newest", "slow"],
     });
+  });
+
+  it("counts one that was slow to commit as an old one was pruned", async () => {
+    let requests = 0;
+    const bank = await serveOperations(() => {
+      requests += 1;
+      const newest = { id: "newest", status: "completed" };
+      const slow = { id: "slow", status: "pending" };
+      const old = { id: "old", status: "completed" };
+      if (requests <= 2) return [newest, old];
+      return requests <= 5 ? [newest, slow, old] : [newest, slow];
+    });
+    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
+  });
+
+  it("counts one that was slow to commit behind the newest hundred", async () => {
+    const newer = R.times(100, (i) => ({ id: `operation-${i}`, status: "completed" }));
+    let requests = 0;
+    const bank = await serveOperations(() => {
+      requests += 1;
+      return requests <= 5 ? newer : [...newer, { id: "slow", status: "pending" }];
+    });
+    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
   });
 
   it("takes a record deleted while it counts for an open operation", async () => {
