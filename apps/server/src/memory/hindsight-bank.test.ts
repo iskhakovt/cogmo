@@ -211,7 +211,7 @@ describe("HindsightMemoryBank.readOperations", () => {
     let requests = 0;
     const bank = await serveOperations(() => {
       requests += 1;
-      return requests === 1
+      return requests <= 2
         ? [{ id: "first", status: "processing" }]
         : [
             { id: "second", status: "pending" },
@@ -221,13 +221,28 @@ describe("HindsightMemoryBank.readOperations", () => {
     expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 1, last: "second" });
   });
 
+  it("counts one accepted between an answer's total and its list", async () => {
+    // The second is accepted as the first answer is made, and the first has ended by the next.
+    let requests = 0;
+    const bank = await serve((url) => {
+      requests += 1;
+      const second = { id: "second", status: "processing" };
+      const first = { id: "first", status: requests === 1 ? "processing" : "completed" };
+      if (requests === 1) return { body: { operations: [second], total: 1 } };
+      const asked = url.searchParams.get("status");
+      const matching = [second, first].filter((o) => asked === null || o.status === asked);
+      return { body: { operations: matching.slice(0, 1), total: matching.length } };
+    });
+    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
+  });
+
   it("takes a record deleted while it counts for an open operation", async () => {
     let requests = 0;
     const bank = await serveOperations(() => {
       requests += 1;
       return [
         { id: "kept", status: "completed" },
-        ...(requests === 1 ? [{ id: "pruned", status: "completed" }] : []),
+        ...(requests <= 2 ? [{ id: "pruned", status: "completed" }] : []),
       ];
     });
     expect(expectOk(await bank.readOperations("bank")).open).toBe(1);

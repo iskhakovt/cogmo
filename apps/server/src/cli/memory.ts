@@ -338,7 +338,7 @@ function documentText(d: ReviewedDocument, source: string | null): string {
     return `  ${f.id}  ${when}  ${f.tags.join(" ") || "no tags"}\n    ${indented(f.text)}${
       f.context === null ? "" : `\n    context: ${indented(f.context)}`
     }${R.isEmpty(f.metadata) ? "" : `\n    metadata: ${JSON.stringify(f.metadata)}`}${
-      R.isEmpty(f.entities) ? "" : `\n    names: ${f.entities.join("; ")}`
+      R.isEmpty(f.entities) ? "" : `\n    names: ${JSON.stringify(f.entities)}`
     }`;
   });
   return [
