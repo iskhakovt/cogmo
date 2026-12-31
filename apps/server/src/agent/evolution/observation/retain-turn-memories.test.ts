@@ -175,13 +175,14 @@ describe("retainTurnMemories", () => {
   });
 
   it.each([
-    { whose: "the user's own", userId: "user-1", origin: ["origin:unclassed"] },
-    { whose: "the org's", userId: null, origin: ["origin:unclassed"] },
-    { whose: "another user's", userId: "user-2", origin: [] },
-  ])("tags what $whose profile without a class said: $origin", async ({ userId, origin }) => {
+    { whose: "the user's own", profile: { userId: "user-1" }, origin: ["origin:unclassed"] },
+    { whose: "the org's", profile: { userId: null }, origin: ["origin:unclassed"] },
+    { whose: "another user's", profile: { userId: "user-2" }, origin: [] },
+    { whose: "a deleted", profile: undefined, origin: [] },
+  ])("tags what $whose profile without a class said: $origin", async ({ profile, origin }) => {
     const { memory, run } = setup({
       extraction: { ...EXTRACTION, profileClass: null },
-      store: { getProfile: vi.fn().mockResolvedValue({ userId }) },
+      store: { getProfile: vi.fn().mockResolvedValue(profile) },
     });
 
     await run();

@@ -160,17 +160,18 @@ async function moveExtracted(
 }
 
 /**
- * The origin of what a turn said: the class the extraction recorded, unless its
- * profile is another user's. That user's classes say nothing about this bank's.
+ * The origin of what a turn said: the class the extraction recorded, if its
+ * profile is still there and is the user's or the org's. Another user's classes
+ * say nothing about this bank's, and a deleted profile no longer says whose it was.
  */
 function turnOrigin(
   extraction: TurnExtraction,
   speaker: Pick<Profile, "userId"> | undefined,
   fire: ObserverFire,
 ): MemoryOrigin {
-  const foreign =
-    speaker !== undefined && speaker.userId !== null && speaker.userId !== fire.userId;
-  return foreign ? { kind: "unknown" } : originOf(extraction.profileClass);
+  const known =
+    speaker !== undefined && (speaker.userId === null || speaker.userId === fire.userId);
+  return known ? originOf(extraction.profileClass) : { kind: "unknown" };
 }
 
 /**
