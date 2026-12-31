@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { McpToolDescriptor, McpToolPin, ToolSchemaSnapshot } from "./config.js";
+import * as R from "remeda";
+import type { McpToolDescriptor, PinnedToolSnapshot, ToolSchemaSnapshot } from "./config.js";
 
 /**
  * Stable SHA-256 of `{description, inputSchema}`. Object keys are recursively
@@ -15,61 +16,87 @@ export function hashToolSchema(snapshot: ToolSchemaSnapshot): string {
 
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize);
-  if (value !== null && typeof value === "object") {
-    const sorted: Record<string, unknown> = {};
-    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[k] = canonicalize((value as Record<string, unknown>)[k]);
-    }
-    return sorted;
+  if (isRecord(value)) {
+    // `fromEntries` keeps a key named `__proto__`, which an assignment would drop.
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonicalize(value[key])]),
+    );
   }
   return value;
 }
 
-export interface PinDiff {
-  /** Tools the server now exposes but we have no pin for. */
-  added: readonly McpToolDescriptor[];
-  /** Pinned tool names the server no longer exposes. */
-  removed: readonly string[];
-  /** Tools whose description or schema changed since the pin was made. */
-  mutated: ReadonlyArray<{ tool: McpToolDescriptor; pin: McpToolPin }>;
-  /** Tools whose pin is still byte-identical to what the server reports. */
-  unchanged: readonly McpToolPin[];
+/** NUL or a lone surrogate, as JSON writes them: what Postgres's `jsonb` can't hold. */
+const UNSTORABLE = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/;
+
+/**
+ * The listed tools as pins hold them. One whose definition the database can't
+ * hold is left out, so that it can't be approved, offered or called.
+ */
+export function pinnedTools(
+  tools: ReadonlyArray<McpToolDescriptor>,
+): ReadonlyArray<PinnedToolSnapshot> {
+  return tools.filter((tool) => !UNSTORABLE.test(JSON.stringify(tool))).map(pinnedTool);
+}
+
+/** A listed tool as a pin holds it. */
+export function pinnedTool({
+  name,
+  description,
+  inputSchema,
+}: McpToolDescriptor): PinnedToolSnapshot {
+  const schemaSnapshot = { description, inputSchema };
+  return { toolName: name, schemaHash: hashToolSchema(schemaSnapshot), schemaSnapshot };
 }
 
 /**
- * Diff a fresh `listTools()` against persisted pins. Pure function — no DB
- * writes; the caller decides how to apply the diff (typically: upsert added
- * + mutated as `pending`, delete removed, leave unchanged alone).
+ * What differs between the approved definition and the current one, one line
+ * per value, by its path. Characters that don't show are written as escapes,
+ * so the owner sees all that the model would read. Empty when nothing differs.
  */
-export function diffPins(
-  current: readonly McpToolDescriptor[],
-  pinned: readonly McpToolPin[],
-): PinDiff {
-  const pinsByName = new Map(pinned.map((p) => [p.toolName, p]));
-  const currentByName = new Map(current.map((t) => [t.name, t]));
+export function describeToolChange(
+  approved: ToolSchemaSnapshot,
+  current: ToolSchemaSnapshot,
+): string[] {
+  return changedLines("", canonicalize(approved), canonicalize(current));
+}
 
-  const added: McpToolDescriptor[] = [];
-  const mutated: { tool: McpToolDescriptor; pin: McpToolPin }[] = [];
-  const unchanged: McpToolPin[] = [];
-
-  for (const tool of current) {
-    const pin = pinsByName.get(tool.name);
-    if (!pin) {
-      added.push(tool);
-      continue;
-    }
-    const newHash = hashToolSchema({
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-    });
-    if (newHash !== pin.schemaHash) {
-      mutated.push({ tool, pin });
-    } else {
-      unchanged.push(pin);
-    }
+function changedLines(path: string, before: unknown, after: unknown): string[] {
+  if (JSON.stringify(before) === JSON.stringify(after)) return [];
+  if (isRecord(before) && isRecord(after)) {
+    return R.unique([...Object.keys(before), ...Object.keys(after)]).flatMap((key) =>
+      changedLines(
+        path === "" ? segment(key) : `${path}.${segment(key)}`,
+        own(before, key),
+        own(after, key),
+      ),
+    );
   }
+  return [`${visible(path)}\n  was: ${shown(before)}\n  now: ${shown(after)}`];
+}
 
-  const removed = pinned.filter((p) => !currentByName.has(p.toolName)).map((p) => p.toolName);
+/** A path's part: quoted unless it is a plain name, so that no key reads as two. */
+function segment(key: string): string {
+  return /^[\w$-]+$/.test(key) ? key : JSON.stringify(key);
+}
 
-  return { added, removed, mutated, unchanged };
+/** The key's value, or undefined when it is only inherited, as `constructor` is. */
+function own(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function shown(value: unknown): string {
+  return value === undefined ? "(not there)" : visible(JSON.stringify(value));
+}
+
+function visible(text: string): string {
+  return text.replace(
+    /[\p{C}\p{Default_Ignorable_Code_Point}]|(?! )\p{Z}/gu,
+    (c) => `\\u{${c.codePointAt(0)?.toString(16)}}`,
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

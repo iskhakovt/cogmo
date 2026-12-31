@@ -5,6 +5,7 @@ import {
   McpServerConfigSchema,
   type McpServerSpecInput,
   type McpServerStatus,
+  type McpToolPin,
 } from "../../mcp/config.js";
 import type { McpRegistry } from "../../mcp/registry.js";
 import type { TransportError } from "../transport-error.js";
@@ -20,7 +21,8 @@ import type { TransportContext } from "./context.js";
  * `mcp_invalid_config` on parse failure) and creates the row in
  * `pending` state. `approveServer` connects, snapshots tools, and flips
  * the server to `approved` in one transaction. `approveTool` /
- * `rejectTool` flip individual pin status.
+ * `rejectTool` flip individual pin status; an approval names the definition
+ * it is for, read with `getTool`, and any other is refused.
  */
 export interface McpNamespace {
   /**
@@ -41,11 +43,16 @@ export interface McpNamespace {
     platformUserHandle: string,
     serverId: string,
   ): Promise<Result<void, TransportError>>;
-  approveTool(
+  getTool(
     platformUserHandle: string,
     serverId: string,
     toolName: string,
-  ): Promise<Result<void, TransportError>>;
+  ): Promise<Result<McpToolPin, TransportError>>;
+  /** `revision` is the start of the approved definition's hash. */
+  approveTool(
+    platformUserHandle: string,
+    tool: { pinId: string; revision: string },
+  ): Promise<Result<{ toolName: string }, TransportError>>;
   rejectTool(
     platformUserHandle: string,
     serverId: string,
@@ -131,6 +138,7 @@ export function createMcp(
             code: "mcp_server_not_found",
             serverId: f.serverId,
           }))
+          .with({ code: "untrusted_stdio" }, ({ name }) => ({ code: "mcp_untrusted_stdio", name }))
           .with({ code: "connection_failed" }, (f) => ({
             code: "mcp_connection_failed",
             serverId: f.serverId,
@@ -140,15 +148,29 @@ export function createMcp(
       );
     },
 
-    async approveTool(platformUserHandle, serverId, toolName) {
+    async getTool(platformUserHandle, serverId, toolName) {
       const identity = await runInTx((tx) =>
         transportStore.resolveUser(tx, channelId, platformUserHandle),
       );
       if (!identity) return err({ code: "identity_rejected" as const });
       if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
-      const updated = await mcpRegistry.approveTool(serverId, toolName);
-      if (!updated) return err({ code: "mcp_tool_not_found" as const, serverId, toolName });
-      return ok(undefined);
+      const pin = await mcpRegistry.getTool(serverId, toolName);
+      if (!pin) return err({ code: "mcp_tool_not_found" as const, serverId, toolName });
+      return ok(pin);
+    },
+
+    async approveTool(platformUserHandle, tool) {
+      const identity = await runInTx((tx) =>
+        transportStore.resolveUser(tx, channelId, platformUserHandle),
+      );
+      if (!identity) return err({ code: "identity_rejected" as const });
+      if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
+      return match(await mcpRegistry.approveTool(tool))
+        .returnType<Result<{ toolName: string }, TransportError>>()
+        .with({ kind: "approved" }, ({ toolName }) => ok({ toolName }))
+        .with({ kind: "stale" }, ({ toolName }) => err({ code: "mcp_tool_changed", toolName }))
+        .with({ kind: "not_found" }, () => err({ code: "mcp_tool_removed" }))
+        .exhaustive();
     },
 
     async rejectTool(platformUserHandle, serverId, toolName) {

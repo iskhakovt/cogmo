@@ -78,6 +78,8 @@ const DrainResultSchema = z.object({
   withheld: z.number().int().nonnegative().default(0),
   /** Older rows omit it and read as 0. */
   deferredToFirstParty: z.number().int().nonnegative().default(0),
+  /** Rows whose classification failed, left pending. Older rows omit it and read as 0. */
+  unclassified: z.number().int().nonnegative().default(0),
 });
 
 const TurnCountsSchema = z.object({

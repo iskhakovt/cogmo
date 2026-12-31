@@ -9,9 +9,7 @@ import { createTransport } from "./transport.js";
 
 /**
  * Spawns an MCP server in some execution environment (host, container, …) and
- * returns a connection. Phase A ships only `HostRunner`. Phase B introduces
- * `ContainerRunner` for `untrusted` servers; the registry will route based on
- * a code-level trust allowlist.
+ * returns a connection. `HostRunner` is the only one.
  */
 export interface Runner {
   /**
@@ -30,10 +28,9 @@ export interface Runner {
 const CLIENT_INFO = { name: "cogmo", version: "0.1.0" } as const;
 
 /**
- * Phase A: spawn MCP servers as host subprocesses (no sandbox). Acceptable
- * because Phase A is dev-only / single-user and gated behind `/mcp` admin
- * commands the operator drives manually. Phase B introduces sandboxed
- * execution for untrusted servers — see `design/integrations/mcp.md`.
+ * Runs a stdio server as a subprocess with Cogmo's own rights, so the pool
+ * hands it only servers the owner has trusted (design/integrations/mcp.md →
+ * Trust model).
  */
 export class HostRunner implements Runner {
   async spawn(

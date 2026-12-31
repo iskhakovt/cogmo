@@ -1,4 +1,5 @@
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, ne, sql } from "drizzle-orm";
+import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import {
@@ -9,6 +10,7 @@ import {
   type McpServerStatus,
   type McpToolApprovalStatus,
   type McpToolPin,
+  type PinnedToolSnapshot,
   type ToolSchemaSnapshot,
 } from "../config.js";
 import { mcpServers, mcpServerTools } from "./schema.js";
@@ -23,6 +25,13 @@ export interface ApprovedToolPin {
   server: McpServer;
   pin: McpToolPin;
 }
+
+/** What an approval of one definition came to. */
+export type ToolApproval =
+  | { kind: "approved"; toolName: string }
+  /** The tool's definition is no longer the one the approval was for. */
+  | { kind: "stale"; toolName: string }
+  | { kind: "not_found" };
 
 export interface McpStore {
   /**
@@ -61,6 +70,9 @@ export interface McpStore {
   /** Mark a server private. Returns whether it wasn't before; the caller checks it exists. */
   markServerPrivate(tx: Transaction, id: string): Promise<boolean>;
 
+  /** Let a stdio server run. Returns whether it wasn't trusted before; the caller checks it exists. */
+  trustServer(tx: Transaction, id: string): Promise<boolean>;
+
   setServerApprovalStatus(
     tx: Transaction,
     id: string,
@@ -86,19 +98,32 @@ export interface McpStore {
   /** All pins for a server, ordered by tool name. */
   getToolPins(tx: Transaction, serverId: string): Promise<readonly McpToolPin[]>;
 
+  /** The pin of a server's tool. */
+  getToolPin(tx: Transaction, serverId: string, toolName: string): Promise<McpToolPin | undefined>;
+
   /**
-   * Update a single pin's approval status. Returns `true` if the row existed
-   * and was updated, `false` if no pin exists for `(serverId, toolName)`.
-   * Lets the caller distinguish "approved" from "silently no-oped" — Postgres
-   * reports a zero-row UPDATE as success, so the void variant would let
-   * `/mcp approve <name> <typo>` confirm to the operator with nothing changed.
+   * Approve the tool's definition whose hash starts with `revision`. Any other
+   * is left as it is: the owner approved what they were shown.
    */
-  setToolApproval(
+  approveTool(tx: Transaction, params: { pinId: string; revision: string }): Promise<ToolApproval>;
+
+  /**
+   * Hide a tool. Returns `false` if no pin exists for `(serverId, toolName)`,
+   * so that a mistyped name isn't confirmed.
+   */
+  rejectTool(tx: Transaction, serverId: string, toolName: string): Promise<boolean>;
+
+  /**
+   * Pin as `pending` every approved or pending tool that `listed` has under
+   * another definition, keeping the last approved one beside it. A rejected
+   * tool stays as it is. Returns the names of
+   * those that were approved until now.
+   */
+  recordToolChanges(
     tx: Transaction,
     serverId: string,
-    toolName: string,
-    status: McpToolApprovalStatus,
-  ): Promise<boolean>;
+    listed: ReadonlyArray<PinnedToolSnapshot>,
+  ): Promise<ReadonlyArray<string>>;
 
   /** Remove a single pin (when a tool disappears from the server's listTools). */
   deleteToolPin(tx: Transaction, serverId: string, toolName: string): Promise<void>;
@@ -109,7 +134,8 @@ export interface McpStore {
    *   1. read existing pins for `serverId`,
    *   2. for each incoming snapshot — upsert with `approvalStatus = "pending"`
    *      unless the existing pin's `schemaHash` matches (in which case the
-   *      prior approval status is preserved verbatim),
+   *      prior approval status is preserved verbatim); the approved definition
+   *      of a tool that changed stays beside the new one,
    *   3. delete pins for tool names that aren't in the incoming set,
    *   4. flip `mcp_servers.approval_status` to `"approved"`.
    *
@@ -120,11 +146,7 @@ export interface McpStore {
     tx: Transaction,
     params: {
       serverId: string;
-      snapshots: readonly {
-        toolName: string;
-        schemaHash: string;
-        schemaSnapshot: ToolSchemaSnapshot;
-      }[];
+      snapshots: ReadonlyArray<PinnedToolSnapshot>;
     },
   ): Promise<void>;
 }
@@ -178,10 +200,22 @@ export class DrizzleMcpStore implements McpStore {
       .leftJoin(mcpServerTools, eq(mcpServerTools.serverId, mcpServers.id))
       .groupBy(mcpServers.id)
       .orderBy(mcpServers.name);
+    const changed = await tx
+      .select({ serverId: mcpServerTools.serverId, toolName: mcpServerTools.toolName })
+      .from(mcpServerTools)
+      .where(
+        and(
+          eq(mcpServerTools.approvalStatus, "pending"),
+          isNotNull(mcpServerTools.approvedSnapshot),
+        ),
+      )
+      .orderBy(mcpServerTools.toolName);
+    const changedByServer = R.groupBy(changed, (c) => c.serverId);
     return rows.map((r) => ({
       ...rowToServer(r.server),
       toolCount: Number(r.toolCount),
       approvedToolCount: Number(r.approvedToolCount),
+      changedTools: (changedByServer[r.server.id] ?? []).map((c) => c.toolName),
     }));
   }
 
@@ -212,6 +246,15 @@ export class DrizzleMcpStore implements McpStore {
       .where(and(eq(mcpServers.id, id), eq(mcpServers.private, false)))
       .returning({ id: mcpServers.id });
     return marked.length > 0;
+  }
+
+  async trustServer(tx: Transaction, id: string): Promise<boolean> {
+    const trusted = await tx
+      .update(mcpServers)
+      .set({ trusted: true })
+      .where(and(eq(mcpServers.id, id), eq(mcpServers.trusted, false)))
+      .returning({ id: mcpServers.id });
+    return trusted.length > 0;
   }
 
   async setServerApprovalStatus(
@@ -259,6 +302,7 @@ export class DrizzleMcpStore implements McpStore {
             schemaHash: params.schemaHash,
             schemaSnapshot: params.schemaSnapshot,
             approvalStatus: params.approvalStatus,
+            approvedSnapshot: null,
           },
         })
         .returning(),
@@ -275,18 +319,87 @@ export class DrizzleMcpStore implements McpStore {
     return rows.map(rowToToolPin);
   }
 
-  async setToolApproval(
+  async getToolPin(
     tx: Transaction,
     serverId: string,
     toolName: string,
-    status: McpToolApprovalStatus,
-  ): Promise<boolean> {
-    const updated = await tx
+  ): Promise<McpToolPin | undefined> {
+    const rows = await tx
+      .select()
+      .from(mcpServerTools)
+      .where(and(eq(mcpServerTools.serverId, serverId), eq(mcpServerTools.toolName, toolName)));
+    return rows.map(rowToToolPin)[0];
+  }
+
+  async approveTool(
+    tx: Transaction,
+    { pinId, revision }: { pinId: string; revision: string },
+  ): Promise<ToolApproval> {
+    const rows = await tx.select().from(mcpServerTools).where(eq(mcpServerTools.id, pinId));
+    const pin = rows[0];
+    if (pin === undefined) return { kind: "not_found" };
+    const { toolName, schemaHash } = pin;
+    if (!schemaHash.startsWith(revision)) return { kind: "stale", toolName };
+    // A definition pinned since the read raises 40001, and the retry reads it.
+    await tx
       .update(mcpServerTools)
-      .set({ approvalStatus: status })
-      .where(and(eq(mcpServerTools.serverId, serverId), eq(mcpServerTools.toolName, toolName)))
-      .returning({ id: mcpServerTools.id });
-    return updated.length > 0;
+      .set({ approvalStatus: "approved", approvedSnapshot: null })
+      .where(and(eq(mcpServerTools.id, pinId), eq(mcpServerTools.schemaHash, schemaHash)));
+    return { kind: "approved", toolName };
+  }
+
+  async rejectTool(tx: Transaction, serverId: string, toolName: string): Promise<boolean> {
+    const pin = await this.getToolPin(tx, serverId, toolName);
+    if (pin === undefined) return false;
+    await tx
+      .update(mcpServerTools)
+      .set({
+        approvalStatus: "rejected",
+        // So that approving a later definition still shows what changed.
+        ...(pin.approvalStatus === "approved" && { approvedSnapshot: pin.schemaSnapshot }),
+      })
+      .where(eq(mcpServerTools.id, pin.id));
+    return true;
+  }
+
+  async recordToolChanges(
+    tx: Transaction,
+    serverId: string,
+    listed: ReadonlyArray<PinnedToolSnapshot>,
+  ): Promise<ReadonlyArray<string>> {
+    const pins = await tx
+      .select()
+      .from(mcpServerTools)
+      .where(
+        and(eq(mcpServerTools.serverId, serverId), ne(mcpServerTools.approvalStatus, "rejected")),
+      );
+    const pinned = new Map(pins.map((pin) => [pin.toolName, pin]));
+    const changed = listed.flatMap((now) => {
+      const pin = pinned.get(now.toolName);
+      return pin === undefined || pin.schemaHash === now.schemaHash ? [] : [{ now, pin }];
+    });
+    for (const { now, pin } of changed) {
+      await tx
+        .update(mcpServerTools)
+        .set({
+          schemaHash: now.schemaHash,
+          schemaSnapshot: now.schemaSnapshot,
+          approvalStatus: "pending",
+          approvedSnapshot:
+            pin.approvalStatus === "approved" ? pin.schemaSnapshot : pin.approvedSnapshot,
+        })
+        .where(
+          and(
+            eq(mcpServerTools.id, pin.id),
+            eq(mcpServerTools.approvalStatus, pin.approvalStatus),
+            eq(mcpServerTools.schemaHash, pin.schemaHash),
+          ),
+        );
+    }
+    // Pages that overlap list a tool twice.
+    return R.unique(
+      changed.filter(({ pin }) => pin.approvalStatus === "approved").map(({ pin }) => pin.toolName),
+    );
   }
 
   async deleteToolPin(tx: Transaction, serverId: string, toolName: string): Promise<void> {
@@ -299,11 +412,7 @@ export class DrizzleMcpStore implements McpStore {
     tx: Transaction,
     params: {
       serverId: string;
-      snapshots: readonly {
-        toolName: string;
-        schemaHash: string;
-        schemaSnapshot: ToolSchemaSnapshot;
-      }[];
+      snapshots: ReadonlyArray<PinnedToolSnapshot>;
     },
   ): Promise<void> {
     const existing = await tx
@@ -321,6 +430,10 @@ export class DrizzleMcpStore implements McpStore {
       // schema drift.
       const status: McpToolApprovalStatus =
         prev && prev.schemaHash === snap.schemaHash ? prev.approvalStatus : "pending";
+      const approvedSnapshot =
+        prev?.approvalStatus === "approved" && status === "pending"
+          ? prev.schemaSnapshot
+          : (prev?.approvedSnapshot ?? null);
       await tx
         .insert(mcpServerTools)
         .values({
@@ -329,6 +442,7 @@ export class DrizzleMcpStore implements McpStore {
           schemaHash: snap.schemaHash,
           schemaSnapshot: snap.schemaSnapshot,
           approvalStatus: status,
+          approvedSnapshot,
         })
         .onConflictDoUpdate({
           target: [mcpServerTools.serverId, mcpServerTools.toolName],
@@ -336,6 +450,7 @@ export class DrizzleMcpStore implements McpStore {
             schemaHash: snap.schemaHash,
             schemaSnapshot: snap.schemaSnapshot,
             approvalStatus: status,
+            approvedSnapshot,
           },
         });
     }
@@ -370,6 +485,7 @@ function rowToServer(row: typeof mcpServers.$inferSelect): McpServer {
     enabled: row.enabled,
     approvalStatus: row.approvalStatus,
     private: row.private,
+    trusted: row.trusted,
     lastConnectedAt: row.lastConnectedAt,
     lastError: row.lastError,
     createdAt: row.createdAt,
@@ -384,6 +500,7 @@ function rowToToolPin(row: typeof mcpServerTools.$inferSelect): McpToolPin {
     schemaHash: row.schemaHash,
     schemaSnapshot: row.schemaSnapshot,
     approvalStatus: row.approvalStatus,
+    approvedSnapshot: row.approvedSnapshot,
     createdAt: row.createdAt,
   };
 }
