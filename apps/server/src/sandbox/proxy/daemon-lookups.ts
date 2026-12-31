@@ -14,7 +14,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import { describeError } from "../../util/describe-error.js";
-import { rootlessFromInfo } from "../runtime.js";
+import { type DaemonInfo, daemonFromInfo } from "../runtime.js";
 import { boundedSignal } from "./http-io.js";
 import { malformed, notFound, type ProxyRejection, unavailable } from "./rejection.js";
 import { encodePath } from "./request-path.js";
@@ -218,17 +218,17 @@ export async function fetchHostPlatform(
   });
 }
 
-/** Whether the daemon runs rootless, from `name=rootless` among `GET /info`'s `SecurityOptions`. */
-export async function fetchRootless(
+/** The daemon's id and whether it runs rootless, from `GET /info`. */
+export async function fetchDaemonInfo(
   socketPath: string,
   signal: AbortSignal,
-): Promise<Result<boolean, LookupFailure>> {
+): Promise<Result<DaemonInfo, LookupFailure>> {
   const reply = await getJson(socketPath, "/info", signal);
   return reply.andThen((answer) =>
     match(answer)
-      .returnType<Result<boolean, LookupFailure>>()
+      .returnType<Result<DaemonInfo, LookupFailure>>()
       .with({ status: 200, body: { kind: "json" } }, ({ body }) =>
-        rootlessFromInfo(body.value).mapErr(({ message }) =>
+        daemonFromInfo(body.value).mapErr(({ message }) =>
           unavailable(`GET /info answered 200 with ${message}`),
         ),
       )
