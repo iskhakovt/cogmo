@@ -81,6 +81,26 @@ describe("renderTurn", () => {
     expect(quotes("prefers tea to coffee", turn.transcript)).toBe(false);
   });
 
+  it("keeps another tool's result under an id a memory read had in an earlier round", () => {
+    const round = (name: string, content: string) => [
+      row("assistant", [{ type: "tool_use", id: "t1", name, input: {} }]),
+      row("user", [{ type: "tool_result", toolUseId: "t1", content }]),
+    ];
+    const { transcript } = renderTurn(
+      [
+        row("user", "What do I drink?"),
+        ...round("memory_recall", "drinks green tea"),
+        ...round("web_search", "tea is a drink"),
+        ...round("memory_reflect", "prefers tea to coffee"),
+      ],
+      CURSOR,
+    );
+
+    expect(quotes("tea is a drink", transcript)).toBe(true);
+    expect(quotes("drinks green tea", transcript)).toBe(false);
+    expect(quotes("prefers tea to coffee", transcript)).toBe(false);
+  });
+
   it("leaves forwarded text, image labels and attachment notes out of the user's text", () => {
     const rows = [
       row("user", [

@@ -181,6 +181,7 @@ async function build(
 
   const { frozen, turnModel, view, compacted, finalize } = await prepareTurnView(deps, {
     conversationId,
+    turnId: turn.id,
     conversation,
     snapshot,
     batchSource: turn.batchSource,

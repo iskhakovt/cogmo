@@ -92,7 +92,7 @@ export async function buildTurnService(
         await deps.agentStore.stagePendingMemory(tx, {
           userId,
           profileId: profile?.id ?? null,
-          origin,
+          origin: await stagedOrigin(deps, tx, args, origin),
           content,
           ...(opts?.context !== undefined && { context: opts.context }),
           ...stagedBy(opts),
@@ -148,6 +148,22 @@ async function loadReaders(
     const readers = [readerOf(loaded), readerOf(current), ...speakingAs(origin, loaded)];
     return { readers: R.uniqueWith(readers, R.isDeepEqual), classes, origin };
   });
+}
+
+/**
+ * What a write staged now holds: the turn's origin, however its profile changed
+ * since. A run records none, so its profile is read again, and one whose class
+ * changed while it ran has no one origin.
+ */
+async function stagedOrigin(
+  deps: Pick<TurnServiceDeps, "agentStore">,
+  tx: Transaction,
+  { userId, profile, speaker }: Pick<TurnServiceArgs, "userId" | "profile" | "speaker">,
+  begun: MemoryOrigin,
+): Promise<MemoryOrigin> {
+  if (speaker.kind === "turn" || profile === undefined) return begun;
+  const now = speakerOrigin(await deps.agentStore.getProfile(tx, profile.id), userId);
+  return isSameOrigin(begun, now) ? begun : { kind: "unknown" };
 }
 
 /** A run's origin: its profile's, unless the class changed as the run was set up. */

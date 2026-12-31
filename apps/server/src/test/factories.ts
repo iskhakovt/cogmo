@@ -342,6 +342,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     }),
     getHistoryAfter: vi.fn().mockResolvedValue([]),
     listTurnMessages: vi.fn().mockResolvedValue([]),
+    confirmTurnOrigin: vi.fn().mockResolvedValue(undefined),
     recordTurnOrigin: vi.fn().mockResolvedValue(undefined),
     getTurnOrigins: vi
       .fn()

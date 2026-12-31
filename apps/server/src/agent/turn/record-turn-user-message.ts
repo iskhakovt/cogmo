@@ -59,11 +59,13 @@ export async function recordTurnUserMessage(
       // A turn with a `turns` row names its batch there.
       firstInboundMessageId: null,
     });
-    await deps.transcriptStore.recordTurnOrigin(tx, inserted.id, args.origin);
     const set = await deps.turnStore.setTurnUserMessage(tx, turn.id, args.generation, inserted.id);
     return match(set)
-      .returnType<Result<{ userMessageId: string }, RecordTurnUserMessageError>>()
-      .with({ kind: "transitioned" }, () => ok({ userMessageId: inserted.id }))
+      .returnType<Promise<Result<{ userMessageId: string }, RecordTurnUserMessageError>>>()
+      .with({ kind: "transitioned" }, async () => {
+        await deps.transcriptStore.recordTurnOrigin(tx, turn.id, args.origin);
+        return ok({ userMessageId: inserted.id });
+      })
       .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
         // Read open at the generation with no user row in this transaction a statement ago.
         throw new Error(`user row: turn ${turn.id} read ${kind}`);

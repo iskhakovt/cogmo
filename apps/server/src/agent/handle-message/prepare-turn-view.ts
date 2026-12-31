@@ -39,6 +39,7 @@ export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServi
 
 export interface PrepareTurnViewArgs {
   conversationId: string;
+  turnId: string;
   conversation: Pick<AdmittedConversation, "userId" | "profileId" | "isPrivate" | "voiceMode">;
   snapshot: TurnSnapshot;
   batchSource: TurnBatchSource;
@@ -97,7 +98,7 @@ export async function prepareTurnView(
   // of another class since brings that class's core memory into the turn, whose
   // words then have no one origin.
   await deps.runInTx((tx) =>
-    deps.agentStore.recordTurnOrigin(tx, transcript.turn.id, speakerOrigin(profile, userId)),
+    deps.agentStore.confirmTurnOrigin(tx, args.turnId, speakerOrigin(profile, userId)),
   );
   const authority = refusalsOf(turnAuthorityOf(args), frozen.turnTools);
 

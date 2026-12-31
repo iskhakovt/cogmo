@@ -130,7 +130,7 @@ async function build(
   const { userMessageId } = recorded.value;
   // An earlier attempt may have written the row under another class, whose
   // words and this one's core memory then have no one origin.
-  await deps.runInTx((tx) => deps.agentStore.recordTurnOrigin(tx, userMessageId, origin));
+  await deps.runInTx((tx) => deps.agentStore.confirmTurnOrigin(tx, turn.id, origin));
 
   const { history, summaryCutoff } = await loadTurnHistoryUnder(deps, {
     conversationId,

@@ -121,6 +121,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
   readonly listUsers = this.#users.listUsers.bind(this.#users);
 
+  readonly confirmTurnOrigin = this.#turnOrigins.confirmTurnOrigin.bind(this.#turnOrigins);
   readonly recordTurnOrigin = this.#turnOrigins.recordTurnOrigin.bind(this.#turnOrigins);
   readonly getTurnOrigins = this.#turnOrigins.getTurnOrigins.bind(this.#turnOrigins);
   readonly getTurnOriginByMessage = this.#turnOrigins.getTurnOriginByMessage.bind(

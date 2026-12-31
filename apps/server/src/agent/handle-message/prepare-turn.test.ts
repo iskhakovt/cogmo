@@ -27,7 +27,7 @@ import {
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { profiles, turnContexts, turns } from "../store/schema.js";
+import { profiles, turnContexts, turnOrigins, turns } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
 import { RECALL_UNAVAILABLE, SKILL_RESULTS_HEADER, SKILL_RESULTS_SHOWN } from "../turn-context.js";
 import { buildTurnInputs, type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
@@ -283,12 +283,12 @@ describe("prepareTurn", () => {
       turnInputs: 0,
     });
     await expect(preparationRowCounts(db)).resolves.toEqual({ ...partial, turnInputs: 1 });
-    // Its writes: the turn context's keyed insert, which recovers the stored
-    // row, and the inputs, each under the conversation's lock.
+    // Its writes: the turn's origin, the turn context's keyed insert, which
+    // recovers the stored row, and the inputs, each under the conversation's lock.
     writes.expectCalls({
       insertOrRecoverTurnContext: 1,
       insertOrRecoverTurnInputs: 1,
-      lockConversationForTurn: 2,
+      lockConversationForTurn: 3,
     });
     // The retry loads under the stored summary, so it summarizes nothing again.
     expect(prep.chat).toHaveBeenCalledTimes(1);
@@ -301,13 +301,20 @@ describe("prepareTurn", () => {
     { rerun: "under the same class", moved: null, origin: { kind: "class", name: "sealed" } },
     // Its view holds the class it began under and the one it was built under.
     { rerun: "once the profile changed class", moved: "open", origin: { kind: "unknown" } },
-  ])("has one origin when re-run $rerun: $origin.kind", async ({ moved, origin }) => {
+    {
+      rerun: "with a row older than the record",
+      moved: null,
+      legacy: true,
+      origin: { kind: "unknown" },
+    },
+  ])("has one origin when re-run $rerun: $origin.kind", async ({ moved, legacy, origin }) => {
     const prep = await turnPreparation(tx);
     await moveToClass(tx, prep, "sealed");
     prep.countTokens.mockRejectedValueOnce(httpError(503));
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question");
     await prepareTurn(prep.deps, { turnId, generation: 0 });
     if (moved !== null) await moveToClass(tx, prep, moved);
+    if (legacy === true) await db.delete(turnOrigins);
 
     expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
 
@@ -872,6 +879,25 @@ describe("prepareTurn after another attempt settled the turn", () => {
     await expect(
       tx((trx) => store.getTurnContext(trx, expectDefined(staleRow, "stale user row"))),
     ).resolves.toBeUndefined();
+  });
+
+  it("keeps the origin the other froze the turn under, once the profile changed class", async () => {
+    const prep = await turnPreparation(tx);
+    await moveToClass(tx, prep, "sealed");
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    const voiceResolver = async () => {
+      expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+      await moveToClass(tx, prep, "open");
+      return undefined;
+    };
+
+    expectOk(await prepareTurn({ ...prep.deps, voiceResolver }, { turnId, generation: 0 }));
+
+    const { userMessageId } = await readOpenTurn(tx, turnId);
+    const origin = await tx((trx) =>
+      store.getTurnOriginByMessage(trx, expectDefined(userMessageId, "user row")),
+    );
+    expect(origin).toEqual({ kind: "class", name: "sealed" });
   });
 
   it("stores no summary and counts nothing more after the other froze during its summarization call", async () => {

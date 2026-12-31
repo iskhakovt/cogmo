@@ -18,6 +18,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { MemoryOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { originColumns } from "../store/memory-origin.js";
 import { messages, steeringRules, turnOrigins } from "../store/schema.js";
 import { type ObserverRun, observerSteps, runObserver } from "./observer.js";
 import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
@@ -140,27 +141,27 @@ async function seedTurn(
   createdAt: Date = new Date(),
   origin: MemoryOrigin = { kind: "unclassed" },
 ): Promise<string> {
-  const rows = await db
-    .insert(messages)
-    .values(
-      [
-        { role: "user" as const, content: userText },
-        { role: "assistant" as const, content: reply },
-      ].map((m) => ({
-        conversationId: seeded.conversationId,
-        role: m.role,
-        content: [{ type: "text" as const, text: m.content }],
-        profileId: seeded.profileId,
-        model: "m",
-        lastInboundMessageId: cursor,
-        firstInboundMessageId: null,
-        outputTokens: -1,
-        createdAt,
-      })),
-    )
-    .returning({ id: messages.id });
-  const { id } = expectDefined(rows[0], "the user row");
-  await tx((trx) => store.recordTurnOrigin(trx, id, origin));
+  await db.insert(messages).values(
+    [
+      { role: "user" as const, content: userText },
+      { role: "assistant" as const, content: reply },
+    ].map((m) => ({
+      conversationId: seeded.conversationId,
+      role: m.role,
+      content: [{ type: "text" as const, text: m.content }],
+      profileId: seeded.profileId,
+      model: "m",
+      lastInboundMessageId: cursor,
+      firstInboundMessageId: null,
+      outputTokens: -1,
+      createdAt,
+    })),
+  );
+  await db.insert(turnOrigins).values({
+    conversationId: seeded.conversationId,
+    turnCursor: cursor,
+    ...originColumns(origin),
+  });
   return cursor;
 }
 

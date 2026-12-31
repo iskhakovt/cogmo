@@ -161,25 +161,25 @@ turn_origins (
 )
 ```
 
-Rows are only ever added: one in the transaction that writes the turn's user row, chat and pipeline stage alike, and one as the turn's view is built, under the profile it is built with. The two are the same row unless the class changed in between. A turn with several origins has none it can be given, and reads as `unknown`, as does one with no row.
+Rows are only ever added: one in the transaction that writes the turn's user row, chat and pipeline stage alike, and one as the turn's view is built, under the profile it is built with. The two are the same row unless the class changed in between. A preparation that finds no row for a user row already written adds `unknown`, since nothing says under which class that was. Each is written for the user row's cursor and for the reply's, which differ when the turn's last message was deleted first. A turn with several origins has none it can be given, and reads as `unknown`, as does one with no row.
 
 | Made from a turn | Its origin |
 |-|-|
 | A fact the Observer extracts | The turn's, read at the retain: after a hold, a retry or a restart too |
 | A row `memory_retain` stages | The turn's, copied to the `pending_memories` row |
 | A row a skill stages in a turn | The same |
-| A row a skill run outside a turn stages | Its profile's as the run was set up; `unknown` if the class changed meanwhile |
+| A row a skill run outside a turn stages | Its profile's as the run was set up; `unknown` if the class has changed by the time it stages |
 
 What a profile only heard doesn't become its own:
 
-- **Memories read back.** The Observer's prompt and its evidence check leave out the results of `memory_recall` and `memory_reflect`, so a fact another class wrote isn't extracted again as this turn's.
+- **Memories read back.** The Observer's prompt and its evidence check leave out the results of `memory_recall` and `memory_reflect`, matched to the calls of their own round, so a fact another class wrote isn't extracted again as this turn's.
 - **The turn before.** It is given as context only if both turns have the same known origin. Otherwise a pronoun could pull another class's detail into this turn's fact.
 
 | Fault | Leaves | Why it is safe |
 |-|-|-|
 | The class changes between the user row and the view, or before a retried preparation | two origins | The view may hold core memory of both, so the facts are `unknown` and reach nobody |
 | The class changes while the turn runs | the turn's recorded origin | Its tools read as the old class and the new, and stage as the old |
-| A preparation that another attempt overtook still records its class | two origins, if the class changed | Its view is thrown away, so the facts are hidden though they need not be |
+| Another attempt has overtaken a preparation | the other's origin | It records under the conversation's lock, as its other writes are made, and only while the turn is still its own |
 | The profile is deleted before the Observer runs or the drain | the recorded origin | Nothing reads the profile's class again |
 | The turn or staged row is older than the record | no origin | The fact reaches nobody. [`cogmo memory`](#repairing-older-memories-confirmed) lists it for the owner |
 

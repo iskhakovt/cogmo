@@ -1,18 +1,25 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { MemoryOrigin } from "../memory-tags.js";
 import { originColumns, originFrom } from "./memory-origin.js";
-import { messages, turnOrigins } from "./schema.js";
+import { messages, turnOrigins, turns } from "./schema.js";
 
 /** The `turn_origins` rows: whose words each turn holds. */
 export interface TurnOriginStore {
   /**
-   * Record an origin of the turn whose user row this is, once however often it
-   * is asked. A turn that records two different ones has no one origin.
+   * Record whose words a turn holds as its user row is written, once however
+   * often it is asked. A turn that records two different ones has no one origin.
    */
-  recordTurnOrigin(tx: Transaction, userMessageId: string, origin: MemoryOrigin): Promise<void>;
+  recordTurnOrigin(tx: Transaction, turnId: string, origin: MemoryOrigin): Promise<void>;
+
+  /**
+   * Record the origin a turn is prepared under. One whose user row came without
+   * an origin, before origins were recorded, records `unknown` beside it:
+   * nothing says under which class that row was written.
+   */
+  confirmTurnOrigin(tx: Transaction, turnId: string, origin: MemoryOrigin): Promise<void>;
 
   /** Each cursor's origin; `unknown` for one with no row, or with several. */
   getTurnOrigins(
@@ -26,33 +33,23 @@ export interface TurnOriginStore {
 }
 
 export class DrizzleTurnOriginStore implements TurnOriginStore {
-  async recordTurnOrigin(
-    tx: Transaction,
-    userMessageId: string,
-    origin: MemoryOrigin,
-  ): Promise<void> {
-    const turn = single(
-      await tx
-        .select({
-          conversationId: messages.conversationId,
-          turnCursor: messages.lastInboundMessageId,
-        })
-        .from(messages)
-        .where(eq(messages.id, userMessageId)),
-    );
-    await tx
-      .insert(turnOrigins)
-      .values({ ...turn, ...originColumns(origin) })
-      .onConflictDoUpdate({
-        target: [
-          turnOrigins.conversationId,
-          turnOrigins.turnCursor,
-          turnOrigins.origin,
-          turnOrigins.profileClass,
-        ],
-        // A no-op SET: the row is there already.
-        set: { turnCursor: turn.turnCursor },
-      });
+  async recordTurnOrigin(tx: Transaction, turnId: string, origin: MemoryOrigin): Promise<void> {
+    await insertOrigins(tx, await cursorsOf(tx, turnId), [origin]);
+  }
+
+  async confirmTurnOrigin(tx: Transaction, turnId: string, origin: MemoryOrigin): Promise<void> {
+    const turn = await cursorsOf(tx, turnId);
+    const recorded = await tx
+      .select({ id: turnOrigins.id })
+      .from(turnOrigins)
+      .where(
+        and(
+          eq(turnOrigins.conversationId, turn.conversationId),
+          eq(turnOrigins.turnCursor, turn.userRow),
+        ),
+      )
+      .limit(1);
+    await insertOrigins(tx, turn, recorded.length > 0 ? [origin] : [origin, { kind: "unknown" }]);
   }
 
   async getTurnOrigins(
@@ -97,4 +94,50 @@ function onlyOrigin(
 ): MemoryOrigin {
   const [only, ...others] = rows;
   return only === undefined || others.length > 0 ? { kind: "unknown" } : originFrom(only);
+}
+
+interface TurnCursors {
+  conversationId: string;
+  userRow: string;
+  /** The reply's: later than the user row's when the turn's last inbound was deleted first. */
+  reply: string;
+}
+
+async function cursorsOf(tx: Transaction, turnId: string): Promise<TurnCursors> {
+  const { conversationId, userRow, inboundIds } = single(
+    await tx
+      .select({
+        conversationId: messages.conversationId,
+        userRow: messages.lastInboundMessageId,
+        inboundIds: turns.inboundIds,
+      })
+      .from(turns)
+      .innerJoin(messages, eq(messages.id, turns.userMessageId))
+      .where(eq(turns.id, turnId)),
+  );
+  return { conversationId, userRow, reply: inboundIds.at(-1) ?? userRow };
+}
+
+async function insertOrigins(
+  tx: Transaction,
+  { conversationId, userRow, reply }: TurnCursors,
+  origins: ReadonlyArray<MemoryOrigin>,
+): Promise<void> {
+  await tx
+    .insert(turnOrigins)
+    .values(
+      R.unique([userRow, reply]).flatMap((turnCursor) =>
+        origins.map((origin) => ({ conversationId, turnCursor, ...originColumns(origin) })),
+      ),
+    )
+    .onConflictDoUpdate({
+      target: [
+        turnOrigins.conversationId,
+        turnOrigins.turnCursor,
+        turnOrigins.origin,
+        turnOrigins.profileClass,
+      ],
+      // A no-op SET: the row is there already.
+      set: { turnCursor: sql`excluded.turn_cursor` },
+    });
 }

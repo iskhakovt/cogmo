@@ -142,6 +142,33 @@ describe("buildTurnService", () => {
     expect(agentStore.getTurnOriginByMessage).not.toHaveBeenCalled();
   });
 
+  it("stages a run's origin as unknown when the class changes before the write, and keeps a turn's", async () => {
+    for (const [speaker, origin] of [
+      [{ kind: "run" }, { kind: "unknown" }],
+      [{ kind: "turn", userMessageId: "message-1" }, { kind: "unclassed" }],
+    ] as const) {
+      const { deps, agentStore, profile } = await harness();
+      const begun = { ...profile, profileClass: null };
+      vi.mocked(agentStore.getProfile).mockResolvedValue(begun);
+      vi.mocked(agentStore.getTurnOriginByMessage).mockResolvedValue({ kind: "unclassed" });
+      const service = await buildTurnService(deps, {
+        userId: "user-7",
+        profile: begun,
+        ...noNamespaces,
+        speaker,
+      });
+      vi.mocked(agentStore.getProfile).mockResolvedValue({ ...profile, profileClass: "intimate" });
+
+      await service.memory.stageRetain("a fact");
+
+      const [, row] = expectDefined(
+        vi.mocked(agentStore.stagePendingMemory).mock.calls[0],
+        "the staged row",
+      );
+      expect(row.origin).toEqual(origin);
+    }
+  });
+
   it("reads what a grant admits once the turn loaded it", async () => {
     const { deps, agentStore, memory, profile } = await harness();
     const current = { ...profile, memoryScope: granted };

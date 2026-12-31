@@ -5,7 +5,7 @@ import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { MemoryOrigin } from "../memory-tags.js";
-import { messages, turnOrigins } from "./schema.js";
+import { messages, turnOrigins, turns } from "./schema.js";
 import { DrizzleTurnOriginStore } from "./turn-origins.js";
 
 const SEALED: MemoryOrigin = { kind: "class", name: "sealed" };
@@ -25,8 +25,8 @@ afterAll(() => close());
 
 type Seeded = Awaited<ReturnType<typeof seedConversation>>;
 
-/** A user row on a fresh cursor. */
-async function turn({ conversationId, stamp }: Seeded) {
+/** A turn whose user row is on a fresh cursor, and its reply on `reply` where a later inbound was deleted. */
+async function turn({ conversationId, stamp }: Seeded, reply?: string) {
   const cursor = randomUUID();
   const [row] = await db
     .insert(messages)
@@ -39,7 +39,23 @@ async function turn({ conversationId, stamp }: Seeded) {
       outputTokens: -1,
     })
     .returning({ id: messages.id });
-  return { conversationId, cursor, userMessageId: expectDefined(row, "row").id };
+  const userMessageId = expectDefined(row, "row").id;
+  const [admitted] = await db
+    .insert(turns)
+    .values({
+      executionKey: `turn-${cursor}`,
+      conversationId,
+      status: "failed",
+      failureKind: "internal",
+      batchSource: "user",
+      inboundIds: [cursor, ...(reply === undefined ? [] : [reply])],
+      deferredIds: [],
+      settlementWake: "none",
+      userMessageId,
+      pauses: 0,
+    })
+    .returning({ id: turns.id });
+  return { conversationId, cursor, userMessageId, turnId: expectDefined(admitted, "turn").id };
 }
 
 describe("DrizzleTurnOriginStore", () => {
@@ -58,14 +74,12 @@ describe("DrizzleTurnOriginStore", () => {
     },
   ])("reads a turn that recorded $recorded as $read.kind", async ({ origins, read }) => {
     const conversation = await seedConversation(tx);
-    const { conversationId, cursor, userMessageId } = await turn(conversation);
+    const { conversationId, cursor, userMessageId, turnId } = await turn(conversation);
     const other = await turn(conversation);
-    await tx((trx) =>
-      store.recordTurnOrigin(trx, other.userMessageId, { kind: "class", name: "other" }),
-    );
+    await tx((trx) => store.recordTurnOrigin(trx, other.turnId, { kind: "class", name: "other" }));
 
     for (const origin of origins) {
-      await tx((trx) => store.recordTurnOrigin(trx, userMessageId, origin));
+      await tx((trx) => store.recordTurnOrigin(trx, turnId, origin));
     }
 
     const absent = randomUUID();
@@ -76,6 +90,42 @@ describe("DrizzleTurnOriginStore", () => {
         [absent, UNKNOWN],
       ]),
     );
+    expect(await tx((trx) => store.getTurnOriginByMessage(trx, userMessageId))).toEqual(read);
+  });
+
+  it("labels a reply on a later cursor with its own turn, not with one that failed there", async () => {
+    const conversation = await seedConversation(tx);
+    const failed = await turn(conversation);
+    const next = await turn(conversation, failed.cursor);
+    await tx((trx) => store.recordTurnOrigin(trx, failed.turnId, UNCLASSED));
+
+    await tx((trx) => store.recordTurnOrigin(trx, next.turnId, SEALED));
+
+    const origins = await tx((trx) =>
+      store.getTurnOrigins(trx, conversation.conversationId, [next.cursor, failed.cursor]),
+    );
+    expect(origins).toEqual(
+      new Map<string, MemoryOrigin>([
+        [next.cursor, SEALED],
+        [failed.cursor, UNKNOWN],
+      ]),
+    );
+  });
+
+  it.each([
+    { recorded: "the same origin", origins: [SEALED], read: SEALED },
+    { recorded: "another", origins: [UNCLASSED], read: UNKNOWN },
+    // Its user row is older than the record.
+    { recorded: "none", origins: [], read: UNKNOWN },
+  ])("confirms a turn that recorded $recorded as $read.kind", async ({ origins, read }) => {
+    const { turnId, userMessageId } = await turn(await seedConversation(tx));
+    for (const origin of origins) {
+      await tx((trx) => store.recordTurnOrigin(trx, turnId, origin));
+    }
+
+    await tx((trx) => store.confirmTurnOrigin(trx, turnId, SEALED));
+    await tx((trx) => store.confirmTurnOrigin(trx, turnId, SEALED));
+
     expect(await tx((trx) => store.getTurnOriginByMessage(trx, userMessageId))).toEqual(read);
   });
 

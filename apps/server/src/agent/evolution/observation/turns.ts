@@ -6,7 +6,7 @@
 
 import * as R from "remeda";
 import { isTurnRowContent } from "../../../llm/content.js";
-import type { TextBlock } from "../../../llm/types.js";
+import type { TextBlock, ToolUseBlock } from "../../../llm/types.js";
 import { MEMORY_READ_TOOLS } from "../../memory-tools.js";
 import type { TurnMessage } from "../../store/index.js";
 import type { StoredContent, StoredMessage } from "../../stored-content.js";
@@ -45,20 +45,24 @@ function isTurnRow(row: TurnMessage): boolean {
  * would come to have been said here, under this turn's origin.
  */
 function withoutMemoryReads(rows: ReadonlyArray<TurnMessage>): ReadonlyArray<StoredMessage> {
-  const reads = new Set(
-    rows
-      .flatMap((r) => (typeof r.content === "string" ? [] : r.content))
-      .filter((b) => b.type === "tool_use")
-      .filter((b) => MEMORY_READ_TOOLS.has(b.name))
-      .map((b) => b.id),
-  );
-  return rows.map((r) => ({
-    role: r.role,
-    content:
-      typeof r.content === "string"
-        ? r.content
-        : r.content.filter((b) => b.type !== "tool_result" || !reads.has(b.toolUseId)),
-  }));
+  return rows.map(({ role, content }, i) => {
+    if (typeof content === "string") return { role, content };
+    // A provider may give a later round's call an id an earlier one had.
+    const calls = memoryReadIds(R.findLast(rows.slice(0, i), (r) => toolCallsOf(r).length > 0));
+    return {
+      role,
+      content: content.filter((b) => b.type !== "tool_result" || !calls.has(b.toolUseId)),
+    };
+  });
+}
+
+function toolCallsOf({ content }: TurnMessage): ToolUseBlock[] {
+  return typeof content === "string" ? [] : content.filter((b) => b.type === "tool_use");
+}
+
+function memoryReadIds(round: TurnMessage | undefined): ReadonlySet<string> {
+  const calls = round === undefined ? [] : toolCallsOf(round);
+  return new Set(calls.filter((b) => MEMORY_READ_TOOLS.has(b.name)).map((b) => b.id));
 }
 
 export function renderTurn(rows: ReadonlyArray<TurnMessage>, cursor: string): RenderedTurn {
