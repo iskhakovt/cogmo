@@ -229,6 +229,26 @@ describe("prepareStageTurn", () => {
     expect(origin).toEqual({ kind: "class", name: "sealed" });
   });
 
+  it.each([
+    { rerun: "under the same class", moved: null, origin: { kind: "class", name: "sealed" } },
+    // Its view holds the class it began under and the one it was built under.
+    { rerun: "once the profile changed class", moved: "open", origin: { kind: "unknown" } },
+  ])("has one origin when re-run $rerun: $origin.kind", async ({ moved, origin }) => {
+    const { deps, turnId, prep } = await openStage();
+    await moveToClass(tx, prep, "sealed");
+    prep.countTokens.mockRejectedValueOnce(httpError(503));
+    expect((await prepareStageTurn(deps, { turnId, generation: 0 })).isErr()).toBe(true);
+    if (moved !== null) await moveToClass(tx, prep, moved);
+
+    expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));
+
+    const { userMessageId } = await readOpenTurn(tx, turnId);
+    const read = await tx((trx) =>
+      store.getTurnOriginByMessage(trx, expectDefined(userMessageId, "user row")),
+    );
+    expect(read).toEqual(origin);
+  });
+
   it("recalls no memory, and pushes nothing", async () => {
     const { deps, turnId, prep } = await openStage();
     expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));

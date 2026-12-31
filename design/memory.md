@@ -179,6 +179,7 @@ What a profile only heard doesn't become its own:
 |-|-|-|
 | The class changes between the user row and the view, or before a retried preparation | two origins | The view may hold core memory of both, so the facts are `unknown` and reach nobody |
 | The class changes while the turn runs | the turn's recorded origin | Its tools read as the old class and the new, and stage as the old |
+| A preparation that another attempt overtook still records its class | two origins, if the class changed | Its view is thrown away, so the facts are hidden though they need not be |
 | The profile is deleted before the Observer runs or the drain | the recorded origin | Nothing reads the profile's class again |
 | The turn or staged row is older than the record | no origin | The fact reaches nobody. [`cogmo memory`](#repairing-older-memories-confirmed) lists it for the owner |
 

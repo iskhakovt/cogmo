@@ -124,9 +124,13 @@ async function build(
     model: profile.model,
     summarizationModel: profile.summarizationModel ?? profile.model,
   };
-  const recorded = await recordPrompt(deps, turn, prompt, snapshot, speakerOrigin(profile, userId));
+  const origin = speakerOrigin(profile, userId);
+  const recorded = await recordPrompt(deps, turn, prompt, snapshot, origin);
   if (recorded.isErr()) return { kind: "turn_failed" };
   const { userMessageId } = recorded.value;
+  // An earlier attempt may have written the row under another class, whose
+  // words and this one's core memory then have no one origin.
+  await deps.runInTx((tx) => deps.agentStore.recordTurnOrigin(tx, userMessageId, origin));
 
   const { history, summaryCutoff } = await loadTurnHistoryUnder(deps, {
     conversationId,

@@ -382,8 +382,8 @@ export async function retainClassifiedPending(
  * distinguishable from turn extractions; `metadata.skill` names the
  * skill on a `skill` row.
  *
- * Each row's origin is its staging profile's, whichever profile the drain
- * fires under. One of unknown origin is retained without an origin tag, which
+ * Each row keeps the origin recorded when it was staged, whichever profile the
+ * drain fires under. One of unknown origin is retained without an origin tag, which
  * hides it from every profile.
  */
 export function buildRetainItems(rows: ReadonlyArray<ClassifiedRow>): RetainBatchItem[] {
