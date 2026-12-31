@@ -225,6 +225,7 @@ interface TestDeps extends Omit<ExtractionDeps, "store"> {
 
 /** The observation row of the turn the tests apply. */
 const TURN_ID = "turn-observation-1";
+const FIRST_MESSAGE_ID = "message-1";
 
 function mockExtractionDeps(
   chatTypedResponse: { corrections: Array<Record<string, unknown>> },
@@ -278,6 +279,7 @@ async function extractAndApply(
   );
   return applyCorrections(FAKE_TX, corrections, {
     turnObservationId: TURN_ID,
+    firstMessageId: FIRST_MESSAGE_ID,
     saidAt: SAID_AT,
     scope,
     activeChannelTypes: deps.activeChannelTypes,
@@ -581,7 +583,7 @@ describe("extractTurnCorrections and applyCorrections", () => {
       expect(result).toMatchObject({ contradictions: 1, reset: 1, retired: 0, extracted: 0 });
       expect(deps.store.contradictLearningRule).toHaveBeenCalledWith(expect.anything(), {
         id: "learning",
-        turnObservationId: TURN_ID,
+        firstMessageId: FIRST_MESSAGE_ID,
         saidAt: SAID_AT,
       });
       expect(deps.store.upsertCorrection).not.toHaveBeenCalled();
