@@ -17,8 +17,9 @@ export type ActivateShownVersionError =
 
 /**
  * Activate the definition version whose preview the owner accepted, the only
- * way one becomes active. Accepting it again changes nothing, and doesn't undo
- * a later activation.
+ * way one becomes active. Accepting it again changes nothing while it is
+ * active, and is refused once another version was defined or activated, until
+ * the versions stand as they did when it was shown (design/pipelines.md).
  */
 export async function activateShownVersion(
   deps: {
