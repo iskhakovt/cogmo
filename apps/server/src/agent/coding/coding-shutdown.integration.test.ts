@@ -312,7 +312,7 @@ async function settlements(workflowId: string, activity: string): Promise<unknow
 
 /**
  * The task failed as a lost run, recorded and announced to its stream once,
- * and nothing of it is left. The session's container is gone before the
+ * and only its tree is left. The session's container is gone before the
  * teardown starts, which removes the task's containers itself.
  */
 async function expectTerminated(run: string, taskId: string, activity: string): Promise<void> {

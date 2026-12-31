@@ -630,7 +630,7 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 | An operator terminates a lane | owned, or parked with its trigger spent | a terminated lane reports nothing. `[residual]` the slot is held until `cogmo coding cancel` |
 | A restart between a create and its session, or during verify | `failed: sandbox_not_released`; the plan session replaces the container instead | no exec ever runs in a container boot's reconcile is killing |
 | No coding sandbox is configured | nothing new is admitted | the activities that need only the database stay registered, so a run that starts fails its task at its first sandbox activity and still sends its notice. `[residual]` The exit pushes no work, since the salvage needs a container |
-| The exit's release is `unconfirmed`, or an exit activity runs out of attempts | `failed`, announced | `[residual]` the tree isn't salvaged, and the container goes to the reaper |
+| The exit's release is `unconfirmed`, or an exit activity runs out of attempts | `failed`, announced | `[residual]` the tree may not be salvaged, and the container goes to the reaper |
 | `parkPlan`'s last result lost after its commit | `awaiting_approval` | the exit sends the plan's notice. `[residual]` if a successor took the task and it has already ended, the exit reads that end as its own and removes the successor's containers |
 | The relay or Temporal is down after a hand-off | parked, the event `pending` | sent once Temporal is back |
 | The dispatcher refuses an owed trigger | parked, the event `refused` | `[residual]` the slot is held until `cogmo events owed retry` or `cogmo coding cancel`; the `events:owed` check warns |

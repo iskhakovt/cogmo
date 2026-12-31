@@ -61,10 +61,7 @@ export interface TeardownWorktreeOpts {
   publishedTreeSha: string | null;
   /** Task UUID — the salvage containers' lineage label, the WIP commit and ref. */
   taskId: string;
-  /**
-   * GitHub identity for the WIP push. Without one no push container is
-   * created: a clean tree is still removed, any other stays on disk.
-   */
+  /** GitHub identity for the WIP push. Without one no push container is created. */
   identity?: GitHubIdentity;
   sandbox: SalvageSandbox;
   /** The task's image, which has the git the session used. */
