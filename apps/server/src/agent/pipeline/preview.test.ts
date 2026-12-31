@@ -50,7 +50,9 @@ describe("renderPipelinePreview", () => {
     const preview = renderPipelinePreview(
       withFirstStage({ tools: ["mcp__github__*", "mcp__work__calendar.list"] }),
     );
-    expect(preview).toContain("Tools: mcp__github__* (Cogmo's own only), mcp__work__calendar.list");
+    expect(preview).toContain(
+      "Tools: mcp__github__* (Cogmo's own only), mcp__work__calendar.list\n",
+    );
   });
 
   it("names the tools a stage without a list gets", () => {

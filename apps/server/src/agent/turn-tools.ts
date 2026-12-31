@@ -12,8 +12,14 @@
 import * as R from "remeda";
 import { z } from "zod";
 import type { JsonSchema } from "../llm/types.js";
-import { TOOL_SOURCES } from "./tool-matchers.js";
-import { reject, TOOL_RETRY_CLASSES, type ToolHandler, ToolRegistry } from "./tools.js";
+import { isReservedFromSkills, TOOL_SOURCES, type ToolSource } from "./tool-matchers.js";
+import {
+  reject,
+  TOOL_RETRY_CLASSES,
+  type ToolHandler,
+  ToolRegistry,
+  type ToolSpec,
+} from "./tools.js";
 
 function isObjectJsonSchema(value: unknown): value is JsonSchema {
   return R.isPlainObject(value) && value.type === "object";
@@ -34,7 +40,7 @@ const FrozenToolSpecSchema = z.object({
   invocationBudget: z.number().int().positive().exactOptional(),
   // Absent in a table frozen before the class existed, which reads as `once`.
   retry: z.enum(TOOL_RETRY_CLASSES).exactOptional(),
-  // Whose tool it is. Absent in a table frozen before it was kept, which any source answers.
+  // Whose tool it is. Absent in a table frozen before it was kept.
   source: z.enum(TOOL_SOURCES).exactOptional(),
 });
 
@@ -78,7 +84,7 @@ export function bindFrozenTools(table: string, live: ToolRegistry): ToolRegistry
   const registry = new ToolRegistry();
   for (const { source, ...spec } of z.array(FrozenToolSpecSchema).parse(JSON.parse(table))) {
     const named = live.get(spec.name);
-    const found = source === undefined || (named?.source ?? "cogmo") === source ? named : undefined;
+    const found = named !== undefined && answers(named, spec.name, source) ? named : undefined;
     const retry = spec.retry ?? "once";
     const liveSpec = retry !== "once" && found?.retry === "once" ? undefined : found;
     registry.register({
@@ -91,6 +97,14 @@ export function bindFrozenTools(table: string, live: ToolRegistry): ToolRegistry
     });
   }
   return registry;
+}
+
+/** Whether a live tool is of the frozen one's source, as far as an older table tells. */
+function answers(live: ToolSpec, name: string, frozen: ToolSource | undefined): boolean {
+  const source = live.source ?? "cogmo";
+  return frozen === undefined
+    ? !(source === "skill" && isReservedFromSkills(name))
+    : source === frozen;
 }
 
 function unavailable(name: string): ToolHandler {

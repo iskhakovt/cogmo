@@ -75,7 +75,8 @@ export function pipelineCli(io: CliIo, loadDeps: LoadDeps<PipelineCliDeps>) {
 
 /**
  * 0 once the preview is printed or the version is active; 1 for a pipeline or
- * version that isn't there, or a code of another preview.
+ * version that isn't there, or, for a version that isn't active, a code of
+ * another preview.
  */
 async function activate(
   args: { name: string; revision: number | undefined; code: string | undefined },

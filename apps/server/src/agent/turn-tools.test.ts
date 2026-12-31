@@ -123,6 +123,20 @@ describe("bindFrozenTools", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it("lets no skill stand in for a built-in in a table frozen without sources", async () => {
+    const table = freezeToolTable(registryOf(generateImage));
+    const older = z
+      .array(z.looseObject({ source: z.string() }).transform(({ source: _, ...rest }) => rest))
+      .parse(JSON.parse(table));
+    const bind = (live: ToolSpec) =>
+      expectDefined(
+        bindFrozenTools(JSON.stringify(older), registryOf(live)).get("generate_image"),
+        "generate_image",
+      ).handler({ prompt: "a cat" }, service);
+    expect((await bind({ ...generateImage, source: "skill" })).isErr()).toBe(true);
+    expect((await bind(generateImage)).isOk()).toBe(true);
+  });
+
   it("keeps a frozen tool's source", () => {
     const skill: ToolSpec = { ...echo, source: "skill" };
     const bound = bindFrozenTools(freezeToolTable(registryOf(skill)), registryOf(skill));
