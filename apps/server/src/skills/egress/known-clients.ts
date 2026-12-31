@@ -1,7 +1,7 @@
 /**
  * The Python modules and calls a skill would lose, or have to change, with
- * the egress proxy as its one way out (design/skills.md → Egress proxy →
- * Checking the live skills). One row each: a new one is a line here.
+ * the egress proxy as its one way out (design/skills-egress.md → Egress proxy →
+ * One path). One row each: a new one is a line here.
  */
 
 /** Why the proxy does not carry a client's traffic. */

@@ -11,7 +11,7 @@ import type { EgressCa, EgressProxy, EgressProxyEnd } from "./proxy.js";
 import type { EgressProxyLock, HeldProxyLock } from "./proxy-lock.js";
 
 /**
- * The listener's life in `cogmo serve` (design/skills.md → Egress proxy → One
+ * The listener's life in `cogmo serve` (design/skills-egress.md → Egress proxy → One
  * path → Listener state): one proxy per database, run by whoever holds the
  * proxy lock, its state published for other processes.
  */

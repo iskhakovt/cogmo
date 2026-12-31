@@ -181,7 +181,7 @@ async function recordExecuted(
  * `outcome`, or in place of an error of the skill's own what its requests failed
  * for: `credential_unavailable` when the proxy had no value for a bound secret,
  * `egress_unavailable` when the proxy is down. A skill sees either only as failed
- * requests, whatever it raises for them (design/skills.md → Run failures).
+ * requests, whatever it raises for them (design/skills-runs.md → Run failures).
  */
 async function blameEgress(
   egress: RunEgress | undefined,

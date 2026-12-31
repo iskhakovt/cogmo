@@ -9,7 +9,7 @@ import { abortable } from "../../util/abortable.js";
 
 /**
  * The advisory lock whose holder runs the database's one egress proxy
- * (design/skills.md → Egress proxy → Proxy holder). Beside
+ * (design/skills-egress.md → Egress proxy → Proxy holder). Beside
  * `BOOTSTRAP_LOCK_KEY`, outside the int4 range `hashtext` keys occupy.
  */
 export const EGRESS_PROXY_LOCK_KEY = 427_070_811_505;

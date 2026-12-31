@@ -2,7 +2,7 @@
  * Which observation failures the turn caused. The provider layer fails by
  * throwing; the Observer converts a throw to a value here, once, and only
  * when the turn caused it, so that only a turn-caused failure is counted on
- * the turn's row (design/observation.md → Slices 1a and 2a). Anything else
+ * the turn's row (design/observation.md → Which failures count). Anything else
  * thrown by the extraction (the rules read, the prompt build or the provider
  * call: an outage, a rate limit, an expired key, an unknown model, a 4xx no
  * rule places, bugs included) is returned as `extraction_unavailable`, and a

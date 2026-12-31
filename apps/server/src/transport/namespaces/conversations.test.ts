@@ -127,6 +127,22 @@ describe("conversations.getMessages", () => {
     expect(res._unsafeUnwrapErr()).toMatchObject({ code: "access_denied" });
   });
 
+  it("returns access_denied for the caller's own non-private conversation", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi
+        .fn()
+        .mockResolvedValue({ id: "c1", userId: "user-1", profileId: "p", isPrivate: false }),
+      listMessages: vi.fn().mockResolvedValue([]),
+    });
+    const { conversations } = setup({ agentStore });
+    const res = await conversations.getMessages("handle", "c1");
+    expect(res._unsafeUnwrapErr()).toMatchObject({
+      code: "access_denied",
+      reason: expect.stringContaining("non-private"),
+    });
+    expect(agentStore.listMessages).not.toHaveBeenCalled();
+  });
+
   it("flattens content to text and drops tool-only turns", async () => {
     const agentStore = mockAgentStore({
       getConversation: vi

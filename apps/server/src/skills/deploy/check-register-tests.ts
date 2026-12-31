@@ -26,7 +26,7 @@ interface TestedSkill {
   atMain: boolean;
 }
 
-/** Why register's tests refuse a tip (design/skills.md → Register-time tests → Outcomes). */
+/** Why register's tests refuse a tip (design/skills-deploy.md → Register-time tests → Outcomes). */
 export type RegisterTestsRejection =
   /** The suite's findings, terminal for the tip. */
   | { kind: "tests_failed"; findings: readonly SkillFinding[] }
@@ -39,7 +39,7 @@ type TestsPlan =
   | { kind: "run"; tests: SkillTests; files: SkillTestsRequest["files"] };
 
 /**
- * The first row of design/skills.md → Register-time tests → Which registers
+ * The first row of design/skills-deploy.md → Register-time tests → Which registers
  * run the suite that applies. `testRunner` is the check reply's.
  */
 function planTests(

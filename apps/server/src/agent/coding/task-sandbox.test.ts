@@ -1,11 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { fakeCodingSandbox } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CodingStore } from "./store/index.js";
 import {
   buildWorktreeSpec,
   releaseTaskSandbox,
   taskSessionSpec,
+  tryResumeTaskSandbox,
   type VerifySession,
   verifySessionSpec,
 } from "./task-sandbox.js";
@@ -28,6 +30,11 @@ describe("buildWorktreeSpec", () => {
       /needs a host-path assignment, got git-remote/,
     );
   });
+});
+
+const NOW = new Date("2026-01-01T00:00:00Z");
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 // --- taskSessionSpec ---------------------------------------------------------
@@ -82,6 +89,17 @@ describe("taskSessionSpec", () => {
     expect(spec.homeVolume).toEqual({ volumeName: `cogmo-task-home-${TASK_ID}` });
   });
 
+  it("keeps the container past a late start of the longest CLI session, then for the idle TTL", () => {
+    vi.useFakeTimers({ now: NOW });
+    const spec = specFor({
+      type: "host-path",
+      branch: "cogmo/abc12345",
+      worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
+    });
+
+    expect(spec.expiresAt).toEqual(new Date(NOW.getTime() + 40 * 60_000 + 60_000));
+  });
+
   it("gives the coding session the Docker socket", () => {
     const spec = specFor({
       type: "host-path",
@@ -90,6 +108,18 @@ describe("taskSessionSpec", () => {
     });
 
     expect(spec.dockerSocket).toBe(true);
+  });
+});
+
+describe("tryResumeTaskSandbox", () => {
+  it("resumes only a container that outlives a CLI session", async () => {
+    const { sandbox, setResumable } = fakeCodingSandbox();
+    setResumable(true);
+
+    expect(await tryResumeTaskSandbox({ sandbox }, { taskId: TASK_ID })).not.toBeNull();
+    expect(sandbox.tryResumeByTaskId).toHaveBeenCalledExactlyOnceWith(TASK_ID, {
+      minLifeMs: 40 * 60_000,
+    });
   });
 });
 
@@ -102,7 +132,7 @@ describe("verifySessionSpec", () => {
   function specFor(session: VerifySession, verifyInstallCommand: string | null = null) {
     return verifySessionSpec({
       task: { id: TASK_ID },
-      repo: { verifyInstallCommand },
+      repo: { verifyInstallCommand, verifyTimeoutSeconds: 40 * 60 },
       assignment: {
         type: "host-path",
         branch: "cogmo/abc12345",
@@ -115,6 +145,20 @@ describe("verifySessionSpec", () => {
       taskTtlMs: 60_000,
     });
   }
+
+  it.each<[VerifySession, number]>([
+    [{ phase: "stage", scratch }, 35],
+    [{ phase: "suite", scratch }, 50],
+    [{ phase: "publish", askpass }, 30],
+  ])(
+    "keeps the container past a late start of the longest $phase, then for the idle TTL",
+    (session, minutes) => {
+      vi.useFakeTimers({ now: NOW });
+      expect(specFor(session).expiresAt).toEqual(
+        new Date(NOW.getTime() + minutes * 60_000 + 60_000),
+      );
+    },
+  );
 
   it("stages in the worktree beside the scratch tree and cache, with no Docker socket", () => {
     const spec = specFor({ phase: "stage", scratch });

@@ -32,7 +32,7 @@
  * propagates. Register rejects on it as the pausing `registrar_unavailable`
  * (`parser`) and deploys no body this path did not read; rollback's
  * `classifyManifest` falls back to the declaration-only stub
- * (design/skills.md → Classifier → Failure mode).
+ * (design/skills-deploy.md → Classifier → Failure mode).
  */
 
 import * as R from "remeda";
@@ -235,8 +235,7 @@ function matchCall(node: Node, hits: DetectedHit[]): void {
 /**
  * The ctx rows' hits: each `CALL_RULES` row with a `namespace` its call
  * matches, and each `ctx.http` write request as `writes_user_data` in a
- * skill declaring no write effect (design/skills.md → Register-time gates →
- * ctx rows).
+ * skill declaring no write effect (design/skills-deploy.md → Classifier).
  */
 function ctxHits(tree: SkillTree, manifest: SkillManifest): DetectedHit[] {
   const calls = tree.ctxCalls;
@@ -332,7 +331,7 @@ function stringLiteralValue(node: Node): string {
 }
 
 /**
- * The table reasons and the tier each one raises (design/skills.md → Risk
+ * The table reasons and the tier each one raises (design/skills-deploy.md → Risk
  * tiering & auto-apply → Tiers; Risk tiers without a human → Reasons).
  */
 const TABLE_REASON_TIERS = {

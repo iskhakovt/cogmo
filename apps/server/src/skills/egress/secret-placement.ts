@@ -14,7 +14,7 @@ import {
 
 /**
  * Where a request holds a bound secret's placeholder, and the request with the
- * value in its place (design/skills.md → Egress proxy → Substitution). Pure:
+ * value in its place (design/skills-egress.md → Egress proxy → Substitution). Pure:
  * the values come from `cogmo serve`, once the policy forwards the request.
  */
 

@@ -9,7 +9,7 @@ import { SKILL_FILES, SKILLS_DIR } from "./skill-files.js";
 
 /**
  * Where every release lists the toolchain's root entries, one name per line
- * (design/skills.md → Verify stage → The skills repo toolchain).
+ * (design/skills-deploy.md → The skills repo toolchain).
  */
 const TOOLCHAIN_PATHS_FILE = ".cogmo/paths";
 

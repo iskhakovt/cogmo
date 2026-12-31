@@ -20,7 +20,7 @@ import { SUPERVISOR_PROTOCOL_VERSION, TaskInvokeSchema } from "../protocol.js";
 import { asTaskUser } from "./task-isolation.js";
 import { ContainerSkillWorker, type InvokeParams } from "./worker.js";
 
-/** A worker behind the egress proxy (design/skills.md → Egress proxy → One path). */
+/** A worker behind the egress proxy (design/skills-egress.md → Egress proxy → One path). */
 
 const RUN = "0190a5f0-0000-7000-8000-000000000001";
 const DEPS = { lockfileHash: "ab".repeat(32), lockfileContents: "httpx==0.27.0\n" };

@@ -47,6 +47,11 @@ import {
   settleWorktree,
   type WorktreeFate,
 } from "./run-workflow.js";
+import {
+  PUBLISH_TREE_TIMEOUT_MS,
+  STAGE_TREE_TIMEOUT_MS,
+  suiteTimeoutMs,
+} from "./session-budgets.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 
 type VerifyPhase = (typeof VERIFY_PHASES)[number];
@@ -85,7 +90,7 @@ const { commitAndPush } = proxyActivities<CodingTaskActivities>({
 
 const { stageTree } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
-  startToCloseTimeout: "30m",
+  startToCloseTimeout: STAGE_TREE_TIMEOUT_MS,
   heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
 });
@@ -93,7 +98,7 @@ const { stageTree } = proxyActivities<CodingTaskActivities>({
 // One attempt: a second commit over the same tree would differ in its time.
 const { publishTree } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
-  startToCloseTimeout: "25m",
+  startToCloseTimeout: PUBLISH_TREE_TIMEOUT_MS,
   heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
 });
@@ -152,7 +157,7 @@ const { reconcileTaskPr } = proxyActivities<CodingTaskActivities>({
 function suiteActivity(timeoutSeconds: number): Pick<CodingTaskActivities, "runVerify"> {
   return proxyActivities<CodingTaskActivities>({
     ...FORWARD,
-    startToCloseTimeout: (timeoutSeconds + 5 * 60) * 1000,
+    startToCloseTimeout: suiteTimeoutMs(timeoutSeconds),
     heartbeatTimeout: "1m",
     retry: { maximumAttempts: 1 },
   });

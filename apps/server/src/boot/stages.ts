@@ -250,7 +250,7 @@ export const NO_SANDBOX: SandboxDeps = {
 /**
  * The sandboxes `bootstrapSkillRunner` hands the runner. `cogmo serve` passes
  * its client as both; `cogmo skills` passes `bootstrapCliSandbox`'s as
- * `register` alone (design/skills.md → Register-time CPython checks → The
+ * `register` alone (design/skills-deploy.md → Register-time CPython checks → The
  * CLI's sandbox).
  */
 export interface SkillRunnerSandboxes {

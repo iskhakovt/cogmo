@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * A secret's binding: the destination it is for, and the place in a request
- * where the egress proxy puts its value (design/skills.md → Egress proxy →
+ * where the egress proxy puts its value (design/skills-egress.md → Egress proxy →
  * Substitution). The manifest declares it and the proxy reads it back.
  */
 

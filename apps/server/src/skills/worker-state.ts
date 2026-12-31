@@ -15,7 +15,7 @@ import type {
  * both tiers. `command` decides every host command, which a state may
  * refuse; `observe` takes every fact, which no state refuses. The
  * `Dispatcher` feeds both and carries out the effects they return. See
- * `design/skills.md` → Host-side worker lifecycle.
+ * `design/skills-runtime.md` → Host-side worker lifecycle.
  *
  * ```
  *  starting ─handshake─► idle ─acquire─► leased ─invoke─► running ─task_result─► awaiting_exit

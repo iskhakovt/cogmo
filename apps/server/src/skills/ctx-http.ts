@@ -168,7 +168,7 @@ async function sendDirect(
   }
   // Judged on resolved addresses because the targets worth reaching are
   // names (`hindsight`, `localhost`), not dotted quads. Why, and the
-  // DNS-rebinding residual: design/skills.md → `ctx.http.request`.
+  // DNS-rebinding residual: design/skills.md → Host context (`ctx`).
   const blocked = resolved.find((r) => isBlockedAddress(r.address, r.family));
   if (blocked) {
     return err({

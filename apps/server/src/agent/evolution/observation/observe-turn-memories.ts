@@ -1,6 +1,6 @@
 /**
  * Observe one planned turn's memories: the body of one step
- * (design/observation.md → Slice 2a → One fire). The row is the re-entry
+ * (design/observation.md → Memories by Turn). The row is the re-entry
  * guard: a `pending` turn is extracted and its facts stored before any is
  * retained, so a re-run of an `extracted` turn re-sends them without a model
  * call. Each move is its own use case: `holdTurn`, `skipEmptyTurn`,

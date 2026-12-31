@@ -8,7 +8,7 @@ import { findWrittenForms, type WrittenForm } from "./written-forms.js";
 
 /**
  * The egress credential: `<class>.<subject fields>.<mac>`, the MAC over
- * everything before it (design/skills.md → Egress proxy → Per-run identity).
+ * everything before it (design/skills-egress.md → Egress proxy → Per-run identity).
  * It names a durable subject and nothing stores it.
  */
 

@@ -3,8 +3,8 @@
  * container, streamed to the task's plan stream, its session id and then its
  * plan written under the run's token. The session runs under the task watch,
  * so a Cancel stops it within a poll. It attaches to the task's live
- * container if this process started it, and otherwise removes the task's
- * containers and creates one.
+ * container if this process started it and it outlives the session, and
+ * otherwise removes the task's containers and creates one.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -27,6 +27,7 @@ import {
 } from "./fail-owned-task.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
+import { CLI_SESSION_TIMEOUT_MS, containerLifeMs } from "./session-budgets.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import { sessionFailure } from "./task-failure.js";
 import { watchedWork } from "./task-watch.js";
@@ -96,16 +97,19 @@ export async function runPlanSession(
 }
 
 /**
- * The task's live root container, else a new one. A container another
- * process started (a restart, or a crash reconcile that failed to remove it)
- * may still run that process's execs, so it is removed before the create.
+ * The task's live root container if it outlives the session, else a new one. A
+ * container another process started (a restart, or a crash reconcile that
+ * failed to remove it) may still run that process's execs, so it is removed
+ * before the create.
  */
 async function attachContainer(
   deps: PlanSessionDeps,
   owner: RunOwner,
   signal: AbortSignal,
 ): Promise<Result<SandboxSession, RunExit>> {
-  const live = await deps.sandbox.tryResumeByTaskId(owner.taskId);
+  const live = await deps.sandbox.tryResumeByTaskId(owner.taskId, {
+    minLifeMs: containerLifeMs(CLI_SESSION_TIMEOUT_MS),
+  });
   if (live !== null) return ok(live);
   const removed = await removeTaskContainers(deps, owner, signal);
   if (removed.isErr()) return err(removed.error);

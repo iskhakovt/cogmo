@@ -1,7 +1,6 @@
 /**
  * `pending → held`: a fire whose profile is bound by a memory rule it can't
- * see holds the turn before any model call (design/observation.md → Slice 2a
- * → Held).
+ * see holds the turn before any model call (design/observation.md → Held).
  */
 
 import { match } from "ts-pattern";

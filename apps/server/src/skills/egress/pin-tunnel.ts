@@ -13,7 +13,7 @@ import { type EgressRefusalReason, rawRefusal } from "./reasons.js";
 /**
  * The egress proxy's one way out: a `CONNECT` server on loopback that
  * resolves the host itself, checks every address, and connects to one it
- * checked (design/skills.md → Egress proxy → Implementation). It counts and
+ * checked (design/skills-egress.md → Egress proxy → Per request). It counts and
  * times each connection, and resets the ones that pass a limit.
  */
 

@@ -1,5 +1,5 @@
 /**
- * `skill-deploy-outcome` (design/skills.md → Notifications and undo): posts a
+ * `skill-deploy-outcome` (design/skills-deploy.md → Notifications and undo): posts a
  * deploy a register made to every active session on its conversation, as a
  * `post_skill_deploy_outcome` action of the session's channel
  * (design/transport/adapters.md → Channel actions). The deploy's row and

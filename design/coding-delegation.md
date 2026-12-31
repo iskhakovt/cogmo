@@ -670,7 +670,7 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 
 ## Skills-repo pre-submit `[confirmed]`
 
-A coding task on the skills repo ends in a PR that register reads. Register makes checks the author's `.cogmo/verify` doesn't: the gates, the classifier, the path rules, the Pyodide check, the schemas, the release's own toolchain, and a 60 s cap on the skill's tests, where `.cogmo/verify` has only `verify_timeout_seconds` ([skills.md](skills.md#where-the-classifier-runs)). Without the pre-submit a refusal would reach the owner after the task had ended, and never the author.
+A coding task on the skills repo ends in a PR that register reads. Register makes checks the author's `.cogmo/verify` doesn't: the gates, the classifier, the path rules, the Pyodide check, the schemas, the release's own toolchain, and a 60 s cap on the skill's tests, where `.cogmo/verify` has only `verify_timeout_seconds` ([skills-deploy.md](skills-deploy.md#register-confirmed)). Without the pre-submit a refusal would reach the owner after the task had ended, and never the author.
 
 So verify runs register's own checks as a **dry run** on the pushed tip, before the PR opens, and hands a refusal to a fresh execute session. The checks are register's code on the commit register will read, so they match by construction. The lockfile compile is the same command in both; only the package index moving between them makes them differ. On any other repo the stage passes at once.
 
@@ -694,7 +694,7 @@ It fetches the pushed branch from `remote_url` into the bare repo, under `refs/c
 
 ### The dry run
 
-`SkillRunner.checkRegister` (`checkRegisterDryRun`) runs register's [steps](skills.md#where-the-classifier-runs) up to its transaction, with the runner's own sandbox client, compiler and repo. It takes no lock and writes none of a deploy: no row, no ref, no push, no notification. What it leaves is what any register's checks leave: a venv, the wheel cache, and its own [`skill_register_sessions`](skills.md#egress-proxy-proposed) row where the egress proxy is on. For a draft's task it also compares the tip's manifest with the approved one (`spec_drift`).
+`SkillRunner.checkRegister` (`checkRegisterDryRun`) runs register's [steps](skills-deploy.md#register-confirmed) up to its transaction, with the runner's own sandbox client, compiler and repo. It takes no lock and writes none of a deploy: no row, no ref, no push, no notification. What it leaves is what any register's checks leave: a venv, the wheel cache, and its own [`skill_register_sessions`](skills-egress.md#egress-proxy) row where the egress proxy is on. For a draft's task it also compares the tip's manifest with the approved one (`spec_drift`).
 
 | Verdict | Transition |
 |-|-|
@@ -702,7 +702,7 @@ It fetches the pushed branch from `remote_url` into the bare repo, under `refs/c
 | `refused`, with findings | a fix pass, or `failed: presubmit_refused` |
 | `stale_base`: `main` is not an ancestor of the tip | `failed: presubmit_stale_base`. Nothing the author changes helps, since `main` only moves forward |
 | `unavailable`: a register check that couldn't run, or the stage's own `fetch_failed`, `branch_moved` or `deadline` | on to the PR. The task has no pausing state, failing it would end it on an outage, and register checks again |
-| `blocked` `[proposed]`, with the [blocked tier](skills.md#risk-tiers-without-a-human) | on to the PR: the author can't fix a deployment that lacks enforcement, and the owner decides |
+| `blocked` `[proposed]`, with the [blocked tier](skills-authoring.md#risk-tiers-without-a-human) | on to the PR: the author can't fix a deployment that lacks enforcement, and the owner decides |
 | `base_moved` `[proposed]`, once drafts edit live skills; stored verdicts can already hold it | on to the PR: the draft's register ends the draft |
 
 The fetch and the dry run share register's 300 s deadline. Past it the abandoned checks run on, and whatever they settle to is dropped. Any other throw is a bug, `unexpected_error`.
@@ -776,7 +776,7 @@ A draft is the outer loop: a task that ends `presubmit_refused` or `presubmit_st
 
 A [skill draft](skill-drafts.md) authors each attempt through a coding task of its own. The draft's workflow starts the task and reads its row until it is terminal. The task is an ordinary one, with the same statuses, claims, events and cancel. What differs is below. [Tests without credentials](#tests-without-credentials-confirmed) is a prerequisite: nobody reads a draft's code before it runs.
 
-What a draft does by itself with a failure (rounds, retries, the wait for a limit's reset) is S10b, unbuilt ([skills.md → Coding failures](skills.md#coding-failures)). Today every failure parks the draft, and the owner's Retry buys the next task.
+What a draft does by itself with a failure (rounds, retries, the wait for a limit's reset) is S10b, unbuilt ([skills-authoring.md → Coding failures](skills-authoring.md#coding-failures)). Today every failure parks the draft, and the owner's Retry buys the next task.
 
 ### The source `[confirmed]`
 
@@ -814,7 +814,7 @@ What a draft does by itself with a failure (rounds, retries, the wait for a limi
 | The checks see the whole skill as the change | `COGMO_VERIFY_BASE` stays `baseSha` |
 | No commit of Cogmo's or of an earlier attempt is in `main..tip` | `publishTree` takes the tree, not its history |
 | Teardown reads an untouched seeded tree as clean | the seed ref covers its commit |
-| `main`'s own change to that directory is overwritten | nothing but Cogmo changes `main`, and a deploy of the skill makes register refuse the draft's commit. A [re-merge](skills.md#re-merge) `[proposed]` must put `main`'s diff in the findings |
+| `main`'s own change to that directory is overwritten | nothing but Cogmo changes `main`, and a deploy of the skill makes register refuse the draft's commit. A [re-merge](skills-authoring.md#re-merge) `[proposed]` must put `main`'s diff in the findings |
 | `[residual]` The PR's diff shows commits the remote lacks | while the mirror is behind |
 
 **Which commit:** the `published_commit` of the latest attempt that has one, else `main`. An attempt that never passed its suite published nothing, so the findings can speak of code the session can't see. The prompt says they may be about another version, to be checked against the tree. The session is always fresh; the plan prompt and a fix pass's carry the findings, fenced as data.
@@ -867,11 +867,11 @@ The fields are the pinned CLI's. It sets them from a 429's `anthropic-ratelimit-
 
 ### What a task can cost
 
-Nothing enforces `task_token_budget`. A task is bounded by its sessions: a plan, an execute and at most two fix passes, 30 minutes each, so two hours of Claude. The owner's Abandon cancels a task still running. `[proposed]` S10b's draft cancels one that isn't terminal after 8 hours, and bounds the tasks of a draft ([Cost bounds](skills.md#cost-bounds)).
+Nothing enforces `task_token_budget`. A task is bounded by its sessions: a plan, an execute and at most two fix passes, 30 minutes each, so two hours of Claude. The owner's Abandon cancels a task still running. `[proposed]` S10b's draft cancels one that isn't terminal after 8 hours, and bounds the tasks of a draft ([Cost bounds](skills-authoring.md#cost-bounds)).
 
 ### Rounds and fix passes
 
-`presubmit_fix_passes` is the task's counter and `attempt` the draft's; neither writes the other's. A fix pass never moves the draft, which reads only a terminal row. `[proposed]` S10b adds `round` to the draft, spent only when a check judged the author's work and refused it ([skills.md → Coding failures](skills.md#coding-failures)).
+`presubmit_fix_passes` is the task's counter and `attempt` the draft's; neither writes the other's. A fix pass never moves the draft, which reads only a terminal row. `[proposed]` S10b adds `round` to the draft, spent only when a check judged the author's work and refused it ([skills-authoring.md → Coding failures](skills-authoring.md#coding-failures)).
 
 ### Failure modes
 
@@ -1110,7 +1110,7 @@ What leaves the sandbox: a push from the publish and teardown containers, bounde
 
 A task ends in a **ready-for-review PR**. Cogmo never merges and never pushes to `main`. The PR isn't a draft: verify has passed, the one reviewer is the user, and a draft only adds a click and suppresses some CI.
 
-**The skills repo is the exception:** its PR is a record, and register advances `main`: for a draft once its owner approves the deploy, for another task when its PR opens, without a tap unless the risk tier is `approve` ([skills.md → Authoring pipeline](skills.md#authoring-pipeline-proposed)).
+**The skills repo is the exception:** its PR is a record, and register advances `main`: for a draft once its owner approves the deploy, for another task when its PR opens, without a tap unless the risk tier is `approve` ([skills-deploy.md → Register](skills-deploy.md#register-confirmed)).
 
 ## Git Identity `[confirmed]`
 

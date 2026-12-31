@@ -70,7 +70,7 @@ describe("checkRegisterTests", () => {
     });
   });
 
-  // Each row of design/skills.md → Which registers run the suite, with every
+  // Each row of design/skills-deploy.md → Which registers run the suite, with every
   // row below it applying too, so the first that applies decides.
   it.each([
     {

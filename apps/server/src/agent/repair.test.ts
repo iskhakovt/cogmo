@@ -1095,6 +1095,24 @@ describe("synthesizeDegradedReply", () => {
     expect(result.text).toMatch(/trouble generating/i);
   });
 
+  it("falls back when the synthesis stops on a refusal, whatever text came before it", async () => {
+    const provider = providerThat(async () => ({
+      ...textResponse("I was asked to help with"),
+      stopReason: "refusal" as const,
+    }));
+    const deps = baseDeps();
+    const result = await synthesizeDegradedReply({ ...deps, provider });
+    expect(result).toEqual({ text: degradedReplyText("stuck_loop"), ok: false });
+    expect(deps.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "agent.degrade.synthesis",
+        ok: false,
+        fallback: "refusal",
+      }),
+      expect.any(String),
+    );
+  });
+
   it("names the context overflow in the synthesis instruction so the reply can explain it", async () => {
     const chatFn = vi.fn<LlmProvider["chat"]>(async () => textResponse("ok"));
     const provider: LlmProvider = {

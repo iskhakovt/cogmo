@@ -135,12 +135,13 @@ const boundaryResolvedReasons = [
   "user_fresh",
   "user_command",
   "waiter_timeout",
+  "prompt_failed",
 ] as const;
 
 /**
  * Fired when a boundary hold has been resolved — by user button tap,
- * by `/new` or `/resume` during the hold, or by waiter timeout falling
- * back to "fresh." Cancels the waiter and starts `boundary-prompt-edit`,
+ * by `/new` or `/resume` during the hold, by waiter timeout falling back
+ * to "fresh", or by the adapter when its buttons couldn't be shown. Cancels the waiter and starts `boundary-prompt-edit`,
  * which rewrites the prompt on the channel that posted it.
  *
  * `resolvedConversationId` carries the conversation the buffered inbounds
@@ -529,7 +530,7 @@ export function buildCodingTaskFailureNoticeEvent(data: CodingTaskFailureNoticeD
 
 /**
  * A register's deploy, `live` or `pending_approval`, to post in the
- * conversation that asked for it (design/skills.md → Notifications and undo).
+ * conversation that asked for it (design/skills-deploy.md → Notifications and undo).
  * `skill-deploy-outcome` reads what the message shows from the deploy's row
  * and its version's manifest, so the event carries ids alone. A rejection has
  * no deploy and no event.
@@ -633,7 +634,7 @@ export function buildSkillCronFireEvent(data: SkillCronFireData) {
 
 /**
  * A scheduled skill run returned something to tell its user, owed by the
- * transaction that finishes the run (design/skills.md → Scheduled results).
+ * transaction that finishes the run (design/skills-runs.md → Scheduled results).
  * `skill-run-returned` reads the result from the run's row, so the event
  * carries ids alone.
  */

@@ -707,7 +707,10 @@ export class LocalDockerSandboxClient implements SandboxClient {
     return this.#wrapSession(state, execGroupsDirOf(inspected));
   }
 
-  async tryResumeByTaskId(taskId: string): Promise<SandboxSession | null> {
+  async tryResumeByTaskId(
+    taskId: string,
+    opts?: { minLifeMs: number },
+  ): Promise<SandboxSession | null> {
     const rows = await this.#runInTx((tx) => this.#store.listContainersForTask(tx, taskId));
     if (rows.length === 0) return null;
     // Filter to depth=0 — the contract is "root session", not "any
@@ -725,6 +728,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
       // A container another process instance started may still run that
       // instance's execs, so it is never attached to; the caller removes it.
       if (row.instanceId !== this.#instanceId) continue;
+      if (opts !== undefined && row.ttlExpiresAt.getTime() < Date.now() + opts.minLifeMs) continue;
       try {
         const inspected = await this.#docker.getContainer(row.dockerId).inspect();
         if (inspected.State.Status !== "running") continue;

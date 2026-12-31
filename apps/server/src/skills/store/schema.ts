@@ -57,9 +57,9 @@ export const skillRunTrigger = pgEnum("skill_run_trigger", ["manual", "cron", "e
  *     cached result without touching the runtime.
  *
  * `skill-runs-sweeper` finishes a row stuck at `started` or `dispatched`
- * (design/skills.md → Run failures → Stuck runs). The columns each point
+ * (design/skills-runs.md → Run failures → Stuck runs). The columns each point
  * sets are pinned by the `chk_skill_runs_*` CHECKs on the table
- * (design/skills.md → At-most-once invocation, per-state data). Pattern
+ * (design/skills-runs.md → At-most-once invocation, per-state data). Pattern
  * derives from brandur.org/idempotency-keys (atomic phases + recovery
  * points).
  */
@@ -71,7 +71,7 @@ export const skillRunRecoveryPoint = pgEnum("skill_run_recovery_point", [
 ]);
 
 /**
- * Why a run failed, set iff `error` is (design/skills.md → Run failures).
+ * Why a run failed, set iff `error` is (design/skills-runs.md → Run failures).
  * Each kind has one class (`skillRunErrorClass`); `unknown` is written only
  * by the migration, on error rows from before the column, and `fire_skipped`
  * only by a cron fire's skip, as the tombstone that fences its key.
@@ -96,7 +96,7 @@ export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
 ]);
 
 /**
- * Why a cron fire skipped (design/skills.md → Cron fires), recorded on its
+ * Why a cron fire skipped (design/skills-runs.md → Cron fires), recorded on its
  * skip tombstone. `handler_failed`: the fire's dispatch failed after its
  * retries; `cancelled`: the fire was cancelled.
  */
@@ -173,7 +173,7 @@ export const skills = pgTable(
      * cache key and the reachability sweep: a `<hash>/` cache dir is GC-able
      * iff no enabled-or-disabled skill row carries it. Updated atomically
      * with `git_sha` in the same register/approve/rollback transaction.
-     * See `design/skills.md` → Dependencies.
+     * See `design/skills-runtime.md` → Dependencies.
      */
     lockfileHash: text("lockfile_hash"),
     inputs: jsonbZod("inputs", SkillInputsSchema).notNull(),
@@ -203,7 +203,7 @@ export const skills = pgTable(
  * classified result. `prior_git_sha` is the live version the deploy replaces
  * (a version with a `live` or `rolled_back` row), null when none was live;
  * the deploy notification shows it. The per-state columns follow
- * `status` (design/skills.md → Deploy lifecycle, per-state data):
+ * `status` (design/skills-deploy.md → Deploy lifecycle, per-state data):
  * `resolved_at` is set iff the row is terminal
  * (`chk_skill_deploys_resolved_at_iff_terminal`), and `approved_by` — the
  * identity that approved an `approve`-tier deploy — is set only on a `live`
@@ -328,7 +328,7 @@ export const skillsRepoLayout = pgTable(
  *
  * The lifecycle is `recovery_point` (the phase) with `status` (the verdict);
  * the `chk_skill_runs_*` CHECKs pin which columns each phase has set
- * (design/skills.md → At-most-once invocation → Per-state data).
+ * (design/skills-runs.md → At-most-once invocation → Per-state data).
  */
 export const skillRuns = pgTable(
   "skill_runs",
@@ -387,7 +387,7 @@ export const skillRuns = pgTable(
     gitSha: text("git_sha"),
     runAsUserId: uuid("run_as_user_id").references(() => users.id),
     runAsProfileId: uuid("run_as_profile_id").references(() => profiles.id),
-    /** Whether the run is a shadow fire (design/skills.md → Risk tiers without a human). Written by every insert. */
+    /** Whether the run is a shadow fire (design/skills-authoring.md → Risk tiers without a human). Written by every insert. */
     shadow: boolean("shadow").notNull(),
     // `architecture-rules.md` mandates `created_at` on every table; for an
     // append-only run log the row's creation time IS the start-of-execution
@@ -481,7 +481,7 @@ export const skillRegisterPhase = pgEnum("skill_register_phase", [
 
 /**
  * One register's, dry run's or approve's checks behind the egress proxy
- * (design/skills.md → Egress proxy → Draftless register phases): what its
+ * (design/skills-egress.md → Egress proxy → Register phases): what its
  * sessions' credentials name.
  */
 export const skillRegisterSessions = pgTable("skill_register_sessions", {
@@ -495,7 +495,7 @@ export const skillRegisterSessions = pgTable("skill_register_sessions", {
   createdAt: ts(),
 });
 
-/** What became of a request through the egress proxy (design/skills.md → Egress proxy → Audit). */
+/** What became of a request through the egress proxy (design/skills-egress.md → Egress proxy → Audit). */
 export const skillEgressOutcome = pgEnum("skill_egress_outcome", [
   "pending",
   "forwarded",
@@ -587,7 +587,7 @@ export const skillEgress = pgTable(
 export const egressCaStatus = pgEnum("egress_ca_status", ["active", "retiring", "retired"]);
 
 /**
- * The generations of the CA the egress proxy signs with (design/skills.md →
+ * The generations of the CA the egress proxy signs with (design/skills-egress.md →
  * Egress proxy → CA rotation). Each one's key and certificate are in the
  * secrets row `secret_name` names.
  */
@@ -681,7 +681,7 @@ export const skillDrafts = pgTable(
 
 // --- skill_run_messages ---
 
-/** Where a scheduled run's message is (design/skills.md → Scheduled results). */
+/** Where a scheduled run's message is (design/skills-runs.md → Scheduled results). */
 export const skillRunMessageStatus = pgEnum("skill_run_message_status", [
   "sending",
   "sent",

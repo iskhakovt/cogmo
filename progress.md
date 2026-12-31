@@ -132,7 +132,7 @@ The agent extends its own capabilities — authors small Python programs ("skill
   - [ ] Progressive disclosure: swap the full SKILL.md body into the tool description on selection (today the description is the manifest's one-line `description` field only)
 - [x] Output validation against the skill's schema
 - [x] Cron scheduling — `skill-cron-ticker` and `skill-cron-fire`
-- [x] At-most-once invocation — a keyed run with recovery points; a run that died mid-task is refused, never re-run ([skills.md](design/skills.md) → At-most-once invocation)
+- [x] At-most-once invocation — a keyed run with recovery points; a run that died mid-task is refused, never re-run ([skills-runs.md](design/skills-runs.md) → At-most-once invocation)
 - [ ] Skill discovery retrieval layer — `search_skills(query)` tool (semantic search over manifest descriptions). Added when tool-list tokens exceed ~5k or tool-selection accuracy drops on evals
 
 ### P3.5 — Telemetry & cost
@@ -143,13 +143,13 @@ The agent extends its own capabilities — authors small Python programs ("skill
 
 ### P3.6 — Skills autonomy
 
-The agent drafts a skill, which goes live after automated checks and either a reviewer panel or the owner's approval. Design: [skills.md](design/skills.md) → Authoring pipeline; slices in todo.md → Skills autonomy.
+The agent drafts a skill, which goes live after automated checks and either a reviewer panel or the owner's approval. Design: [skills-authoring.md](design/skills-authoring.md); slices in todo.md → Skills autonomy.
 
 - [x] Egress proxy — where `COGMO_SKILLS_EGRESS_DIR` is set, a running skill reaches only the hosts it declares; register installs dependencies through it from PyPI, and answers the skill's import and tests with placeholders
 - [x] Bound secrets at the proxy (S8) — `ctx.secrets.get` returns a placeholder, which the proxy substitutes only at the secret's bound destination
 - [ ] OAuth refresh for bound secrets (S8) — the proxy trades a stored refresh token for the access token it sends
 - [x] Skill drafts, first version (S9, S10) — `draft_skill`, spec approval, a coding task, approval of the result ([skill-drafts.md](design/skill-drafts.md))
-- [x] Scheduled results — what a scheduled run returns is sent to its user, and the conversation's next turn knows it ([skills.md](design/skills.md) → Scheduled results)
+- [x] Scheduled results — what a scheduled run returns is sent to its user, and the conversation's next turn knows it ([skills-runs.md](design/skills-runs.md) → Scheduled results)
 - [ ] Skill drafts, verify stage and automatic rounds (S10b)
 - [ ] Review stage (S11) — Claude Code and Codex reviewers in a read-only sandbox
 - [ ] Failure handling (S12) — notifications for failed cron and event runs, one re-fire of a cron run that ended in a pausing failure, auto-disable on repeated defects, and audit views

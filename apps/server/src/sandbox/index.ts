@@ -54,7 +54,7 @@ export interface DependencyCacheSpec {
   volume: string;
   /**
    * False only for a session that runs no skill code: a populate session, or
-   * the reaper's (design/skills.md → Populate → Populate session).
+   * the reaper's (design/skills-runtime.md → Populate → Populate session).
    */
   readOnly: boolean;
 }
@@ -243,9 +243,10 @@ export interface SandboxClient {
    * `containers` table for `depth=0` and inspects the daemon. Child
    * containers spawned by the task (testcontainers etc.) are deliberately
    * ignored — the caller wants the root, not whatever the task spawned
-   * underneath it.
+   * underneath it. A container the reaper may remove within `minLifeMs` isn't
+   * returned either.
    */
-  tryResumeByTaskId(taskId: string): Promise<SandboxSession | null>;
+  tryResumeByTaskId(taskId: string, opts?: { minLifeMs: number }): Promise<SandboxSession | null>;
 
   /** Tear down the session and its underlying sandbox (cascade). Idempotent. */
   delete(session: SandboxSession): Promise<void>;

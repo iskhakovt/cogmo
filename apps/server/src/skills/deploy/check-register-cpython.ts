@@ -23,7 +23,7 @@ interface CheckedSkill {
   lockfile: LockfileSnapshot | null;
 }
 
-/** Why register's CPython checks refuse a tip (design/skills.md → Register-time CPython checks → Outcomes). */
+/** Why register's CPython checks refuse a tip (design/skills-deploy.md → Register-time CPython checks → Outcomes). */
 export type RegisterCpythonRejection =
   /** The checks' findings, terminal for the tip. */
   | { kind: "lint_failed"; findings: readonly SkillFinding[] }
