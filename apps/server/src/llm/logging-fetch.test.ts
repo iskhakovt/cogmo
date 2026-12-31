@@ -227,8 +227,29 @@ describe("withFailureLogging", () => {
       "{}",
     );
 
-    expect(outcome).toBeInstanceOf(Response);
-    expect(await (outcome as Response).json()).toEqual({ error: { code: "rate_limit_exceeded" } });
+    if (!(outcome instanceof Response)) throw new Error("expected a response");
+    expect(await outcome.json()).toEqual({ error: { code: "rate_limit_exceeded" } });
+  });
+
+  it("stops reading a response past the limit, and lets the caller cancel it", async () => {
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    let sent = 0;
+    const cancelled = vi.fn();
+    const endless = new ReadableStream<Uint8Array>({
+      cancel: cancelled,
+      pull: (controller) => {
+        if (sent < 3) controller.enqueue(chunk);
+        sent += 1;
+      },
+    });
+
+    const { outcome, fields } = await failWith(async () => new Response(endless, { status: 503 }));
+
+    expect(fields).toMatchObject({ status: 503, responseBytes: null });
+    if (!(outcome instanceof Response)) throw new Error("expected a response");
+    // What an SDK does before a retry: it settles once both copies are cancelled.
+    await outcome.body?.cancel();
+    expect(cancelled).toHaveBeenCalledOnce();
   });
 
   it("logs the failure and returns the response when its body can't be read", async () => {

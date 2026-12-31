@@ -1,9 +1,8 @@
 /**
- * `fetch` wrapper that logs what diagnoses a failed LLM call, and none of its
- * content: the request holds the system prompt, memories and messages, and the
- * provider's error message can quote them, so neither is logged. What is
- * logged is listed here field by field; anything else in the request shows as
- * its size or its field's name.
+ * `fetch` wrapper that logs what diagnoses a failed LLM call. The request's
+ * content and the provider's error message, which can quote it, stay out: every
+ * value logged is allowlisted here, and another top-level field of the request
+ * shows as its name.
  *
  * Both SDKs take a `{ fetch }` option, the one point that sees the request
  * and the response of every attempt, the SDK's own retries included. An error
@@ -41,6 +40,8 @@ const ToolSchema = z.union([
   z.object({ function: z.object({ name: z.string() }) }).transform((tool) => tool.function.name),
 ]);
 
+/** How much of an error response is read for its code. */
+const MAX_ERROR_BYTES = 100 * 1024;
 const REQUEST_ID_HEADERS = ["request-id", "x-request-id"] as const;
 const REQUEST_ID = /^[\w-]{1,128}$/;
 
@@ -56,7 +57,7 @@ export function withFailureLogging(
   return async (input, init) => {
     const describe = () => ({
       providerName,
-      url: withoutQuery(input instanceof Request ? input.url : String(input)),
+      url: withoutQuery(String(input)),
       method: init?.method ?? "GET",
       request: describeRequest(init?.body),
     });
@@ -104,10 +105,7 @@ function describeRequest(body: RequestInit["body"]) {
 
 /** The response's status, request id, documented error code and size. The caller still reads its body. */
 async function describeResponse(res: Response) {
-  const text = await res
-    .clone()
-    .text()
-    .catch(() => null);
+  const text = await readBounded(res.clone());
   const requestId = REQUEST_ID_HEADERS.map((name) => res.headers.get(name)).find(
     (id) => id !== null && REQUEST_ID.test(id),
   );
@@ -118,6 +116,29 @@ async function describeResponse(res: Response) {
     ...(providerCode !== undefined && { providerCode }),
     responseBytes: text === null ? null : Buffer.byteLength(text),
   };
+}
+
+/**
+ * The body of a cloned response; null when it breaks off or passes
+ * `MAX_ERROR_BYTES`. The cancel isn't awaited: a clone's settles only once the
+ * other copy is cancelled too, which is up to the caller.
+ */
+async function readBounded({ body }: Response): Promise<string | null> {
+  if (body === null) return "";
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for await (const chunk of body.values({ preventCancel: true })) {
+      bytes += chunk.byteLength;
+      if (bytes > MAX_ERROR_BYTES) return null;
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString();
+  } catch {
+    return null;
+  } finally {
+    body.cancel().catch(() => {});
+  }
 }
 
 function parseJson(text: string): unknown {
