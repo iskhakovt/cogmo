@@ -33,32 +33,33 @@ const CONTEXT_OVERFLOW_MESSAGE =
 
 /** The 4xx statuses that can concern the account, the model or the moment rather than the request. */
 const NOT_THE_REQUEST: ReadonlySet<number> = new Set([401, 402, 403, 404, 408, 409, 425, 429]);
-/** Codes that say the same of the account, the model or its settings, whatever the status. */
-const NOT_THE_REQUEST_CODES: ReadonlySet<string | undefined> = new Set([
-  "authentication_error",
-  "billing_error",
-  "billing_hard_limit_reached",
-  "insufficient_quota",
-  "invalid_api_key",
-  "model_not_found",
-  "unsupported_parameter",
-  "unsupported_value",
+/** The documented codes that do concern the request. Any other names the account, the model or the moment. */
+const REQUEST_CODES: ReadonlySet<string> = new Set([
+  "content_filter",
+  "content_policy_violation",
+  "context_length_exceeded",
+  "invalid_request_error",
+  "invalid_value",
+  "moderation_blocked",
+  "request_too_large",
+  "responsible_ai_policy_violation",
 ]);
 /**
- * 400s that say it only in their text: Anthropic's for a spent balance, a
- * usage limit and an organization's state, OpenRouter's for an unknown model.
+ * 400s that name another cause only in their text: Anthropic's for a spent
+ * balance, a usage limit and an organization's state or settings, OpenRouter's
+ * for an unknown model.
  */
 const NOT_THE_REQUEST_MESSAGE =
-  /credit balance is too low|reached your specified API usage limits|error_code: (?:cmek|(?:parent_)?organization|workspace)_|is not a valid model ID/i;
+  /credit balance is too low|reached your specified API usage limits|error_code: (?:cmek|inference_geo|(?:parent_)?organization|workspace)_|is not a valid model ID/i;
 
 /** Whether the provider refused the request itself, for a reason no other rule places. */
 function isRejectedRequest(err: Error): boolean {
   const status = extractStatus(err);
   if (status === undefined || status < 400 || status >= 500) return false;
   if (NOT_THE_REQUEST.has(status)) return false;
-  return (
-    !NOT_THE_REQUEST_CODES.has(providerErrorCode(err)) && !NOT_THE_REQUEST_MESSAGE.test(err.message)
-  );
+  const code = providerErrorCode(err);
+  if (code !== undefined && !REQUEST_CODES.has(code)) return false;
+  return !NOT_THE_REQUEST_MESSAGE.test(err.message);
 }
 
 /**

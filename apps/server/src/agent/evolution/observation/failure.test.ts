@@ -54,6 +54,11 @@ describe("classifyTurnFailure", () => {
       "rejected",
     ],
     ["a 400 no rule places", httpError(400, "messages.0: invalid content"), "rejected"],
+    [
+      "a content-policy code on a 422",
+      Object.assign(httpError(422, "refused"), { code: "content_policy_violation" }),
+      "rejected",
+    ],
     ["a request too large", httpError(413, "request too large"), "rejected"],
     [
       "a refusal without a code",
@@ -93,6 +98,14 @@ describe("classifyTurnFailure", () => {
     [
       "a 400 about the organization",
       httpError(400, "This organization is on hold. (error_code: organization_on_hold)"),
+    ],
+    [
+      "a 400 for a missing organization setting",
+      httpError(400, "Set a default. (error_code: inference_geo_required)"),
+    ],
+    [
+      "a 400 with a rate limit's code",
+      Object.assign(httpError(400, "slow down"), { code: "rate_limit_exceeded" }),
     ],
     ["a 400 for an unknown model", httpError(400, "acme/model is not a valid model ID")],
     ["a conflict", httpError(409, "conflict")],
