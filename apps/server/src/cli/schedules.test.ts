@@ -123,9 +123,9 @@ async function status(fireId: string) {
 }
 
 /** The event a skill's fire of `SLOT` is delivered by. */
-const skillFire = (skillId: string) => ({
+const skillFire = (skillId: string, fireId: string) => ({
   name: "skills/cron.fire",
-  data: { skillId, gitSha: SKILL_SHA, scheduledFor: SLOT.toISOString() },
+  data: { skillId, gitSha: SKILL_SHA, scheduledFor: SLOT.toISOString(), fireId },
 });
 
 describe("schedulesCli", () => {
@@ -149,7 +149,7 @@ describe("schedulesCli", () => {
   it("lists a skill's fire, and retry owes its event again under a new id", async () => {
     const { userId, profileId } = await seedConversation(tx);
     const skill = await seedScheduledSkill(tx, { userId, profileId });
-    const { id } = await seedSkillFire(tx, skill, SLOT);
+    const { id } = await seedSkillFire(tx, skill, SLOT, null);
     const { io, out } = captureIo();
 
     expect(await run(["fires", "list"], deps(), io)).toBe(0);
@@ -166,8 +166,8 @@ describe("schedulesCli", () => {
       return due.row;
     });
     expect(events.map(({ event }) => event)).toEqual([
-      expect.objectContaining(skillFire(skill.id)),
-      expect.objectContaining(skillFire(skill.id)),
+      expect.objectContaining(skillFire(skill.id, id)),
+      expect.objectContaining(skillFire(skill.id, id)),
     ]);
     expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(2);
     expect(await status(id)).toBe("owed");
@@ -176,7 +176,7 @@ describe("schedulesCli", () => {
   it("retry of a skill's resolved fire owes nothing", async () => {
     const { userId, profileId } = await seedConversation(tx);
     const skill = await seedScheduledSkill(tx, { userId, profileId });
-    const { id } = await seedSkillFire(tx, skill, SLOT);
+    const { id } = await seedSkillFire(tx, skill, SLOT, null);
     await tx((trx) => store.skipFire(trx, id, { reason: "expired", resolvedAt: NOW }));
     const { io, err } = captureIo();
 

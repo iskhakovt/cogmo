@@ -2150,7 +2150,7 @@ describe("DrizzleSkillStore", () => {
     it("a deploy with no schedule deletes the one the skill had, with its fires", async () => {
       const first = await register();
       assertKind(first, "live");
-      await seedSkillFire(tx, first.skill, new Date("2026-06-01T09:00:00Z"));
+      await seedSkillFire(tx, first.skill, new Date("2026-06-01T09:00:00Z"), null);
 
       const second = await register({
         branchTipSha: "f".repeat(40),

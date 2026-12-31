@@ -143,7 +143,7 @@ async function retrySkill(
   return match(fire)
     .with({ status: "owed" }, async ({ id, scheduledFor }) => {
       const event = buildSkillCronFireRetry(
-        { skillId, gitSha, scheduledFor: scheduledFor.toISOString() },
+        { skillId, gitSha, scheduledFor: scheduledFor.toISOString(), fireId: id },
         requestId,
       );
       await deps.runInTx((tx) => deps.owedEvents.record(tx, [event]));

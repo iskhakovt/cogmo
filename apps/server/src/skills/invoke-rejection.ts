@@ -51,6 +51,7 @@ export function describeInvokeRejection(rejection: SkillInvokeRejection): string
           { kind: "skipped" },
           ({ reason }) => `skill '${name}': its fire is skipped: ${reason}`,
         )
+        .with({ kind: "fire_gone" }, () => `skill '${name}': its fire's row is gone`)
         .with(
           { kind: "skill_changed" },
           () => `skill '${name}' changed since its fire was prepared`,

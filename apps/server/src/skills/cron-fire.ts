@@ -79,6 +79,7 @@ type InvokeOptions = Parameters<SkillRunner["invoke"]>[0] & { idempotencyKey: st
 export interface SkillCronFireArgs {
   skillId: string;
   scheduledFor: string;
+  fireId?: string | undefined;
 }
 
 /** The closing fence's skip, as the workflow passes it: enums only. */
@@ -114,8 +115,8 @@ function fireKey({ skillId, scheduledFor }: SkillCronFireArgs): string {
   return `skill-cron:${skillId}:${scheduledFor}`;
 }
 
-function slotOf({ skillId, scheduledFor }: SkillCronFireArgs): SkillSlot {
-  return { skillId, scheduledFor: new Date(scheduledFor) };
+function slotOf({ skillId, scheduledFor, fireId }: SkillCronFireArgs): SkillSlot {
+  return { skillId, scheduledFor: new Date(scheduledFor), fireId };
 }
 
 function skipped(
@@ -402,6 +403,16 @@ export async function dispatchSkillCronFire(
     return match(rejection.refusal)
       .returnType<Promise<Result<SkillCronFireResult, SkillCronFireError>>>()
       .with({ kind: "skipped" }, async ({ reason }) => ok(skipped(reason)))
+      .with({ kind: "fire_gone" }, async () =>
+        ok(
+          await skipFire(
+            deps,
+            args,
+            { reason: "not_scheduled", detail: "the fire's row is gone" },
+            signal,
+          ),
+        ),
+      )
       .with({ kind: "skill_changed" }, () => dispatchSkillCronFire(deps, args, signal))
       .exhaustive();
   }

@@ -56,7 +56,7 @@ describe("rearmScheduledFires", () => {
   it("owes a skill's owed fire its own event", async () => {
     const { userId, profileId } = await seedConversation(tx);
     const skill = await seedScheduledSkill(tx, { userId, profileId });
-    await seedSkillFire(tx, skill, SLOT);
+    const { id: fireId } = await seedSkillFire(tx, skill, SLOT, null);
 
     expect(await rearmScheduledFires(deps(), AFTER)).toEqual(ok(1));
 
@@ -65,7 +65,7 @@ describe("rearmScheduledFires", () => {
       {
         name: "skills/cron.fire",
         id: `${skill.id}:${scheduledFor}`,
-        data: { skillId: skill.id, gitSha: SKILL_SHA, scheduledFor },
+        data: { skillId: skill.id, gitSha: SKILL_SHA, scheduledFor, fireId },
       },
     ]);
   });

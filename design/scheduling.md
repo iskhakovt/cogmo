@@ -219,7 +219,7 @@ It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_
 
 - **Enabling** is refused for a one-off that has fired (`last_run_at` set) as `schedule_already_fired`, by its conditional write, and for a recurring task that fired its final slot as `schedule_exhausted` ([The final slot](#lateness)), read from the row in the same transaction; each is a `TransportError` the caller renders. A second run is a new task.
 - **The sweep** is the tick activity's second transaction, after the advance commits: at most 100 expired `owed` fires, `FOR UPDATE SKIP LOCKED`, then the pruning. It locks fires only, as the discard does.
-- **A task is deleted through its schedule**, which cascades to the task and its fires. SQL that deletes a task or a user directly leaves the schedule and its fires behind, so delete the schedules first; Cogmo deletes no user.
+- **A task is deleted through its schedule**, which cascades to the task and its fires. SQL that deletes a task or a user directly leaves the schedule and its fires behind, which `fires list` and a Temporal rebuild then refuse, so delete the schedules first; Cogmo deletes no user.
 - **Lock order:** schedule, then fire, in the advance, the admission and a task delete's cascade. An admission takes the rows it holds between the two: the user's, then the conversation's, then sessions; a rotation's sessions come after the fire. Every opener that writes the user's row does so before it touches a session.
 
 #### Unresolved fires
@@ -299,16 +299,17 @@ A scheduled skill points at a `schedules` row (`skills.schedule_id`), and its fi
 | [Unreadable schedule](#unreadable-schedules) | Switched off | Left due, since it belongs to a registered version and the skill can still be called |
 | `fires retry` | Runs the admission | Owes the event again under a new id, since only `serve` runs a skill and the engine drops a repeated id within its retention |
 
-**The claim** locks the skill's schedule and decides in this order:
+**The claim** locks the skill's schedule, then its row, and decides in this order:
 
 1. The skill's `git_sha` or run-as identity is not what the run was prepared from, or it has no schedule left: nothing is written, and the dispatch starts over on the skill as it is now.
-2. The fire is skipped already: no run starts.
-3. It is expired, or `superseded` at or below `last_dispatched_for`: it is skipped.
-4. Otherwise it is `dispatched`, `last_dispatched_for` is raised, and the run's row is inserted.
+2. The fire's row is gone, with its schedule or by pruning: no run starts, and the fire ends in a `not_scheduled` tombstone. The event names its row (`fireId`), so this is told apart from an event an earlier release owed, whose fire gets its row here, with no deadline.
+3. The fire is skipped already: no run starts.
+4. It is expired, or `superseded` at or below `last_dispatched_for`: it is skipped.
+5. Otherwise it is `dispatched`, `last_dispatched_for` is raised, and the run's row is inserted.
 
-A fire whose key holds a run never meets the claim: the run gives its result. An event with no fire row, from a release whose tick wrote none, gets its row in the claim, with no deadline.
+A fire whose key holds a run never meets the claim: the run gives its result.
 
-- **A fire that can't run** ends `dispatched` with a [skip tombstone](skills-runs.md#cron-fires-confirmed), written in the same transaction, whose `skip_reason` says why. A fire the claim, the sweep or the operator skipped has its reason on its own row and no tombstone, so one skip has one record. A dispatch that fails for good is closed the same way, as `handler_failed`.
+- **A fire that can't run** ends `dispatched` with a [skip tombstone](skills-runs.md#cron-fires-confirmed), written under the claim's locks and only if the fire isn't too late, whose `skip_reason` says why. A fire the claim, the sweep or the operator skipped has its reason on its own row and no tombstone, so one skip has one record. A dispatch that fails for good is closed the same way, as `handler_failed`.
 - **A deploy** writes the schedule in place and switches it on, so the skill's fires and its highest dispatched slot stay. It moves `next_run_at` past a slot that is due but not yet ticked, which drops that slot. A deploy without a schedule deletes the row and its fires; an event still on its way then ends in a `not_scheduled` tombstone.
 - **A schedule with no later occurrence** fires its final slot and is switched off. The skill stays enabled and callable.
 
@@ -317,7 +318,9 @@ A fire whose key holds a run never meets the claim: the run gives its result. An
 | The dispatch dies before the claim | `owed` | The retry prepares again. A fire that passes its deadline meanwhile is expired |
 | The claim commits and its result is lost | `dispatched`, the run in flight | One transaction holds both, so the retry finds the run under the key |
 | Two attempts claim one fire | One run | The second waits for the schedule's lock and fails with `40001` on the raised `last_dispatched_for`; its retry finds the run |
-| A deploy or a disable commits before the claim | `owed` | Step 1 starts the dispatch over |
+| A deploy or a disable commits before the claim | `owed` | One the claim's snapshot missed fails its lock with `40001`; step 1 then starts the dispatch over |
+| A closing skip races a claim | A run or a tombstone | Both take the schedule's lock first. The later one fails with `40001` and finds the other's row under the key |
+| A schedule is dropped and declared again, and the clock is set back over a slot that ran | A second fire of the slot, `owed` | **Residual:** the key gives the first one's result, so nothing runs twice. `fires:unresolved` warns until the sweep expires the fire or `fires discard` does |
 | A discard or the sweep races the claim | One of the two | Each writes `WHERE status = 'owed'`; the later one fails with `40001` and reads the other |
 | The dispatch and its closing activity both fail | `owed`, no run | The sweep expires it; until then `fires:unresolved` warns and `fires retry` runs it |
 

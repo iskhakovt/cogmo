@@ -37,9 +37,14 @@ beforeEach(async () => {
 afterEach(() => truncateAll(db));
 afterAll(() => close());
 
-const claim = (scheduledFor = SLOT) =>
+const claim = (scheduledFor = SLOT, fireId?: string) =>
   tx((trx) =>
-    claimSkillFire(trx, deps, { skillId: skill.id, scheduledFor }, { gitSha: SKILL_SHA, runAs }),
+    claimSkillFire(
+      trx,
+      deps,
+      { skillId: skill.id, scheduledFor, fireId },
+      { gitSha: SKILL_SHA, runAs },
+    ),
   );
 
 /** A keyed start of the slot's run, as the runner makes it. */
@@ -100,22 +105,31 @@ describe("claimSkillFire", () => {
   });
 
   it("skips a fire below the highest dispatched slot as superseded", async () => {
-    await seedSkillFire(tx, skill, SLOT);
+    await seedSkillFire(tx, skill, SLOT, null);
     await claim();
-    await seedSkillFire(tx, skill, EARLIER);
+    await seedSkillFire(tx, skill, EARLIER, null);
 
     expect(await claim(EARLIER)).toEqual({ kind: "skipped", reason: "superseded" });
     expect(await lastDispatchedFor()).toEqual(SLOT);
   });
 
   it("refuses a discarded fire with its reason", async () => {
-    const { id } = await seedSkillFire(tx, skill, SLOT);
+    const { id } = await seedSkillFire(tx, skill, SLOT, null);
     await tx((trx) => agentStore.skipFire(trx, id, { reason: "discarded", resolvedAt: EARLIER }));
 
     expect(await claim()).toEqual({ kind: "skipped", reason: "discarded" });
   });
 
-  it("writes the fire of an event that has none", async () => {
+  it("claims nothing for an event whose fire went with its schedule", async () => {
+    const { id: fireId } = await seedSkillFire(tx, skill, SLOT, NOW);
+    await tx((trx) => agentStore.skipFire(trx, fireId, { reason: "discarded", resolvedAt: NOW }));
+    await db.delete(scheduleFires);
+
+    expect(await claim(SLOT, fireId)).toEqual({ kind: "fire_gone" });
+    expect(await fires()).toEqual([]);
+  });
+
+  it("writes the fire of an event owed before fires had rows", async () => {
     expect(await claim()).toEqual({ kind: "claimed" });
 
     expect(await fires()).toMatchObject([
@@ -139,7 +153,7 @@ describe("claimSkillFire", () => {
       },
     },
   ])("claims nothing for a skill $change since the run was prepared", async ({ apply }) => {
-    await seedSkillFire(tx, skill, SLOT);
+    await seedSkillFire(tx, skill, SLOT, null);
     await apply();
 
     expect(await claim()).toEqual({ kind: "skill_changed" });
@@ -149,7 +163,7 @@ describe("claimSkillFire", () => {
 
 describe("a keyed run's claim", () => {
   it("commits with the run, and a retry whose result was lost finds both", async () => {
-    await seedSkillFire(tx, skill, SLOT);
+    await seedSkillFire(tx, skill, SLOT, null);
 
     const first = await start();
     const retried = await start();
@@ -161,7 +175,7 @@ describe("a keyed run's claim", () => {
   });
 
   it("leaves the fire owed when the run's transaction rolls back", async () => {
-    await seedSkillFire(tx, skill, SLOT);
+    await seedSkillFire(tx, skill, SLOT, null);
     const lost: Transactor = (cb) =>
       tx(async (trx) => {
         await cb(trx);
@@ -188,13 +202,31 @@ describe("a keyed run's claim", () => {
 
 describe("skipKeyedFire", () => {
   it("resolves the owed fire with its tombstone, once", async () => {
-    await seedSkillFire(tx, skill, SLOT);
+    await seedSkillFire(tx, skill, SLOT, null);
 
     expect(await skip()).toEqual({ kind: "inserted" });
     expect(await skip()).toMatchObject({ kind: "recovered" });
 
     expect(await fires()).toMatchObject([{ status: "dispatched", resolvedAt: NOW }]);
+    expect(await lastDispatchedFor()).toEqual(SLOT);
     expect(await start()).toMatchObject({ kind: "replay" });
+  });
+
+  it("skips a fire past its deadline as expired, with no tombstone", async () => {
+    await seedSkillFire(tx, skill, SLOT, NOW);
+
+    expect(await skip()).toEqual({ kind: "already_skipped", reason: "expired" });
+
+    expect(await fires()).toMatchObject([{ status: "skipped", skipReason: "expired" }]);
+    expect(await db.select().from(skillRuns)).toEqual([]);
+  });
+
+  it("leaves the key to the run that holds it", async () => {
+    await seedSkillFire(tx, skill, SLOT, null);
+    const run = await start();
+
+    assertKind(run, "execute");
+    expect(await skip()).toMatchObject({ kind: "recovered", row: { id: run.runId } });
   });
 
   it("leaves an already skipped fire's reason as the one record of the skip", async () => {

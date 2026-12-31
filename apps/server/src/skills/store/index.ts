@@ -149,6 +149,7 @@ export interface ScheduledSkill {
     id: string;
     cron: string;
     nextRunAt: Date;
+    lastRunAt: Date | null;
     /** The highest slot a claim dispatched; null until the first. */
     lastDispatchedFor: Date | null;
     lateness: Lateness;
@@ -884,10 +885,10 @@ function selectScheduledSkills(tx: Transaction) {
 type ScheduledSkillRow = Awaited<ReturnType<typeof selectScheduledSkills>>[number];
 
 function rowToScheduledSkill({ skill, schedule }: ScheduledSkillRow): ScheduledSkill {
-  const { id, cron, nextRunAt, lastDispatchedFor, lateness } = schedule;
+  const { id, cron, nextRunAt, lastRunAt, lastDispatchedFor, lateness } = schedule;
   // `scheduleSkill` writes a recurring row, whose cron `chk_schedules_cron` requires.
   if (cron === null) throw new Error(`skill ${skill.id}: its schedule ${id} has no cron`);
-  return { skill, schedule: { id, cron, nextRunAt, lastDispatchedFor, lateness } };
+  return { skill, schedule: { id, cron, nextRunAt, lastRunAt, lastDispatchedFor, lateness } };
 }
 
 /** The version a deploy puts live, as its manifest declares it. */
@@ -1116,7 +1117,10 @@ export class DrizzleSkillStore implements SkillStore {
     const [row] = await selectScheduledSkills(tx)
       .where(eq(skills.id, skillId))
       .for("update", { of: schedules });
-    return row === undefined ? undefined : rowToScheduledSkill(row);
+    if (row === undefined) return undefined;
+    // A disable writes the skill's row alone: one committed since the snapshot raises 40001 here.
+    await tx.select({ id: skills.id }).from(skills).where(eq(skills.id, skillId)).for("share");
+    return rowToScheduledSkill(row);
   }
 
   /** Put a deploy's version live on its skill's row, with the schedule it declares. */

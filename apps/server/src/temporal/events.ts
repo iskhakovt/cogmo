@@ -619,6 +619,8 @@ export const skillCronFire = eventType("skills/cron.fire", {
     skillId: z.string(),
     gitSha: z.string(),
     scheduledFor: z.string(), // ISO 8601 UTC
+    /** The slot's `schedule_fires` row; absent on an event owed before fires had rows. */
+    fireId: z.string().optional(),
   }),
 });
 

@@ -11,6 +11,7 @@ import {
   type AgentStore,
   type Lateness,
   MAX_MISSED_SLOTS,
+  type ScheduleFire,
   type ScheduleKind,
 } from "../store/index.js";
 import { countRuns, latestRun, nextOccurrence } from "./cron.js";
@@ -85,9 +86,9 @@ export function planFire(due: DueSchedule, now: Date): Result<PlannedFire, Unrea
 }
 
 /**
- * Write the slot's fire and advance the schedule. True when the fire's event
- * is owed: on the keyed insert's insert arm alone, so a retried advance owes
- * nothing twice, and only for a fire not born past its deadline.
+ * Write the slot's fire and advance the schedule. Resolves to the fire when its
+ * event is owed: on the keyed insert's insert arm alone, so a retried advance
+ * owes nothing twice, and only for a fire not born past its deadline.
  */
 export async function advanceWithFire(
   tx: Transaction,
@@ -95,7 +96,7 @@ export async function advanceWithFire(
   scheduleId: string,
   fire: PlannedFire,
   now: Date,
-): Promise<boolean> {
+): Promise<ScheduleFire | null> {
   const expired = fire.expiresAt !== null && fire.expiresAt.getTime() <= now.getTime();
   const written = await store.insertOrRecoverFire(tx, {
     scheduleId,
@@ -109,7 +110,7 @@ export async function advanceWithFire(
     nextRunAt: fire.nextRunAt,
     disable: fire.disable,
   });
-  return written.kind === "inserted" && written.fire.status === "owed";
+  return written.kind === "inserted" && written.fire.status === "owed" ? written.fire : null;
 }
 
 /**

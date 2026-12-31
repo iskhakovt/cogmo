@@ -31,7 +31,7 @@ export async function seedSkillFire(
   tx: Transactor,
   skill: { scheduleId: string | null },
   scheduledFor: Date,
-  expiresAt: Date | null = null,
+  expiresAt: Date | null,
 ) {
   const { fire } = await tx((trx) =>
     new DrizzleAgentStore().insertOrRecoverFire(trx, {

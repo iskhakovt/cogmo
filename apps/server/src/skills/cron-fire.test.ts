@@ -84,6 +84,7 @@ function deps(runner: SkillRunner, row: SkillRow | null = skillRow()) {
   const store = mock<SkillStore>();
   store.getSkillById.mockResolvedValue(row ?? undefined);
   store.skipKeyedRun.mockResolvedValue({ kind: "inserted" });
+  store.lockSkillSchedule.mockResolvedValue(undefined);
   const resolveRunAs = vi.fn<SkillCronFireDeps["resolveRunAs"]>().mockResolvedValue(RUN_AS);
   const sleep = vi.fn<SkillCronFireDeps["sleep"]>().mockResolvedValue(undefined);
   const agentStore = mock<SkillCronFireDeps["agentStore"]>();
@@ -207,6 +208,22 @@ describe("dispatchSkillCronFire", () => {
 
     expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "expired" });
     expect(d.store.skipKeyedRun).not.toHaveBeenCalled();
+  });
+
+  it("skips as not scheduled when the fire's row is gone", async () => {
+    const d = deps(
+      runnerReturning(
+        err({ kind: "fire_refused", name: "morning-brief", refusal: { kind: "fire_gone" } }),
+      ),
+    );
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "not_scheduled" });
+    expect(d.store.skipKeyedRun).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ skipReason: "not_scheduled" }),
+    );
   });
 
   it("starts over on the skill as it is now when it changed before the claim", async () => {

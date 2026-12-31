@@ -119,12 +119,30 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
         const { skill, schedule } = row;
         const plan = planSkillFire(row, deps.userTimezone, now);
         if (plan.isOk()) {
+          // A final slot that fired before the upgrade to schedules left its schedule on.
+          if (
+            plan.value.disable &&
+            schedule.lastRunAt?.getTime() === schedule.nextRunAt.getTime()
+          ) {
+            await deps.agentStore.advanceSchedule(tx, schedule.id, {
+              lastRunAt: schedule.lastRunAt,
+              nextRunAt: schedule.nextRunAt,
+              disable: true,
+            });
+            continue;
+          }
           picked += 1;
-          if (await advanceWithFire(tx, deps.agentStore, schedule.id, plan.value, now)) {
+          const fire = await advanceWithFire(tx, deps.agentStore, schedule.id, plan.value, now);
+          if (fire !== null) {
             // The slot, not now(): `skill_runs` shows how late the run is.
             const scheduledFor = plan.value.slot.toISOString();
             owed.push(
-              buildSkillCronFireEvent({ skillId: skill.id, gitSha: skill.gitSha, scheduledFor }),
+              buildSkillCronFireEvent({
+                skillId: skill.id,
+                gitSha: skill.gitSha,
+                scheduledFor,
+                fireId: fire.id,
+              }),
             );
           }
           continue;

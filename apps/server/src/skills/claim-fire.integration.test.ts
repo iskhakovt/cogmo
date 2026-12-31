@@ -15,7 +15,7 @@ import { expectOk } from "../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js";
 import { openRacingConnections, type RacingConnections } from "../test/racing-connections.js";
 import { SKILL_SHA, seedScheduledSkill, seedSkillFire } from "../test/skill-fires.js";
-import { claimSkillFire } from "./claim-fire.js";
+import { claimSkillFire, skipKeyedFire } from "./claim-fire.js";
 import { startRun } from "./invoke/start-run.js";
 import { DrizzleSkillStore, type SkillRow, type SkillRunIdentity } from "./store/index.js";
 import { skillRuns } from "./store/schema.js";
@@ -76,6 +76,24 @@ const start = (runInTx: Transactor) =>
     },
   );
 
+const skip = (runInTx: Transactor) =>
+  runInTx((tx) =>
+    skipKeyedFire(
+      tx,
+      { store, agentStore, clock },
+      { skillId: skill.id, scheduledFor: slot },
+      {
+        skillId: skill.id,
+        trigger: "cron",
+        inputs: {},
+        idempotencyKey: slot.toISOString(),
+        skipReason: "handler_failed",
+        message: "handler_failed",
+        finishedAt: NOW,
+      },
+    ),
+  );
+
 const runs = () =>
   observer((tx) =>
     tx
@@ -86,7 +104,7 @@ const runs = () =>
 
 describe("a skill fire's claim against concurrent writers (real Postgres)", () => {
   it("two starts of one fire: the loser's retry finds the winner's run", async () => {
-    const fire = await seedSkillFire(observer, skill, slot);
+    const fire = await seedSkillFire(observer, skill, slot, null);
 
     const { won, lost, attempts } = await race(start, start);
 
@@ -100,7 +118,7 @@ describe("a skill fire's claim against concurrent writers (real Postgres)", () =
   });
 
   it("a discard that commits first: the start is refused and no run is written", async () => {
-    const fire = await seedSkillFire(observer, skill, slot);
+    const fire = await seedSkillFire(observer, skill, slot, null);
 
     const { won, lost, attempts } = await race(
       (runInTx) => discardScheduledFire({ runInTx, agentStore, clock }, { fireId: fire.id }),
@@ -117,7 +135,7 @@ describe("a skill fire's claim against concurrent writers (real Postgres)", () =
   });
 
   it("a start that commits first: the discard reads the dispatch", async () => {
-    const fire = await seedSkillFire(observer, skill, slot);
+    const fire = await seedSkillFire(observer, skill, slot, null);
 
     const { won, lost, attempts } = await race(start, (runInTx) =>
       discardScheduledFire({ runInTx, agentStore, clock }, { fireId: fire.id }),
@@ -127,5 +145,47 @@ describe("a skill fire's claim against concurrent writers (real Postgres)", () =
     expect(lost).toEqual({ kind: "fulfilled", value: { kind: "dispatched" } });
     expect(attempts).toBe(2);
     expect(await runs()).toHaveLength(1);
+  });
+
+  it("a start that commits first: the closing skip finds its run", async () => {
+    await seedSkillFire(observer, skill, slot, null);
+
+    const { won, lost, attempts } = await race(start, skip);
+
+    expect(won.kind).toBe("execute");
+    expect(lost).toMatchObject({ kind: "fulfilled", value: { kind: "recovered" } });
+    expect(attempts).toBe(2);
+    expect(await runs()).toHaveLength(1);
+  });
+
+  it("a closing skip that commits first: the start replays its tombstone", async () => {
+    await seedSkillFire(observer, skill, slot, null);
+
+    const { won, lost, attempts } = await race(skip, start);
+
+    expect(won).toEqual({ kind: "inserted" });
+    expect(lost).toMatchObject({ kind: "fulfilled", value: { kind: "replay" } });
+    expect(attempts).toBe(2);
+    expect(await runs()).toHaveLength(1);
+  });
+
+  it("a disable that commits first: the start is refused and the fire stays owed", async () => {
+    const fire = await seedSkillFire(observer, skill, slot, null);
+
+    const { lost, attempts } = await race(
+      (runInTx) => runInTx((tx) => store.disableSkill(tx, skill.id)),
+      start,
+    );
+    await observer((tx) => store.enableSkill(tx, { id: skill.id, runAs }));
+
+    expect(lost).toMatchObject({
+      kind: "fulfilled",
+      value: { kind: "refused", refusal: { kind: "skill_changed" } },
+    });
+    expect(attempts).toBe(2);
+    expect(await runs()).toEqual([]);
+    expect(await observer((tx) => agentStore.getFire(tx, fire.id))).toMatchObject({
+      status: "owed",
+    });
   });
 });

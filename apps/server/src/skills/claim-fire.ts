@@ -8,9 +8,10 @@
 
 import { match } from "ts-pattern";
 import { assertTransitioned, tooLate } from "../agent/scheduling/owed-fire.js";
-import type { AgentStore, ScheduleFireSkipReason } from "../agent/store/index.js";
+import type { AgentStore, ScheduleFire, ScheduleFireSkipReason } from "../agent/store/index.js";
 import type { Transaction } from "../db/index.js";
 import type {
+  ScheduledSkill,
   SkillRunIdentity,
   SkillStore,
   SkipKeyedRun,
@@ -18,7 +19,7 @@ import type {
 } from "./store/index.js";
 
 export interface ClaimSkillFireDeps {
-  store: Pick<SkillStore, "lockSkillSchedule" | "getSkillById" | "skipKeyedRun">;
+  store: Pick<SkillStore, "lockSkillSchedule" | "getRunByIdempotencyKey" | "skipKeyedRun">;
   agentStore: Pick<
     AgentStore,
     "findFire" | "insertOrRecoverFire" | "setLastDispatchedFor" | "claimFire" | "skipFire"
@@ -26,10 +27,12 @@ export interface ClaimSkillFireDeps {
   clock: () => Date;
 }
 
-/** One slot of one skill. */
+/** One slot of one skill, as its event names it. */
 export interface SkillSlot {
   skillId: string;
   scheduledFor: Date;
+  /** The slot's `schedule_fires` row; absent on an event owed before fires had rows. */
+  fireId?: string | undefined;
 }
 
 /** What the run was prepared from, checked again under the lock. */
@@ -42,21 +45,23 @@ export interface PreparedVersion {
 export type FireRefusal =
   /** The fire is skipped, by this claim or before it. */
   | { kind: "skipped"; reason: ScheduleFireSkipReason }
+  /** The fire's row went with its schedule, or was pruned. */
+  | { kind: "fire_gone" }
   /** The skill was deployed, disabled or unscheduled since the run was prepared. */
   | { kind: "skill_changed" };
 
 export type FireClaim = { kind: "claimed" } | FireRefusal;
 
 /**
- * Lock the skill's schedule and resolve the slot's fire: `skipped` when it is
- * too late, `dispatched` otherwise. The caller found no run under the fire's
- * key in this transaction. A concurrent claim that commits first raised
+ * Lock the skill and its schedule and resolve the slot's fire: `skipped` when
+ * it is too late, `dispatched` otherwise. The caller found no run under the
+ * fire's key in this transaction. A concurrent claim that commits first raised
  * `last_dispatched_for`, so the lock raises `40001` and the retry finds its run.
  */
 export async function claimSkillFire(
   tx: Transaction,
   deps: ClaimSkillFireDeps,
-  { skillId, scheduledFor }: SkillSlot,
+  { skillId, scheduledFor, fireId }: SkillSlot,
   prepared: PreparedVersion,
 ): Promise<FireClaim> {
   const scheduled = await deps.store.lockSkillSchedule(tx, skillId);
@@ -69,23 +74,35 @@ export async function claimSkillFire(
   ) {
     return { kind: "skill_changed" };
   }
-  // An event whose fire has no row, from a tick that wrote none or of a
-  // schedule dropped since, gets one here, with no deadline.
-  const { fire } = await deps.agentStore.insertOrRecoverFire(tx, {
-    scheduleId: schedule.id,
-    scheduledFor,
-    missedSlots: 0,
-    expiresAt: null,
-    initial: { status: "owed" },
-  });
+  if (fireId === undefined) {
+    const { fire } = await deps.agentStore.insertOrRecoverFire(tx, {
+      scheduleId: schedule.id,
+      scheduledFor,
+      missedSlots: 0,
+      expiresAt: null,
+      initial: { status: "owed" },
+    });
+    return resolveFire(tx, deps, schedule, fire);
+  }
+  const fire = await deps.agentStore.findFire(tx, schedule.id, scheduledFor);
+  return fire === undefined ? { kind: "fire_gone" } : resolveFire(tx, deps, schedule, fire);
+}
+
+/** Resolve a fire whose key has no row, under the lock on its schedule. */
+async function resolveFire(
+  tx: Transaction,
+  deps: ClaimSkillFireDeps,
+  schedule: ScheduledSkill["schedule"],
+  fire: ScheduleFire,
+): Promise<{ kind: "claimed" } | { kind: "skipped"; reason: ScheduleFireSkipReason }> {
   return match(fire)
-    .returnType<Promise<FireClaim>>()
+    .returnType<ReturnType<typeof resolveFire>>()
     .with({ status: "skipped" }, async ({ skipReason }) => ({
       kind: "skipped",
       reason: skipReason,
     }))
     .with({ status: "dispatched" }, async ({ id }) => {
-      // The claim and the run commit in one transaction, and no run is deleted.
+      // The claim and the key's row commit in one transaction, and no run is deleted.
       throw new Error(`fire ${id}: dispatched with no run`);
     })
     .with({ status: "owed" }, async (owed) => {
@@ -103,14 +120,14 @@ export async function claimSkillFire(
     .exhaustive();
 }
 
-/** {@link SkipKeyedRun}, or a fire that was skipped before: its reason stands, and no row is written. */
+/** {@link SkipKeyedRun}, or a fire skipped for its own reason, which stands: no row is written. */
 export type SkippedFire =
   SkipKeyedRun | { kind: "already_skipped"; reason: ScheduleFireSkipReason };
 
 /**
- * Write a skip's tombstone under the fire's key and resolve the fire with it.
- * It needs no lock: a concurrent claim, sweep or discard of the fire that
- * commits first raises `40001` on the write, and the retry reads it.
+ * Write a skip's tombstone under the fire's key and resolve the fire with it,
+ * or skip the fire alone when it is too late. It takes the claim's locks in
+ * the claim's order, so the two never deadlock.
  */
 export async function skipKeyedFire(
   tx: Transaction,
@@ -118,14 +135,19 @@ export async function skipKeyedFire(
   { skillId, scheduledFor }: SkillSlot,
   tombstone: SkipKeyedRunParams,
 ): Promise<SkippedFire> {
-  const skill = await deps.store.getSkillById(tx, skillId);
-  const scheduleId = skill?.scheduleId ?? null;
+  const scheduled = await deps.store.lockSkillSchedule(tx, skillId);
   const fire =
-    scheduleId === null ? undefined : await deps.agentStore.findFire(tx, scheduleId, scheduledFor);
-  if (fire?.status === "skipped") return { kind: "already_skipped", reason: fire.skipReason };
-  const written = await deps.store.skipKeyedRun(tx, tombstone);
-  if (written.kind === "inserted" && fire?.status === "owed") {
-    assertTransitioned(await deps.agentStore.claimFire(tx, fire.id, tombstone.finishedAt), fire.id);
+    scheduled === undefined
+      ? undefined
+      : await deps.agentStore.findFire(tx, scheduled.schedule.id, scheduledFor);
+  if (scheduled !== undefined && fire !== undefined) {
+    const held = await deps.store.getRunByIdempotencyKey(tx, tombstone.idempotencyKey);
+    if (held === undefined) {
+      const resolved = await resolveFire(tx, deps, scheduled.schedule, fire);
+      if (resolved.kind === "skipped") {
+        return { kind: "already_skipped", reason: resolved.reason };
+      }
+    }
   }
-  return written;
+  return deps.store.skipKeyedRun(tx, tombstone);
 }

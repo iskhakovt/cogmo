@@ -110,7 +110,14 @@ async function tick(deps: Omit<SkillCronTickerDeps, "agentStore" | "owedEvents" 
     relay,
   });
   expect(picked).toBe(owed.length);
-  return owed.filter((event) => event.name === "skills/cron.fire").map((event) => event.data);
+  const written = await tx((trx) => trx.select({ id: scheduleFires.id }).from(scheduleFires));
+  return owed
+    .filter((event) => event.name === "skills/cron.fire")
+    .map(({ data: { fireId, ...data } }) => {
+      // Every event names the row its fire has.
+      expect(written).toContainEqual({ id: fireId });
+      return data;
+    });
 }
 
 describe("advanceDueSkillSchedules", () => {
@@ -367,6 +374,19 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     });
   });
 
+  it("switches off a final slot that fired before schedules had rows, without firing it", async () => {
+    const slot = new Date("2026-06-01T08:00:00Z");
+    await seedScheduled({ schedule: "0 0 8 1 6 * 2026", scheduleNextRunAt: slot });
+    await db.update(schedules).set({ lastRunAt: slot });
+
+    expect(await tickAt(NOW)).toEqual([]);
+
+    expect(await db.select().from(schedules)).toMatchObject([
+      { enabled: false, nextRunAt: slot, lastRunAt: slot },
+    ]);
+    expect(await db.select().from(scheduleFires)).toEqual([]);
+  });
+
   it("keeps a finished schedule finished when the server's timezone changes", async () => {
     await seedScheduled({
       schedule: "0 0 8 1 6 * 2026",
@@ -481,6 +501,7 @@ describe("advanceDueSkillSchedules's owed fires", () => {
           skillId: row.id,
           gitSha: SHA,
           scheduledFor: "2026-06-01T08:00:00.000Z",
+          fireId: expect.any(String),
         },
       },
     ]);
