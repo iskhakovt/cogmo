@@ -93,6 +93,7 @@ beforeAll(async () => {
     idleEvictionMs: 60_000,
     maxSessionsPerServer: 10,
     toolBudget: 50,
+    onApprovalsWithdrawn: () => {},
   });
   await registry.start();
 }, 30_000);

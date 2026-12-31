@@ -253,7 +253,9 @@ describe("handleMcp", () => {
         }),
       ),
     );
-    expect(reply.mock.calls).toEqual([[expect.stringContaining("can't be approved here")]]);
+    expect(reply.mock.calls).toEqual([
+      [expect.stringContaining("`cogmo mcp approve github create_pr` on the server")],
+    ]);
   });
 
   it("approve <name> <typo> says there is no such tool", async () => {

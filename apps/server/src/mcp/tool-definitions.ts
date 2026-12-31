@@ -4,7 +4,7 @@ import { logger } from "../logger.js";
 import { loggableError } from "../util/loggable-error.js";
 import { pinnedTools } from "./approval.js";
 import type { McpConnection } from "./client/client.js";
-import type { PinnedToolSnapshot } from "./config.js";
+import type { McpServer, PinnedToolSnapshot } from "./config.js";
 import type { McpSessionEnded } from "./errors.js";
 import type { McpStore } from "./store/index.js";
 
@@ -20,15 +20,32 @@ export type DefinitionVerdict =
   /** The server no longer lists the tool, or lists a definition that can't be stored. */
   | "gone";
 
+/** Tools a server listed under another definition than the one approved. */
+export interface ToolApprovalsWithdrawn {
+  serverName: string;
+  tools: ReadonlyArray<string>;
+  /** The conversation whose call found it; absent for a call with none. */
+  conversationId?: string;
+}
+
 export interface DefinitionCheckDeps {
   store: Pick<McpStore, "recordToolChanges" | "getToolPin">;
   runInTx: Transactor;
   /** For each page of the listing. */
   timeoutMs: number;
+  /** Told of each tool once per approval it loses. Not waited for. */
+  onApprovalsWithdrawn: (withdrawn: ToolApprovalsWithdrawn) => void;
 }
 
 /** How often a listing starts over because the server announced a change during it. */
 const MAX_LISTINGS = 3;
+
+export interface DefinitionCheckArgs {
+  server: Pick<McpServer, "id" | "name">;
+  toolName: string;
+  signal?: AbortSignal;
+  conversationId?: string;
+}
 
 /**
  * List the server's tools and hold them against their pins, before a call of
@@ -39,18 +56,26 @@ const MAX_LISTINGS = 3;
 export async function checkToolDefinition(
   deps: DefinitionCheckDeps,
   connection: McpConnection,
-  { serverId, toolName, signal }: { serverId: string; toolName: string; signal?: AbortSignal },
+  { server, toolName, signal, conversationId }: DefinitionCheckArgs,
 ): Promise<Result<DefinitionVerdict, McpSessionEnded>> {
   const listed = await listSettled(connection, {
     timeoutMs: deps.timeoutMs,
     ...(signal !== undefined && { signal }),
   });
   if (listed.isErr()) return err(listed.error);
-  const recorded = await record(deps, serverId, toolName, listed.value);
+  const recorded = await record(deps, server.id, toolName, listed.value);
   if (recorded === null) return ok("unrecorded");
-  const { changed, pin } = recorded;
-  if (changed.length > 0) {
-    logger.warn({ serverId, tools: changed }, "MCP tools changed; each waits for approval");
+  const { withdrawn, pin } = recorded;
+  if (withdrawn.length > 0) {
+    logger.warn(
+      { serverId: server.id, tools: withdrawn },
+      "MCP tools changed; each waits for approval",
+    );
+    deps.onApprovalsWithdrawn({
+      serverName: server.name,
+      tools: withdrawn,
+      ...(conversationId !== undefined && { conversationId }),
+    });
   }
   const current = listed.value.find((tool) => tool.toolName === toolName);
   if (current === undefined) return ok("gone");
@@ -72,7 +97,7 @@ async function record(
 ) {
   try {
     return await deps.runInTx(async (tx) => ({
-      changed: await deps.store.recordToolChanges(tx, serverId, listed),
+      withdrawn: await deps.store.recordToolChanges(tx, serverId, listed),
       pin: await deps.store.getToolPin(tx, serverId, toolName),
     }));
   } catch (e) {

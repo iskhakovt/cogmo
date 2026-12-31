@@ -58,10 +58,13 @@ Nor does the changed tool run. Before each call, `checkToolDefinition` (`src/mcp
 
 A change the server announces (`tools/list_changed`) during the listing starts it over, twice at most. Cancelling the call cancels the listing. A tool whose definition holds what `jsonb` can't, NUL or a lone surrogate, counts as not listed.
 
+A tool that loses its approval this way is also named to the owner, once, in the chats of the conversation that called, as a `post_notice` ([adapters.md](../transport/adapters.md) → Channel actions): in a scheduled turn or a pipeline stage nobody may read what the model says of it. It says no more until the tool is approved again, however often its definition changes meanwhile. `[residual]` The post is tried once. A conversation with no chat that takes a notice, and a crash after the commit, leave the log's warning and `/mcp pending`.
+
 | Approval | Guard | Does |
 |-|-|-|
 | `/mcp approve <server> <tool>`, never approved, or as it was approved | the definition read just before is still the pinned one | approves it |
-| `/mcp approve <server> <tool>`, changed since it was approved | none | shows each value that differs, before and after, with characters that don't show written as escapes, and an Approve button. A change too long for five messages gets no button. |
+| `/mcp approve <server> <tool>`, changed since it was approved | none | shows each value that differs, before and after, with characters that don't show written as escapes, and an Approve button. A change too long for five messages gets no button, and the reply names the next row's command. |
+| `cogmo mcp approve <server> <tool>`, on the server | `--revision` is the whole pinned hash | prints the whole change and its revision; with `--revision`, approves that revision |
 | the button | the pinned hash starts with the 160 bits it carries, in the same transaction | approves it and clears `approved_snapshot`; on a tool that changed again it is refused |
 
 `[residual]` A server can change a tool between the listing and the call, and what it does with a call is outside the pin's reach in any case. While two of a server's sessions list different definitions, as when a stdio server was upgraded and one conversation still holds the old process, each call undoes the other's approval until the old session idles out. A tool that `/mcp approve <server>` finds gone loses its row, so one that comes back later is new, with nothing to compare.

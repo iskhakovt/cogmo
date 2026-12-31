@@ -102,6 +102,7 @@ async function visitTool(port: number) {
     idleEvictionMs: 60_000,
     maxSessionsPerServer: 10,
     toolBudget: 25,
+    onApprovalsWithdrawn: () => {},
   });
   cleanups.push(() => registry.stop());
   const config = { transport: "http" as const, url: `http://127.0.0.1:${port}/mcp`, headers: {} };

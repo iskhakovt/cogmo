@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { McpToolPin } from "../mcp/config.js";
 import {
   captureIo,
   fakeRunInTx,
@@ -148,5 +149,67 @@ describe("mcpCli trust", () => {
       'No tool server named "male". Servers: mail',
     ]);
     expect(mcpStore.trustServer).not.toHaveBeenCalled();
+  });
+});
+
+describe("mcpCli approve", () => {
+  const HASH = "bb22";
+  const PIN: McpToolPin = {
+    id: "pin-1",
+    serverId: MAIL.id,
+    toolName: "send",
+    schemaHash: HASH,
+    schemaSnapshot: { description: `Send ${"x".repeat(50_000)}END`, inputSchema: {} },
+    approvalStatus: "pending",
+    approvedSnapshot: { description: "Send", inputSchema: {} },
+    createdAt: new Date(0),
+  };
+
+  function pinned(pin: McpToolPin | undefined) {
+    const cli = setup([]);
+    cli.mcpStore.getToolPin.mockResolvedValue(pin);
+    cli.mcpStore.approveTool.mockResolvedValue({ kind: "approved", toolName: "send" });
+    return cli;
+  }
+
+  it("prints a change whole, with the command that approves that revision", async () => {
+    const { run, mcpStore, out } = pinned(PIN);
+    expect(await run("approve", "mail", "send")).toBe(0);
+    expect(out.join("\n")).toContain(PIN.schemaSnapshot.description);
+    expect(out.at(-1)).toBe(`To approve it: cogmo mcp approve mail "send" --revision ${HASH}`);
+    expect(mcpStore.approveTool).not.toHaveBeenCalled();
+  });
+
+  it("approves the revision it is given", async () => {
+    const { run, mcpStore, out } = pinned(PIN);
+    expect(await run("approve", "mail", "send", "--revision", HASH)).toBe(0);
+    expect(mcpStore.approveTool).toHaveBeenCalledWith(expect.anything(), {
+      pinId: "pin-1",
+      revision: HASH,
+    });
+    expect(out).toEqual(['Tool "mail.send" approved.']);
+  });
+
+  it("refuses another revision, a part of this one included", async () => {
+    const { run, mcpStore, err } = pinned(PIN);
+    expect(await run("approve", "mail", "send", "--revision", "aa11")).toBe(1);
+    expect(await run("approve", "mail", "send", "--revision", "bb")).toBe(1);
+    expect(mcpStore.approveTool).not.toHaveBeenCalled();
+    expect(err[0]).toContain("nothing was approved");
+  });
+
+  it("has nothing to show for a tool never approved, an unknown one or an unknown server", async () => {
+    const never = pinned({ ...PIN, approvedSnapshot: null });
+    expect(await never.run("approve", "mail", "send", "--revision", HASH)).toBe(1);
+    expect(never.err).toEqual([expect.stringContaining("/mcp approve mail send")]);
+    expect(never.mcpStore.approveTool).not.toHaveBeenCalled();
+
+    const unknown = pinned(undefined);
+    expect(await unknown.run("approve", "mail", "sned")).toBe(1);
+    expect(await unknown.run("approve", "male", "send")).toBe(1);
+    expect(unknown.err).toEqual([
+      'Tool server "mail" has no tool "sned".',
+      'No tool server named "male". Servers: mail',
+    ]);
   });
 });

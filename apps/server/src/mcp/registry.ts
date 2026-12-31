@@ -28,7 +28,7 @@ import {
   type McpSessionEnded,
 } from "./errors.js";
 import { MCP_SERVER_NAME_CONSTRAINT, type McpStore, type ToolApproval } from "./store/index.js";
-import { checkToolDefinition } from "./tool-definitions.js";
+import { checkToolDefinition, type ToolApprovalsWithdrawn } from "./tool-definitions.js";
 
 export interface ResolveToolsParams {
   /** The turn's profile. An empty tool set surfaces no MCP tool. */
@@ -95,6 +95,8 @@ export interface McpRegistryOptions {
   maxSessionsPerServer: number;
   /** Maximum MCP tools surfaced per `resolveTools` call. */
   toolBudget: number;
+  /** Told of each tool a call finds changed, once per approval it loses. */
+  onApprovalsWithdrawn: (withdrawn: ToolApprovalsWithdrawn) => void;
 }
 
 export class McpRegistryImpl implements McpRegistry {
@@ -103,12 +105,14 @@ export class McpRegistryImpl implements McpRegistry {
   #pool: McpConnectionPool;
   #callTimeoutMs: number;
   #toolBudget: number;
+  #onApprovalsWithdrawn: McpRegistryOptions["onApprovalsWithdrawn"];
 
   constructor(opts: McpRegistryOptions) {
     this.#store = opts.store;
     this.#runInTx = opts.runInTx;
     this.#callTimeoutMs = opts.callTimeoutMs;
     this.#toolBudget = opts.toolBudget;
+    this.#onApprovalsWithdrawn = opts.onApprovalsWithdrawn;
     this.#pool = new McpConnectionPool({
       store: opts.store,
       secrets: opts.secrets,
@@ -154,14 +158,22 @@ export class McpRegistryImpl implements McpRegistry {
         mcpDescriptorToToolSpec({
           server,
           pin,
-          checkDefinition: (connection, signal) =>
+          checkDefinition: (connection, ctx) =>
             checkToolDefinition(
-              { store: this.#store, runInTx: this.#runInTx, timeoutMs: this.#callTimeoutMs },
+              {
+                store: this.#store,
+                runInTx: this.#runInTx,
+                timeoutMs: this.#callTimeoutMs,
+                onApprovalsWithdrawn: this.#onApprovalsWithdrawn,
+              },
               connection,
               {
-                serverId: server.id,
+                server,
                 toolName: pin.toolName,
-                ...(signal !== undefined && { signal }),
+                ...(ctx !== undefined && {
+                  signal: ctx.signal,
+                  conversationId: ctx.conversationId,
+                }),
               },
             ),
           pool: this.#pool,

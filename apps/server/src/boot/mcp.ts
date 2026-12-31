@@ -5,7 +5,7 @@
 
 import { env } from "../env.js";
 import { HostRunner as McpHostRunner } from "../mcp/client/runner.js";
-import { McpRegistryImpl } from "../mcp/registry.js";
+import { McpRegistryImpl, type McpRegistryOptions } from "../mcp/registry.js";
 import type { CoreDeps } from "./stages.js";
 
 /**
@@ -14,7 +14,10 @@ import type { CoreDeps } from "./stages.js";
  * startChannels so one pool holds every session: a duplicate registry would
  * not see a server's removal, and would count its sessions apart.
  */
-export async function startMcpRegistry(core: CoreDeps): Promise<McpRegistryImpl> {
+export async function startMcpRegistry(
+  core: CoreDeps,
+  onApprovalsWithdrawn: McpRegistryOptions["onApprovalsWithdrawn"],
+): Promise<McpRegistryImpl> {
   const mcpRegistry = new McpRegistryImpl({
     store: core.mcpStore,
     secrets: core.secretsStore,
@@ -24,6 +27,7 @@ export async function startMcpRegistry(core: CoreDeps): Promise<McpRegistryImpl>
     idleEvictionMs: env.MCP_IDLE_EVICTION_MS,
     maxSessionsPerServer: env.MCP_MAX_SESSIONS_PER_SERVER,
     toolBudget: env.MCP_TOOL_BUDGET,
+    onApprovalsWithdrawn,
   });
   await mcpRegistry.start();
   return mcpRegistry;

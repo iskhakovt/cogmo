@@ -116,7 +116,8 @@ export interface McpStore {
   /**
    * Pin as `pending` every approved or pending tool that `listed` has under
    * another definition, keeping the last approved one beside it. A rejected
-   * tool stays as it is. Returns the names of those that moved.
+   * tool stays as it is. Returns the names of
+   * those that were approved until now.
    */
   recordToolChanges(
     tx: Transaction,
@@ -395,7 +396,9 @@ export class DrizzleMcpStore implements McpStore {
           ),
         );
     }
-    return changed.map(({ pin }) => pin.toolName);
+    return changed
+      .filter(({ pin }) => pin.approvalStatus === "approved")
+      .map(({ pin }) => pin.toolName);
   }
 
   async deleteToolPin(tx: Transaction, serverId: string, toolName: string): Promise<void> {

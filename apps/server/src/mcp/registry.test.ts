@@ -54,6 +54,9 @@ function makeRunner(toolsByServerName: Record<string, McpToolDescriptor[]>): Run
 
 const dummySecrets = {} as SecretsStore;
 
+/** What each test's registries told of tools that lost their approval. */
+const onApprovalsWithdrawn = vi.fn();
+
 function makeRegistry(runner: Runner, toolBudget = 25, maxSessionsPerServer = 10) {
   return new McpRegistryImpl({
     store,
@@ -64,6 +67,7 @@ function makeRegistry(runner: Runner, toolBudget = 25, maxSessionsPerServer = 10
     idleEvictionMs: 60_000,
     maxSessionsPerServer,
     toolBudget,
+    onApprovalsWithdrawn,
   });
 }
 
@@ -397,6 +401,7 @@ describe("McpRegistryImpl.resolveTools", () => {
       idleEvictionMs: 60_000,
       maxSessionsPerServer: 10,
       toolBudget: 25,
+      onApprovalsWithdrawn,
     });
 
     const tools = await reg.resolveTools({ profile: { toolSet: ["mcp__*"], private: false } });
@@ -742,6 +747,22 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     });
     expect(await call("echo")).toBeUndefined();
     expect(expectDefined(await call("other"), "other's outcome").isOk()).toBe(true);
+    await reg.stop();
+  });
+
+  it("tells of an approval the change withdrew once, with the conversation that called", async () => {
+    const { reg, listing, call } = await approved();
+    listing.tools = [CHANGED, OTHER];
+    await call("echo");
+    await call("other");
+    listing.tools = [{ ...ECHO, description: "Something else again" }, OTHER];
+    await call("other");
+
+    expect(onApprovalsWithdrawn).toHaveBeenCalledExactlyOnceWith({
+      serverName: "github",
+      tools: ["echo"],
+      conversationId: "c",
+    });
     await reg.stop();
   });
 

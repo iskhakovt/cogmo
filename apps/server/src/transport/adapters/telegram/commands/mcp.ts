@@ -285,7 +285,7 @@ async function replyToolChange(
   ]);
   if (messages.length > MAX_CHANGE_MESSAGES) {
     await ctx.reply(
-      `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent.`,
+      `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. \`cogmo mcp approve ${serverName} ${tool.toolName}\` on the server shows it all and approves it.`,
     );
     return;
   }

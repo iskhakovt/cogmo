@@ -361,7 +361,7 @@ describe("DrizzleMcpStore", () => {
 
     it("moves a tool that was never approved to its new definition, with nothing to compare", async () => {
       const { server } = await seedPin("pending");
-      await tx((trx) => store.recordToolChanges(trx, server.id, changed));
+      expect(await tx((trx) => store.recordToolChanges(trx, server.id, changed))).toEqual([]);
       expect(await tx((trx) => store.getToolPin(trx, server.id, "create_pr"))).toMatchObject({
         approvalStatus: "pending",
         schemaHash: "bb22",

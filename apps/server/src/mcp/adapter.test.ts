@@ -565,9 +565,9 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      checkDefinition: async (_connection, signal) => {
+      checkDefinition: async (_connection, ctx) => {
         controller.abort(reason);
-        expect(signal?.aborted).toBe(true);
+        expect(ctx?.signal.aborted).toBe(true);
         throw new McpError(ErrorCode.RequestTimeout, String(reason));
       },
       pool: makePool(callTool),
