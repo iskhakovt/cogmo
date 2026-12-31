@@ -14,7 +14,6 @@ function mockService(filesOverrides?: Partial<Service["files"]>): Service {
   return {
     memory: {
       recall: vi.fn().mockResolvedValue({ memories: [] }),
-      retain: vi.fn().mockResolvedValue(undefined),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),
       stageRetain: vi.fn().mockResolvedValue(ok(undefined)),
     },

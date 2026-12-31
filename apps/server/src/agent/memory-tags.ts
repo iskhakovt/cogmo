@@ -75,7 +75,7 @@ export function commonOrigin(origins: ReadonlyArray<MemoryOrigin>): MemoryOrigin
 export function memoryLabels(
   labels: Pick<ClassifiedMemory, "network" | "compartment" | "trust">,
   origin: MemoryOrigin,
-): Required<Pick<RetainBatchItem, "tags" | "observationScopes">> {
+): Pick<RetainBatchItem, "tags" | "observationScopes"> {
   return {
     tags: [
       `network:${labels.network}`,

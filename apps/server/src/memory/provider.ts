@@ -7,10 +7,7 @@
 export interface MemoryProvider {
   readonly name: string;
 
-  /** Store a memory. */
-  retain(bankId: string, content: string, options?: RetainOptions): Promise<void>;
-
-  /** Store multiple memories in one call. Supports per-item observation scoping. */
+  /** Store memories. */
   retainBatch(bankId: string, items: RetainBatchItem[]): Promise<void>;
 
   /** Semantic search for relevant memories. */
@@ -20,25 +17,20 @@ export interface MemoryProvider {
   reflect(bankId: string, query: string, options?: ReflectOptions): Promise<ReflectResult>;
 }
 
-export interface RetainOptions {
-  context?: string;
-  metadata?: Record<string, string>;
-  tags?: string[];
-}
-
 export interface RetainBatchItem {
   content: string;
   /** Retaining an id the bank already holds replaces that document, so a durable id makes a repeat retain safe. Omitted, the item becomes a new document. */
   documentId?: string;
   context?: string;
   metadata?: Record<string, string>;
-  tags?: string[];
+  /** Who may read the fact: a filter hides one that lacks a tag it asks for. */
+  tags: string[];
   /**
    * How the provider groups the item's fact with others into observations.
    * `combined`: only with facts of exactly its tags, whose observations carry
    * them all.
    */
-  observationScopes?: "combined";
+  observationScopes: "combined";
   /** When the content was said, for the fact's dates and for reading relative ones. Omitted, the provider takes the time of the call. */
   timestamp?: Date;
 }

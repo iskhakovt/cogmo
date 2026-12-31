@@ -142,7 +142,7 @@ describe("resolveSkillRunAs", () => {
       skillName: "ci_watch",
     });
 
-    expect(d.memory.retain).not.toHaveBeenCalled();
+    expect(d.memory.retainBatch).not.toHaveBeenCalled();
     const rows = await db.select().from(pendingMemories);
     expect(rows).toMatchObject([
       {

@@ -11,7 +11,7 @@ export function withoutSharedWrites(service: Service): Service {
   const refused = async () => err({ kind: "private_profile" } as const);
   return {
     ...service,
-    memory: { ...service.memory, retain: refused, stageRetain: refused },
+    memory: { ...service.memory, stageRetain: refused },
     files: { ...service.files, write: refused, edit: refused },
     coreMemory: {
       ...service.coreMemory,

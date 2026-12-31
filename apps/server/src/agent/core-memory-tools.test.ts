@@ -12,7 +12,6 @@ function mockService(coreOverrides?: Partial<Service["coreMemory"]>): Service {
   return {
     memory: {
       recall: vi.fn().mockResolvedValue({ memories: [] }),
-      retain: vi.fn().mockResolvedValue(undefined),
       reflect: vi.fn().mockResolvedValue({ answer: "" }),
       stageRetain: vi.fn().mockResolvedValue(ok(undefined)),
     },

@@ -328,7 +328,6 @@ describe("buildTurnService", () => {
     const refusals = [
       await service.memory.stageRetain("a fact"),
       await service.memory.stageRetain("a fact", { source: "skill", skillName: "digest" }),
-      await service.memory.retain("a fact"),
       await service.files.write("notes.md", "x"),
       await service.files.edit("notes.md", "x", "y"),
     ];
@@ -340,7 +339,6 @@ describe("buildTurnService", () => {
     });
     expect(agentStore.stagePendingMemory).not.toHaveBeenCalled();
     expect(agentStore.upsertCoreMemoryBlock).not.toHaveBeenCalled();
-    expect(memory.retain).not.toHaveBeenCalled();
     expect(conversationFiles.write).not.toHaveBeenCalled();
     expect(conversationFiles.edit).not.toHaveBeenCalled();
 

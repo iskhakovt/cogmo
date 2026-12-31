@@ -133,8 +133,8 @@ describe.each([
         const item = await write(fact);
         return {
           fact,
-          tags: item.tags ?? [],
-          observations: observationTags(item.tags ?? [], item.observationScopes),
+          tags: item.tags,
+          observations: observationTags(item.tags, item.observationScopes),
           scopes: item.observationScopes,
         };
       }),
@@ -307,7 +307,7 @@ describe("a staged fact, once its profile changed or went", () => {
     );
     const memory: Pick<MemoryProvider, "retainBatch"> = {
       retainBatch: async (_bankId, items) => {
-        for (const item of items) retained.set(item.content, item.tags ?? []);
+        for (const item of items) retained.set(item.content, item.tags);
       },
     };
     await retainClassifiedPending({ runInTx: tx, store, memory }, { userId, rows: classified });
