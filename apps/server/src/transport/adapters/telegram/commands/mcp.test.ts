@@ -175,11 +175,11 @@ describe("handleMcp", () => {
     };
   }
 
-  async function approveTool(tool: Result<McpToolPin, TransportError>) {
+  async function approveTool(tool: Result<McpToolPin, TransportError>, server = "github") {
     const approve = vi.fn().mockResolvedValue(ok({ toolName: "create_pr" }));
     const getTool = vi.fn().mockResolvedValue(tool);
-    const listServers = vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })]));
-    const ctx = mkCtx("approve github create_pr");
+    const listServers = vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: server })]));
+    const ctx = mkCtx(`approve ${server} create_pr`);
     await handleMcp(transportWith({ mcp: { listServers, getTool, approveTool: approve } }), ctx);
     return { approve, reply: ctx.reply };
   }
@@ -245,11 +245,12 @@ describe("handleMcp", () => {
   });
 
   it.each([
-    ["report$year", "\ncogmo mcp approve -- github 'report$year'"],
-    ["'".repeat(1_018), "on the server, `cogmo mcp approve` takes it."],
+    ["github", "report$year", "\ncogmo mcp approve -- github 'report$year'"],
+    ["github", "'".repeat(1_018), "on the server, `cogmo mcp approve` takes it."],
+    ["a".repeat(3_900), "create_pr", "on the server, `cogmo mcp approve` takes it."],
   ])(
-    "names the server's command for a change too long to show: %.12s",
-    async (toolName, ending) => {
+    "names the server's command for a change too long to show: %.12s %.12s",
+    async (server, toolName, ending) => {
       const { reply } = await approveTool(
         ok(
           pinned({
@@ -258,6 +259,7 @@ describe("handleMcp", () => {
             approvedSnapshot: { description: "short", inputSchema: {} },
           }),
         ),
+        server,
       );
       const sent = reply.mock.calls.map(([text]) => String(text));
       expect(sent).toEqual([expect.stringMatching(/can't be approved here/)]);

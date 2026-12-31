@@ -291,7 +291,7 @@ async function replyToolChange(
     const command = reviewToolChangeCommand({ serverName, toolName: tool.toolName });
     await ctx.reply(
       command.length > MAX_COMMAND_LENGTH
-        ? `A tool of "${serverName}" changed by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. Its name is too long for a command here too: on the server, \`cogmo mcp approve\` takes it.`
+        ? `This tool changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. Its name is too long to show here too: on the server, \`cogmo mcp approve\` takes it.`
         : `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${command}`,
     );
     return;
