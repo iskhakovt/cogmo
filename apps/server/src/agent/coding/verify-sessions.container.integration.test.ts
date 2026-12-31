@@ -41,7 +41,7 @@ import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
 import {
-  findSkillsImageDir,
+  findSkillsRuntimeDir,
   SKILLS_INSTALL_COMMAND,
   SKILLS_VERIFY_COMMAND,
 } from "../../skills/toolchain.js";
@@ -163,11 +163,11 @@ def test_it_encodes_a_host() -> None:
 
 /** The toolchain as its commit writes it to the skills repo. */
 function copyToolchain(worktree: string): void {
-  const imageDir = findSkillsImageDir(import.meta.url);
+  const runtimeDir = findSkillsRuntimeDir(import.meta.url);
   const filter = (path: string) =>
     !/(^|\/)(\.venv|__pycache__|\.ruff_cache|\.pytest_cache)$/.test(path);
-  cpSync(join(imageDir, "toolchain"), worktree, { recursive: true, filter });
-  cpSync(join(imageDir, "src/cogmo_ctx"), join(worktree, ".cogmo/cogmo_ctx"), {
+  cpSync(join(runtimeDir, "toolchain"), worktree, { recursive: true, filter });
+  cpSync(join(runtimeDir, "src/cogmo_ctx"), join(worktree, ".cogmo/cogmo_ctx"), {
     recursive: true,
     filter,
   });

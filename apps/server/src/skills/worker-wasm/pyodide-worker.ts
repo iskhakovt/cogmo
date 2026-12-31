@@ -9,9 +9,9 @@ import { errAsync, okAsync, Result, ResultAsync } from "neverthrow";
 import type { PyodideInterface } from "pyodide";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import COGMO_CTX_PY from "../../../../../images/skills/src/cogmo_ctx/__init__.py";
-import COGMO_CTX_CONTRACT_PY from "../../../../../images/skills/src/cogmo_ctx/_contract.py";
-import COGMO_CTX_RUN_PY from "../../../../../images/skills/src/cogmo_ctx/_run.py";
+import COGMO_CTX_PY from "../../../../../packages/skills-runtime/src/cogmo_ctx/__init__.py";
+import COGMO_CTX_CONTRACT_PY from "../../../../../packages/skills-runtime/src/cogmo_ctx/_contract.py";
+import COGMO_CTX_RUN_PY from "../../../../../packages/skills-runtime/src/cogmo_ctx/_run.py";
 import {
   CtxResultSchema,
   TaskInvokeSchema,

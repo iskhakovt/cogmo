@@ -11,7 +11,7 @@ import { commitAsCogmo, writeEditedTree } from "./cogmo-commits.js";
 import { configurableMainSha, isCogmoOnlyMain, migrateSkillsLayout } from "./migrate-layout.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 import { DrizzleSkillStore, type InsertSkillParams } from "./store/index.js";
-import { findSkillsImageDir, loadReleaseToolchain } from "./toolchain.js";
+import { findSkillsRuntimeDir, loadReleaseToolchain } from "./toolchain.js";
 import { commitToolchain } from "./toolchain-commit.js";
 
 const execFileP = promisify(execFile);
@@ -522,7 +522,7 @@ describe("isCogmoOnlyMain", () => {
     commitToolchain(
       { runInTx: tx, store },
       bare,
-      await loadReleaseToolchain(findSkillsImageDir(import.meta.url), "9.9.9"),
+      await loadReleaseToolchain(findSkillsRuntimeDir(import.meta.url), "9.9.9"),
     );
 
   /** A commit under Cogmo's identity on top of main, carrying `trailers` and putting `files`. */

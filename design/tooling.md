@@ -125,15 +125,15 @@ pnpm lint                 # biome check, whole workspace
 
 ## Python sub-projects
 
-The TypeScript host is the primary stack, but container-tier skills run inside a python container and the runtime ships with that image as a real `cogmo_skills_runtime` package (`images/skills/`). Convention for any python that lives in the codebase:
+The TypeScript host is the primary stack, but container-tier skills run inside a python container and the runtime ships with that image as a real `cogmo_skills_runtime` package (`packages/skills-runtime/`). Convention for any python that lives in the codebase:
 
 - **uv** for dep management. `pyproject.toml` + `uv.lock`, `uv sync --locked` in CI and Dockerfiles. uv binary copied out of `ghcr.io/astral-sh/uv:<pinned>` in multi-stage Docker builds — no apt install of uv at runtime.
 - **`.python-version`** holds the Python minor the image runs, as a bare `X.Y`. CI's `uv sync` reads it; the Dockerfile builder copies it and syncs with `UV_PYTHON_DOWNLOADS=0`, so a base image on another minor fails the build, and `version-pins.test.ts` holds the FROM to it.
 - **ruff** for lint + format. Single tool replaces flake8/black/isort. `select = ["F", "E", "W", "I", "B", "UP", "RUF"]` — tight at the small scale we run.
 - **pyrefly** for typechecking — Meta's Rust typechecker, replaces Pyre. Picked over `mypy` (slower, weaker inference on partial annotations) and Astral's `ty` (still beta, lower spec conformance). Re-evaluate when `ty` hits 1.0.
 - **pytest** + `pytest-asyncio` (`asyncio_mode = "auto"`).
-- **mutmut** for mutation testing of `images/skills/`, in its own `mutation` dependency group, which neither CI nor the published image installs (`design/testing.md` → Mutation Testing).
+- **mutmut** for mutation testing of `packages/skills-runtime/`, in its own `mutation` dependency group, which neither CI nor the published image installs (`design/testing.md` → Mutation Testing).
 - src layout: `src/<package_name>/`, `tests/`, `py.typed` marker.
 - Every python sub-project ships its CI in `.github/workflows/ci.yml` as a separate job that runs `uv sync --locked`, `ruff check`, `ruff format --check`, `pyrefly check`, `pytest`.
 - Multi-stage Dockerfile: builder syncs locked deps into a venv; runtime stage copies the built venv to `/opt/<name>/.venv` and adds it to `PATH`. The skills image also carries uv, a tools venv and the skills repo's toolchain, which registering a skill and installing its dependencies use. `UV_NO_DEV=1`, `UV_NO_EDITABLE=1`, `UV_COMPILE_BYTECODE=1`. No build deps in the runtime stage.
-- Python that runs inside the TypeScript host's Pyodide worker is a `.py` file beside its host, not a string in TS: `apps/server/src/skills/worker-wasm/py/`. Its `ruff.toml` extends `images/skills/pyproject.toml`, and the `skills-runtime` job runs `ruff check` and `ruff format --check` over it. No pyrefly: `pyodide.ffi`, `js` and `micropip` resolve only inside Pyodide.
+- Python that runs inside the TypeScript host's Pyodide worker is a `.py` file beside its host, not a string in TS: `apps/server/src/skills/worker-wasm/py/`. Its `ruff.toml` extends `packages/skills-runtime/pyproject.toml`, and the `skills-runtime` job runs `ruff check` and `ruff format --check` over it. No pyrefly: `pyodide.ffi`, `js` and `micropip` resolve only inside Pyodide.
