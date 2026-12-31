@@ -97,8 +97,6 @@ const GROUPS: ReadonlyArray<readonly [string, readonly string[], string]> = [
   ["skills", ["run", "--help"], "<jsonInputs>"],
   ["coding", ["cancel", "--help"], "<task-id>"],
   ["temporal", ["rebuild", "--help"], "empty Temporal namespace"],
-  ["migrate-memories", ["--help"], "[bankId]"],
-  ["backfill", ["profile-class", "--help"], "--tag"],
   ["migrate-skills-remote", ["--help"], "skills repo"],
 ];
 

@@ -308,8 +308,7 @@ export async function configureSkillsRemote(
   });
 }
 
-/** Directory the helper writes pre-mutation row dumps to. Same convention as
- * `cogmo migrate-memories` — `.dev/skills-backups/<iso-timestamp>.json`. */
+/** Directory the helper writes pre-mutation row dumps to, as `<iso-timestamp>.json`. */
 const BACKUP_DIR = ".dev/skills-backups";
 
 async function writeBackup(row: CodingRepoRow): Promise<string> {

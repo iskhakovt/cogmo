@@ -216,6 +216,13 @@ export function hindsight(
 }
 
 /**
+ * Pinned: a floating `latest-slim` breaks llmock fixtures when Hindsight
+ * changes its LLM request format. Re-record the `hindsight/` cassette when a
+ * bump changes those requests.
+ */
+const HINDSIGHT_SLIM_IMAGE = "ghcr.io/vectorize-io/hindsight-api:1.4.1-slim";
+
+/**
  * Slim Hindsight — API-only, no local ML models, external LLM + embeddings.
  * ~400MB image, ~5s startup. No Control Plane UI (Cogmo doesn't use it).
  *
@@ -273,14 +280,38 @@ export function hindsightSlim(
     if (opts.rerankerBaseUrl) env.HINDSIGHT_API_RERANKER_OPENROUTER_BASE_URL = opts.rerankerBaseUrl;
   }
 
-  // Pin version — floating `latest-slim` breaks llmock fixtures when Hindsight
-  // changes its LLM request format. Re-record the `hindsight/` cassette when a
-  // bump changes those requests.
-  return new GenericContainer("ghcr.io/vectorize-io/hindsight-api:1.4.1-slim")
+  return new GenericContainer(HINDSIGHT_SLIM_IMAGE)
     .withNetwork(network)
     .withNetworkAliases("hindsight")
     .withExposedPorts(8888)
     .withEnvironment(env)
+    .withWaitStrategy(Wait.forHttp("/health", 8888))
+    .withStartupTimeout(300_000);
+}
+
+/**
+ * Hindsight with its own mock model: a fact per sentence retained, and an
+ * observation per fact, so nothing it stores depends on a recording. Only the
+ * embeddings come from outside, over the OpenAI API at `embeddingsBaseUrl`.
+ */
+export function hindsightMockModel(opts: {
+  /** A host address here must come from `exposeHostPort()`. */
+  embeddingsBaseUrl: string;
+}) {
+  return new GenericContainer(HINDSIGHT_SLIM_IMAGE)
+    .withExposedPorts(8888)
+    .withEnvironment({
+      HINDSIGHT_API_LLM_PROVIDER: "mock",
+      HINDSIGHT_API_LLM_MODEL: "mock",
+      HINDSIGHT_API_LLM_API_KEY: "unused",
+      HINDSIGHT_API_SKIP_LLM_VERIFICATION: "true",
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: "openai",
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL: opts.embeddingsBaseUrl,
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: "unused",
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: "text-embedding-3-small",
+      HINDSIGHT_API_RERANKER_PROVIDER: "rrf",
+      ...hindsightAuthEnv(HINDSIGHT_TEST_API_KEY),
+    })
     .withWaitStrategy(Wait.forHttp("/health", 8888))
     .withStartupTimeout(300_000);
 }

@@ -263,9 +263,6 @@ export class DrizzleAgentStore implements AgentStore {
   readonly stagePendingMemory = this.#pendingMemories.stagePendingMemory.bind(
     this.#pendingMemories,
   );
-  readonly bulkStagePendingMemories = this.#pendingMemories.bulkStagePendingMemories.bind(
-    this.#pendingMemories,
-  );
   readonly getPendingMemories = this.#pendingMemories.getPendingMemories.bind(
     this.#pendingMemories,
   );

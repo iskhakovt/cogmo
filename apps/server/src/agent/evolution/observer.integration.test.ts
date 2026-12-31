@@ -449,6 +449,7 @@ describe("runObserver — real PG + recording memory mock", () => {
       "network:world",
       "compartment:technical",
       "trust:first-party",
+      "origin:unclassed",
     ]);
     expect(call?.items[0]?.metadata).toEqual({ source: "conversation" });
     expect(call?.items[0]?.documentId).toMatch(/^observer:turn:[0-9a-f-]{36}:0$/);
@@ -648,8 +649,7 @@ describe("runObserver — real PG + recording memory mock", () => {
   it("drains pending_memories: retains via memory.retainBatch with source=live_retain and clears the staged rows", async () => {
     const { conversationId, profileId } = await seedConversation({ messageCount: 4 });
     // Stage a row directly — same shape `memory_retain` produces in
-    // production (live_retain) and `cogmo migrate-memories` produces
-    // (migration). `profile_id` set so the LEFT JOIN-derived
+    // production. `profile_id` set so the LEFT JOIN-derived
     // `profileClass` on the read carries the staging profile's class.
     await pgClient.unsafe(
       `INSERT INTO pending_memories (user_id, profile_id, content, source) VALUES ($1, $2, $3, 'live_retain')`,
@@ -691,6 +691,7 @@ describe("runObserver — real PG + recording memory mock", () => {
       "network:bank",
       "compartment:personal",
       "trust:first-party",
+      "origin:unclassed",
     ]);
 
     // pending_memories cleared — Real-PG load-bearing assertion: the

@@ -6,8 +6,8 @@ import { users } from "./users.js";
 
 /**
  * Who staged a `pending_memories` row: the agent's `memory_retain`
- * (`live_retain`), the untagged-memory backfill (`migration`), or a skill's
- * `ctx.memory.remember` (`skill`). The drain copies it into Hindsight's
+ * (`live_retain`) or a skill's `ctx.memory.remember` (`skill`). Nothing stages
+ * a `migration` row; the value stays for the rows that carry it. The drain copies it into Hindsight's
  * `metadata.source`.
  */
 export const pendingMemorySource = pgEnum("pending_memory_source", [
@@ -29,7 +29,7 @@ export const pendingMemorySource = pgEnum("pending_memory_source", [
  * rows (`source: "migration"`) and any pre-existing live retains have
  * no staging-time profile lineage. `ON DELETE SET NULL` so deleting a
  * profile doesn't cascade-destroy the user's pending writes — the row
- * just loses its class lineage and drains untagged on that dimension.
+ * just loses its class lineage and drains as unclassed.
  *
  * `skill_name` names the skill that staged a `skill` row, and is null on
  * every other source; the drain writes it to Hindsight's `metadata.skill`.

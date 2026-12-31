@@ -29,6 +29,7 @@ import { chatTyped } from "../../llm/typed.js";
 import { logger } from "../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../memory/provider.js";
 import { loggableError } from "../../util/loggable-error.js";
+import { memoryLabels } from "../memory-tags.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
@@ -382,32 +383,24 @@ export async function retainClassifiedPending(
  * distinguishable from turn extractions; `metadata.skill` names the
  * skill on a `skill` row.
  *
- * Each row's `profile_class:<class>` tag (when present) is taken from
- * `r.profileClass` — the staging profile's CURRENT class, captured by
- * `getPendingMemories`'s LEFT JOIN. This is what makes the speaker
- * isolation correct under multi-profile drains: a row staged by profile
- * A retains its class even if the conversation that triggered Observer
- * runs under profile B. Migration-sourced rows (and rows whose staging
- * profile was deleted) have `profileClass: null` and stamp untagged on
- * the class dimension — their absence from a class-scoped recall is the
- * existing legacy semantic.
+ * Each row's origin tag is taken from `r.profileClass` — the staging
+ * profile's CURRENT class, captured by `getPendingMemories`'s LEFT JOIN. This
+ * is what makes the speaker isolation correct under multi-profile drains: a
+ * row staged by profile A retains its class even if the conversation that
+ * triggered Observer runs under profile B. A `migration` row, and one whose
+ * staging profile was deleted, has `profileClass: null` and is marked
+ * unclassed.
  */
 export function buildRetainItems(rows: ReadonlyArray<ClassifiedRow>): RetainBatchItem[] {
   return rows.map((r) => ({
     content: r.content,
     documentId: r.id,
     ...(r.context !== null && { context: r.context }),
-    tags: [
-      `network:${r.tags.network}`,
-      `compartment:${r.tags.compartment}`,
-      `trust:${r.tags.trust}`,
-      ...(r.profileClass !== null ? [`profile_class:${r.profileClass}`] : []),
-    ],
+    ...memoryLabels(r.tags, r.profileClass),
     metadata: {
       source: r.source,
       ...(r.skillName !== null && { skill: r.skillName }),
     },
-    observationScopes: "per_tag" as const,
   }));
 }
 

@@ -124,7 +124,7 @@ describe("retainTurnMemories", () => {
             "profile_class:assistant",
           ],
           metadata: { source: "conversation" },
-          observationScopes: "per_tag",
+          observationScopes: "combined",
         },
         {
           content: "prefers trains to flying",
@@ -138,7 +138,7 @@ describe("retainTurnMemories", () => {
             "profile_class:assistant",
           ],
           metadata: { source: "conversation" },
-          observationScopes: "per_tag",
+          observationScopes: "combined",
         },
       ],
     ]);
@@ -162,15 +162,15 @@ describe("retainTurnMemories", () => {
     });
   });
 
-  it("tags no profile class when the extraction recorded none", async () => {
+  it("tags the unclassed origin when the extraction recorded no class", async () => {
     const { memory, run } = setup({ extraction: { ...EXTRACTION, profileClass: null } });
 
     await run();
 
     const [, items] = expectDefined(memory.retainBatch.mock.calls[0], "retain");
     expect(items.map((i) => i.tags)).toEqual([
-      ["network:world", "compartment:technical", "trust:first-party"],
-      ["network:bank", "compartment:personal", "trust:first-party"],
+      ["network:world", "compartment:technical", "trust:first-party", "origin:unclassed"],
+      ["network:bank", "compartment:personal", "trust:first-party", "origin:unclassed"],
     ]);
   });
 

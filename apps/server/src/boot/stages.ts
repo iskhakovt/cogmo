@@ -152,7 +152,7 @@ export interface BootstrapOptions {
  * Pure data layer — no function registration, no long-lived background work.
  *
  * Returned by `bootstrapCore` and consumed by every other bootstrap stage.
- * One-shot CLIs (`cogmo migrate-memories`, `cogmo backfill`) call only
+ * One-shot CLIs (`cogmo model`, `cogmo observer`) call only
  * `bootstrapCore` and pull what they need directly off this object — they
  * never construct a sandbox client and never run the reaper, so they can't
  * race a live `cogmo serve` for its containers.

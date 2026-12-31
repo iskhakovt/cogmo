@@ -334,9 +334,9 @@ describe("drainPendingMemories", () => {
       {
         content: "homelab IP is 10.0.10.10",
         documentId: "pm-1",
-        tags: ["network:world", "compartment:technical", "trust:first-party"],
+        tags: ["network:world", "compartment:technical", "trust:first-party", "origin:unclassed"],
         metadata: { source: "live_retain" },
-        observationScopes: "per_tag",
+        observationScopes: "combined",
       },
     ]);
     expect(deps.store.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), ["pm-1"]);
@@ -357,9 +357,9 @@ describe("drainPendingMemories", () => {
         content: "wife's birthday March 15",
         documentId: "pm-1",
         context: "while planning",
-        tags: ["network:bank", "compartment:personal", "trust:first-party"],
+        tags: ["network:bank", "compartment:personal", "trust:first-party", "origin:unclassed"],
         metadata: { source: "live_retain" },
-        observationScopes: "per_tag",
+        observationScopes: "combined",
       },
     ]);
   });
@@ -598,7 +598,7 @@ describe("drainPendingMemories — customCompartments threading", () => {
     expect(result.drained).toBe(1);
     expect(deps.memory.retainBatch).toHaveBeenCalledWith("user-1", [
       expect.objectContaining({
-        tags: ["network:world", "compartment:dnd", "trust:first-party"],
+        tags: ["network:world", "compartment:dnd", "trust:first-party", "origin:unclassed"],
       }),
     ]);
   });
@@ -811,7 +811,7 @@ describe("retainClassifiedPending", () => {
     expect(deps.memory.retainBatch).toHaveBeenCalledExactlyOnceWith("user-1", [
       expect.objectContaining({
         documentId: "pm-1",
-        tags: ["network:bank", "compartment:dnd", "trust:first-party"],
+        tags: ["network:bank", "compartment:dnd", "trust:first-party", "origin:unclassed"],
       }),
     ]);
   });
@@ -841,9 +841,14 @@ describe("buildRetainItems", () => {
     ]);
   });
 
-  it("omits profile_class tag when row's profileClass is null", () => {
+  it("stamps the unclassed origin when the row's profileClass is null", () => {
     const items = buildRetainItems([classified()]);
-    expect(items[0]?.tags).toEqual(["network:bank", "compartment:personal", "trust:first-party"]);
+    expect(items[0]?.tags).toEqual([
+      "network:bank",
+      "compartment:personal",
+      "trust:first-party",
+      "origin:unclassed",
+    ]);
   });
 
   it("keys each item on its pending row id, so a repeat drain of a row replaces its document", () => {
