@@ -214,7 +214,9 @@ export async function applyCorrections(
   tx: Transaction,
   corrections: TurnCorrections,
   args: {
+    /** For the log. */
     turnObservationId: string;
+    firstMessageId: string;
     saidAt: Date;
     scope: ExtractionScope;
     activeChannelTypes: ReadonlyArray<string>;
@@ -295,7 +297,7 @@ export async function applyCorrections(
       }
       const outcome = await store.contradictLearningRule(tx, {
         id: contradictedRule.id,
-        turnObservationId: args.turnObservationId,
+        firstMessageId: args.firstMessageId,
         saidAt: args.saidAt,
       });
       match(outcome)

@@ -1,0 +1,1 @@
+**The model and voice resolvers name the store methods they call.** `createDbProviderResolver` and `createDbVoiceResolver` take the one agent-store read and the one secrets-store read each uses, not both whole stores.

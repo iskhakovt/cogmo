@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, ne, not, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, not, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -1324,7 +1324,7 @@ export class DrizzleTransportStore implements TransportStore {
       .where(
         and(
           eq(userIdentities.channelId, channelId),
-          eq(userIdentities.isWildcard, true),
+          isNull(userIdentities.platformHandle),
           eq(channels.identityMode, "fixed"),
         ),
       )
@@ -1357,7 +1357,7 @@ export class DrizzleTransportStore implements TransportStore {
         .insert(userIdentities)
         .values({
           ...params,
-          isWildcard: true,
+          platformHandle: null,
           autoCreated: false,
         })
         .returning({ id: userIdentities.id }),
@@ -1379,7 +1379,6 @@ export class DrizzleTransportStore implements TransportStore {
           userId: params.userId,
           channelId: params.channelId,
           platformHandle: params.platformHandle,
-          isWildcard: false,
           autoCreated: false,
         })
         .returning({ id: userIdentities.id }),

@@ -6,7 +6,7 @@
  * commit, so its read misses the winner's row.
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -124,7 +124,7 @@ describe("seed helpers against a concurrent seed (real Postgres)", () => {
     expect(
       await db.$count(
         userIdentities,
-        and(eq(userIdentities.channelId, id), eq(userIdentities.isWildcard, true)),
+        and(eq(userIdentities.channelId, id), isNull(userIdentities.platformHandle)),
       ),
     ).toBe(1);
   });

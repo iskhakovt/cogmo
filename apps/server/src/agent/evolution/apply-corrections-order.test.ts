@@ -21,21 +21,14 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { ne, sql } from "drizzle-orm";
+import { ne } from "drizzle-orm";
 import * as R from "remeda";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import {
-  conversations,
-  messages,
-  profiles,
-  steeringRules,
-  turnObservations,
-  users,
-} from "../store/schema.js";
+import { conversations, messages, profiles, steeringRules, users } from "../store/schema.js";
 import { applyCorrections } from "./extract-corrections.js";
 
 const RULE = "Use bullet points";
@@ -48,6 +41,7 @@ const TIMELINES = [
   ...["SSW", "SSWS", "SSWC", "SSSWS", "SSCWS", "SSWSS", "SSWSC", "SSWCS", "SSCWSC", "SSCWSS"],
 ];
 
+/** `turnId` is the turn's first message. */
 type Event = { kind: string; at: Date; turnId: string };
 /** `live`, or the statements that count toward the rule. */
 type Evidence = "live" | number;
@@ -83,31 +77,21 @@ async function seed(timeline: string) {
       .values({ userId, profileId, isPrivate: true })
       .returning({ id: conversations.id });
     const conversationId = expectDefined(conversation, "conversation").id;
-    const turnCursor = randomUUID();
-    await db.insert(messages).values({
-      conversationId,
-      role: "user",
-      content: kind,
-      profileId,
-      model: "m",
-      lastInboundMessageId: turnCursor,
-      firstInboundMessageId: null,
-      outputTokens: -1,
-      createdAt: at,
-    });
-    const [observation] = await db
-      .insert(turnObservations)
+    const [message] = await db
+      .insert(messages)
       .values({
         conversationId,
-        turnCursor,
-        turnKind: "chat",
-        phase: "corrections",
-        status: "applied",
-        attempts: 0,
-        updatedAt: sql`now()`,
+        role: "user",
+        content: kind,
+        profileId,
+        model: "m",
+        lastInboundMessageId: randomUUID(),
+        firstInboundMessageId: null,
+        outputTokens: -1,
+        createdAt: at,
       })
-      .returning({ id: turnObservations.id });
-    events.push({ kind, at, turnId: expectDefined(observation, "observation").id });
+      .returning({ id: messages.id });
+    events.push({ kind, at, turnId: expectDefined(message, "message").id });
   }
   return { events, scope: { userId, profileId, seesUserRules: true } };
 }
@@ -165,7 +149,8 @@ async function read(
           rulesByLabel: new Map(listed ? [["R1", { ...listed, setByUser: false }]] : []),
         },
         {
-          turnObservationId: event.turnId,
+          turnObservationId: randomUUID(),
+          firstMessageId: event.turnId,
           saidAt: event.at,
           scope,
           activeChannelTypes: [],
