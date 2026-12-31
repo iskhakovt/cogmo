@@ -186,7 +186,7 @@ export const imageProviders = pgTable(
 /**
  * Catalog of image models the LLM can pick from. `name` is the LLM-facing
  * key (globally unique, round-trips via the tool's `model` arg) — convention
- * is `<provider-name>/<slug>` e.g. `fal/flux-dev`, `venice/flux-dev`.
+ * is `<provider-name>/<slug>` e.g. `fal/flux-dev`, `venice/sd35`.
  * `model_string` is the API-facing identifier passed to
  * `provider.image(...)` / `provider.imageModel(...)`. `description` is read
  * by the LLM at every turn — write a one-line "use when..." hint, same

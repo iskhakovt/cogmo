@@ -4,7 +4,8 @@
 # cogmo-skills — base task-container image for container-tier skills.
 #
 # Built and published as the `skills` target of `/docker-bake.hcl` by
-# .github/workflows/publish.yml at every cogmo release. Tag tracks the
+# .github/workflows/publish.yml at every cogmo release, with
+# `packages/skills-runtime/` as its build context. Tag tracks the
 # cogmo app version. See `design/skills.md` → "Container tier"
 # for the contract.
 #

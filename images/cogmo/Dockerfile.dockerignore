@@ -47,15 +47,13 @@ packages/*
 !packages/contracts/
 !packages/connector-proto/
 # The ctx package both skill tiers ship; the wasm child bundle embeds it, and
-# the skills repo toolchain joins it with `images/skills/toolchain/`.
-!images/
-images/*
-!images/skills/
-images/skills/*
-!images/skills/src/
-images/skills/src/*
-!images/skills/src/cogmo_ctx/
-!images/skills/toolchain/
+# the skills repo toolchain joins it with `packages/skills-runtime/toolchain/`.
+!packages/skills-runtime/
+packages/skills-runtime/*
+!packages/skills-runtime/src/
+packages/skills-runtime/src/*
+!packages/skills-runtime/src/cogmo_ctx/
+!packages/skills-runtime/toolchain/
 
 # Trim what the build doesn't need from the allowed trees.
 apps/server/src/test/
@@ -67,6 +65,6 @@ apps/server/src/**/*.test.ts
 # must not carry.
 **/__pycache__/
 **/*.py[co]
-images/skills/toolchain/.venv/
-images/skills/toolchain/.ruff_cache/
-images/skills/toolchain/.pytest_cache/
+packages/skills-runtime/toolchain/.venv/
+packages/skills-runtime/toolchain/.ruff_cache/
+packages/skills-runtime/toolchain/.pytest_cache/

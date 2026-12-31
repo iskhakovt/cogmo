@@ -19,10 +19,10 @@ import { SKILL_EFFECTS, SkillManifestSchema } from "./types.js";
  * when the checked-in copies differ.
  */
 export const GENERATED_TOOLCHAIN_FILES = {
-  pyproject: "images/skills/toolchain/pyproject.toml",
-  claudeMd: "images/skills/toolchain/CLAUDE.md",
-  manifestSchema: "images/skills/toolchain/.cogmo/skill.schema.json",
-  paths: "images/skills/toolchain/.cogmo/paths",
+  pyproject: "packages/skills-runtime/toolchain/pyproject.toml",
+  claudeMd: "packages/skills-runtime/toolchain/CLAUDE.md",
+  manifestSchema: "packages/skills-runtime/toolchain/.cogmo/skill.schema.json",
+  paths: "packages/skills-runtime/toolchain/.cogmo/paths",
 } as const;
 
 /** The header of each generated file, which lands in the skills repo, where cogmo's paths mean nothing. */
@@ -33,7 +33,7 @@ const TOOLCHAIN_ENTRIES = ["pyproject.toml", "uv.lock", "CLAUDE.md", ".gitignore
 
 /**
  * The dev group's tools, pinned exactly and bumped by hand, followed by
- * `uv lock` in `images/skills/toolchain/`. pydantic joins them from
+ * `uv lock` in `packages/skills-runtime/toolchain/`. pydantic joins them from
  * `RUNTIME_PACKAGES`.
  */
 const TOOL_PINS: Readonly<Record<string, string>> = {
@@ -83,7 +83,7 @@ const RUFF_RULES = ["E", "F", "B", "BLE", "S", "ASYNC", "PGH004", "RUF100", "RUF
 export interface ToolchainPins {
   /** The image's uv, `docker-bake.hcl`'s `UV_VERSION` default. */
   uvVersion: string;
-  /** The image's Python minor, `images/skills/.python-version`. */
+  /** The image's Python minor, `packages/skills-runtime/.python-version`. */
   pythonMinor: string;
   /** The image's exact Python, from `images/skills/Dockerfile`'s final `FROM`. */
   pythonVersion: string;
@@ -94,9 +94,14 @@ export function readToolchainPins(repoRoot: string): ToolchainPins {
   const bake = readFileSync(join(repoRoot, "docker-bake.hcl"), "utf8");
   const uvVersion = /variable\s+"UV_VERSION"\s*\{\s*default\s*=\s*"([^"]+)"/.exec(bake)?.[1];
   if (uvVersion === undefined) throw new Error("docker-bake.hcl declares no UV_VERSION default");
-  const pythonMinor = readFileSync(join(repoRoot, "images/skills/.python-version"), "utf8").trim();
+  const pythonMinor = readFileSync(
+    join(repoRoot, "packages/skills-runtime/.python-version"),
+    "utf8",
+  ).trim();
   if (!/^\d+\.\d+$/.test(pythonMinor)) {
-    throw new Error(`images/skills/.python-version holds '${pythonMinor}', not a Python minor`);
+    throw new Error(
+      `packages/skills-runtime/.python-version holds '${pythonMinor}', not a Python minor`,
+    );
   }
   const dockerfile = readFileSync(join(repoRoot, "images/skills/Dockerfile"), "utf8");
   const finalFrom = dockerfile.split("\n").findLast((line) => /^FROM\s/i.test(line)) ?? "";

@@ -107,7 +107,7 @@ updates:
     # The runtime image plus the two base images for the sandbox (devbase)
     # and skills (python) runtimes. Each holds its own digest-pinned FROM,
     # so all three need watching for base-image bumps.
-    directories: ["/", "/images/devbase", "/images/skills"]
+    directories: ["/images/cogmo", "/images/devbase", "/images/skills"]
     schedule:
       interval: weekly
     commit-message:

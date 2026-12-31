@@ -20,11 +20,11 @@ apps/server/reports/
 !.claude/skills/
 notes/
 
-# Python sub-projects (images/skills, future)
+# Python sub-projects (packages/skills-runtime, future)
 __pycache__/
 *.py[cod]
 .venv/
-images/skills/mutation-report.txt
+packages/skills-runtime/mutation-report.txt
 .pytest_cache/
 .ruff_cache/
 .direnv/

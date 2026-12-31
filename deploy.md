@@ -298,7 +298,7 @@ Hindsight and Temporal answer anything that can reach them unless they are keyed
 
 A dependency that can't be reached or answers inconclusively (a 404 from a wrong base path, a 502 from a restarting proxy) is retried for up to 60 seconds, then boot fails. The Hindsight version, S3 bucket and Temporal namespace checks behave the same way. The checks run concurrently, so a dependency that stays down shows up within about a minute as a restart loop with the reason logged.
 
-`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, `cogmo temporal rebuild` the Temporal check, and `cogmo model refresh`, `cogmo turn resume` and `cogmo turn abandon` that check before they send anything; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` containing `user:password@`, and `serve` and each command that works on the database, `setup`, `seed` and `skills egress-check` aside, a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
+`cogmo temporal rebuild` runs the Temporal check too, and `cogmo model refresh`, `cogmo turn resume` and `cogmo turn abandon` that check before they send anything; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` containing `user:password@`, and `serve` and each command that works on the database, `setup`, `seed` and `skills egress-check` aside, a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
 
 ### Hindsight
 
@@ -488,7 +488,7 @@ The image entrypoint dispatches based on the first arg:
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `temporal rebuild` | Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work. See [Losing Temporal's databases](#losing-temporals-databases). |
 | `observer backlog` | List the conversations with turns the Observer hasn't read and how many each has. Changes nothing without `--send`, which has a running `serve` read them, oldest conversation first, within the Observer's daily budget of 400 model calls; run it again the next day for the rest. |
-| `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
+| `migrate-skills-remote` | One-off data migration; run `cogmo migrate-skills-remote --help`. |
 
 `serve` logs to stdout. Every other command logs to stderr, so its stdout carries only its output.
 

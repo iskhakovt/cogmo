@@ -142,7 +142,7 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 | Local dev | Yes — `pnpm dev`, `console` and `db:migrate` through `tsx --env-file-if-exists`, test setups through Node's `process.loadEnvFile` | `.env` file on disk (gitignored) |
 | CI | No | Workflow `env:` block + `${{ secrets.* }}` |
 
-`.dockerignore` denies everything and allows only what the Dockerfile copies, so no `.env` enters the build context.
+`images/cogmo/Dockerfile.dockerignore` denies everything and allows only what the Dockerfile copies, so no `.env` enters the build context.
 
 ## Boot-Time Blocking Policy `[confirmed]`
 
@@ -153,7 +153,7 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 - Master-key presence (`COGMO_MASTER_KEY` check)
 - User + profile load
 - Dependency probes — they fail loudly at deploy time and, against healthy dependencies, finish in well under a second.
-  - **Where they run.** `checkUuidv7`, `checkS3KeyPair` and the Hindsight client-version check in `bootstrapCore`; `checkS3Bucket`, `checkHindsightAuth`, `checkHindsightVersion` and `checkTemporal` concurrently from `verifyDependencies` in `bootstrap` (`cogmo serve`, integration harness). `checkTemporal` opens the connection boot then keeps, and a missing namespace is a deterministic verdict. `migrate-memories` and `backfill` run the two Hindsight checks too, and `model refresh`, `turn resume` and `turn abandon` run `checkTemporal` before they send anything, and connect to nothing when they have nothing to send; `temporal rebuild` runs it before it records anything; other one-shot CLIs run none.
+  - **Where they run.** `checkUuidv7`, `checkS3KeyPair` and the Hindsight client-version check in `bootstrapCore`; `checkS3Bucket`, `checkHindsightAuth`, `checkHindsightVersion` and `checkTemporal` concurrently from `verifyDependencies` in `bootstrap` (`cogmo serve`, integration harness). `checkTemporal` opens the connection boot then keeps, and a missing namespace is a deterministic verdict. `model refresh`, `turn resume` and `turn abandon` run `checkTemporal` before they send anything, and connect to nothing when they have nothing to send; `temporal rebuild` runs it before it records anything; other one-shot CLIs run none.
   - **Policy.** A deterministic verdict (rejected key, unkeyed server, version out of range, missing or wrong-region bucket, half-set S3 key pair) fails at once. Anything else is retried with backoff for up to `BOOT_PROBE_DEADLINE_MS` (60 s) per check, each attempt capped at `BOOT_PROBE_ATTEMPT_TIMEOUT_MS` (5 s), then boot fails closed with the last reason. The first failure cancels the other checks. Classification and retry mechanics: `src/boot/checks.ts`.
 - What can refuse a boot before or beside the probes: a sandbox daemon that can't isolate tasks (`checkSandboxDaemons`, before any migration), unfinished work this release can't carry over, the skills repo's layout and toolchain, and a Temporal namespace other than the recorded one ([temporal-rebuild.md](temporal-rebuild.md))
 - Channel adapter startup (`startChannels`) — without channels open we can't receive anything

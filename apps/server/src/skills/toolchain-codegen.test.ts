@@ -48,7 +48,10 @@ describe("readToolchainPins", () => {
   it("reads the image's uv, Python minor and exact Python version", () => {
     const root = repoRoot();
     const bake = readFileSync(join(root, "docker-bake.hcl"), "utf8");
-    const python = readFileSync(join(root, "images/skills/.python-version"), "utf8").trim();
+    const python = readFileSync(
+      join(root, "packages/skills-runtime/.python-version"),
+      "utf8",
+    ).trim();
     const dockerfile = readFileSync(join(root, "images/skills/Dockerfile"), "utf8");
     const pins = readToolchainPins(root);
 
@@ -65,12 +68,13 @@ describe("readToolchainPins", () => {
   /** A repo root holding only what `readToolchainPins` reads, with `finalFrom` last. */
   function fakeRoot(finalFrom: string): string {
     const root = mkdtempSync(join(tmpdir(), "toolchain-pins-"));
+    mkdirSync(join(root, "packages/skills-runtime"), { recursive: true });
     mkdirSync(join(root, "images/skills"), { recursive: true });
     writeFileSync(
       join(root, "docker-bake.hcl"),
       'variable "UV_VERSION" {\n  default = "9.8.7"\n}\n',
     );
-    writeFileSync(join(root, "images/skills/.python-version"), "3.99\n");
+    writeFileSync(join(root, "packages/skills-runtime/.python-version"), "3.99\n");
     writeFileSync(
       join(root, "images/skills/Dockerfile"),
       `FROM mirror.gcr.io/library/python:3.99.1-slim AS builder\nRUN true\n${finalFrom}\n`,
@@ -187,7 +191,7 @@ describe("renderToolchainClaudeMd", () => {
 
   it("states the suppression rule, with the cap the toolchain's rule applies", () => {
     const rule = readFileSync(
-      join(repoRoot(), "images/skills/toolchain/.cogmo/suppressions.py"),
+      join(repoRoot(), "packages/skills-runtime/toolchain/.cogmo/suppressions.py"),
       "utf8",
     );
     const cap = /^MAX_SUPPRESSIONS = (\d+)$/m.exec(rule)?.[1];
@@ -200,7 +204,7 @@ describe("renderToolchainClaudeMd", () => {
 
   it("states test_skill.py's bound, imports and suite cap, from the rules register applies", () => {
     const imports = readFileSync(
-      join(repoRoot(), "images/skills/toolchain/.cogmo/imports.py"),
+      join(repoRoot(), "packages/skills-runtime/toolchain/.cogmo/imports.py"),
       "utf8",
     );
     const roots = (name: string) =>
@@ -210,7 +214,7 @@ describe("renderToolchainClaudeMd", () => {
         ),
       ].map(([, root]) => `\`${root}\``);
     const runner = readFileSync(
-      join(repoRoot(), "images/skills/src/cogmo_skills_runtime/skill_tests.py"),
+      join(repoRoot(), "packages/skills-runtime/src/cogmo_skills_runtime/skill_tests.py"),
       "utf8",
     );
     const cap = /^SUITE_TIMEOUT_S = (\d+)$/m.exec(runner)?.[1];

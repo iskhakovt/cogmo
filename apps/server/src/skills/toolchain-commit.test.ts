@@ -11,7 +11,7 @@ import { ensureSkillsMirror } from "./mirror-reconcile.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 import { DrizzleSkillStore } from "./store/index.js";
 import {
-  findSkillsImageDir,
+  findSkillsRuntimeDir,
   loadReleaseToolchain,
   type ReleaseToolchain,
   type ToolchainEntry,
@@ -28,7 +28,7 @@ let shipped: ReleaseToolchain;
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
-  shipped = await loadReleaseToolchain(findSkillsImageDir(import.meta.url), "9.9.9");
+  shipped = await loadReleaseToolchain(findSkillsRuntimeDir(import.meta.url), "9.9.9");
 });
 
 afterAll(async () => {
