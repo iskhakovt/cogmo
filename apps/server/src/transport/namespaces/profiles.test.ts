@@ -520,3 +520,40 @@ describe("profiles.update memoryScope validation", () => {
     });
   });
 });
+
+describe("a memory scope that names a class the user doesn't have", () => {
+  const memoryScope = { compartments: [], trust: ["any" as const], profileClasses: ["gone"] };
+  const refused = { code: "unknown_profile_class", name: "gone" };
+
+  it("isn't saved on create", async () => {
+    const createProfile = vi.fn();
+    const holdProfileClasses = vi.fn().mockResolvedValue("gone");
+    const { profiles } = setup({
+      agentStore: mockAgentStore({ createProfile, holdProfileClasses }),
+    });
+    const res = await profiles.create("handle", {
+      name: "coder",
+      basePrompt: "p",
+      model: "claude-sonnet-4-6",
+      toolSet: [],
+      memoryScope,
+    });
+    expect(res._unsafeUnwrapErr()).toEqual(refused);
+    expect(holdProfileClasses).toHaveBeenCalledWith(FAKE_TX, "user-1", ["gone"]);
+    expect(createProfile).not.toHaveBeenCalled();
+  });
+
+  it("isn't saved on update", async () => {
+    const updateProfile = vi.fn();
+    const { profiles } = setup({
+      agentStore: mockAgentStore({
+        getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
+        holdProfileClasses: vi.fn().mockResolvedValue("gone"),
+        updateProfile,
+      }),
+    });
+    const res = await profiles.update("handle", "p-mine", { memoryScope });
+    expect(res._unsafeUnwrapErr()).toEqual(refused);
+    expect(updateProfile).not.toHaveBeenCalled();
+  });
+});

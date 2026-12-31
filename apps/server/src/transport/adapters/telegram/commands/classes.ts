@@ -7,10 +7,10 @@ const USAGE =
   "Usage: /classes [list|add <name> <description>|rm <name> [confirm]|restrict <name>|unrestrict <name> [confirm]]\n" +
   "  /classes                          → list registered profile classes\n" +
   "  /classes add intimate <desc>      → register a new class for /profile class to reference\n" +
-  "  /classes rm intimate              → remove a class (must not be assigned to any profile)\n" +
+  "  /classes rm intimate              → remove a class no profile has or names in its scope\n" +
   "  /classes restrict intimate        → mark a class as restricted (recall fails closed unless opted in)\n" +
   "  /classes unrestrict intimate      → clear the restricted flag\n" +
-  "  … confirm                         → go ahead when it deletes the class's core-memory blocks";
+  "  … confirm                         → go ahead when it opens the class's memories or deletes its core-memory blocks";
 
 export async function handleClasses(
   transport: Transport,
@@ -97,7 +97,7 @@ async function replyClassesList(
   await ctx.reply(`Profile classes:\n${lines.join("\n")}${legend}`);
 }
 
-/** `<name> [confirm]`, the arguments of the class commands that can delete core-memory blocks. */
+/** `<name> [confirm]`, the arguments of the class commands that can need a confirmation. */
 function parseConfirmable(args: ReadonlyArray<string>): { name: string; confirm: boolean } | null {
   const [name, flag, ...extra] = args;
   if (name === undefined || extra.length > 0) return null;
@@ -115,11 +115,7 @@ async function replyClassesSetRestricted(
 ): Promise<void> {
   const res = await transport.profileClasses.setRestricted(handle, name, restricted, { confirm });
   if (res.isErr()) {
-    await ctx.reply(
-      res.error.code === "profile_class_has_blocks"
-        ? `Class "${name}" has its own identity block, which unrestricting deletes; the class then reads the shared one. To go ahead: /classes unrestrict ${name} confirm`
-        : errorMessage(res.error),
-    );
+    await ctx.reply(errorMessage(res.error));
     return;
   }
   if (restricted) {

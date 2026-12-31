@@ -40,10 +40,10 @@ export interface ProfileClassNameTaken {
   name: string;
 }
 
-/** At least one of the user's profiles still references the class. */
+/** The user's profiles that still have the class, by name. */
 export interface ProfileClassInUse {
   kind: "profile_class_in_use";
-  profileRefs: number;
+  profiles: string[];
 }
 
 /** The class isn't registered for the profile's user, or the profile is an org profile. */

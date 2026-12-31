@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { deleteProfileClass } from "../../agent/core-memory/delete-profile-class.js";
 import { setProfileClassRestricted } from "../../agent/core-memory/set-profile-class-restricted.js";
+import { createProfileClass } from "../../agent/profile/create-profile-class.js";
 import type { ProfileClass } from "../../agent/store/index.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
@@ -14,15 +15,20 @@ import type { TransportContext } from "./context.js";
  */
 export interface ProfileClassesNamespace {
   list(platformUserHandle: string): Promise<Result<ReadonlyArray<ProfileClass>, TransportError>>;
+  /**
+   * Register a class. `profile_class_named_in_scope` while a memory scope names
+   * it already.
+   */
   create(
     platformUserHandle: string,
     input: { name: string; description: string },
   ): Promise<Result<ProfileClass, TransportError>>;
   /**
-   * Delete a class, and with it the class's core-memory blocks. A call
-   * that would delete blocks without `confirm` returns
-   * `profile_class_has_blocks` with their keys and changes nothing;
-   * `profile_class_in_use` comes first, since that call deletes nothing.
+   * Delete a class, and with it the class's core-memory blocks. A restricted
+   * class (`profile_class_restricted`), and one a profile has or a memory scope
+   * names (`profile_class_in_use`), can't be deleted. A call that would delete
+   * blocks without `confirm` returns `profile_class_has_blocks` with their keys
+   * and changes nothing.
    */
   delete(
     platformUserHandle: string,
@@ -34,10 +40,10 @@ export interface ProfileClassesNamespace {
    * profile currently references the class — marking restricted while
    * in use is the common case (a class becoming sensitive after the
    * fact). `profile_class_not_found` when no row matches the name.
-   * Unrestricting deletes the class's `identity` override in the same
-   * transaction, so no unrestricted class shadows the shared block, and
-   * reports whether there was one; without `confirm`, a call that would
-   * delete it returns `profile_class_has_blocks` and changes nothing.
+   * Unrestricting lets every profile read what the class has remembered, and
+   * deletes its `identity` override, reporting whether there was one; without
+   * `confirm` it returns `profile_class_unrestrict_unconfirmed` and changes
+   * nothing.
    */
   setRestricted(
     platformUserHandle: string,
@@ -62,7 +68,7 @@ export function createProfileClasses(deps: TransportContext): ProfileClassesName
       return runInTx(async (tx) => {
         const identity = await transportStore.resolveUser(tx, channelId, platformUserHandle);
         if (!identity) return err({ code: "identity_rejected" as const });
-        const created = await agentStore.createProfileClass(tx, {
+        const created = await createProfileClass(tx, agentStore, {
           userId: identity.userId,
           name: input.name,
           description: input.description,
@@ -77,6 +83,11 @@ export function createProfileClasses(deps: TransportContext): ProfileClassesName
             .with({ kind: "profile_class_name_taken" }, ({ name }) => ({
               code: "profile_class_name_taken",
               name,
+            }))
+            .with({ kind: "named_in_scope" }, ({ profiles }) => ({
+              code: "profile_class_named_in_scope",
+              name: input.name,
+              profiles,
             }))
             .exhaustive(),
         );
@@ -95,9 +106,11 @@ export function createProfileClasses(deps: TransportContext): ProfileClassesName
         return deleted.mapErr((refusal) =>
           match(refusal)
             .returnType<TransportError>()
-            .with({ kind: "in_use" }, ({ profileRefs }) => ({
+            .with({ kind: "restricted" }, () => ({ code: "profile_class_restricted", name }))
+            .with({ kind: "in_use" }, ({ assigned, scoped }) => ({
               code: "profile_class_in_use",
-              profileRefs,
+              assigned,
+              scoped,
             }))
             .with({ kind: "has_blocks" }, ({ keys }) => ({
               code: "profile_class_has_blocks",
@@ -122,9 +135,9 @@ export function createProfileClasses(deps: TransportContext): ProfileClassesName
         return set.mapErr((refusal) =>
           match(refusal)
             .returnType<TransportError>()
-            .with({ kind: "has_blocks" }, ({ keys }) => ({
-              code: "profile_class_has_blocks",
-              keys,
+            .with({ kind: "unconfirmed" }, () => ({
+              code: "profile_class_unrestrict_unconfirmed",
+              name,
             }))
             .with({ kind: "not_found" }, () => ({ code: "profile_class_not_found", name }))
             .exhaustive(),

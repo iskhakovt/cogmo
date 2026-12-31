@@ -5,10 +5,11 @@ import { setProfileClassRestricted } from "./set-profile-class-restricted.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 
-function store(keys: ReadonlyArray<string>, updated = true) {
+function store(keys: ReadonlyArray<string>, restricted = true) {
   return mockAgentStore({
+    listProfileClasses: vi.fn().mockResolvedValue([{ name: "game", restricted }]),
     listCoreMemoryKeys: vi.fn().mockResolvedValue(keys),
-    setProfileClassRestricted: vi.fn().mockResolvedValue({ updated }),
+    setProfileClassRestricted: vi.fn().mockResolvedValue({ updated: true }),
     deleteCoreMemoryBlock: vi.fn().mockResolvedValue(undefined),
   });
 }
@@ -39,7 +40,7 @@ describe("setProfileClassRestricted", () => {
       confirm: false,
     });
 
-    expect(res._unsafeUnwrapErr()).toEqual({ kind: "has_blocks", keys: [IDENTITY_BLOCK_KEY] });
+    expect(res._unsafeUnwrapErr()).toEqual({ kind: "unconfirmed" });
     expect(agentStore.setProfileClassRestricted).not.toHaveBeenCalled();
   });
 
@@ -68,7 +69,7 @@ describe("setProfileClassRestricted", () => {
     });
   });
 
-  it("unrestricting a class without an override needs no confirmation", async () => {
+  it("refuses an unconfirmed unrestrict of a class without an override: it opens its memories", async () => {
     const agentStore = store(["preferences"]);
 
     const res = await setProfileClassRestricted(FAKE_TX, agentStore, {
@@ -78,12 +79,25 @@ describe("setProfileClassRestricted", () => {
       confirm: false,
     });
 
-    expect(res._unsafeUnwrap()).toEqual({ overrideDeleted: false });
-    expect(agentStore.deleteCoreMemoryBlock).not.toHaveBeenCalled();
+    expect(res._unsafeUnwrapErr()).toEqual({ kind: "unconfirmed" });
+    expect(agentStore.setProfileClassRestricted).not.toHaveBeenCalled();
   });
 
-  it("reports not_found and deletes nothing when no class matched", async () => {
-    const agentStore = store([IDENTITY_BLOCK_KEY], false);
+  it("needs no confirmation to unrestrict a class that is open already", async () => {
+    const agentStore = store(["preferences"], false);
+
+    const res = await setProfileClassRestricted(FAKE_TX, agentStore, {
+      userId: "user-1",
+      name: "game",
+      restricted: false,
+      confirm: false,
+    });
+
+    expect(res._unsafeUnwrap()).toEqual({ overrideDeleted: false });
+  });
+
+  it("reports not_found and changes nothing when no class matched", async () => {
+    const agentStore = store([IDENTITY_BLOCK_KEY]);
 
     const res = await setProfileClassRestricted(FAKE_TX, agentStore, {
       userId: "user-1",
@@ -93,6 +107,7 @@ describe("setProfileClassRestricted", () => {
     });
 
     expect(res._unsafeUnwrapErr()).toEqual({ kind: "not_found" });
+    expect(agentStore.setProfileClassRestricted).not.toHaveBeenCalled();
     expect(agentStore.deleteCoreMemoryBlock).not.toHaveBeenCalled();
   });
 });

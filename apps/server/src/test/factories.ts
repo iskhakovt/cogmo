@@ -420,6 +420,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     createSubAgent: vi.fn().mockResolvedValue(ok({ id: "sub-agent-1" })),
     deleteSubAgent: vi.fn().mockResolvedValue({ deleted: true }),
     listProfileClasses: vi.fn().mockResolvedValue([]),
+    holdProfileClasses: vi.fn().mockResolvedValue(null),
     createProfileClass: vi.fn().mockResolvedValue(
       ok({
         id: "class-1",
