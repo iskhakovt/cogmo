@@ -111,8 +111,8 @@ the rule (`file` + a short exact quote).
 - 2e Tools reach user-owned data and Cogmo's subsystems only through `Service` or a dependency that checks every read against the calling turn's user or conversation; only a stateless external provider is injected directly.
 - 2f Components communicate via events, not direct imports across
   domains.
-- 2g A new extension point has a second implementation and an interface
-  consumers depend on.
+- 2g A new extension point defines its interface first; consumers depend on
+  the interface.
 - 2h Dependencies are injected, not hard-imported.
 - 2i What can go (AGENTS.md → Refine before you add): name each new table,
   enum, workflow, store, command or guard without which the problem is still
