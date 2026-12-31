@@ -15,6 +15,9 @@ import { conversations, turns, users } from "../../store/schema.js";
 import { GateResolutionSchema, StageCheckpointSchema, StageOutputsSchema } from "../run-types.js";
 import { PipelineDefinitionSchema } from "../types.js";
 
+/** The notice a stored definition owes its user (`tell-narrowed-stages.ts`). */
+export const pipelineToolsNotice = pgEnum("pipeline_tools_notice", ["owed", "sent"]);
+
 /**
  * Versioned user-defined pipeline definitions (design/pipelines.md → Data
  * Model). Rows are immutable in every column except `active` — activation
@@ -33,6 +36,9 @@ export const pipelineDefinitions = pgTable(
     sourceText: text("source_text").notNull(),
     compiled: jsonbZod("compiled", PipelineDefinitionSchema).notNull(),
     active: boolean("active").notNull(),
+    // Whether the user is told, once, that this version's stages have fewer
+    // tools than when it was activated. Null: nothing to tell.
+    toolsNotice: pipelineToolsNotice("tools_notice"),
     createdAt: ts(),
   },
   (t) => [

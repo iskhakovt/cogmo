@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, getTableColumns, lt, max, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, lt, max, sql } from "drizzle-orm";
 import { single } from "../../../db/helpers.js";
 import type { Transaction } from "../../../db/index.js";
 import type { PipelineRunCancellation, PipelineRunFailure } from "../run-failure.js";
@@ -91,6 +91,12 @@ export interface PipelineStore {
     | { kind: "already_active"; name: string; version: number }
     | { kind: "not_found" }
   >;
+
+  /** Definitions whose user has yet to be told their stages have fewer tools, by user and name. */
+  listOwedToolNotices(tx: Transaction): Promise<readonly PipelineDefinitionRow[]>;
+
+  /** Move the notices that are still `owed` to `sent`. */
+  markToolNoticesSent(tx: Transaction, ids: ReadonlyArray<string>): Promise<void>;
 }
 
 export class DrizzlePipelineStore implements PipelineStore {
@@ -237,6 +243,27 @@ export class DrizzlePipelineStore implements PipelineStore {
       .set({ active: true })
       .where(eq(pipelineDefinitions.id, id));
     return { kind: "activated" as const, name: row.name, version: row.version };
+  }
+
+  async listOwedToolNotices(tx: Transaction): Promise<readonly PipelineDefinitionRow[]> {
+    return tx
+      .select()
+      .from(pipelineDefinitions)
+      .where(eq(pipelineDefinitions.toolsNotice, "owed"))
+      .orderBy(
+        pipelineDefinitions.userId,
+        pipelineDefinitions.name,
+        desc(pipelineDefinitions.version),
+      );
+  }
+
+  async markToolNoticesSent(tx: Transaction, ids: ReadonlyArray<string>): Promise<void> {
+    await tx
+      .update(pipelineDefinitions)
+      .set({ toolsNotice: "sent" })
+      .where(
+        and(inArray(pipelineDefinitions.id, [...ids]), eq(pipelineDefinitions.toolsNotice, "owed")),
+      );
   }
 }
 

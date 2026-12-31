@@ -97,6 +97,8 @@ interface ChannelActions {
 |-|-|-|
 | `edit_boundary_prompt` | Rewrites a resolved boundary prompt | [sessions.md](sessions.md#prompt-cleanup-on-resolution-confirmed) |
 | `post_pipeline_gate` | Posts a parked gate's keyboard. A module that performs it declares `pipelineGates`, which `start_pipeline` checks a run's channels against | [pipelines.md](../pipelines.md) |
+| `post_pipeline_activation` | Posts a pipeline's whole preview, over several messages if need be, the last with its Activate button | [pipelines.md](../pipelines.md#definition-lifecycle-confirmed) |
+| `post_notice` | Posts a notice of Cogmo's own, whole, as plain text | [pipelines.md](../pipelines.md#safety-proposed) |
 | `follow_coding_task` | Subscribes the chat to a task's progress once, and renders its current state | [coding-delegation.md](../coding-delegation.md#telegram-coding-progress) |
 | `post_coding_failure` | Posts a coding task's failure | [coding-delegation.md](../coding-delegation.md) |
 | `post_skill_deploy_outcome` | Posts how a skill's register ended | [skills-deploy.md](../skills-deploy.md#notifications-and-undo) |
@@ -106,7 +108,7 @@ interface ChannelActions {
 - **Actions and verdicts are plain data**, so an adapter in another process could take them over RPC. The port parses an action before the adapter sees it.
 - **The answer** is `performed` with the kind and its outcome, `unsupported` (also for an adapter with no `act`), or `no_channel` when none runs for the id. An answer for another kind is a bug, and the port throws.
 - **A failed action is an outcome, never a throw.** The adapter logs it with ids and `loggableError`, since a channel library's error can hold the message. The edit of a resolved boundary prompt logs the raw error; the only text it sends is the prompt's fixed outcome.
-- **`performOnSessions`** acts on every active session of a conversation at once, so a send that hangs holds up no other chat. The coding failure, the deploy outcome, the scheduled result and the auto-register's rejection use it; the gate prompt and the coding progress take their sessions in turn.
+- **`performOnSessions`** acts on every active session of a conversation at once, so a send that hangs holds up no other chat. The pipeline preview, the coding failure, the deploy outcome, the scheduled result and the auto-register's rejection use it; the gate prompt and the coding progress take their sessions in turn.
 - **A new kind** adds a variant, its outcomes, and each adapter's handling. A function that acts on a channel depends on `ChannelActions` alone.
 
 ## Response Rendering `[confirmed]`

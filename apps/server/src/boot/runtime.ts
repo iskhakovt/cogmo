@@ -24,6 +24,7 @@ import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-time
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGatePrompt } from "../agent/pipeline/load-gate-prompt.js";
 import { pipelineStageFunctions } from "../agent/pipeline/stage-functions.js";
+import { tellNarrowedStages } from "../agent/pipeline/tell-narrowed-stages.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { turnFunctions } from "../agent/turn-functions.js";
@@ -92,6 +93,7 @@ import {
   createSkillRunReturnedActivities,
   skillRunReturnedFunction,
 } from "../transport/skill-run-returned.js";
+import { loggableError } from "../util/loggable-error.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { BootCheckError } from "./checks.js";
 import { codingLeafActivities, createCodingRuntime } from "./coding.js";
@@ -272,6 +274,16 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
+  // Not awaited: a channel that doesn't answer holds up no start.
+  void tellNarrowedStages({
+    runInTx: core.runInTx,
+    store: core.pipelineStore,
+    agentStore: core.agentStore,
+    transportStore: core.transportStore,
+    channelActions: transport.channelActions,
+  }).catch((err: unknown) => {
+    logger.error({ err: loggableError(err) }, "pipeline tools notice failed");
+  });
   // The owner's bank, the only one a deployment has.
   const bankId = core.user.id;
   const recall = recallCheck({
@@ -287,6 +299,7 @@ export async function bootstrapRuntime(
       agentTools,
       timing,
       deliveryRouter: transport.deliveryRouter,
+      channelActions: transport.channelActions,
       isTabOpen,
       codingServiceFactory: coding.codingServiceFactory,
       skillRunner,

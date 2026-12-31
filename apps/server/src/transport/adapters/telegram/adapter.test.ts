@@ -2393,6 +2393,47 @@ describe("TelegramAdapter", () => {
       );
     });
 
+    it("posts a pipeline's preview to the session's chat with a button for that version", async () => {
+      // The splitting is covered in pipeline-activation-poster.test.ts.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_pipeline_activation",
+        platformAddress: "42",
+        definitionId: "01936e11-0000-7000-8000-000000000001",
+        token: "0123456789abcdef",
+        name: "issue-to-pr",
+        version: 3,
+        preview: "Pipeline: issue-to-pr",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_pipeline_activation",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
+        42,
+        expect.stringContaining("Pipeline: issue-to-pr"),
+        { reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }) },
+      );
+    });
+
+    it("posts a notice to the session's chat through the bot", async () => {
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_notice",
+        platformAddress: "42",
+        text: "A stage has fewer tools.",
+      });
+
+      expect(verdict).toEqual({ kind: "performed", action: "post_notice", outcome: "posted" });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "A stage has fewer tools.");
+    });
+
     it("posts a coding task's failure to the session's chat through the bot", async () => {
       // The text is covered in coding-failure-notice-poster.test.ts.
       const { adapter } = await createAdapter();

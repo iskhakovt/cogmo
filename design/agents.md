@@ -79,7 +79,7 @@ What a turn's tools may do depends on who started the turn. A user turn acts wit
 | `core_memory_update` | `user_turn` | refused | Core memory renders into every system prompt, so a write is a standing instruction. |
 | `register_skill` | `user_turn` | refused | It deploys code, and register's risk tier ([skills-authoring.md → Risk tiers without a human](skills-authoring.md#risk-tiers-without-a-human)) can put the skill live with no human tap. |
 | `draft_skill` | `user_turn` | refused | It starts a skill draft ([skill-drafts.md](skill-drafts.md)), which only the owner's turn may do. Once a reviewer panel is calibrated, an edit that keeps the live spec skips the spec card, so its coding, review and deploy can run with no human tap, at most three such drafts per skill in 24 h; until then every draft takes the owner's two taps ([skills-authoring.md → Two taps](skills-authoring.md#two-taps)). |
-| `define_pipeline`, `activate_pipeline`, `start_pipeline` | `user_turn` | refused | Activation's preview/confirm gate needs the user; a definition's cron trigger, once it ships, is how a pipeline runs unattended. |
+| `define_pipeline`, `activate_pipeline`, `start_pipeline` | `user_turn` | refused | Defining and starting need the user, and activation takes their tap on the preview; a definition's cron trigger, once it ships, is how a pipeline runs unattended. |
 | `memory_retain` | `any_turn` | allowed | Recording what it found is the point of many tasks. Tagging the staged row with the turn source, so the Observer can weigh a fact no user stated, is designed in turn-authority slice 3 (`todo.md`). |
 | `web_search`, `web_answer`, `fetch_url` | `any_turn` | allowed | A digest needs them; `fetch_url`'s destination check applies in every turn, and the refusals above limit what returned content can trigger. |
 | Skill tools (one per deployed skill) | `any_turn` | allowed | A deployed skill's effects were classified, and approved where its risk tier requires, at deploy ([skills-deploy.md](skills-deploy.md#risk-tiering--auto-apply-confirmed)). |
@@ -98,7 +98,7 @@ Handlers never read the source, and `ToolCallContext` doesn't carry it. What dep
 
 A refused tool stays in the turn's tool table, so chat and fire turns share one cached prefix ([prompt-caching.md](prompt-caching.md#one-prefix-per-conversation-proposed)); the turn context names the refused tools.
 
-**New pipelines can't name a refused tool.** `define_pipeline` validates stage allowlists against the turn's tools that have a live spec, aren't pipeline tools, and that `authorize` allows a `pipeline` turn (a tool with no live spec binds as `any_turn`, which says nothing about its declaration), so a definition naming `schedule_task` fails while the user is there to change it. A glob passes if it matches any allowed tool, and a refused tool it also matches meets the refusal, as do saved definitions, which aren't re-validated.
+**New pipelines can't name a refused tool.** `define_pipeline` validates stage allowlists against the turn's tools that have a live spec, aren't pipeline tools, and that `authorize` allows a `pipeline` turn (a tool with no live spec binds as `any_turn`, which says nothing about its declaration), so a definition naming `schedule_task` fails while the user is there to change it. A glob passes if it covers any allowed tool of Cogmo's own, and a refused tool it also covers meets the refusal, as do saved definitions, which aren't re-validated.
 
 **What the model is told.**
 

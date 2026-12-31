@@ -17,9 +17,9 @@ import {
   type PipelinesService,
 } from "./pipelines-service.js";
 
-export const PIPELINES_PROMPT_GUIDANCE = `You can turn a user's described multi-stage workflow into a saved pipeline via \`define_pipeline\`. The flow is strictly two-step:
-1. \`define_pipeline\` compiles their description and returns a preview. Show the preview to the user **verbatim** and ask whether to activate. Nothing runs yet.
-2. Only after the user explicitly confirms, call \`activate_pipeline\`. Never activate without that confirmation; if they want changes, call \`define_pipeline\` again with the revised description (it creates a new version).
+export const PIPELINES_PROMPT_GUIDANCE = `You can turn a user's described multi-stage workflow into a saved pipeline via \`define_pipeline\`. The flow is two-step:
+1. \`define_pipeline\` compiles their description and returns a preview. Tell the user what it does, and which tools each stage gets. Nothing runs yet. If they want changes, call \`define_pipeline\` again with the revised description (it creates a new version).
+2. When it is what they want, call \`activate_pipeline\`. It shows them the whole preview with an Activate button; only their tap activates it, so never say a pipeline is active because you called it.
 
 To run an active pipeline, call \`start_pipeline\` when the user asks for it — by its trigger phrase or in their own words. The run continues in a new conversation of its own: tell the user it has started and that its stages and checkpoints will appear there.
 
@@ -50,9 +50,8 @@ export const definePipelineTool: ToolSpec = defineTool({
   name: "define_pipeline",
   description:
     "Compile the user's free-text description of a multi-stage workflow into a saved pipeline " +
-    "definition. Returns a preview of the compiled stages — show it to the user and get their " +
-    "explicit confirmation before calling activate_pipeline. The definition is inert until " +
-    "activated.",
+    "definition. Returns a preview of the compiled stages. The definition is inert until the user " +
+    "activates it, which activate_pipeline asks them to.",
   schema: defineSchema,
   // Retry safe, though not without a trace: a second compile re-bills and
   // leaves a stray inert version, which no key dedups.
@@ -73,8 +72,8 @@ export const definePipelineTool: ToolSpec = defineTool({
           version,
           preview,
           nextStep:
-            "Show the preview to the user verbatim and ask for confirmation. Call activate_pipeline " +
-            "only after they explicitly confirm.",
+            "Tell the user what it does. When it is what they want, call activate_pipeline, which " +
+            "shows them the preview with a button to activate it.",
         }),
       )
       .mapErr(pipelinesRejection);
@@ -84,27 +83,31 @@ export const definePipelineTool: ToolSpec = defineTool({
 export const activatePipelineTool: ToolSpec = defineTool({
   name: "activate_pipeline",
   description:
-    "Activate a compiled pipeline definition after the user has confirmed its preview. " +
-    "Activating a new version deactivates the previous one.",
-  // Retry safe: activating the same version converges.
+    "Ask the user to activate a compiled pipeline definition: shows them its preview with an " +
+    "Activate button. Only their tap activates it, and deactivates the version before it.",
+  // Retry safe: a second run posts the same preview again, whose button does the same.
   retry: "safe",
   requires: "user_turn",
   schema: activateSchema,
   handler: async (input, service) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
-    const result = await pipelines.value.activate({
+    const result = await pipelines.value.requestActivation({
       name: input.name,
       ...(input.version !== undefined && { version: input.version }),
     });
     return result
-      .map(({ name, version }) =>
+      .map(({ name, version, status }) =>
         JSON.stringify({
           ok: true,
           name,
           version,
+          status,
           note:
-            "Active. Command-triggered pipelines start when the user asks and you call " +
+            (status === "requested"
+              ? "Not active yet: the user has the preview and an Activate button in the chat. "
+              : "This version is active already. ") +
+            "Once active, command-triggered pipelines start when the user asks and you call " +
             "start_pipeline. Cron and event triggers, loops and wait stages are not runnable yet — " +
             "start_pipeline reports which features block a run.",
         }),
@@ -183,7 +186,7 @@ export const pipelineTools: ReadonlyArray<ToolSpec> = [
 /**
  * Excluded from stage tool-allowlist resolution: a pipeline run must not
  * be able to define or activate pipelines mid-run — that is a
- * self-modification surface the preview/confirm gate exists to prevent.
+ * self-modification surface the activation tap exists to prevent.
  * `stageToolNames` applies the exclusion to what a definition may name and
  * `restrictToStage` to what a stage is offered.
  */
@@ -230,10 +233,15 @@ function pipelinesRejection(error: PipelinesError): ToolRejection {
       (e) =>
         `No pipeline named "${e.name}"${e.version !== undefined ? ` with version ${e.version}` : ""}. Use list_pipelines to see what exists.`,
     )
+    .with({ kind: "activation_not_shown" }, ({ name, reason }) =>
+      reason === "no_channel"
+        ? `No chat of this conversation can show the Activate button, so "${name}" stays inactive. The user can ask again from Telegram, or activate it on the server with \`cogmo pipeline activate ${name}\`.`
+        : `The preview of "${name}" could not be sent, so the user has no Activate button. Try again.`,
+    )
     .with(
       { kind: "not_active" },
       (e) =>
-        `Pipeline "${e.name}" has no active version. Use list_pipelines to check its name, and activate_pipeline only after the user confirms its preview.`,
+        `Pipeline "${e.name}" has no active version. Use list_pipelines to check its name, and activate_pipeline to ask the user to activate it.`,
     )
     .with(
       { kind: "unsupported_features" },

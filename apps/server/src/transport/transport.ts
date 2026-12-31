@@ -1,7 +1,7 @@
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflection.js";
-import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
+import type { PipelineRunStore, PipelineStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { McpRegistry } from "../mcp/registry.js";
@@ -117,10 +117,11 @@ export interface TransportDeps {
   /** Skill drafts. Optional — when undefined, `skillDrafts.*` returns `skills_disabled`. */
   skillDraftStore?: SkillDraftStore;
   /**
-   * Run store for the pipeline gate callback. Optional — when undefined,
-   * `pipelines.*` returns `pipelines_disabled`.
+   * Stores behind the pipeline gate and activation callbacks. Optional —
+   * without its store, a `pipelines.*` method returns `pipelines_disabled`.
    */
   pipelineRunStore?: PipelineRunStore;
+  pipelineStore?: PipelineStore;
   /**
    * MCP client registry. Production bootstrap always supplies it (the
    * registry is lazy-connect, so it carries zero cost when unused).
@@ -219,7 +220,12 @@ export function createTransport(deps: TransportDeps): Transport {
       owedEvents: deps.owedEvents,
       relay: deps.owedRelay,
     }),
-    pipelines: createPipelines({ ...ctx, publisher, pipelineRunStore: deps.pipelineRunStore }),
+    pipelines: createPipelines({
+      ...ctx,
+      publisher,
+      pipelineRunStore: deps.pipelineRunStore,
+      pipelineStore: deps.pipelineStore,
+    }),
     skills: createSkills({
       ...ctx,
       skillRunner: deps.skillRunner,

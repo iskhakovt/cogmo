@@ -30,6 +30,8 @@ import { editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
 import { postCodingFailure } from "./coding-failure-notice-poster.js";
 import type { CodingProgressFollower } from "./coding-progress-follower.js";
 import { postDraftCardMessage } from "./draft-card-poster.js";
+import { postNotice } from "./notice-poster.js";
+import { postPipelineActivationPreview } from "./pipeline-activation-poster.js";
 import { postPipelineGateKeyboard } from "./pipeline-gate-poster.js";
 import {
   classifyRejection,
@@ -393,6 +395,22 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
         outcome: await postPipelineGateKeyboard({
           action: post,
           sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
+        }),
+      }))
+      .with({ kind: "post_pipeline_activation" }, async (post) => ({
+        kind: "performed" as const,
+        action: post.kind,
+        outcome: await postPipelineActivationPreview({
+          action: post,
+          sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
+        }),
+      }))
+      .with({ kind: "post_notice" }, async (post) => ({
+        kind: "performed" as const,
+        action: post.kind,
+        outcome: await postNotice({
+          action: post,
+          sendMessage: (chatId, text) => this.#bot.api.sendMessage(chatId, text),
         }),
       }))
       .with({ kind: "follow_coding_task" }, async (follow) =>

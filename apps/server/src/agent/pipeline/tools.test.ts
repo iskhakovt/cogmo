@@ -27,10 +27,10 @@ function serviceWith(pipelines?: PipelinesService): Service {
 const DESCRIPTION = "when I say go: gather context, draft a plan, gate on approval, implement";
 
 describe("define_pipeline", () => {
-  it("returns the preview and the confirm-then-activate instruction", async () => {
+  it("returns the preview and says activating asks the user", async () => {
     const pipelines = mock<PipelinesService>();
     pipelines.define.mockResolvedValue(
-      ok({ id: "d1", name: "issue-to-pr", version: 1, preview: "**Pipeline: issue-to-pr**" }),
+      ok({ id: "d1", name: "issue-to-pr", version: 1, preview: "Pipeline: issue-to-pr" }),
     );
 
     const result = await definePipelineTool.handler(
@@ -41,7 +41,7 @@ describe("define_pipeline", () => {
     expect(JSON.parse(result._unsafeUnwrap())).toMatchObject({
       ok: true,
       preview: expect.stringContaining("issue-to-pr"),
-      nextStep: expect.stringContaining("explicitly confirm"),
+      nextStep: expect.stringContaining("button to activate it"),
     });
     expect(pipelines.define).toHaveBeenCalledWith({ sourceText: DESCRIPTION });
   });
@@ -112,9 +112,11 @@ describe("pipeline tools without the pipelines namespace", () => {
 });
 
 describe("activate_pipeline", () => {
-  it("activates by name and reports the version", async () => {
+  it("says the user has yet to activate the version it asked about", async () => {
     const pipelines = mock<PipelinesService>();
-    pipelines.activate.mockResolvedValue(ok({ name: "issue-to-pr", version: 2 }));
+    pipelines.requestActivation.mockResolvedValue(
+      ok({ name: "issue-to-pr", version: 2, status: "requested" }),
+    );
 
     const result = await activatePipelineTool.handler(
       { name: "issue-to-pr" },
@@ -125,12 +127,29 @@ describe("activate_pipeline", () => {
       ok: true,
       name: "issue-to-pr",
       version: 2,
+      status: "requested",
+      note: expect.stringContaining("Not active yet"),
     });
+  });
+
+  it.each([
+    ["no_channel", "cogmo pipeline activate issue-to-pr"],
+    ["post_failed", "Try again"],
+  ] as const)("rejects a preview nobody was shown: %s", async (reason, says) => {
+    const pipelines = mock<PipelinesService>();
+    pipelines.requestActivation.mockResolvedValue(
+      err({ kind: "activation_not_shown", name: "issue-to-pr", reason }),
+    );
+    const result = await activatePipelineTool.handler(
+      { name: "issue-to-pr" },
+      serviceWith(pipelines),
+    );
+    expect(result._unsafeUnwrapErr().message).toContain(says);
   });
 
   it("rejects not_found with a pointer to list_pipelines", async () => {
     const pipelines = mock<PipelinesService>();
-    pipelines.activate.mockResolvedValue(err({ kind: "not_found", name: "ghost" }));
+    pipelines.requestActivation.mockResolvedValue(err({ kind: "not_found", name: "ghost" }));
 
     const result = await activatePipelineTool.handler({ name: "ghost" }, serviceWith(pipelines));
 

@@ -63,12 +63,21 @@ async function runAt(stage: StagePosition, parked: boolean): Promise<string> {
   return run.id;
 }
 
+/** Whose pipelines the commands act on. */
+const owner = { id: "" };
+
 const cli = (...argv: string[]) => cliOver(tx, ...argv);
 
 async function cliOver(runInTx: Transactor, ...argv: string[]) {
   const { io, out, err } = captureIo();
   const code = await runCli(
-    pipelineCli(io, async () => ({ runInTx, pipelineRunStore: runStore, owedEventStore })),
+    pipelineCli(io, async () => ({
+      runInTx,
+      user: owner,
+      pipelineStore: new DrizzlePipelineStore(),
+      pipelineRunStore: runStore,
+      owedEventStore,
+    })),
     argv,
     io,
   );
@@ -80,6 +89,59 @@ async function cliOver(runInTx: Transactor, ...argv: string[]) {
     owed: owed.map((due) => (due.kind === "parsed" ? due.row.eventId : due.id)),
   };
 }
+
+describe("cogmo pipeline activate", () => {
+  const store = new DrizzlePipelineStore();
+  const define = async () => {
+    owner.id ||= (await seedConversation(tx)).userId;
+    return tx((trx) =>
+      store.insertDefinition(trx, {
+        userId: owner.id,
+        name: "issue-to-pr",
+        sourceText: "source",
+        compiled: twoGateDefinition(),
+      }),
+    );
+  };
+  const activeVersion = async () =>
+    (await tx((trx) => store.getActiveDefinition(trx, owner.id, "issue-to-pr")))?.version;
+  const codeIn = (out: string) => /--code ([0-9a-f]+)$/.exec(out)?.[1] ?? "";
+
+  afterEach(() => {
+    owner.id = "";
+  });
+
+  it("prints the preview, and activates with the code under it", async () => {
+    await define();
+    const shown = await cli("activate", "issue-to-pr");
+    expect(shown.code).toBe(0);
+    expect(shown.out).toContain("Pipeline: ");
+    expect(await activeVersion()).toBeUndefined();
+
+    const { code, out } = await cli("activate", "issue-to-pr", "--code", codeIn(shown.out));
+    expect(code).toBe(0);
+    expect(out).toContain("version 1 is active");
+    expect(await activeVersion()).toBe(1);
+  });
+
+  it("refuses the code of a preview that is out of date", async () => {
+    await define();
+    const shown = await cli("activate", "issue-to-pr");
+    await define();
+
+    const { code, err } = await cli("activate", "issue-to-pr", "--code", codeIn(shown.out));
+    expect(code).toBe(1);
+    expect(err).toContain("nothing was activated");
+    expect(await activeVersion()).toBeUndefined();
+  });
+
+  it("exits 1 for a pipeline that isn't there", async () => {
+    await define();
+    const { code, err } = await cli("activate", "ghost");
+    expect(code).toBe(1);
+    expect(err).toContain('"ghost"');
+  });
+});
 
 describe("cogmo pipeline resume", () => {
   it("owes the parked checkpoint's next waiter and says a running server starts it", async () => {

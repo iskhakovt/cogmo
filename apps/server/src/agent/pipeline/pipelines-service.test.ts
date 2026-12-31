@@ -7,6 +7,7 @@ import { expectDefined } from "../../test/assertions.js";
 import { turnFixture } from "../../test/factories.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
+import { activationRequest } from "./activation-request.js";
 import { createPipelinesService, type PipelinesServiceDeps } from "./pipelines-service.js";
 import type { PipelineDefinitionRow, PipelineRunStore, PipelineStore } from "./store/index.js";
 import { FIXTURE_TOOLS, pipelineRunRow, validPipelineDefinition } from "./test-fixtures.js";
@@ -67,6 +68,7 @@ function makeDeps(
     }),
     model: "test-model",
     validation: { availableTools: FIXTURE_TOOLS, knownEventSources: [] },
+    postActivation: vi.fn().mockResolvedValue("posted"),
     ...overrides,
   };
 }
@@ -82,7 +84,7 @@ describe("pipelines service", () => {
       const ok = expectDefined(result.isOk() ? result.value : undefined, "ok");
       expect(ok.name).toBe("issue-to-pr");
       expect(ok.version).toBe(1);
-      expect(ok.preview).toContain("**Pipeline: issue-to-pr**");
+      expect(ok.preview).toContain("Pipeline: issue-to-pr");
       expect(deps.store.insertDefinition).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
@@ -136,38 +138,65 @@ describe("pipelines service", () => {
     });
   });
 
-  describe("activate", () => {
-    it("activates the latest version by name", async () => {
+  describe("requestActivation", () => {
+    it("shows the stored version's preview and activates nothing", async () => {
       const deps = makeDeps();
-      deps.store.getDefinitionByName.mockResolvedValue(row({ id: "row-2", version: 2 }));
-      deps.store.activateDefinition.mockResolvedValue({
-        kind: "activated",
-        name: "issue-to-pr",
-        version: 2,
-      });
+      const stored = row({ id: "row-2", version: 2 });
+      deps.store.getDefinitionByName.mockResolvedValue(stored);
       const service = createPipelinesService(deps);
 
-      const result = await service.activate({ name: "issue-to-pr" });
+      const result = await service.requestActivation({ name: "issue-to-pr" });
 
-      const ok = expectDefined(result.isOk() ? result.value : undefined, "ok");
-      expect(ok).toEqual({ name: "issue-to-pr", version: 2 });
-      expect(deps.store.getDefinitionByName).toHaveBeenCalledWith(
-        expect.anything(),
-        "user-1",
-        "issue-to-pr",
-        undefined,
-      );
+      expect(result._unsafeUnwrap()).toEqual({
+        name: "issue-to-pr",
+        version: 2,
+        status: "requested",
+      });
+      expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(activationRequest(stored, 2));
+      expect(deps.store.activateDefinition).not.toHaveBeenCalled();
     });
+
+    it("asks about the version named, as of the latest one", async () => {
+      const deps = makeDeps();
+      const [v1, v2] = [row({ id: "v1", version: 1 }), row({ id: "v2", version: 2 })];
+      deps.store.getDefinitionByName.mockImplementation(async (_tx, _user, _name, version) =>
+        version === 1 ? v1 : v2,
+      );
+
+      await createPipelinesService(deps).requestActivation({ name: "issue-to-pr", version: 1 });
+
+      expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(activationRequest(v1, 2));
+    });
+
+    it("asks nothing about a version that is active", async () => {
+      const deps = makeDeps();
+      deps.store.getDefinitionByName.mockResolvedValue(row({ active: true }));
+      const result = await createPipelinesService(deps).requestActivation({ name: "issue-to-pr" });
+      expect(result._unsafeUnwrap().status).toBe("already_active");
+      expect(deps.postActivation).not.toHaveBeenCalled();
+    });
+
+    it.each(["no_channel", "post_failed"] as const)(
+      "says a preview wasn't shown: %s",
+      async (reason) => {
+        const deps = makeDeps({ postActivation: vi.fn().mockResolvedValue(reason) });
+        deps.store.getDefinitionByName.mockResolvedValue(row());
+        const result = await createPipelinesService(deps).requestActivation({
+          name: "issue-to-pr",
+        });
+        expect(result._unsafeUnwrapErr()).toEqual({
+          kind: "activation_not_shown",
+          name: "issue-to-pr",
+          reason,
+        });
+      },
+    );
 
     it("returns not_found for an unknown name", async () => {
       const deps = makeDeps();
       deps.store.getDefinitionByName.mockResolvedValue(undefined);
-      const service = createPipelinesService(deps);
-
-      const result = await service.activate({ name: "ghost" });
-
-      const error = expectDefined(result.isErr() ? result.error : undefined, "err");
-      expect(error).toEqual({ kind: "not_found", name: "ghost" });
+      const result = await createPipelinesService(deps).requestActivation({ name: "ghost" });
+      expect(result._unsafeUnwrapErr()).toEqual({ kind: "not_found", name: "ghost" });
     });
   });
 

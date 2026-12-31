@@ -121,6 +121,10 @@ export function errorMessage(err: TransportError): string {
       return `This deploy can't be acted on (status: ${err.status}).`;
     case "pipelines_disabled":
       return "Pipelines aren't wired in this deployment.";
+    case "pipeline_not_found":
+      return "This pipeline no longer exists.";
+    case "pipeline_preview_outdated":
+      return `This preview of pipeline "${err.name}" is out of date, so nothing was activated. Ask for it again.`;
     case "pipeline_run_not_found":
       return `No pipeline run with id "${shortenId(err.runId)}".`;
     case "pipeline_gate_not_pending":

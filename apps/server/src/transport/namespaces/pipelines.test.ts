@@ -7,11 +7,13 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { activationRequest } from "../../agent/pipeline/activation-request.js";
 import { gateToken, type ParsedPipelineGateCallback } from "../../agent/pipeline/gate-keyboard.js";
 import type {
   PipelineRunRow,
   PipelineRunStore,
   PipelineRunWithDefinition,
+  PipelineStore,
 } from "../../agent/pipeline/store/index.js";
 import {
   PLAN_GATE,
@@ -61,7 +63,7 @@ function loaded(overrides: Partial<PipelineRunRow> = {}): PipelineRunWithDefinit
   };
 }
 
-function makePipelines(opts: { runStore?: PipelineRunStore } = {}) {
+function makePipelines(opts: { runStore?: PipelineRunStore; store?: PipelineStore } = {}) {
   const transportStore = mockTransportStore();
   vi.mocked(transportStore.resolveUser).mockImplementation(async (_tx, _channelId, handle) => {
     if (handle === OWNER_HANDLE) return { userId: OWNER_ID };
@@ -76,6 +78,7 @@ function makePipelines(opts: { runStore?: PipelineRunStore } = {}) {
     transportStore,
     publisher,
     pipelineRunStore: opts.runStore,
+    pipelineStore: opts.store,
   });
   return { pipelines, send };
 }
@@ -209,5 +212,64 @@ describe("Transport.pipelines.resolveGate", () => {
 
     expect(result._unsafeUnwrapErr()).toEqual({ code: "pipelines_disabled" });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("Transport.pipelines.activate", () => {
+  const { definition } = loaded();
+  const row = { ...definition, active: false };
+  const { definitionId, token } = activationRequest(row, 1);
+
+  function stored() {
+    const store = mock<PipelineStore>();
+    store.getDefinition.mockResolvedValue(row);
+    store.getDefinitionByName.mockResolvedValue(row);
+    store.activateDefinition.mockResolvedValue({
+      kind: "activated",
+      name: row.name,
+      version: row.version,
+    });
+    return store;
+  }
+
+  it("activates the version the owner tapped", async () => {
+    const store = stored();
+    const result = await makePipelines({ store }).pipelines.activate(
+      { definitionId, token },
+      OWNER_HANDLE,
+    );
+    expect(result._unsafeUnwrap()).toEqual({ name: "issue-to-pr", version: 1 });
+    expect(store.activateDefinition).toHaveBeenCalledWith(FAKE_TX, OWNER_ID, definitionId);
+  });
+
+  it.each([
+    ["a stranger", "tg-stranger", { code: "identity_rejected" }],
+    ["another user", OTHER_HANDLE, { code: "pipeline_not_found" }],
+  ])("activates nothing for %s", async (_who, handle, error) => {
+    const store = stored();
+    const result = await makePipelines({ store }).pipelines.activate(
+      { definitionId, token },
+      handle,
+    );
+    expect(result._unsafeUnwrapErr()).toEqual(error);
+    expect(store.activateDefinition).not.toHaveBeenCalled();
+  });
+
+  it("refuses an outdated preview, naming the pipeline", async () => {
+    const store = stored();
+    const result = await makePipelines({ store }).pipelines.activate(
+      { definitionId, token: "0".repeat(16) },
+      OWNER_HANDLE,
+    );
+    expect(result._unsafeUnwrapErr()).toEqual({
+      code: "pipeline_preview_outdated",
+      name: "issue-to-pr",
+    });
+    expect(store.activateDefinition).not.toHaveBeenCalled();
+  });
+
+  it("returns pipelines_disabled when no definition store is wired", async () => {
+    const result = await makePipelines().pipelines.activate({ definitionId, token }, OWNER_HANDLE);
+    expect(result._unsafeUnwrapErr()).toEqual({ code: "pipelines_disabled" });
   });
 });

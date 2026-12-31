@@ -1,6 +1,7 @@
 /** Taps on the plan, pipeline-gate, skill deploy and skill draft keyboards, as what the adapter writes back. */
 
 import { match, P } from "ts-pattern";
+import type { PipelineActivationTap } from "../../../../agent/pipeline/activation-request.js";
 import type { ParsedPipelineGateCallback } from "../../../../agent/pipeline/gate-keyboard.js";
 import type { RolledBack } from "../../../../skills/deploy/rollback-deploy.js";
 import type { DraftCardTap } from "../../../../skills/draft/draft-keyboard.js";
@@ -112,6 +113,32 @@ export async function handlePipelineGateCallback(
         toast: "Cancelling",
         clearKeyboard: true,
       };
+}
+
+export interface PipelineActivationTapOutcome {
+  /** The toast and, once the button is spent, the message under the preview. */
+  text: string;
+  /** Whether the button should go: not for a rejected tapper, who isn't the one it is for. */
+  clearKeyboard: boolean;
+}
+
+/** Pure handler for a tap on the Activate button; `transport.pipelines` checks it. */
+export async function handlePipelineActivationTap(
+  transport: Transport,
+  tap: PipelineActivationTap,
+  tapperPlatformHandle: string,
+): Promise<PipelineActivationTapOutcome> {
+  const res = await transport.pipelines.activate(tap, tapperPlatformHandle);
+  return res.match(
+    ({ name, version }) => ({
+      text: `✅ Pipeline "${name}" version ${version} is active.`,
+      clearKeyboard: true,
+    }),
+    (error) => ({
+      text: errorMessage(error),
+      clearKeyboard: error.code !== "identity_rejected",
+    }),
+  );
 }
 
 export interface SkillsDeployCallbackOutcome {

@@ -1,6 +1,7 @@
 import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
+import { PIPELINE_ACTIVATION_CALLBACK_REGEX } from "../../../agent/pipeline/activation-request.js";
 import { PIPELINE_GATE_CALLBACK_REGEX } from "../../../agent/pipeline/gate-keyboard.js";
 import { DRAFT_CARD_CALLBACK_REGEX } from "../../../skills/draft/draft-keyboard.js";
 import { SKILLS_DEPLOY_CALLBACK_REGEX } from "../../../skills/skills-keyboard.js";
@@ -36,6 +37,7 @@ describe("registerCallbackQueries", () => {
         chat: { id: 555 },
         callbackQuery: { data },
         editMessageText: vi.fn().mockResolvedValue({}),
+        editMessageReplyMarkup: vi.fn().mockResolvedValue({}),
         answerCallbackQuery: vi.fn().mockResolvedValue(true),
         reply: vi.fn().mockResolvedValue({}),
       };
@@ -247,10 +249,42 @@ describe("registerCallbackQueries", () => {
       expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
     });
 
+    it("pipeline activation: a tap activates the version, takes the button away and says so", async () => {
+      const { transport } = await createAdapter();
+      const ctx = makeCallbackCtx(`pipeact:${TASK_ID}:0123456789abcdef`);
+
+      await handlers.get(`callbackQuery:${PIPELINE_ACTIVATION_CALLBACK_REGEX.source}`)(ctx);
+
+      expect(transport.pipelines.activate).toHaveBeenCalledWith(
+        { definitionId: TASK_ID, token: "0123456789abcdef" },
+        "111",
+      );
+      const text = '✅ Pipeline "issue-to-pr" version 1 is active.';
+      expect(ctx.editMessageReplyMarkup).toHaveBeenCalledWith({
+        reply_markup: { inline_keyboard: [] },
+      });
+      expect(ctx.reply).toHaveBeenCalledWith(text);
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text });
+    });
+
+    it("pipeline activation: a rejected tapper leaves the button", async () => {
+      const { transport } = await createAdapter();
+      vi.mocked(transport.pipelines.activate).mockResolvedValue(err({ code: "identity_rejected" }));
+      const ctx = makeCallbackCtx(`pipeact:${TASK_ID}:0123456789abcdef`);
+
+      await handlers.get(`callbackQuery:${PIPELINE_ACTIVATION_CALLBACK_REGEX.source}`)(ctx);
+
+      expect(ctx.editMessageReplyMarkup).not.toHaveBeenCalled();
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({
+        text: "You're not authorized on this bot.",
+      });
+    });
+
     it("pipeline gate: a rejected tap answers with a toast and leaves the keyboard", async () => {
       const { transport } = await createAdapter({
         pipelines: {
           resolveGate: vi.fn().mockResolvedValue(err({ code: "identity_rejected" })),
+          activate: vi.fn(),
         },
       });
       const ctx = makeCallbackCtx(`pipe2:${TASK_ID}:approve:0a1b2c3d`);

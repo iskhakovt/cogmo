@@ -49,7 +49,7 @@ interface Stage {
   id: string;                         // stable slug — run state and resume keys hang off it
   kind: "agentic" | "gate" | "wait";
   instructions?: string;              // the user's prose, interpreted at run time. Required for agentic and gate.
-  tools?: string[];                   // allowlist globs resolved against the tool registry (envelope, not prose)
+  tools?: string[];                   // allowlist (envelope, not prose): names, or globs over Cogmo's own tools; absent = the reading tools (Safety)
   output?: StageOutput;               // typed handoff to later stages
   gate?: {                            // kind: "gate" — human checkpoint on Telegram
     timeout: string;                  // ms-style duration, ^\d+(\.\d+)?(m|h|d|w)$: easier to read in a preview than ISO 8601. No months or years: "M" is ambiguous, and one waiter's sleep is capped at 366 days (below).
@@ -88,22 +88,23 @@ type StageOutput =
   | { kind: "json"; schema: JsonSchema };
 ```
 
-Compiler hardening (n8n's lesson): the LLM never emits the definition as freeform JSON to be trusted — it goes through Zod structured output with retry + feedback, then a deterministic validation pass (stage ids unique, `loop.backTo` references an earlier stage, loop scopes neither nest nor cross — back-edge ranges are disjoint, `instructions` present on `agentic`/`gate` stages, tool globs resolve, trigger source exists, every gate/wait has a timeout with a terminating action). Validation failures feed back into the retry loop; persistent failure surfaces to the user as "I couldn't compile this — here's what's ambiguous."
+Compiler hardening (n8n's lesson): the LLM never emits the definition as freeform JSON to be trusted — it goes through Zod structured output with retry + feedback, then a deterministic validation pass (stage ids unique, `loop.backTo` references an earlier stage, loop scopes neither nest nor cross — back-edge ranges are disjoint, `instructions` present on `agentic`/`gate` stages, every entry of a tool list covers a tool, trigger source exists, every gate/wait has a timeout with a terminating action). Validation failures feed back into the retry loop; persistent failure surfaces to the user as "I couldn't compile this — here's what's ambiguous."
 
 ## Definition Lifecycle `[confirmed]`
 
 1. **Author.** User describes the pipeline in free text on any channel (or edits an existing definition's source text).
 2. **Compile.** Typed LLM contract produces a candidate `PipelineDefinition`.
-3. **Preview.** Cogmo echoes the compiled pipeline as a readable stage list — trigger, numbered stages, gates bolded, loop bounds explicit:
+3. **Preview.** `renderPipelinePreview` writes the compiled pipeline as plain text: trigger, numbered stages with their instructions, tools, output and timeouts, loop bounds. A stage without a tool list shows the tools it gets, a JSON output its whole schema, and an invisible character its code point. The gist:
    > Trigger: you say "start the issue pipeline".
    > 1. Gather context — read the issue and the code around it.
    > 2. Draft a plan → **gate: your approval, 3d timeout, reminds ×3 then aborts**.
    > 3. Implement (coding delegation) → open PR. `[proposed]`
    > 4. Wait for review comments (14d timeout) → address them → back to 4, max 5 rounds. `[proposed]`: a `wait` stage doesn't compile yet.
-4. **Confirm.** The user approves the preview, then the agent activates the definition. The preview is meant to be the contract, with no hidden prompts: gh-aw found that the hard part was trust in what runs, not feasibility.
-   - `[residual]` **The confirmation is an instruction to the model, not a check.** Dispatch requires a user's turn for `activate_pipeline`. The service records no confirmation, and doesn't check that the version was ever previewed.
-   - `[residual]` The preview shows each stage's instructions, tool globs and output kind. A JSON output's schema, which the compiler writes and which can hold prose, reaches the stage's prompt and isn't shown.
-5. **Version.** `pipeline_definitions` rows are immutable in every column except `active` (fits the prefer-immutable-rows rule — `active` is a status transition, like `coding_tasks.status`). Activation flips the old version off and the new one on in a single tx, deactivate-then-activate so the partial unique index holds throughout. The original free text is stored alongside the compiled JSON as the editable source. Editing recompiles into a new version; **in-flight runs keep the version they started with** (the only safe choice given week-long waits). New runs use the latest active version.
+4. **Activate.** Only the owner activates a version; the agent can only ask. `activate_pipeline`, in a user's turn, posts the preview with an Activate button to the conversation's chats, as a `post_pipeline_activation` channel action ([transport/adapters.md](transport/adapters.md) → Channel actions). The preview is the contract, with no hidden prompts: gh-aw found that the hard part was trust in what runs, not feasibility.
+   - The button (`pipeact:`) carries the definition's id and a 16-hex token over that id, the pipeline's newest version and the preview's text (`activation-request.ts`). The tap recomputes it in the transaction that activates (`activate-shown-version.ts`), and a tap that no longer matches is refused: another version has been defined since, or this build reads the definition differently. A tap on another user's pipeline answers as one that isn't there.
+   - A conversation none of whose channels performs the action gets no button, and the tool says so. `cogmo pipeline activate <name>` on the server prints the same preview with a code, and activates with `--code`.
+   - `[residual]` A repeated `activate_pipeline` call posts the preview twice. Both buttons do the same.
+5. **Version.** `pipeline_definitions` rows are immutable in every column except `active` and `tools_notice` (fits the prefer-immutable-rows rule — both are status transitions, like `coding_tasks.status`). Activation flips the old version off and the new one on in a single tx, deactivate-then-activate so the partial unique index holds throughout. The original free text is stored alongside the compiled JSON as the editable source. Editing recompiles into a new version; **in-flight runs keep the version they started with** (the only safe choice given week-long waits). New runs use the latest active version.
 
 ## Execution Model `[confirmed]`
 
@@ -213,10 +214,16 @@ Typed `output` artifacts flow forward in each later stage's prompt. Each run als
 
 ## Safety `[proposed]`
 
-- **Per-stage tool allowlists** `[confirmed]` compile into the envelope. `restrictToStage` (`stage-tools.ts`) filters the profile's composed `ToolRegistry` by the stage's globs, so a stage can only narrow what the profile allows. The compiler is told to set an allowlist only when the user's words imply a restriction, and a stage without one gets every tool of the profile that a pipeline turn may call. `[proposed]` A "gather context" stage gets read tools only. The pipeline tools (`define_pipeline` / `activate_pipeline` / `list_pipelines` / `start_pipeline`) are always removed, and a stage's `Service` carries no `pipelines` namespace. A run must not define, activate or start pipelines; that needs a user's turn.
-- **Turn authority** `[confirmed]`. A stage turn has `pipeline` authority, which dispatch enforces whatever the allowlist names; the allowlist only narrows it ([agents.md → Turn Authority](agents.md#turn-authority-confirmed)). Validation refuses a glob that matches no tool a stage may call. A broader glob can also match refused ones, and dispatch rejects those calls.
+- **Per-stage tool allowlists** `[confirmed]` compile into the envelope. `restrictToStage` (`stage-tools.ts`) filters the profile's composed `ToolRegistry` by the stage's list, so a stage can only narrow what the profile allows. What a list means is in one place, `stage-tool-list.ts`, which the compiler, the validation, the preview and the runner share:
+  - **No list:** `get_current_time`, `memory_recall`, `memory_reflect`, `core_memory_read`, `read_file` and `list_files`, Cogmo's own tools that read its own stores. The web tools aren't among them, since a request can carry out what the stage has read.
+  - **A name** covers that tool. **A glob** covers Cogmo's own tools only: a tool server's tool or a skill is in a stage only by its exact name, so one added later is in none unasked.
+  - The compiler is told to list every tool a stage's work needs beyond the reading ones.
+  - The pipeline tools (`define_pipeline` / `activate_pipeline` / `list_pipelines` / `start_pipeline`) are always removed, and a stage's `Service` carries no `pipelines` namespace. A run must not define, activate or start pipelines; that needs a user's turn.
+- **Definitions stored under the earlier rules** `[confirmed]`. Where a stage without a list had every tool, or a glob covered tool servers and skills, the migration marks each version that is active or held by a run in flight `tools_notice = 'owed'`. At start, `tellNarrowedStages` posts its user one `post_notice` in a private chat, naming the pipelines and stages, and marks them `sent`.
+  - `[residual]` A crash between the post and the mark tells them twice. With no chat in reach, each start logs a warning with the ids and tries again.
+- **Turn authority** `[confirmed]`. A stage turn has `pipeline` authority, which dispatch enforces whatever the allowlist names; the allowlist only narrows it ([agents.md → Turn Authority](agents.md#turn-authority-confirmed)). Validation refuses an entry that covers no tool a stage may call. A glob can also match refused ones, and dispatch rejects those calls.
 - **The coding stage's grant** `[proposed]`. A coding stage needs `delegate_coding`, through a third `ToolSpec.requires` value admitting a stage whose allowlist names the tool exactly (no glob), so the preview shows the grant the user confirms. The confirmation is recorded on the definition version: a version activated before the grant existed holds none, even if its allowlist names the tool. The grant puts the stage's allowlist, from the run's pinned definition version, into the `pipeline` `TurnAuthority`, since `authorize(authority, spec)` has no other input for it.
-- **Writes as safe outputs:** `[proposed]` agentic stages never hold "open PR" / "push" capabilities — they produce artifacts; the orchestrator executes the side effects deterministically, exactly as coding delegation's CLI is told "do NOT open a PR." Today only tools that need a user's turn, such as `delegate_coding`, are refused: an MCP tool or a skill that pushes or opens a PR is callable from a stage unless the stage's allowlist leaves it out. A sub-agent is callable too, but has no tools and returns only text.
+- **Writes as safe outputs:** `[proposed]` agentic stages never hold "open PR" / "push" capabilities — they produce artifacts; the orchestrator executes the side effects deterministically, exactly as coding delegation's CLI is told "do NOT open a PR." Today only tools that need a user's turn, such as `delegate_coding`, are refused: an MCP tool or a skill that pushes or opens a PR is callable from a stage whose allowlist names it. A sub-agent is callable too, but has no tools and returns only text.
 - **Risk-rated tools** `[proposed]` (read-only, reversible, irreversible). Irreversible tools in a stage allowlist force an implicit gate before that stage unless the user explicitly waived it in the definition (and the preview says so).
 - **Budgets** `[proposed]`: per-run token/wall-time caps and per-definition daily run quotas, enforced like coding delegation's admission checks. A runaway pipeline pauses with backoff, never silently retries forever.
 
@@ -249,14 +256,17 @@ CREATE TYPE pipeline_run_failure_reason AS ENUM (
   'cancelled_by_user', 'gate_timeout'            -- cancelled
 );
 
+CREATE TYPE pipeline_tools_notice AS ENUM ('owed', 'sent');
+
 pipeline_definitions (
   id            UUID v7 PK,
   user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name          TEXT NOT NULL,
-  version       INT NOT NULL,                   -- UNIQUE(user_id, name, version); all columns except active are immutable
+  version       INT NOT NULL,                   -- UNIQUE(user_id, name, version); all columns except active and tools_notice are immutable
   source_text   TEXT NOT NULL,                  -- the user's free text — the editable source
   compiled      JSONB NOT NULL,                 -- PipelineDefinitionSchema (jsonbZod)
   active        BOOLEAN NOT NULL,               -- partial unique index (user_id, name) WHERE active enforces one active version
+  tools_notice  pipeline_tools_notice,          -- whether its user has been told that its stages have fewer tools (Safety); null = nothing to tell
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 

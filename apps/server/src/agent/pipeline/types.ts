@@ -176,7 +176,7 @@ export const StageSchema = z
      * wait stages, which have nothing to interpret.
      */
     instructions: z.string().min(1).max(4000).optional(),
-    /** Tool allowlist globs (agentic stages only), resolved against the tool registry. */
+    /** The stage's tools (agentic stages only), read by `stageToolMatcher`. */
     tools: z.array(z.string().min(1)).min(1).max(50).optional(),
     /** Typed handoff to later stages (agentic stages only). */
     output: StageOutputSchema.optional(),
