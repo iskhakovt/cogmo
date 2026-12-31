@@ -26,11 +26,13 @@ export default {
 };
 
 /**
- * The link for a `#1` in a subject. It is the squash-merged PR's number, which
- * the preset would link as an issue.
+ * The link for a `#1`. In a subject it is the squash-merged PR's number, which
+ * the preset would link as an issue; GitHub redirects an issue's number.
  */
 function pullRequestUrl(context, reference) {
-  return `${context.host}/${context.owner}/${context.repository}/pull/${reference.issue}`;
+  const owner = reference.owner ?? context.owner;
+  const repository = reference.repository ?? context.repository;
+  return `${context.host}/${owner}/${repository}/pull/${reference.issue}`;
 }
 
 /**
@@ -55,12 +57,13 @@ function withoutReferences(context) {
  */
 function withTidyNotes(context) {
   const tidy = ({ text, commit }) => {
-    const entry = text
-      .replace(/\n+(?:🤖 |[A-Z][\w-]*-by: |Claude-Session: )[\s\S]*$/i, "")
-      .replace(/(?<!\n)\n(?![\n*-])/g, " ")
-      .trim();
+    const body = text.replace(/\n+(?:🤖 |[A-Z][\w-]*-by: |Claude-Session: )[\s\S]*$/i, "").trim();
+    // Only prose is unwrapped: a line of a list, a table or a code block stays.
+    const entry = body.includes("```") ? body : body.replace(/(?<!\n)\n(?=[\p{L}`(])/gu, " ");
     const link = /\(\[#\d+\]\([^)]*\)\)$/.exec(commit.subject ?? "")?.[0];
-    return link && !entry.includes(link) ? `${entry} ${link}` : entry;
+    // On a closing fence's line, the link would keep the code block open.
+    const gap = entry.endsWith("```") ? "\n\n" : " ";
+    return link && !entry.includes(link) ? entry + gap + link : entry;
   };
   return {
     ...context,
