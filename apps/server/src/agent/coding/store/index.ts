@@ -406,7 +406,7 @@ export interface CodingStore {
   /**
    * Insert a new task in `queued` status. Branch + worktreePath are NOT
    * accepted here — the `allocateTaskWorktree` activity derives them
-   * from the (DB-generated) task id and persists via `setTaskWorktreeAssignment`.
+   * from the (DB-generated) task id and persists via `setOwnedTaskFields`.
    */
   insertTask(tx: Transaction, params: InsertTaskParams): Promise<CodingTaskRow>;
 
@@ -454,29 +454,6 @@ export interface CodingStore {
     tx: Transaction,
     ids: ReadonlyArray<string>,
   ): Promise<ReadonlyArray<{ id: string; status: CodingTaskStatus }>>;
-
-  /**
-   * Persist the worktree assignment derived by the orchestrator's
-   * `allocateTaskWorktree` activity. JSONB-validated by `WorktreeAssignmentSchema`
-   * on the way in. Called once per task; idempotent (a retry sees the
-   * values already set and skips the recompute). Only a host-path
-   * assignment is written; the schema keeps `git-remote` so terminal rows
-   * still parse.
-   */
-  setTaskWorktreeAssignment(
-    tx: Transaction,
-    id: string,
-    assignment: HostPathWorktreeAssignment,
-  ): Promise<void>;
-
-  /** Persist the CLI session id captured on the first stream event. */
-  setTaskSessionId(tx: Transaction, id: string, sessionId: string): Promise<void>;
-
-  /** Persist the sandbox container row id once the task container is up. */
-  setTaskContainerId(tx: Transaction, id: string, containerId: string): Promise<void>;
-
-  /** Persist the plan text once the plan phase produces it. */
-  setTaskPlan(tx: Transaction, id: string, plan: string): Promise<void>;
 
   /**
    * Attaches `metadata`'s PR to the task, the one write outside a run's
@@ -864,17 +841,6 @@ export class DrizzleCodingStore implements CodingStore {
     return rows[0];
   }
 
-  async setTaskWorktreeAssignment(
-    tx: Transaction,
-    id: string,
-    assignment: HostPathWorktreeAssignment,
-  ): Promise<void> {
-    await tx
-      .update(codingTasks)
-      .set({ worktreeAssignment: assignment })
-      .where(eq(codingTasks.id, id));
-  }
-
   async listTasksForConversation(
     tx: Transaction,
     conversationId: string,
@@ -934,18 +900,6 @@ export class DrizzleCodingStore implements CodingStore {
       .select({ id: codingTasks.id, status: codingTasks.status })
       .from(codingTasks)
       .where(inArray(codingTasks.id, [...ids]));
-  }
-
-  async setTaskSessionId(tx: Transaction, id: string, sessionId: string): Promise<void> {
-    await tx.update(codingTasks).set({ sessionId }).where(eq(codingTasks.id, id));
-  }
-
-  async setTaskContainerId(tx: Transaction, id: string, containerId: string): Promise<void> {
-    await tx.update(codingTasks).set({ containerId }).where(eq(codingTasks.id, id));
-  }
-
-  async setTaskPlan(tx: Transaction, id: string, plan: string): Promise<void> {
-    await tx.update(codingTasks).set({ plan }).where(eq(codingTasks.id, id));
   }
 
   async attachTaskPr(tx: Transaction, id: string, metadata: PrMetadata): Promise<AttachPrResult> {

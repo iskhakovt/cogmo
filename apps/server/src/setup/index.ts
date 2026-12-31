@@ -6,6 +6,7 @@ import { pinoNoticeHandler } from "../db/helpers.js";
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
 import { env } from "../env.js";
+import { validateProviderKey } from "../llm/validate-provider-key.js";
 import { logger } from "../logger.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { resolveEnvFile } from "../secrets/env-file.js";
@@ -89,7 +90,13 @@ export async function runSetup(opts: SetupOptions = {}): Promise<number> {
       findSkillsRuntimeDir(import.meta.url),
       env.VERSION,
     );
-    await runWizard({ ...stores, bootstrapLock: lock, releaseToolchain, userId });
+    await runWizard({
+      ...stores,
+      bootstrapLock: lock,
+      validateProviderKey,
+      releaseToolchain,
+      userId,
+    });
     return 0;
   } catch (err) {
     if (err instanceof WizardCancelled) {

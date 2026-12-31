@@ -756,7 +756,7 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
   it("emits session_started only once even if multiple init events arrive", async () => {
     // Anthropic occasionally re-emits init when a sub-agent boots; we must
     // surface the first session id and ignore the rest (the orchestrator
-    // persists session_id on first arrival via setTaskSessionId, which is
+    // persists session_id on first arrival via setOwnedTaskFields, which is
     // not a no-op on the second write).
     const fixture = [
       '{"type":"system","subtype":"init","session_id":"sess-1","model":"m"}',

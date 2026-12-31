@@ -1,0 +1,1 @@
+What a turn does after a model call is worked out by one function, from the outcome as it is stored. The attempt that made the call and a retry that reads the stored row both use it, so the two can't come to differ.

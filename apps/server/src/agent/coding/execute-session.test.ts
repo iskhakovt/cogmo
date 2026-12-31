@@ -3,7 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
-import { fakeCodingSandbox, parkCodingTaskAt } from "../../test/coding-fixtures.js";
+import { fakeCodingSandbox, parkCodingTaskAt, writeAsPlanRun } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { CodingBackend, CodingEvent, FixContext } from "./backend.js";
 import { type RunExecuteSessionArgs, runExecuteSession } from "./execute-session.js";
@@ -58,7 +58,7 @@ async function insertTask(): Promise<string> {
 async function approvedTask(): Promise<string> {
   const taskId = await insertTask();
   await parkCodingTaskAt(tx, store, taskId, "planning");
-  await tx((trx) => store.setTaskSessionId(trx, taskId, "sess-plan"));
+  await writeAsPlanRun(tx, store, taskId, { sessionId: "sess-plan" });
   await parkCodingTaskAt(tx, store, taskId, "awaiting_approval");
   await tx((trx) => store.approvePlanIfPending(trx, taskId, new Date()));
   await tx((trx) =>
