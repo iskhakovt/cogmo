@@ -8,6 +8,7 @@ import { describeError } from "../../util/describe-error.js";
 import { HARDENED_CONFIG_FLAGS, NO_AMBIENT_ENV, NO_USER_ATTRIBUTES } from "./container-git.js";
 import { NO_BACKGROUND_MAINTENANCE_FLAGS } from "./git-maintenance.js";
 import type { TaskSeed } from "./types.js";
+import { verifyScratchRoot } from "./verify-scratch.js";
 
 const execFileP = promisify(execFile);
 const log = logger.child({ component: "coding.worktree" });
@@ -351,4 +352,35 @@ function isolatedGit(cwd: string, args: readonly string[], signal?: AbortSignal)
     // The process's environment can hold git config too.
     { ...NO_AMBIENT_ENV, GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "" },
   );
+}
+
+/**
+ * Delete an ended task's clone and what stands beside it, the staging copy of
+ * an allocation that died and the verify scratch, once the clone is proven or
+ * gone. False when anything is left: the path is no plain directory, or the
+ * delete failed part way.
+ */
+export async function removeTaskTree(worktreePath: string): Promise<boolean> {
+  const found = await lstat(worktreePath).catch(absent);
+  if (found !== null && !found.isDirectory()) return false;
+  // The clone goes last: while it is there, the next check starts from it.
+  for (const path of [
+    stagingPathFor(worktreePath),
+    verifyScratchRoot(worktreePath),
+    worktreePath,
+  ]) {
+    try {
+      await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch (err) {
+      log.warn({ err: describeError(err), worktreePath }, "failed to remove an ended task's tree");
+      return false;
+    }
+  }
+  return true;
+}
+
+function absent(err: unknown): null {
+  if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT")
+    return null;
+  throw err;
 }

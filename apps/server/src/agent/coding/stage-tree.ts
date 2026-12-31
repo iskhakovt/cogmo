@@ -14,7 +14,7 @@ import { logger } from "../../logger.js";
 import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
 import type { Aborted } from "./aborted.js";
 import { loadTaskAndRepo } from "./coding-run.js";
-import { commitWorktree } from "./commit-push.js";
+import { commitWorktree, stagingCommit } from "./commit-push.js";
 import {
   combine,
   type ExecCapture,
@@ -95,10 +95,7 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
       },
       signal,
     );
-  const committed = await commitWorktree(inWorktree, {
-    authorName: "Cogmo (staged)",
-    message: `staged: ${params.taskId}`,
-  });
+  const committed = await commitWorktree(inWorktree, stagingCommit(params.taskId));
   if (committed.isErr()) {
     return match(committed.error)
       .returnType<StageWorktreeResult>()

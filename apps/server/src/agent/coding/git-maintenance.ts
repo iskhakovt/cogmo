@@ -5,19 +5,15 @@
  * --detach`, and that detached process goes on writing inside the
  * repository's `.git/` — new packs, `objects/info/packs`, `info/refs` —
  * after the foreground command has already exited. A task working tree is a
- * standalone clone, so its `.git` sits *inside* `worktreePath`, the very
- * tree `removeWorktree` deletes a few statements later: the writer
- * repopulates directories mid-delete and `fs.rm` fails with `ENOTEMPTY`.
- * `removeWorktree` only warns on that failure, so the visible damage is a
- * half-deleted clone left at a path that is stable per task, which then
- * blocks the next `allocateWorktree` there ("exists but is not a git
- * working tree").
+ * standalone clone, so its `.git` sits *inside* `worktreePath`, which the
+ * next session's git, and in the end the clean-up of ended tasks, reads and
+ * expects to be still.
  *
  * Every runner that commits in the tree once it is mounted does so inside a
  * container, against `/workspace`, which IS `worktreePath`, bind-mounted:
  * `stageWorktree` in the verify run's stage session, and `runWipCommit` in
  * teardown's commit container. A detached maintenance process there writes
- * through the mount into the tree the host then deletes. `allocateWorktree`
+ * through the mount until the container is gone. `allocateWorktree`
  * commits a seed on the host, in the staging clone it then renames.
  */
 

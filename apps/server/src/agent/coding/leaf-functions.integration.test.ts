@@ -10,15 +10,29 @@ import { WorkflowFailedError } from "@temporalio/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import type { FlowEvent } from "../../temporal/flow/types.js";
-import { type FlowHarness, recordHistory, startFlowHarness } from "../../temporal/test/harness.js";
+import {
+  deleteSchedules,
+  type FlowHarness,
+  recordHistory,
+  runCronOnce,
+  startFlowHarness,
+} from "../../temporal/test/harness.js";
+import { expectDefined } from "../../test/assertions.js";
 import type { CodingLeafActivities } from "./leaf-activities.js";
 import { codingLeafFunctions } from "./leaf-functions.js";
+import type { CodingLeftoverActivities } from "./leftover-activities.js";
 
 const autoRegisterSkill = vi.fn<CodingLeafActivities["autoRegisterSkill"]>();
 const announceTaskFailure = vi.fn<CodingLeafActivities["announceTaskFailure"]>();
-const activities: CodingLeafActivities = {
+const listDueCodingLeftovers = vi.fn<CodingLeftoverActivities["listDueCodingLeftovers"]>();
+const cleanCodingLeftover = vi.fn<CodingLeftoverActivities["cleanCodingLeftover"]>();
+const tellCodingLeftovers = vi.fn<CodingLeftoverActivities["tellCodingLeftovers"]>();
+const activities: CodingLeafActivities & CodingLeftoverActivities = {
   autoRegisterSkill,
   announceTaskFailure,
+  listDueCodingLeftovers,
+  cleanCodingLeftover,
+  tellCodingLeftovers,
 };
 
 function prOpened(taskId: string, id: string): FlowEvent {
@@ -46,6 +60,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (flow) await deleteSchedules(flow);
   await flow?.close();
 });
 
@@ -116,5 +131,31 @@ describe("coding/task/failed", () => {
       `coding-announce-task-failure:${taskId}`,
       null,
     );
+  });
+});
+
+describe("the coding-leftovers Schedule", () => {
+  it("settles the due clones one after another, past one whose check is lost, then tells the owner", async () => {
+    listDueCodingLeftovers.mockResolvedValue(["task-1", "task-2", "task-3"]);
+    cleanCodingLeftover.mockImplementation(async ({ taskId }) => {
+      if (taskId === "task-2") throw new Error("the worker died");
+      return taskId === "task-1" ? "removed" : "kept";
+    });
+    tellCodingLeftovers.mockResolvedValue(2);
+    const fn = expectDefined(
+      codingLeafFunctions().find(({ id }) => id === "coding-leftovers"),
+      "coding-leftovers",
+    );
+
+    const run = await runCronOnce(flow, fn);
+
+    expect(await run.result).toEqual({ outcomes: ["removed", "lost", "kept"], told: 2 });
+    // One attempt each: the lost one waits for the next day's run.
+    expect(cleanCodingLeftover.mock.calls.map(([args]) => args.taskId)).toEqual([
+      "task-1",
+      "task-2",
+      "task-3",
+    ]);
+    await recordHistory(flow, "coding-leftovers", run.workflowId, null);
   });
 });

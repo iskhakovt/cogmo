@@ -258,7 +258,7 @@ describe("teardownWorktree", () => {
     const result = await teardown(sandbox, { taskId, worktreePath, identity: IDENTITY });
 
     expect(result).toEqual({
-      kind: "wip_pushed_and_removed",
+      kind: "wip_pushed_kept",
       wipRef: `refs/cogmo-wip/${taskId}`,
       sha: SHA,
     });
@@ -327,11 +327,11 @@ describe("teardownWorktree", () => {
     for (const e of execs.filter((x) => x !== push)) {
       expect(e.env?.GIT_ASKPASS).toBeUndefined();
     }
-    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(worktreePath)).toBe(true);
     expect(existsSync(join(askpassBaseDir, taskId))).toBe(false);
   });
 
-  it("removes a clean worktree whose commits a remote ref holds, without the credential container", async () => {
+  it("pushes nothing of a clean worktree whose commits a remote ref holds, without the credential container", async () => {
     const taskId = uniqueTaskId();
     const { worktreePath } = await allocatedWorktree(taskId);
     const { sandbox, calls, execs } = salvageSandbox({
@@ -342,13 +342,13 @@ describe("teardownWorktree", () => {
 
     const result = await teardown(sandbox, { taskId, worktreePath, identity: IDENTITY });
 
-    expect(result).toEqual({ kind: "removed_clean" });
+    expect(result).toEqual({ kind: "clean_kept" });
     expect(calls).not.toContain("create:askpass");
     expect(calls).not.toContain("exec:commit");
     expect(execs[2]?.cmd).toEqual(
       expect.arrayContaining(["rev-list", "--count", "HEAD", "--not", "--remotes"]),
     );
-    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(worktreePath)).toBe(true);
   });
 
   it("pushes a clean worktree with commits no remote ref holds, without a commit", async () => {
@@ -358,7 +358,7 @@ describe("teardownWorktree", () => {
 
     const result = await teardown(sandbox, { taskId, worktreePath, identity: IDENTITY });
 
-    expect(result.kind).toBe("wip_pushed_and_removed");
+    expect(result.kind).toBe("wip_pushed_kept");
     expect(calls).not.toContain("exec:commit");
     expect(calls).toContain("exec:push");
   });
@@ -438,7 +438,7 @@ describe("teardownWorktree", () => {
     expect(existsSync(join(askpassBaseDir, taskId))).toBe(false);
   });
 
-  it("removes a worktree whose tree was published, though no remote ref holds its HEAD", async () => {
+  it("pushes nothing of a worktree whose tree was published, though no remote ref holds its HEAD", async () => {
     const taskId = uniqueTaskId();
     const { worktreePath } = await allocatedWorktree(taskId);
     mkdirSync(join(`${worktreePath}.verify`, "tree"), { recursive: true });
@@ -455,9 +455,9 @@ describe("teardownWorktree", () => {
       publishedTreeSha: TREE_SHA,
     });
 
-    expect(result).toEqual({ kind: "removed_clean" });
+    expect(result).toEqual({ kind: "clean_kept" });
     expect(calls).not.toContain("create:askpass");
-    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(worktreePath)).toBe(true);
     expect(existsSync(`${worktreePath}.verify`)).toBe(false);
   });
 
@@ -559,7 +559,7 @@ describe("teardownWorktree", () => {
 
     expect(warnings()).toContainEqual(
       expect.objectContaining({
-        msg: "teardown: reaping the task's containers failed",
+        msg: "reaping the task's containers failed",
         taskId,
         err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
       }),
@@ -717,7 +717,7 @@ describe("safeTeardownWorktree", () => {
 
     // The outcome is the step's result.
     expect(result).toEqual({
-      kind: "wip_pushed_and_removed",
+      kind: "wip_pushed_kept",
       wipRef: `refs/cogmo-wip/${taskId}`,
       sha: SHA,
     });
@@ -732,7 +732,7 @@ describe("safeTeardownWorktree", () => {
     expect(push.cmd).toContain(REMOTE_URL);
     // Unset in production: the scratch repo is the container path.
     expect(push.cmd).toContain("--git-dir=/tmp/cogmo-wip.git");
-    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(worktreePath)).toBe(true);
   });
 
   it("puts the scratch repo where the deps say", async () => {

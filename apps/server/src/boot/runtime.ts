@@ -96,7 +96,7 @@ import { tellWithdrawnApprovals } from "../transport/tell-withdrawn-approvals.js
 import { loggableError } from "../util/loggable-error.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { BootCheckError } from "./checks.js";
-import { codingLeafActivities, createCodingRuntime } from "./coding.js";
+import { codingLeafActivities, codingLeftoverActivities, createCodingRuntime } from "./coding.js";
 import { warnLeftoverSettings } from "./leftover-settings.js";
 import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
@@ -386,6 +386,12 @@ export async function bootstrapRuntime(
       modelCatalogActivities(core),
       boundaryActivities(core, owedRelay, transport.channelActions),
       codingLeafActivities(core, skillRunner, publisher, transport.channelActions),
+      codingLeftoverActivities(
+        core,
+        sandbox.codingSandbox,
+        transport.channelActions,
+        opts.octokitFactory,
+      ),
       createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
       createDirectReplySweepActivities({
         runInTx: core.runInTx,

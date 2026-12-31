@@ -8,12 +8,14 @@
  * every path it can read (design/coding-delegation.md → Tests without
  * credentials). The skills repo's install and verify commands then run on the
  * release's toolchain with the image's uv, which fetches from PyPI in the
- * stage session alone.
+ * stage session alone. The clean-up of ended tasks checks a clone in a session
+ * of its own, against a remote the test serves.
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it.
  */
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   cpSync,
   existsSync,
@@ -23,6 +25,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -52,14 +55,21 @@ import {
   identitySecrets,
   insertCodingTaskAt,
 } from "../../test/coding-fixtures.js";
-import { imagePresent, removeIgnoringNotFound } from "../../test/container-host.js";
+import {
+  type ContainerHost,
+  imagePresent,
+  removeIgnoringNotFound,
+  resolveContainerHost,
+} from "../../test/container-host.js";
 import { createTestDatabase } from "../../test/pglite.js";
 import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import { buildTaskImage, DEVBASE_IMAGE } from "../../test/task-image.js";
 import { runTeardown } from "../../test/teardown.js";
+import { cleanCodingLeftover } from "./clean-coding-leftover.js";
 import { createTaskSandbox } from "./create-task-sandbox.js";
 import { stageTree } from "./stage-tree.js";
 import { DrizzleCodingStore } from "./store/index.js";
+import { DrizzleCodingLeftoverStore } from "./store/leftovers.js";
 import { codingRepos, codingTasks } from "./store/schema.js";
 import { runVerify } from "./verify-stage.js";
 
@@ -94,6 +104,28 @@ if [ -n "$hits" ]; then echo "found in $hits"; found=1; fi
 if [ -e /tmp/cogmo-askpass ]; then echo "the askpass dir is mounted"; found=1; fi
 exit $found
 `;
+
+async function containerHost(docker: Docker): Promise<ContainerHost> {
+  const host = await resolveContainerHost(docker);
+  if ("skip" in host) throw new Error(host.skip);
+  return host;
+}
+
+/** Serves the repositories under `dir` over `git://`, on a port of the kernel's choosing. */
+async function serveGit(dir: string): Promise<{ port: number; stop: () => void }> {
+  const server = createServer((socket) => {
+    const child = spawn("git", ["daemon", "--inetd", "--export-all", `--base-path=${dir}`, dir]);
+    child.stdin.on("error", () => socket.destroy());
+    socket.on("error", () => child.kill());
+    socket.pipe(child.stdin);
+    child.stdout.pipe(socket);
+  });
+  server.listen(0, "0.0.0.0");
+  await once(server, "listening");
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no port");
+  return { port: address.port, stop: () => server.close() };
+}
 
 /** Succeeds when a session reaches PyPI. */
 const REACHES_OUT = "curl -sS --max-time 15 -o /dev/null https://pypi.org/simple/idna/";
@@ -416,6 +448,68 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(row?.verifyFindings?.output).toContain("the dependencies do not resolve to wheels");
   }, 600_000);
+
+  it("checks an ended task's clone in a container: a published one goes, one with a stash stays", async () => {
+    const { hostAddress } = await containerHost(docker);
+    const seed = join(root, "seed");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileP("git", [
+        ...["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com"],
+        ...["-c", "commit.gpgsign=false", ...args],
+      ]);
+    mkdirSync(seed);
+    await git(seed, "init", "--quiet", "--initial-branch=main");
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    await git(seed, "add", "-A");
+    await git(seed, "commit", "--quiet", "-m", "base");
+    await git(root, "clone", "--quiet", "--bare", seed, join(root, "served", "remote.git"));
+    const served = await serveGit(join(root, "served"));
+    try {
+      const d = {
+        ...deps(),
+        leftovers: new DrizzleCodingLeftoverStore(),
+        worktreesDir: join(root, "worktrees"),
+        githubRequestTimeoutMs: 1_000,
+      };
+      const ended = async (): Promise<{ taskId: string; clone: string }> => {
+        const taskId = await insertCodingTaskAt(tx, store, "failed", {
+          type: "host-path",
+          branch: "cogmo/t",
+          worktreePath: "/placeholder",
+        });
+        taskIds.push(taskId);
+        const task = expectDefined(await tx((trx) => store.getTask(trx, taskId)), "task");
+        const repo = expectDefined(await tx((trx) => store.getRepoById(trx, task.repoId)), "repo");
+        const clone = join(d.worktreesDir, repo.name, taskId);
+        await git(root, "clone", "--quiet", join(root, "served", "remote.git"), clone);
+        await db
+          .update(codingRepos)
+          .set({ remoteUrl: `git://${hostAddress}:${served.port}/remote.git` })
+          .where(eq(codingRepos.id, repo.id));
+        await db
+          .update(codingTasks)
+          .set({
+            worktreeAssignment: { type: "host-path", branch: "cogmo/t", worktreePath: clone },
+          })
+          .where(eq(codingTasks.id, taskId));
+        return { taskId, clone };
+      };
+      const published = await ended();
+      const stashed = await ended();
+      writeFileSync(join(stashed.clone, "README.md"), "half done\n");
+      await git(stashed.clone, "stash");
+      await tx((trx) => d.leftovers.openForEndedTasks(trx, new Date()));
+      const clean = (taskId: string) => cleanCodingLeftover(d, { taskId, now: new Date() }, LIVE);
+
+      expect(await clean(published.taskId)).toBe("removed");
+      expect(await clean(stashed.taskId)).toBe("kept");
+      expect(existsSync(published.clone)).toBe(false);
+      expect(existsSync(stashed.clone)).toBe(true);
+      expect(await sandbox.tryResumeByTaskId(stashed.taskId)).toBeNull();
+    } finally {
+      served.stop();
+    }
+  }, 300_000);
 
   /** Runs the task's verify command in its suite session and expects it to pass. */
   async function suitePasses(

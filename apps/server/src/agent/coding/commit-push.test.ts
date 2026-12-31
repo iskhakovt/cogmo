@@ -229,6 +229,19 @@ describe("the WIP salvage against a real clone", () => {
     expect(await push(second.sha)).toEqual({ kind: "pushed", wipRef, sha: first.sha });
   });
 
+  it("keeps a version that was staged and then edited again, as a commit of its own", async () => {
+    const execGit = (...args: string[]) => execFileP("git", ["-C", clone, ...args]);
+    writeFileSync(join(clone, "README.md"), "staged\n");
+    await execGit("add", "README.md");
+    writeFileSync(join(clone, "README.md"), "edited since\n");
+
+    const committed = await commit();
+
+    assertKind(committed, "needs_push");
+    expect((await execGit("show", "HEAD:README.md")).stdout).toBe("edited since\n");
+    expect((await execGit("show", "HEAD~1:README.md")).stdout).toBe("staged\n");
+  });
+
   it("runs none of the tree's hooks or its fsmonitor", async () => {
     const marker = join(dir, "ran");
     const hook = `#!/bin/sh\necho "$0" >> '${marker}'\nexit 0\n`;

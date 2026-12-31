@@ -89,6 +89,22 @@ export const PrMetadataSchema = z
   .strict();
 export type PrMetadata = z.infer<typeof PrMetadataSchema>;
 
+/** Why the clean-up of ended tasks keeps a clone (`coding_leftovers.kept_reason`): what it holds that is not on the remote. */
+export const LEFTOVER_KEPT_REASONS = [
+  /** Git data the proof doesn't read, such as an LFS store or a submodule, or a git command that failed. */
+  "git_state",
+  "stash",
+  /** The index differs from HEAD. */
+  "staged",
+  /** A changed or untracked file. */
+  "files",
+  /** An ignored file outside a build-output directory. */
+  "ignored_files",
+  "tag",
+  "commits",
+] as const;
+export type LeftoverKeptReason = (typeof LEFTOVER_KEPT_REASONS)[number];
+
 /**
  * The commit the task's last verify pushed to its branch, and that commit's
  * tree (`coding_tasks.published_commit`). The next publish descends from it.

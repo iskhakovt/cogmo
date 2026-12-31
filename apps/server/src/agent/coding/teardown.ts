@@ -7,8 +7,8 @@
  * therefore runs no git in it. The WIP salvage runs in two salvage
  * containers: the commit in one with no credential, the push in a second
  * with only the PAT mounted, created only when there is something to push.
- * The host deletes the tree once the salvage reports it safe to, and every
- * salvage container is gone.
+ * The tree stays: the daily clean-up is the only code that deletes one, no
+ * sooner than two weeks on (`cleanCodingLeftover`).
  *
  * Resume reverses: re-materialize the clone, `git fetch origin
  * refs/cogmo-wip/<id>:wip-<id>` → `git checkout wip-<id>` →
@@ -20,14 +20,13 @@
  * always have a remote URL.
  */
 
-import { existsSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync } from "node:fs";
 import { Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
-import { type AskpassMaterials, cleanupAskpass, provisionAskpass } from "../../sandbox/askpass.js";
-import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
+import { cleanupAskpass } from "../../sandbox/askpass.js";
+
 import type { ResourceLimits } from "../../sandbox/types.js";
 import {
   describeResolveIdentityError,
@@ -35,9 +34,16 @@ import {
   resolveGitHubIdentity,
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import { loggableError, loggableErrorText } from "../../util/loggable-error.js";
+import { loggableErrorText } from "../../util/loggable-error.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import { runWipCommit, runWipPush, type WipCommitResult } from "./commit-push.js";
+import {
+  inSalvageContainer,
+  provisionPatAskpass,
+  reapTaskContainers,
+  type SalvageContainerOpts,
+  type SalvageSandbox,
+} from "./salvage-container.js";
 import type { CodingRepoRow, CodingStore } from "./store/index.js";
 import { taskImage, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
@@ -46,17 +52,8 @@ import { removeWorktree } from "./worktree.js";
 
 const log = logger.child({ component: "coding.teardown" });
 
-/**
- * A salvage container's TTL. The salvage is a handful of git commands and
- * deletes the container itself; this only bounds one a crash left behind,
- * should no later sweep by task id reach it first.
- */
-const SALVAGE_TTL_MS = 15 * 60 * 1000;
-
 /** The push stage's scratch bare repo, inside the push container and outside the tree. */
 const SCRATCH_GIT_DIR = "/tmp/cogmo-wip.git";
-
-type SalvageSandbox = Pick<SandboxClient, "ensureImagePresent" | "create" | "deleteByTaskId">;
 
 export interface TeardownWorktreeOpts {
   /** Path to the parent git clone (`coding_repos.local_path`). */
@@ -71,7 +68,7 @@ export interface TeardownWorktreeOpts {
   taskId: string;
   /**
    * GitHub identity for the WIP push. Without one no push container is
-   * created: a clean tree is still removed, any other stays on disk.
+   * created.
    */
   identity?: GitHubIdentity;
   sandbox: SalvageSandbox;
@@ -87,8 +84,8 @@ export interface TeardownWorktreeOpts {
 /** A `reason` is for the log, so it holds no database error's text. */
 export type TeardownResult =
   | { kind: "no_worktree" }
-  | { kind: "removed_clean" }
-  | { kind: "wip_pushed_and_removed"; wipRef: string; sha: string }
+  | { kind: "clean_kept" }
+  | { kind: "wip_pushed_kept"; wipRef: string; sha: string }
   | { kind: "wip_push_failed_kept"; reason: string }
   /** No container to salvage in, or it died mid-salvage; the host never falls back to git. */
   | { kind: "salvage_unavailable_kept"; reason: string }
@@ -96,9 +93,9 @@ export type TeardownResult =
   | { kind: "salvage_reap_failed_kept"; reason: string };
 
 /**
- * Tear down a worktree on a failure / cancel path. Never throws. Idempotent:
- * re-running after a removal returns `no_worktree`, and a re-run after a
- * push lands the same commit on the same per-task ref.
+ * Release a worktree on a failure / cancel path: its containers go and its
+ * unpushed work reaches the WIP ref. Never throws. Idempotent: a re-run after
+ * a push lands the same commit on the same per-task ref.
  */
 export async function teardownWorktree(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
   const { repoPath, worktreePath, taskId } = opts;
@@ -119,14 +116,14 @@ export async function teardownWorktree(opts: TeardownWorktreeOpts): Promise<Tear
  * running shares the tree or outlives into the push, then commit.
  */
 async function salvage(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
-  const ready = await reap(opts)
+  const ready = await reapTaskContainers(opts)
     // Best effort, and only once no container has it mounted.
     .andThen(() => ResultAsync.fromSafePromise(removeVerifyScratch(opts.worktreePath)))
     .andThen(() =>
       ResultAsync.fromPromise(opts.sandbox.ensureImagePresent(opts.image), loggableErrorText),
     );
   if (ready.isErr()) return { kind: "salvage_unavailable_kept", reason: ready.error };
-  const committed = await inSalvageContainer(opts, undefined, (session) =>
+  const committed = await inSalvageContainer(containerOpts(opts), undefined, (session) =>
     runWipCommit({
       container: session,
       worktreeDir: WORKTREE_DIR_IN_CONTAINER,
@@ -141,15 +138,17 @@ async function salvage(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
     .exhaustive();
 }
 
+function containerOpts(opts: TeardownWorktreeOpts): SalvageContainerOpts {
+  const { sandbox, taskId, image, resourceLimits, worktreePath } = opts;
+  return { sandbox, taskId, image, resourceLimits, worktree: { hostPath: worktreePath } };
+}
+
 async function afterCommit(
   opts: TeardownWorktreeOpts,
   commit: WipCommitResult,
 ): Promise<TeardownResult> {
   return match(commit)
-    .with({ kind: "clean" }, async (): Promise<TeardownResult> => {
-      await removeWorktree(opts.repoPath, opts.worktreePath);
-      return { kind: "removed_clean" };
-    })
+    .with({ kind: "clean" }, async (): Promise<TeardownResult> => ({ kind: "clean_kept" }))
     .with(
       { kind: "failed" },
       async ({ stage, output }): Promise<TeardownResult> => ({
@@ -169,14 +168,14 @@ async function push(opts: TeardownWorktreeOpts, sha: string): Promise<TeardownRe
   }
   try {
     // Fails only on the askpass dir's filesystem writes: a full or read-only disk.
-    const provisioned = Result.fromThrowable(provisionPushAskpass, loggableErrorText)(
+    const provisioned = Result.fromThrowable(provisionPatAskpass, loggableErrorText)(
       askpassBaseDir,
       taskId,
       identity,
     );
     if (provisioned.isErr()) return { kind: "salvage_unavailable_kept", reason: provisioned.error };
     const askpass = provisioned.value;
-    const pushed = await inSalvageContainer(opts, askpass, (session) =>
+    const pushed = await inSalvageContainer(containerOpts(opts), askpass, (session) =>
       runWipPush({
         container: session,
         worktreeDir: WORKTREE_DIR_IN_CONTAINER,
@@ -194,85 +193,15 @@ async function push(opts: TeardownWorktreeOpts, sha: string): Promise<TeardownRe
         kind: "wip_push_failed_kept" as const,
         reason: `git ${value.stage} failed: ${value.output}`,
       }))
-      .with({ kind: "ran", value: { kind: "pushed" } }, async ({ value }) => {
-        await removeWorktree(opts.repoPath, opts.worktreePath);
-        return { kind: "wip_pushed_and_removed" as const, wipRef: value.wipRef, sha: value.sha };
-      })
+      .with({ kind: "ran", value: { kind: "pushed" } }, async ({ value }) => ({
+        kind: "wip_pushed_kept" as const,
+        wipRef: value.wipRef,
+        sha: value.sha,
+      }))
       .exhaustive();
   } finally {
     cleanupAskpass({ baseDir: askpassBaseDir, rootTaskId: taskId });
   }
-}
-
-/**
- * The askpass dir with the PAT and its helper only: the WIP commit is
- * unsigned, so the signing key has no business in the container.
- */
-function provisionPushAskpass(
-  baseDir: string,
-  taskId: string,
-  identity: GitHubIdentity,
-): AskpassMaterials {
-  const materials = provisionAskpass({ baseDir, rootTaskId: taskId, identity });
-  const signingKey = join(materials.hostDir, basename(materials.signingKeyPath));
-  rmSync(signingKey, { force: true });
-  rmSync(`${signingKey}.pub`, { force: true });
-  return materials;
-}
-
-type ContainerRun<T> =
-  | { kind: "ran"; value: T }
-  /** The create or an exec threw. */
-  | { kind: "unavailable"; reason: string }
-  /** The run finished, but its container may still be up with the tree mounted. */
-  | { kind: "reap_failed"; reason: string };
-
-/**
- * One salvage container: the tree at `/workspace`, `askpass` mounted when
- * given, no home volume, no Claude token, no Docker socket. Reaped by task
- * label afterwards, whatever happened.
- */
-async function inSalvageContainer<T>(
-  opts: TeardownWorktreeOpts,
-  askpass: AskpassMaterials | undefined,
-  run: (session: SandboxSession) => Promise<T>,
-): Promise<ContainerRun<T>> {
-  const ran = await ResultAsync.fromPromise(
-    opts.sandbox
-      .create({
-        taskId: opts.taskId,
-        image: opts.image,
-        resourceLimits: opts.resourceLimits,
-        expiresAt: new Date(Date.now() + SALVAGE_TTL_MS),
-        worktree: { hostPath: opts.worktreePath },
-        // The push reaches the git remote.
-        network: "bridge",
-        // Git runs the tree's filters here; nothing needs the daemon.
-        dockerSocket: false,
-        ...(askpass && {
-          askpass: { hostDir: askpass.hostDir, containerDir: askpass.containerDir },
-        }),
-      })
-      .then(run),
-    loggableErrorText,
-  );
-  const reaped = await reap(opts);
-  if (ran.isErr()) return { kind: "unavailable", reason: ran.error };
-  if (reaped.isErr()) return { kind: "reap_failed", reason: reaped.error };
-  return { kind: "ran", value: ran.value };
-}
-
-function reap(opts: TeardownWorktreeOpts): ResultAsync<void, string> {
-  return ResultAsync.fromPromise(
-    opts.sandbox.deleteByTaskId(opts.taskId),
-    (e: unknown) => e,
-  ).mapErr((e) => {
-    log.warn(
-      { taskId: opts.taskId, err: loggableError(e) },
-      "teardown: reaping the task's containers failed",
-    );
-    return loggableErrorText(e);
-  });
 }
 
 async function unavailableKept({ reason }: { reason: string }): Promise<TeardownResult> {
@@ -309,7 +238,7 @@ export type SafeTeardownResult =
 /**
  * Best-effort wrapper around {@link teardownWorktree} for failure / cancel
  * cascades. Loads the GitHub identity for the WIP push; on resolve failure,
- * proceeds without one, so a tree with work in it stays on disk. Resolves to
+ * proceeds without one, so nothing is pushed. Resolves to
  * the outcome, which a teardown step returns as its result.
  *
  * Never throws — teardown is cleanup, not the operation that failed.

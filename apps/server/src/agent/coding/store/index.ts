@@ -89,7 +89,8 @@ function failureColumns(failure: TaskFailure): {
   };
 }
 
-const TERMINAL_STATUSES: ReadonlyArray<CodingTaskStatus> = [
+/** What {@link isTerminalCodingTaskStatus} reads. */
+export const TERMINAL_STATUSES: ReadonlyArray<CodingTaskStatus> = [
   "pr_open",
   "failed",
   "cancelled",

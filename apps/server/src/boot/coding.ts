@@ -12,7 +12,12 @@ import {
   type CodingLeafActivities,
   createCodingLeafActivities,
 } from "../agent/coding/leaf-activities.js";
+import {
+  type CodingLeftoverActivities,
+  createCodingLeftoverActivities,
+} from "../agent/coding/leftover-activities.js";
 import { createCodingService } from "../agent/coding/service.js";
+import { DrizzleCodingLeftoverStore } from "../agent/coding/store/leftovers.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import {
   type CodingTaskStoreActivities,
@@ -26,6 +31,7 @@ import { activityGroups } from "../temporal/activity-groups.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { ChannelActions } from "../transport/channel-actions.js";
+import { postNoticeToUser } from "../transport/post-notice-to-user.js";
 import { postSkillRejection } from "../transport/post-skill-rejection.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
 import type { BootstrapOptions, CoreDeps, SandboxDeps } from "./stages.js";
@@ -147,5 +153,41 @@ export function codingLeafActivities(
       skillsRepoPath: env.COGMO_SKILLS_PATH,
     },
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
+  });
+}
+
+/**
+ * The daily clean-up of ended tasks' clones (`coding-leftovers`). It tells the
+ * owner on the channels `startTransport` started, so it is built after it.
+ */
+export function codingLeftoverActivities(
+  core: CoreDeps,
+  codingSandbox: SandboxDeps["codingSandbox"],
+  channelActions: ChannelActions,
+  octokitFactory: BootstrapOptions["octokitFactory"],
+): CodingLeftoverActivities {
+  const { runInTx, codingStore, agentStore, transportStore } = core;
+  const leftovers = new DrizzleCodingLeftoverStore();
+  return createCodingLeftoverActivities({
+    clean: codingSandbox && {
+      ...{ runInTx, store: codingStore, leftovers, sandbox: codingSandbox },
+      secretsStore: core.secretsStore,
+      devbaseImage: env.COGMO_DEVBASE_IMAGE,
+      defaultResourceLimits: DEFAULT_CODING_RESOURCE_LIMITS,
+      worktreesDir: env.COGMO_WORKTREES_DIR,
+      askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
+      githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+      ...(octokitFactory && { octokitFactory }),
+    },
+    tell: {
+      runInTx,
+      leftovers,
+      postToOwner: (text) =>
+        postNoticeToUser(
+          { runInTx, agentStore, transportStore, channelActions },
+          core.user.id,
+          text,
+        ),
+    },
   });
 }

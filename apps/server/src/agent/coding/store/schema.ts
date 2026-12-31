@@ -17,6 +17,7 @@ import { conversations } from "../../store/schema.js";
 import {
   CODING_TASK_FAILURE_REASONS,
   DevcontainerSpecSchema,
+  LEFTOVER_KEPT_REASONS,
   PresubmitVerdictSchema,
   PrMetadataSchema,
   PublishedCommitSchema,
@@ -55,6 +56,18 @@ export const codingTaskStatus = pgEnum("coding_task_status", [
 export const codingTaskFailureReason = pgEnum(
   "coding_task_failure_reason",
   CODING_TASK_FAILURE_REASONS,
+);
+
+export const codingLeftoverStatus = pgEnum("coding_leftover_status", [
+  "waiting",
+  "removed",
+  "kept",
+]);
+
+/** See `LEFTOVER_KEPT_REASONS` in `../types.ts`. */
+export const codingLeftoverKeptReason = pgEnum(
+  "coding_leftover_kept_reason",
+  LEFTOVER_KEPT_REASONS,
 );
 
 // --- Tables ---
@@ -270,6 +283,42 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_verify_output_with_verify",
       sql`${t.verifyOutput} IS NULL OR ${t.status} IN ('verifying', 'pushed', 'pr_open', 'failed', 'cancelled')`,
+    ),
+  ],
+);
+
+/**
+ * What became of an ended task's clone: one row per task, from the first
+ * daily clean-up that saw it ended (design/coding-delegation.md → Clean-up of
+ * ended tasks).
+ */
+export const codingLeftovers = pgTable(
+  "coding_leftovers",
+  {
+    id: pk(),
+    taskId: uuid("task_id")
+      .notNull()
+      .unique()
+      .references(() => codingTasks.id),
+    status: codingLeftoverStatus("status").notNull(),
+    // Set exactly when `kept` (`chk_coding_leftovers_reason_with_kept`).
+    keptReason: codingLeftoverKeptReason("kept_reason"),
+    // No task records when it ended, so the clean-up's own first look stands for it.
+    endedSeenAt: timestamp("ended_seen_at", { withTimezone: true }).notNull(),
+    // When a check last started; null until the first.
+    checkedAt: timestamp("checked_at", { withTimezone: true }),
+    // The first of the checks in a row that came to no verdict. Set as a check
+    // starts, so one that dies counts; null once a check says anything.
+    failingSince: timestamp("failing_since", { withTimezone: true }),
+    // When the owner was told what the row says; null while they are owed it,
+    // or there is nothing to say.
+    toldAt: timestamp("told_at", { withTimezone: true }),
+    createdAt: ts(),
+  },
+  (t) => [
+    check(
+      "chk_coding_leftovers_reason_with_kept",
+      sql`(${t.keptReason} IS NOT NULL) = (${t.status} = 'kept')`,
     ),
   ],
 );

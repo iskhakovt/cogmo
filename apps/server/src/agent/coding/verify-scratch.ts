@@ -19,18 +19,18 @@ export interface VerifyScratch {
   cache: string;
 }
 
-function rootFor(worktreePath: string): string {
+export function verifyScratchRoot(worktreePath: string): string {
   return `${worktreePath}.verify`;
 }
 
 export function verifyScratchFor(worktreePath: string): VerifyScratch {
-  const root = rootFor(worktreePath);
+  const root = verifyScratchRoot(worktreePath);
   return { tree: `${root}/tree`, cache: `${root}/cache` };
 }
 
 /** Created empty, whatever an earlier run left. Throws when it can't be, so no suite runs in a stale tree. */
 export async function recreateVerifyScratch(worktreePath: string): Promise<VerifyScratch> {
-  await rm(rootFor(worktreePath), { recursive: true, force: true });
+  await rm(verifyScratchRoot(worktreePath), { recursive: true, force: true });
   const scratch = verifyScratchFor(worktreePath);
   await mkdir(scratch.tree, { recursive: true });
   await mkdir(scratch.cache, { recursive: true });
@@ -39,7 +39,9 @@ export async function recreateVerifyScratch(worktreePath: string): Promise<Verif
 
 /** Best effort: the task's next stage create empties what a failure leaves. */
 export async function removeVerifyScratch(worktreePath: string): Promise<void> {
-  await rm(rootFor(worktreePath), { recursive: true, force: true }).catch((err: unknown) => {
-    log.warn({ err: describeError(err), worktreePath }, "failed to remove the verify scratch");
-  });
+  await rm(verifyScratchRoot(worktreePath), { recursive: true, force: true }).catch(
+    (err: unknown) => {
+      log.warn({ err: describeError(err), worktreePath }, "failed to remove the verify scratch");
+    },
+  );
 }

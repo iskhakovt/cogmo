@@ -53,9 +53,23 @@ export interface CommittedWorktree {
   treeSha: string;
 }
 
+/** The email of every commit Cogmo makes of a worktree. */
+export const COGMO_COMMIT_EMAIL = "cogmo-bot@noreply.local";
+
+/** The name and message of a verify run's staging commit, by which the clean-up of ended tasks knows one. */
+export function stagingCommit(taskId: string): { authorName: string; message: string } {
+  return { authorName: "Cogmo (staged)", message: `staged: ${taskId}` };
+}
+
+/** A path staged and then changed again: `add -A` would replace the staged version. */
+const STAGED_THEN_CHANGED = /^[MTARC][MTD] /m;
+/** A path a merge left unresolved: git commits no index that has one. */
+const UNMERGED = /^(?:DD|AU|UD|UA|DU|AA|UU) /m;
+
 /**
  * Commits whatever the worktree holds, unsigned under a fixed author, with
- * `--no-verify` so a hook cannot block it. A clean tree keeps its HEAD; the
+ * `--no-verify` so a hook cannot block it. A version staged and then edited
+ * again is committed first, on its own, unless a merge is unresolved. A clean tree keeps its HEAD; the
  * status asks for untracked files whatever the tree's config says of them. `git`
  * must carry {@link HARDENED_CONFIG_FLAGS}, and its container no credential:
  * the tree's own filters run.
@@ -73,16 +87,12 @@ export async function commitWorktree<E>(
         ? ok(capture.stdout.trim())
         : err({ kind: "failed" as const, stage, output: combine(capture) }),
     );
-  const status = await run("status", ["status", "--porcelain", "--untracked-files=normal"]);
-  if (status.isErr()) return err(status.error);
-  if (status.value !== "") {
-    const add = await run("add", ["add", "-A"]);
-    if (add.isErr()) return err(add.error);
-    const committed = await run("commit", [
+  const commitIndex = () =>
+    run("commit", [
       "-c",
       "commit.gpgsign=false",
       "-c",
-      "user.email=cogmo-bot@noreply.local",
+      `user.email=${COGMO_COMMIT_EMAIL}`,
       "-c",
       `user.name=${commit.authorName}`,
       "commit",
@@ -91,6 +101,16 @@ export async function commitWorktree<E>(
       "-m",
       commit.message,
     ]);
+  const status = await run("status", ["status", "--porcelain", "--untracked-files=normal"]);
+  if (status.isErr()) return err(status.error);
+  if (status.value !== "") {
+    if (STAGED_THEN_CHANGED.test(status.value) && !UNMERGED.test(status.value)) {
+      const staged = await commitIndex();
+      if (staged.isErr()) return err(staged.error);
+    }
+    const add = await run("add", ["add", "-A"]);
+    if (add.isErr()) return err(add.error);
+    const committed = await commitIndex();
     if (committed.isErr()) return err(committed.error);
   }
   const head = await run("rev-parse", ["rev-parse", "HEAD", "HEAD^{tree}"]);

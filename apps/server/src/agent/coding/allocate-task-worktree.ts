@@ -98,7 +98,7 @@ function taskBranchFor(task: CodingTaskRow): string {
  * `Transport.repos.add` is the first line; this is the second. Segment-aware:
  * `..foo` is a legal directory name, only `..` and `..<sep>` escape.
  */
-function worktreePathFor(worktreesDir: string, repoName: string, taskId: string): string {
+export function worktreePathFor(worktreesDir: string, repoName: string, taskId: string): string {
   const candidatePath = join(worktreesDir, repoName, taskId);
   const rel = relative(resolve(worktreesDir), resolve(candidatePath));
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
