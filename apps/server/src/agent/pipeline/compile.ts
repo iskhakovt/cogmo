@@ -18,6 +18,8 @@ import type { LlmProvider } from "../../llm/provider.js";
 import { chatTyped } from "../../llm/typed.js";
 import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
+import type { ToolSource } from "../tool-matchers.js";
+import { DEFAULT_STAGE_TOOLS } from "./stage-tool-list.js";
 import { type PipelineDefinition, PipelineDefinitionSchema } from "./types.js";
 import { type ValidationContext, type ValidationIssue, validateDefinition } from "./validate.js";
 
@@ -95,6 +97,11 @@ export async function compilePipeline(
   return err({ kind: "validation_failed", issues });
 }
 
+function toolNames(ctx: ValidationContext, from: (source: ToolSource) => boolean): string {
+  const names = ctx.availableTools.filter(({ source }) => from(source)).map(({ name }) => name);
+  return names.toSorted().join(", ") || "(none)";
+}
+
 function buildCompilerSystemPrompt(ctx: ValidationContext): string {
   const eventSourceNote =
     ctx.knownEventSources.length === 0
@@ -113,7 +120,7 @@ Rules:
 - Every gate and wait carries a timeout (ms-style: "30m", "3h", "3d", "2w" — never zero) and an onTimeout action. Prefer {"kind":"remind","maxReminders":3,"finalAction":"abort"} for human gates unless the user says otherwise. Never leave a wait unbounded, and keep the total park under a year: timeout × (maxReminders + 1) must stay below 366 days.
 - "Repeat / iterate / until" requests compile to a loop on the LAST stage of the repeated span: backTo = first stage of the span, until = the user's exit condition as prose, maxIterations = the user's number or 5 if unstated. Loop spans must not nest or overlap.
 - Triggers: "command" (a chat phrase) unless the user clearly describes a schedule ("every morning" → cron with a sensible timezone from context).
-- Tool allowlists: only include tools from the available list, and only when the user implies restriction; omit otherwise. Available tools: ${[...ctx.availableTools].sort().join(", ") || "(none)"}.
+- Tools: an agentic stage with no \`tools\` can only read (${DEFAULT_STAGE_TOOLS.join(", ")}). When a stage's work needs anything else, list every tool it needs, those reading ones included, and no other. Cogmo's own tools may be named by a glob; tools from tool servers and skills only by their exact name. Cogmo's own: ${toolNames(ctx, (source) => source === "cogmo")}. Tool servers and skills: ${toolNames(ctx, (source) => source !== "cogmo")}.
 - ${eventSourceNote}
 
 When the user's description is ambiguous, choose the conservative reading (tighter gates, smaller loop bounds) — the user reviews a preview before anything activates.`;

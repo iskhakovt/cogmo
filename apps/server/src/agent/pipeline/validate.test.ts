@@ -53,6 +53,28 @@ describe("validateDefinition", () => {
     expect(issues.some((i) => i.path === "stages[1].output")).toBe(true);
   });
 
+  it("takes a tool server's tool or a skill by its exact name only", () => {
+    const ctx: ValidationContext = {
+      ...CTX,
+      availableTools: [
+        ...FIXTURE_TOOLS,
+        { name: "mcp__github__create_issue", source: "mcp" },
+        { name: "publish_post", source: "skill" },
+      ],
+    };
+    const withTools = (tools: string[]) => {
+      const def = validPipelineDefinition();
+      stage(def, 0).tools = tools;
+      return validateDefinition(def, ctx);
+    };
+    expect(withTools(["mcp__github__create_issue", "publish_post"])).toEqual([]);
+    for (const pattern of ["mcp__github__*", "publish_*"]) {
+      expect(withTools([pattern])).toEqual([
+        expect.objectContaining({ message: expect.stringContaining("named exactly") }),
+      ]);
+    }
+  });
+
   it("flags a tool glob matching nothing, listing the available tools", () => {
     const def = validPipelineDefinition();
     stage(def, 0).tools = ["nonexistent_*"];

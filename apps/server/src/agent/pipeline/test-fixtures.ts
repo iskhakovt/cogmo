@@ -6,10 +6,16 @@
  */
 
 import type { Transactor } from "../../db/index.js";
+import type { StageTool } from "./stage-tool-list.js";
 import type { PipelineRunRow, PipelineRunStore, StagePosition } from "./store/index.js";
 import type { PipelineDefinition } from "./types.js";
 
-export const FIXTURE_TOOLS = ["memory_recall", "web_search", "delegate_coding", "read_file"];
+export const FIXTURE_TOOLS: ReadonlyArray<StageTool> = [
+  { name: "memory_recall", source: "cogmo" },
+  { name: "web_search", source: "cogmo" },
+  { name: "delegate_coding", source: "cogmo" },
+  { name: "read_file", source: "cogmo" },
+];
 
 /** {@link validPipelineDefinition}'s stages, by position. */
 export const GATHER: StagePosition = { id: "gather-context", index: 0 };

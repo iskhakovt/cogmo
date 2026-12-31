@@ -1,7 +1,11 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, and the plan, pipeline-gate, skill deploy, skill draft and changed-tool keyboards. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, and the plan, pipeline activation, pipeline-gate, skill deploy, skill draft and changed-tool keyboards. */
 
 import type { Bot, Context } from "grammy";
 import { PLAN_CALLBACK_REGEX, parsePlanCallback } from "../../../agent/coding/plan-keyboard.js";
+import {
+  PIPELINE_ACTIVATION_CALLBACK_REGEX,
+  parsePipelineActivationTap,
+} from "../../../agent/pipeline/activation-request.js";
 import {
   PIPELINE_GATE_CALLBACK_REGEX,
   parsePipelineGateCallback,
@@ -21,6 +25,7 @@ import type { Transport } from "../../transport.js";
 import {
   handleDraftCardTap,
   handleMcpToolTap,
+  handlePipelineActivationTap,
   handlePipelineGateCallback,
   handlePlanCallback,
   handleSkillsDeployCallback,
@@ -153,6 +158,26 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
       );
     }
     await answerTap(ctx, outcome.toast);
+  });
+
+  // Activate, under a pipeline's preview — callback_data = "pipeact:<definitionId>:<token>"
+  bot.callbackQuery(PIPELINE_ACTIVATION_CALLBACK_REGEX, async (ctx) => {
+    const data = ctx.callbackQuery?.data;
+    const fromId = ctx.from?.id;
+    if (!data || fromId === undefined) return;
+    const tap = parsePipelineActivationTap(data);
+    if (!tap) return;
+
+    const outcome = await handlePipelineActivationTap(transport, tap, String(fromId));
+    if (outcome.clearKeyboard) {
+      // The button alone goes: the message holds the end of the preview.
+      await editTappedMessage(
+        () => ctx.editMessageReplyMarkup({ reply_markup: clearedKeyboard() }),
+        "clear pipeline activation button",
+      );
+      await ctx.reply(outcome.text);
+    }
+    await answerTap(ctx, outcome.text);
   });
 
   // Skill deploy keyboards: Approve / Deny on a pending deploy, Disable and

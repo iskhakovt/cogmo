@@ -49,12 +49,14 @@ describe("freezeToolTable", () => {
         sideEffectful: true,
         invocationBudget: 2,
         retry: "safe",
+        source: "cogmo",
       },
       {
         name: "echo",
         description: "echo a number",
         inputSchema: echo.inputSchema,
         retry: "once",
+        source: "cogmo",
       },
     ]);
   });
@@ -107,6 +109,38 @@ describe("bindFrozenTools", () => {
 
     expect(result.isErr()).toBe(true);
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("doesn't run a skill that has taken a frozen built-in's name", async () => {
+    const handler = vi.fn(async () => ok("ran"));
+    const bound = bindFrozenTools(
+      freezeToolTable(registryOf(echo)),
+      registryOf({ ...echo, source: "skill", handler }),
+    );
+    expect((await expectDefined(bound.get("echo"), "echo").handler({}, service)).isErr()).toBe(
+      true,
+    );
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("lets no skill stand in for a built-in in a table frozen without sources", async () => {
+    const table = freezeToolTable(registryOf(generateImage));
+    const older = z
+      .array(z.looseObject({ source: z.string() }).transform(({ source: _, ...rest }) => rest))
+      .parse(JSON.parse(table));
+    const bind = (live: ToolSpec) =>
+      expectDefined(
+        bindFrozenTools(JSON.stringify(older), registryOf(live)).get("generate_image"),
+        "generate_image",
+      ).handler({ prompt: "a cat" }, service);
+    expect((await bind({ ...generateImage, source: "skill" })).isErr()).toBe(true);
+    expect((await bind(generateImage)).isOk()).toBe(true);
+  });
+
+  it("keeps a frozen tool's source", () => {
+    const skill: ToolSpec = { ...echo, source: "skill" };
+    const bound = bindFrozenTools(freezeToolTable(registryOf(skill)), registryOf(skill));
+    expect(bound.get("echo")?.source).toBe("skill");
   });
 
   it("rejects a table that isn't a list of frozen specs", () => {

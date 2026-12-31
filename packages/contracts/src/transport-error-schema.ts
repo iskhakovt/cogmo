@@ -91,6 +91,8 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("skill_draft_no_retry") }),
   z.object({ code: z.literal("skill_draft_deploy_pending") }),
   z.object({ code: z.literal("pipelines_disabled") }),
+  z.object({ code: z.literal("pipeline_not_found") }),
+  z.object({ code: z.literal("pipeline_preview_outdated"), name: z.string() }),
   z.object({ code: z.literal("pipeline_run_not_found"), runId: z.string() }),
   z.object({
     code: z.literal("pipeline_gate_not_pending"),

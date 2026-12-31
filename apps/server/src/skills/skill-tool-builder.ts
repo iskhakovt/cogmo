@@ -254,8 +254,12 @@ export function composeTurnTools(opts: {
   const offered = profileToolMatcher(opts.profile);
 
   const filteredBuiltIns = opts.builtIns.filter((t) => offered(t.name, "cogmo"));
-  const filteredSkills = opts.skillTools.filter((t) => offered(t.name, "skill"));
-  const filteredMcp = opts.mcpTools.filter((t) => offered(t.name, "mcp"));
+  const filteredSkills = opts.skillTools
+    .filter((t) => offered(t.name, "skill"))
+    .map((t) => ({ ...t, source: "skill" as const }));
+  const filteredMcp = opts.mcpTools
+    .filter((t) => offered(t.name, "mcp"))
+    .map((t) => ({ ...t, source: "mcp" as const }));
 
   const merged = mergeBuiltInsAndSkillTools(filteredBuiltIns, filteredSkills);
   for (const spec of filteredMcp) {
