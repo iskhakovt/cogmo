@@ -1139,7 +1139,6 @@ export function toolCallContext(
 export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryProvider {
   return {
     name: "mock",
-    retain: vi.fn().mockResolvedValue(undefined),
     retainBatch: vi.fn().mockResolvedValue(undefined),
     recall: vi.fn().mockResolvedValue({ memories: [] }),
     reflect: vi.fn().mockResolvedValue({ answer: "" }),

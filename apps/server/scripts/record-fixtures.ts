@@ -82,7 +82,9 @@ async function main() {
 
   const { HindsightMemoryProvider } = await import("../src/memory/hindsight.js");
   const memory = new HindsightMemoryProvider(hindsightUrl, { apiKey: c.HINDSIGHT_TEST_API_KEY });
-  await memory.retain(BANK_ID, "The user's favorite color is blue");
+  await memory.retainBatch(BANK_ID, [
+    { content: "The user's favorite color is blue", tags: [], observationScopes: "combined" },
+  ]);
   console.log("Retained fact. Polling for recall...");
 
   let found = false;

@@ -178,10 +178,10 @@ async function turn(conversation: Conversation, content: InboundContent): Promis
 async function retainFact(fact: string): Promise<void> {
   const hindsightUrl = inject("hindsightUrl");
   const apiKey = inject("hindsightApiKey");
-  await new HindsightMemoryProvider(hindsightUrl, { apiKey }).retain(userId, fact, {
+  await new HindsightMemoryProvider(hindsightUrl, { apiKey }).retainBatch(userId, [
     // Recall admits no fact without an origin.
-    tags: [UNCLASSED_ORIGIN],
-  });
+    { content: fact, tags: [UNCLASSED_ORIGIN], observationScopes: "combined" },
+  ]);
   const hindsightSdk = createClient(
     createConfig({ baseUrl: hindsightUrl, headers: { Authorization: `Bearer ${apiKey}` } }),
   );

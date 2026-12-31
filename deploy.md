@@ -932,7 +932,7 @@ Expect some repeats: an answer or pipeline stage that was in progress starts aga
    - **The egress proxy's CA:** `cogmo skills rotate-egress-ca`.
    - **Skills:** `cogmo skills list` shows which are enabled; `cogmo skills deregister <name>` switches one off.
    - **MCP servers:** `UPDATE mcp_servers SET enabled = false WHERE name = '<name>';`.
-   - **Scheduled tasks:** `SELECT s.id, s.cron, s.next_run_at, t.prompt FROM scheduled_tasks t JOIN schedules s ON s.id = t.schedule_id WHERE s.enabled;`, then `UPDATE schedules SET enabled = false WHERE id = '<id>';`. An overdue one runs as soon as `serve` starts. Disabling a task doesn't cancel a run the backup already owed, a one-off's included: `cogmo schedules fires list` shows those, and `cogmo schedules fires discard <id>` cancels one.
+   - **Scheduled tasks:** `SELECT t.id AS task_id, s.id AS schedule_id, s.cron, s.next_run_at, t.prompt FROM scheduled_tasks t JOIN schedules s ON s.id = t.schedule_id WHERE s.enabled;`, then `UPDATE schedules SET enabled = false WHERE id = '<schedule_id>';`. A database that was never handed to Temporal has no `schedules` yet: the same columns are on `scheduled_tasks`. An overdue one runs as soon as `serve` starts. Disabling a task doesn't cancel a run the backup already owed, a one-off's included: `cogmo schedules fires list` shows those by task id, and `cogmo schedules fires discard <fire-id>` cancels one.
 6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
 7. Have each Direct client poll replies from position 0, and ignore approval buttons on messages sent after the backup and before the restore.
 

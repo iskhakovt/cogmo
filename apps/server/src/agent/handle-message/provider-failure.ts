@@ -100,7 +100,6 @@ export function recordProviderFailures(): ProviderFailures {
     },
     memory: (memory) => ({
       name: memory.name,
-      retain: (...args) => call(() => memory.retain(...args), false),
       retainBatch: (...args) => call(() => memory.retainBatch(...args), false),
       recall: (...args) => call(() => memory.recall(...args), false),
       reflect: (...args) => call(() => memory.reflect(...args), false),

@@ -205,7 +205,7 @@ A memory keeps its class tag after the class is gone, so a class made again unde
 
 ### What the labels don't cover
 
-Class labels govern Hindsight's facts and observations and, for a restricted class, [conversations and scheduled tasks](#beyond-memory-confirmed). These are shared, whatever class made them:
+Class labels govern Hindsight's facts and observations and, for a restricted class, [conversations and scheduled tasks](#beyond-memory-confirmed). These are shared, whatever class made them (`src/db/stored-words.test.ts` lists what guards each stored text):
 
 - **Files, attachments, and skill and pipeline definitions** belong to the user, and every profile with the tools reads them.
 - **Learned rules** are extracted from any conversation and shown to all ([evolution.md](evolution.md#open-questions), `todo.md`).
