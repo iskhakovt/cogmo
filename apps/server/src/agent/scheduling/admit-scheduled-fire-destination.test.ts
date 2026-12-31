@@ -137,6 +137,7 @@ async function openUser() {
           nextRunAt: new Date("2026-05-15T09:00:00.000Z"),
           enabled: true,
           lateness: { kind: "none" },
+          origin: { kind: "unclassed" },
           source: "wizard",
         });
         await agentStore.insertOrRecoverFire(trx, {

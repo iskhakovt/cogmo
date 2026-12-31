@@ -675,6 +675,7 @@ describe("DrizzleProfileStore", () => {
           nextRunAt: new Date("2026-06-01T09:00:00Z"),
           enabled: true,
           lateness: { kind: "next_occurrence" },
+          origin: { kind: "unclassed" },
           source: "agent",
         }),
       );

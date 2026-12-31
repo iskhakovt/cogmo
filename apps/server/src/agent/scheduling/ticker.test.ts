@@ -75,6 +75,7 @@ async function seedRecurring(
       nextRunAt: overrides.nextRunAt ?? new Date("2026-06-01T09:00:00Z"),
       enabled: overrides.enabled ?? true,
       lateness: overrides.lateness ?? { kind: "next_occurrence" },
+      origin: { kind: "unclassed" },
       source: "wizard",
     }),
   );
@@ -92,6 +93,7 @@ async function seedOneOff(userId: string, profileId: string, nextRunAt: Date, la
       nextRunAt,
       enabled: true,
       lateness,
+      origin: { kind: "unclassed" },
       source: "agent",
     }),
   );
@@ -339,6 +341,7 @@ describe("advanceDueScheduledTasks", () => {
         lastDispatchedFor: null,
         enabled: true,
         lateness: { kind: "next_occurrence" },
+        origin: { kind: "unclassed" },
         source: "manual",
         createdAt: new Date("2026-06-01T00:00:00Z"),
       },
@@ -843,6 +846,8 @@ describe("advanceDueScheduledTasks's fires", () => {
           enabled: true,
           nextRunAt: NOW,
           lateness: { kind: "none" },
+          // It quotes a prompt whose class it doesn't carry over.
+          origin: { kind: "unknown" },
         }),
       ]);
       const notice = expectDefined(notices[0], "notice");

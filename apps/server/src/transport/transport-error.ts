@@ -29,6 +29,7 @@ export type TransportError =
   | { code: "profile_class_name_invalid"; name: string }
   | { code: "model_unavailable"; model: string }
   | { code: "private_profile_conversation" }
+  | { code: "restricted_conversation" }
   | { code: "alias_taken" }
   | { code: "operation_not_permitted" }
   | { code: "access_denied"; reason: string }

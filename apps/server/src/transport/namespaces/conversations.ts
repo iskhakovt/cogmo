@@ -3,6 +3,8 @@ import { match } from "ts-pattern";
 import type { CompactConversationResult } from "../../agent/conversation/compact-conversation.js";
 import { toChatHistory, withSkillResults } from "../../agent/conversation/to-chat-history.js";
 import { admitsFirstParty } from "../../agent/core-memory/scope.js";
+import { mayBeShown } from "../../agent/memory-access.js";
+import { speakerOrigin } from "../../agent/memory-tags.js";
 import type { AutoRecallMode } from "../../agent/recall-gate.js";
 import type {
   ChatHistoryMessage,
@@ -435,6 +437,21 @@ export function createConversations(
           const outgoing = await agentStore.holdProfileMark(tx, conv.profileId);
           if (outgoing?.private === true) {
             return err({ code: "private_profile_conversation" as const });
+          }
+          const spoken = [...(await agentStore.listSpokenOrigins(tx, conversationId))];
+          // A turn still held may write more under the present profile's class.
+          if (await agentStore.findHeldTurn(tx, conversationId)) {
+            const speaker = await agentStore.getProfile(tx, conv.profileId);
+            spoken.push(speakerOrigin(speaker, conv.userId));
+          }
+          const target = await agentStore.getProfile(tx, profileId);
+          const reader = {
+            scope: target?.memoryScope ?? null,
+            speakerClass: target?.profileClass ?? null,
+          };
+          const classes = await agentStore.listProfileClasses(tx, conv.userId);
+          if (!spoken.every((origin) => mayBeShown(reader, origin, classes))) {
+            return err({ code: "restricted_conversation" as const });
           }
         }
         await agentStore.setConversationProfile(tx, conversationId, profileId);

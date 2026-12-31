@@ -188,6 +188,7 @@ async function fireReminder(user: {
       nextRunAt: new Date("2026-05-14T10:00:00.000Z"),
       enabled: true,
       lateness: { kind: "next_occurrence" },
+      origin: { kind: "unclassed" },
       source: "wizard",
     });
     await agentStore.insertOrRecoverFire(trx, {

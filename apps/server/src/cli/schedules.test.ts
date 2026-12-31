@@ -95,6 +95,7 @@ async function seedFire(
       nextRunAt: new Date("2026-05-15T09:00:00.000Z"),
       enabled: true,
       lateness: { kind: "next_occurrence" },
+      origin: { kind: "unclassed" },
       source: "wizard",
     }),
   );

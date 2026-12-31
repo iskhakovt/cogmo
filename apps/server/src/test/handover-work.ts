@@ -106,6 +106,7 @@ export function handoverWork(db: Database, tx: Transactor) {
         nextRunAt: scheduledFor,
         enabled: true,
         lateness: { kind: "next_occurrence" },
+        origin: { kind: "unclassed" },
         source: "wizard",
       });
       await agentStore.insertOrRecoverFire(trx, {

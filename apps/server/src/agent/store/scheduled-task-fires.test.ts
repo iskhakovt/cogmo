@@ -56,6 +56,7 @@ async function seedTask(): Promise<string> {
       nextRunAt: SLOT,
       enabled: true,
       lateness: { kind: "next_occurrence" },
+      origin: { kind: "unclassed" },
       source: "wizard",
     }),
   );

@@ -1,8 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import { expectOk } from "../../test/assertions.js";
+import type { MemoryProvider } from "../../memory/provider.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import type { FileWorkspace } from "../files.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { buildTurnService } from "../turn-service.js";
 import {
   createSchedulingService,
   DEFAULT_SCHEDULED_TASK_CAP,
@@ -27,6 +31,11 @@ afterAll(async () => {
   await close();
 });
 
+const anyone = {
+  spokenOrigin: async () => ({ kind: "unclassed" as const }),
+  mayBeShown: () => true,
+};
+
 async function seed(
   taskCap?: number,
 ): Promise<{ userId: string; profileId: string; service: SchedulingService }> {
@@ -50,6 +59,7 @@ async function seed(
     userId,
     profileId,
     profilePrivate: false,
+    ...anyone,
     defaultTimezone: "UTC",
     ...(taskCap !== undefined && { taskCap }),
   });
@@ -258,6 +268,7 @@ describe("SchedulingService.create — cap enforcement", () => {
       userId,
       profileId,
       profilePrivate: false,
+      ...anyone,
       defaultTimezone: "UTC",
       taskCap: 2,
     });
@@ -287,6 +298,7 @@ describe("SchedulingService.create — cap enforcement", () => {
       userId,
       profileId,
       profilePrivate: false,
+      ...anyone,
       defaultTimezone: "UTC",
       taskCap: 1,
     });
@@ -403,6 +415,7 @@ describe("SchedulingService — a private profile's tasks", () => {
         userId,
         profileId: other.id,
         profilePrivate,
+        ...anyone,
         defaultTimezone: "UTC",
       });
     const before = mailService(false);
@@ -424,6 +437,79 @@ describe("SchedulingService — a private profile's tasks", () => {
     const mail = mailService(true);
     expect((await mail.list()).map((t) => t.id).toSorted()).toEqual([own.id, hidden.id].toSorted());
     expect((await mail.remove(hidden.id)).isOk()).toBe(true);
+  });
+});
+
+describe("SchedulingService — a task made under a restricted class", () => {
+  /** The scheduling service a turn of `profileId` gets, as the turn builds it. */
+  async function schedulingOf(userId: string, profileId: string): Promise<SchedulingService> {
+    const service = await buildTurnService(
+      {
+        runInTx: tx,
+        agentStore: store,
+        memory: mock<MemoryProvider>(),
+        fileWorkspace: mock<FileWorkspace>(),
+      },
+      {
+        conversationId: null,
+        userId,
+        profile: await tx((trx) => store.getProfile(trx, profileId)),
+        userMessageId: null,
+        coreMemoryScope: { kind: "unclassed" },
+        coding: undefined,
+        skills: undefined,
+        scheduling: (access) =>
+          createSchedulingService({
+            runInTx: tx,
+            agentStore: store,
+            userId,
+            profileId,
+            profilePrivate: false,
+            ...access,
+            defaultTimezone: "UTC",
+          }),
+        pipelines: undefined,
+        retainWriter: tx,
+      },
+    );
+    return expectDefined(service.scheduling, "scheduling");
+  }
+
+  it("stays with its class once its profile left it: listed and removed only by who may read it", async () => {
+    const { userId, profileId } = await seed();
+    const insiderId = await tx(async (trx) => {
+      expectOk(await store.createProfileClass(trx, { userId, name: "sealed", description: "d" }));
+      await store.setProfileClassRestricted(trx, userId, "sealed", true);
+      expectOk(await store.setProfileClass(trx, profileId, "sealed"));
+      const insider = expectOk(
+        await store.createProfile(trx, {
+          userId,
+          name: "insider",
+          basePrompt: "p",
+          model: "m",
+          toolSet: [],
+        }),
+      );
+      expectOk(await store.setProfileClass(trx, insider.id, "sealed"));
+      return insider.id;
+    });
+    const cron = { kind: "recurring", cron: "0 9 * * *" } as const;
+    const maker = await schedulingOf(userId, profileId);
+    const sealed = expectOk(await maker.create({ ...cron, prompt: "a sealed plan" }));
+    await tx(async (trx) => expectOk(await store.setProfileClass(trx, profileId, null)));
+
+    const outsider = await schedulingOf(userId, profileId);
+    const open = expectOk(await outsider.create({ ...cron, prompt: "standup" }));
+    expect((await outsider.list()).map((t) => t.id)).toEqual([open.id]);
+    expect((await outsider.remove(sealed.id))._unsafeUnwrapErr()).toEqual({
+      kind: "not_found",
+      id: sealed.id,
+    });
+
+    const insider = await schedulingOf(userId, insiderId);
+    expect((await insider.list()).map((t) => t.id)).toEqual([open.id, sealed.id]);
+    expectOk(await insider.remove(sealed.id));
+    expect((await insider.list()).map((t) => t.id)).toEqual([open.id]);
   });
 });
 

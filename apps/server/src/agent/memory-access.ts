@@ -5,8 +5,9 @@
  * unknown or of a deleted class matches nothing.
  */
 
+import { match } from "ts-pattern";
 import type { TagGroup } from "../memory/provider.js";
-import { originTag, UNCLASSED_ORIGIN } from "./memory-tags.js";
+import { type MemoryOrigin, originTag, UNCLASSED_ORIGIN } from "./memory-tags.js";
 import type { ProfileClass } from "./store/index.js";
 import type { ProfileMemoryScope } from "./store/schema.js";
 
@@ -37,6 +38,35 @@ function clearedClasses(
   return new Set(classes.map((c) => c.name).filter((name) => claimed.includes(name)));
 }
 
+/** The restricted classes a reader isn't cleared for. */
+function deniedClasses(
+  reader: MemoryReader,
+  classes: ReadonlyArray<ClassPolicy>,
+): ReadonlyArray<ClassPolicy> {
+  const cleared = clearedClasses(reader, classes);
+  return classes.filter((c) => c.restricted && !cleared.has(c.name));
+}
+
+/**
+ * Whether a reader may be shown words of this origin outside memory: a
+ * conversation it would take over, or a scheduled task. Words of an unknown
+ * origin, or of a class deleted since, may be any restricted class's.
+ */
+export function mayBeShown(
+  reader: MemoryReader,
+  origin: MemoryOrigin,
+  classes: ReadonlyArray<ClassPolicy>,
+): boolean {
+  const denied = deniedClasses(reader, classes).map((c) => c.name);
+  return match(origin)
+    .with({ kind: "unclassed" }, () => true)
+    .with({ kind: "class" }, ({ name }) =>
+      classes.some((c) => c.name === name) ? !denied.includes(name) : denied.length === 0,
+    )
+    .with({ kind: "unknown" }, () => denied.length === 0)
+    .exhaustive();
+}
+
 /**
  * The origin part of a reader's filter: a leaf for the origins it may read, and
  * one that hides a fact carrying an uncleared restricted class beside them. A
@@ -48,7 +78,7 @@ export function originFilter(
   classes: ReadonlyArray<ClassPolicy>,
 ): TagGroup[] {
   const cleared = clearedClasses(reader, classes);
-  const denied = classes.filter((c) => c.restricted && !cleared.has(c.name));
+  const denied = deniedClasses(reader, classes);
   const namesClasses = (reader.scope?.profileClasses ?? []).length > 0;
   const admitted = namesClasses
     ? [...cleared].map(originTag)

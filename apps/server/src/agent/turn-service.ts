@@ -15,11 +15,11 @@ import type { CodingService } from "./coding/service.js";
 import { createCoreMemoryNamespace } from "./core-memory/core-memory-namespace.js";
 import type { CoreMemoryScope } from "./core-memory/scope.js";
 import type { FileWorkspace } from "./files.js";
-import type { ClassPolicy, MemoryReader } from "./memory-access.js";
+import { type ClassPolicy, type MemoryReader, mayBeShown } from "./memory-access.js";
 import { commonOrigin, type MemoryOrigin, speakerOrigin } from "./memory-tags.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import { withoutSharedWrites } from "./profile/without-shared-writes.js";
-import type { SchedulingService } from "./scheduling/scheduling-service.js";
+import type { SchedulingService, SchedulingServiceDeps } from "./scheduling/scheduling-service.js";
 import { createService, type Service, type StageRetainOptions } from "./service.js";
 import type { AgentStore, PendingMemoryOrigin, Profile } from "./store/index.js";
 
@@ -46,6 +46,8 @@ export interface TurnServiceDeps {
  */
 export type RetainWriter = (write: (tx: Transaction) => Promise<void>) => Promise<void>;
 
+export type SchedulingAccess = Pick<SchedulingServiceDeps, "spokenOrigin" | "mayBeShown">;
+
 export interface TurnServiceArgs {
   /**
    * The conversation whose turns share the files namespace's read state; null
@@ -61,7 +63,8 @@ export interface TurnServiceArgs {
   coreMemoryScope: CoreMemoryScope;
   coding: CodingService | undefined;
   skills: SkillsService | undefined;
-  scheduling: SchedulingService | undefined;
+  /** Made with whose words the turn holds and what it may be shown. */
+  scheduling: ((access: SchedulingAccess) => SchedulingService) | undefined;
   pipelines: PipelinesService | undefined;
   /** Where `memory.stageRetain` writes its row. */
   retainWriter: RetainWriter;
@@ -99,7 +102,10 @@ export async function buildTurnService(
     },
     args.coding,
     args.skills,
-    args.scheduling,
+    args.scheduling?.({
+      spokenOrigin: (tx) => stagedOrigin(deps, tx, args),
+      mayBeShown: (origin) => readers.every((reader) => mayBeShown(reader, origin, classes)),
+    }),
     args.pipelines,
   );
   return profile?.private === true ? withoutSharedWrites(service) : service;

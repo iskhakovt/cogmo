@@ -143,6 +143,7 @@ async function askFromChat(opts: { address?: string; isPrivate?: boolean } = {})
           nextRunAt: new Date("2026-05-14T10:00:00.000Z"),
           enabled: true,
           lateness: { kind: "next_occurrence" },
+          origin: { kind: "unclassed" },
           source: "wizard",
         });
         await agentStore.insertOrRecoverFire(trx, {

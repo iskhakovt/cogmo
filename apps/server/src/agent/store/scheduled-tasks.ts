@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import { type MemoryOrigin, originFrom, recordedOrigin } from "../memory-tags.js";
 import { type Lateness, scheduledTasks } from "./schema.js";
 
 export {
@@ -47,6 +48,8 @@ export interface ScheduledTask {
   id: string;
   userId: string;
   profileId: string;
+  /** Whose words the prompt holds. */
+  origin: MemoryOrigin;
   kind: ScheduleKind;
   cron: string | null;
   timezone: string;
@@ -80,6 +83,7 @@ export interface ScheduledTaskStore {
     params: {
       userId: string;
       profileId: string;
+      origin: MemoryOrigin;
       kind: ScheduleKind;
       cron: string | null;
       timezone: string;
@@ -103,6 +107,7 @@ export interface ScheduledTaskStore {
     params: {
       userId: string;
       profileId: string;
+      origin: MemoryOrigin;
       kind: ScheduleKind;
       cron: string | null;
       timezone: string;
@@ -233,6 +238,7 @@ function cursorNotFired() {
 function scheduleValues(params: {
   userId: string;
   profileId: string;
+  origin: MemoryOrigin;
   kind: ScheduleKind;
   cron: string | null;
   timezone: string;
@@ -245,6 +251,7 @@ function scheduleValues(params: {
   return {
     userId: params.userId,
     profileId: params.profileId,
+    origin: recordedOrigin(params.origin),
     kind: params.kind,
     cron: params.cron,
     timezone: params.timezone,
@@ -261,6 +268,7 @@ function rowToScheduledTask(row: typeof scheduledTasks.$inferSelect): ScheduledT
     id: row.id,
     userId: row.userId,
     profileId: row.profileId,
+    origin: originFrom(row.origin),
     kind: row.kind,
     cron: row.cron,
     timezone: row.timezone,
@@ -281,6 +289,7 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
     params: {
       userId: string;
       profileId: string;
+      origin: MemoryOrigin;
       kind: ScheduleKind;
       cron: string | null;
       timezone: string;
@@ -301,6 +310,7 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
     params: {
       userId: string;
       profileId: string;
+      origin: MemoryOrigin;
       kind: ScheduleKind;
       cron: string | null;
       timezone: string;

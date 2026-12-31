@@ -1,0 +1,3 @@
+**A restricted class now covers its conversations and scheduled tasks too.** `/profile switch` refuses to give a conversation in which something was said under a restricted class to a profile that isn't cleared for it, and says why. `/new <profile>` starts a fresh one. `list_tasks` and `remove_task` leave out tasks made under a restricted class unless the profile is cleared for it. `/schedules` still lists every task.
+
+**Operators:** nothing recorded the class of earlier messages and tasks. If you have restricted classes, only a profile cleared for all of them can take over an earlier conversation or see an earlier task in chat. Without any, nothing changes. Migration: `0148_scheduled_task_origin`.

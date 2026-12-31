@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ClassPolicy, type MemoryReader, originFilter } from "./memory-access.js";
+import { type ClassPolicy, type MemoryReader, mayBeShown, originFilter } from "./memory-access.js";
 
 const CLASSES: ReadonlyArray<ClassPolicy> = [
   { name: "open", restricted: false },
@@ -67,5 +67,48 @@ describe("originFilter", () => {
     expect(originFilter(reader({}), [])).toEqual([
       { tags: ["origin:unclassed"], match: "any_strict" },
     ]);
+  });
+});
+
+describe("mayBeShown", () => {
+  const ORIGINS = {
+    unclassed: { kind: "unclassed" },
+    open: { kind: "class", name: "open" },
+    sealed: { kind: "class", name: "sealed" },
+    gone: { kind: "class", name: "gone" },
+    unknown: { kind: "unknown" },
+  } as const;
+
+  it.each([
+    { who: "without a class or grants", of: reader({}), shown: ["unclassed", "open"] },
+    {
+      who: "of one restricted class",
+      of: reader({ speakerClass: "sealed" }),
+      shown: ["unclassed", "open", "sealed"],
+    },
+    {
+      who: "granted one restricted class",
+      of: reader({ grants: ["sealed"] }),
+      shown: ["unclassed", "open", "sealed"],
+    },
+    {
+      who: "cleared for every restricted class",
+      of: reader({ grants: ["sealed"], speakerClass: "vault" }),
+      shown: ["unclassed", "open", "sealed", "gone", "unknown"],
+    },
+    {
+      who: "of a deleted class",
+      of: reader({ speakerClass: "gone" }),
+      shown: ["unclassed", "open"],
+    },
+  ])("lets a profile $who be shown $shown", ({ of, shown }) => {
+    const allowed = Object.entries(ORIGINS).filter(([, origin]) => mayBeShown(of, origin, CLASSES));
+    expect(allowed.map(([name]) => name)).toEqual(shown);
+  });
+
+  it("keeps nothing from a user without restricted classes", () => {
+    const classes = CLASSES.filter((c) => !c.restricted);
+    expect(mayBeShown(reader({}), ORIGINS.unknown, classes)).toBe(true);
+    expect(mayBeShown(reader({}), ORIGINS.gone, classes)).toBe(true);
   });
 });

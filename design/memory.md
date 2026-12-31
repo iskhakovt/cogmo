@@ -170,6 +170,21 @@ What a profile only heard doesn't become its own:
 - A message that waited, or is answered again after its turn failed.
 - A stage's output, handed to the next stage of a pipeline that waited at a gate.
 
+### Beyond memory `[confirmed]`
+
+A conversation's history and a scheduled task's prompt hold the same words as the facts made from them. So a **restricted** class also decides which profile is shown those (`mayBeShown`, `src/agent/memory-access.ts`):
+
+| Words of | Shown to |
+|-|-|
+| A class that isn't restricted, or none | Every profile |
+| A restricted class | Profiles cleared for it: its own, and those whose scope lists it |
+| An unknown origin, or a class deleted since | Profiles cleared for every restricted class. Without any restricted class, that is every profile |
+
+- **Switching.** `/profile switch` checks the target against every origin the conversation's messages recorded, and, while a turn is held, against the class of its present profile, which the turn may still write. A refusal says why and points to `/new <profile>`.
+- **Scheduled tasks.** `scheduled_tasks.origin` keeps the origin of the turn that made the task. `list_tasks` leaves out a task the profile may not be shown, and `remove_task` answers as for an id that doesn't exist. `/schedules` and the web UI's System page, which only the owner reads, list every task.
+
+**Residuals.** Messages and tasks from before the record are unknown. A profile moved out of a restricted class keeps its conversations, with what was said there. Two copies made for it before the move are labelled as its present class's once a turn reads them: a scheduled task's prompt when it fires, and a scheduled skill's result still waiting to be told. What a cleared profile read of the class, its memories and its tasks alike, stays in that conversation under the profile's own label. Two switches during one turn check only the second one's present profile, and a tool call uses the grants it was loaded with.
+
 ### Restricted classes
 
 `profile_classes.restricted` hides a class's memories from every profile that neither lists the class in `memory_scope.profileClasses` nor speaks as it. The `not` leaf also hides a memory that carries an open origin beside the restricted one. `/classes restrict|unrestrict <name>` sets the flag, and existing memories follow it, since the filter reads tags already there. So unrestricting opens what the class has remembered, and needs a confirmation.
@@ -190,7 +205,7 @@ A memory keeps its class tag after the class is gone, so a class made again unde
 
 ### What the labels don't cover
 
-Class labels govern Hindsight's facts and observations. These are shared, whatever class made them:
+Class labels govern Hindsight's facts and observations and, for a restricted class, [conversations and scheduled tasks](#beyond-memory-confirmed). These are shared, whatever class made them:
 
 - **Files, attachments, and skill and pipeline definitions** belong to the user, and every profile with the tools reads them.
 - **Learned rules** are extracted from any conversation and shown to all ([evolution.md](evolution.md#open-questions), `todo.md`).
@@ -264,7 +279,7 @@ A block renders in every prompt that sees it. Keyed on the user alone, a fact wr
 - **Third-party profiles get no core memory.** A profile whose `memory_scope.trust` excludes `first-party` (a null `memory_scope` admits it), or whose row can't be loaded, gets no `# User`, no onboarding and no core-memory tools, and the Service refuses its writes. `# Capabilities` still describes core memory there, being one list for every profile.
 - **Private profiles write none of it.** A [private profile](agents.md#private-profiles-confirmed) reads within its scope and class and adds to neither store: it is never observed, its staged rows never drain, and its core-memory writes are refused.
 - **Blocks older than the scoping have no recorded writer** (migration `0060`). They sit in the unclassed bucket, so facts a restricted persona wrote before it still show in every unclassed profile, the default org profile included, and are missing from that persona. The fix is by hand: in an unclassed conversation, ask the agent to move name, home, timezone and languages into `identity` and to remove the class-specific facts, then restate those in each persona.
-- **The transcript is not scoped.** `/profile switch` carries a conversation's history across classes, with the core-memory calls, announcements, recall results and summaries in it. A private profile's conversation can't be switched.
+- **The transcript is not scoped.** `/profile switch` carries a conversation's history across classes, with the core-memory calls, announcements, recall results and summaries in it. A private profile's conversation can't be switched, nor one that holds a restricted class's words to a profile [not cleared for it](#beyond-memory-confirmed).
 
 ### What the Model Sees
 

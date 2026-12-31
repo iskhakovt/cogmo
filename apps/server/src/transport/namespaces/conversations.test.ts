@@ -247,6 +247,76 @@ describe("conversations.setProfile", () => {
     expect((await conversations.setProfile("handle", "c1", "p-mail")).isOk()).toBe(true);
   });
 
+  const OPEN = { profileClass: null, memoryScope: null };
+  const INSIDER = { profileClass: "sealed", memoryScope: null };
+  const GRANTED = {
+    profileClass: null,
+    memoryScope: { compartments: ["work"], trust: ["any" as const], profileClasses: ["sealed"] },
+  };
+  const SEALED = { kind: "class", name: "sealed" } as const;
+  const UNCLASSED = { kind: "unclassed" } as const;
+
+  it.each([
+    // The profile left the class since.
+    {
+      held: "under it once",
+      spoken: [SEALED, UNCLASSED],
+      turn: false,
+      from: OPEN,
+      to: OPEN,
+      moves: false,
+    },
+    {
+      held: "under it once",
+      spoken: [SEALED, UNCLASSED],
+      turn: false,
+      from: OPEN,
+      to: GRANTED,
+      moves: true,
+    },
+    // A turn that hasn't written its row yet.
+    { held: "by a turn", spoken: [], turn: true, from: INSIDER, to: OPEN, moves: false },
+    { held: "by a turn", spoken: [], turn: true, from: INSIDER, to: GRANTED, moves: true },
+    // Moved into the class by mistake, and nothing said since.
+    {
+      held: "without a word",
+      spoken: [UNCLASSED],
+      turn: false,
+      from: INSIDER,
+      to: OPEN,
+      moves: true,
+    },
+  ] as const)(
+    "moves a conversation held $held to a profile of $to.profileClass: $moves",
+    async ({ spoken, turn, from, to, moves }) => {
+      const profiles = new Map<string, object>([
+        ["p-from", { id: "p-from", userId: "user-1", private: false, ...from }],
+        ["p-to", { id: "p-to", userId: "user-1", private: false, ...to }],
+      ]);
+      const agentStore = mockAgentStore({
+        getConversation: vi.fn().mockResolvedValue({
+          id: "c1",
+          userId: "user-1",
+          profileId: "p-from",
+          isPrivate: true,
+          cooldownState: null,
+        }),
+        getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
+        getProfile: vi.fn().mockImplementation(async (_tx, id: string) => profiles.get(id)),
+        listProfileClasses: vi.fn().mockResolvedValue([{ name: "sealed", restricted: true }]),
+        listSpokenOrigins: vi.fn().mockResolvedValue(spoken),
+        findHeldTurn: vi.fn().mockResolvedValue(turn && { id: "t1" }),
+      });
+      const { conversations } = setup({ agentStore });
+
+      const res = await conversations.setProfile("handle", "c1", "p-to");
+
+      expect(res.isOk()).toBe(moves);
+      if (res.isErr()) expect(res.error).toEqual({ code: "restricted_conversation" });
+      expect(agentStore.setConversationProfile).toHaveBeenCalledTimes(moves ? 1 : 0);
+    },
+  );
+
   it("rejects switching to another user's profile", async () => {
     const agentStore = mockAgentStore({
       getConversation: vi
