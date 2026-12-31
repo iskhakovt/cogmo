@@ -7,8 +7,9 @@
 import * as R from "remeda";
 import { isTurnRowContent } from "../../../llm/content.js";
 import type { TextBlock } from "../../../llm/types.js";
+import { MEMORY_READ_TOOLS } from "../../memory-tools.js";
 import type { TurnMessage } from "../../store/index.js";
-import type { StoredContent } from "../../stored-content.js";
+import type { StoredContent, StoredMessage } from "../../stored-content.js";
 import { formatTranscript } from "../extract-corrections.js";
 
 /** The most characters of one earlier message the context keeps, head and tail. */
@@ -39,11 +40,32 @@ function isTurnRow(row: TurnMessage): boolean {
   return row.role === "user" && isTurnRowContent(row.content);
 }
 
+/**
+ * The rows without what the turn recalled from memory: a fact read back from it
+ * would come to have been said here, under this turn's origin.
+ */
+function withoutMemoryReads(rows: ReadonlyArray<TurnMessage>): ReadonlyArray<StoredMessage> {
+  const reads = new Set(
+    rows
+      .flatMap((r) => (typeof r.content === "string" ? [] : r.content))
+      .filter((b) => b.type === "tool_use")
+      .filter((b) => MEMORY_READ_TOOLS.has(b.name))
+      .map((b) => b.id),
+  );
+  return rows.map((r) => ({
+    role: r.role,
+    content:
+      typeof r.content === "string"
+        ? r.content
+        : r.content.filter((b) => b.type !== "tool_result" || !reads.has(b.toolUseId)),
+  }));
+}
+
 export function renderTurn(rows: ReadonlyArray<TurnMessage>, cursor: string): RenderedTurn {
   const own = turnRows(rows, cursor);
   const turnRow = own.find(isTurnRow);
   return {
-    transcript: formatTranscript(own),
+    transcript: formatTranscript(withoutMemoryReads(own)),
     userText: turnRow === undefined ? "" : userTextOf(turnRow.content),
   };
 }

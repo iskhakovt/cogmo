@@ -38,6 +38,7 @@ import {
 } from "../handle-message/settle-turn-inputs.js";
 import type { PrepareTurnArgs } from "../handle-message/turn-activities.js";
 import { viewRewriteOf } from "../handle-message/view-rewrite.js";
+import { type MemoryOrigin, speakerOrigin } from "../memory-tags.js";
 import type { PromptSource } from "../prompt.js";
 import type { AgentStore, Profile } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
@@ -123,7 +124,7 @@ async function build(
     model: profile.model,
     summarizationModel: profile.summarizationModel ?? profile.model,
   };
-  const recorded = await recordPrompt(deps, turn, prompt, snapshot);
+  const recorded = await recordPrompt(deps, turn, prompt, snapshot, speakerOrigin(profile, userId));
   if (recorded.isErr()) return { kind: "turn_failed" };
   const { userMessageId } = recorded.value;
 
@@ -264,11 +265,16 @@ function recordPrompt(
   turn: OpenTurn,
   prompt: string,
   stamp: { profileId: string; model: string },
+  origin: MemoryOrigin,
 ): ReturnType<typeof recordTurnUserMessage> {
   const [inboundId] = turn.inboundIds;
   if (inboundId === undefined) throw new Error(`turn ${turn.id}: no prompt row`);
   return recordTurnUserMessage(
-    { runInTx: deps.runInTx, turnStore: deps.agentStore, transcriptStore: deps.agentStore },
+    {
+      runInTx: deps.runInTx,
+      turnStore: deps.agentStore,
+      transcriptStore: deps.agentStore,
+    },
     {
       conversationId: turn.conversationId,
       turnId: turn.id,
@@ -279,6 +285,7 @@ function recordPrompt(
         model: stamp.model,
         lastInboundMessageId: inboundId,
       },
+      origin,
     },
   );
 }

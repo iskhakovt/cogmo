@@ -77,7 +77,6 @@ describe("a conversation with only held turns", () => {
         phase: "memories",
         runId: "r",
         profileId: "p",
-        profileClass: null,
         seesUserRules: false,
         items: [],
         dropped: { noEvidence: 0 },

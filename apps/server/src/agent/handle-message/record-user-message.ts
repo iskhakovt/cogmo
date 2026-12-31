@@ -8,6 +8,7 @@ import {
   normalizeArrival,
 } from "../attachments/normalize-arrival.js";
 import { contentToBlocks } from "../conversation/inbound-content.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import type { AgentStore } from "../store/index.js";
 import {
   type RecordTurnUserMessageError,
@@ -17,7 +18,10 @@ import type { InboundRow, SubstitutedInbound } from "./inbound-batch.js";
 import { freezeLimits, limitsPolicy } from "./resolve-turn-model.js";
 
 export interface RecordUserMessageDeps extends Omit<NormalizeArrivalDeps, "attachments"> {
-  agentStore: Pick<AgentStore, "insertMessage" | "getTurn" | "setTurnUserMessage">;
+  agentStore: Pick<
+    AgentStore,
+    "insertMessage" | "getTurn" | "setTurnUserMessage" | "recordTurnOrigin"
+  >;
   attachments: Pick<AttachmentStore, "download" | "read" | "put">;
   resolveProvider: LlmProviderResolver;
 }
@@ -71,6 +75,7 @@ export async function writeTurnUserRow(
     /** The batch's greatest inbound: the cursor the user row is written with. */
     maxInboundId: string;
     substitutedMessages: ReadonlyArray<SubstitutedInbound>;
+    origin: MemoryOrigin;
   },
 ): Promise<Result<{ userMessageId: string }, RecordTurnUserMessageError>> {
   const { snapshot } = args;
@@ -80,7 +85,11 @@ export async function writeTurnUserRow(
     args.substitutedMessages,
   );
   return recordTurnUserMessage(
-    { runInTx: deps.runInTx, turnStore: deps.agentStore, transcriptStore: deps.agentStore },
+    {
+      runInTx: deps.runInTx,
+      turnStore: deps.agentStore,
+      transcriptStore: deps.agentStore,
+    },
     {
       conversationId: args.conversationId,
       turnId: args.turnId,
@@ -91,6 +100,7 @@ export async function writeTurnUserRow(
         model: snapshot.model,
         lastInboundMessageId: args.maxInboundId,
       },
+      origin: args.origin,
     },
   );
 }

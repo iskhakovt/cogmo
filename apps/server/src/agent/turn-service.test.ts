@@ -34,6 +34,7 @@ const conversationFiles = mockFilesService();
 
 const noNamespaces: Omit<TurnServiceArgs, "userId" | "profile"> = {
   conversationId: "conv-1",
+  speaker: { kind: "turn", userMessageId: "message-1" },
   coreMemoryScope: { kind: "unclassed" },
   coding: undefined,
   skills: undefined,

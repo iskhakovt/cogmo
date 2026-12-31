@@ -174,7 +174,6 @@ function setup(opts: {
         turn: TURN,
         fire: opts.fire ?? FIRE,
         runId: "run-1",
-        profileClass: "assistant",
       })
     ).match(
       (outcome) => outcome,
@@ -204,7 +203,6 @@ describe("observeTurnMemories", () => {
     phase: "memories",
     runId: "run-0",
     profileId: "profile-earlier",
-    profileClass: "researcher",
     seesUserRules: true,
     items: [{ ...NAS, network: "world", compartment: "technical", trust: "first-party" }],
     dropped: { noEvidence: 0 },
@@ -295,7 +293,6 @@ describe("observeTurnMemories", () => {
       phase: "memories",
       runId: "run-1",
       profileId: "profile-1",
-      profileClass: "assistant",
       seesUserRules: false,
       items: [HOMELAB],
       dropped: { noEvidence: 1 },

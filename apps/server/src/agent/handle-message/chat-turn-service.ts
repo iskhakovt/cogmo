@@ -53,6 +53,8 @@ export interface ChatTurnServiceArgs {
   model: string;
   /** The turn's tools a pipeline stage may use, which a stage's tool-globs are validated against. */
   stageTools: ReadonlyArray<string>;
+  /** The turn's user row, which names its recorded origin. */
+  userMessageId: string;
   /** Where `memory.stageRetain` writes its row (`RetainWriter`). */
   retainWriter: RetainWriter;
 }
@@ -141,6 +143,7 @@ export async function buildChatTurnService(
       conversationId,
       userId,
       profile: args.profile,
+      speaker: { kind: "turn", userMessageId: args.userMessageId },
       coreMemoryScope: args.coreMemoryScope,
       coding: codingService,
       skills: skillsService,

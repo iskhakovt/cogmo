@@ -46,7 +46,6 @@ export async function observerItem(fact: WrittenFact): Promise<RetainBatchItem> 
       phase: "memories",
       runId: "run",
       profileId: "profile",
-      profileClass,
       seesUserRules: true,
       items: [{ fact: text, network, compartment, trust, evidence: text }],
       dropped: { noEvidence: 0 },
@@ -59,6 +58,7 @@ export async function observerItem(fact: WrittenFact): Promise<RetainBatchItem> 
       store: mockAgentStore({
         getTurnObservation: vi.fn().mockResolvedValue(row),
         getMemoryRules: vi.fn().mockResolvedValue([]),
+        getTurnOrigins: vi.fn().mockResolvedValue(new Map([[id, originOf(profileClass)]])),
         getMessageCreatedAt: vi.fn().mockResolvedValue(new Date("2026-02-03T10:00:00Z")),
         transitionExtractedTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
       }),

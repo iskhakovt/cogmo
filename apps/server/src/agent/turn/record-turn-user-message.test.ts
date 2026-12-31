@@ -69,7 +69,7 @@ function record(conv: Seeded, turnId: string, cursor: string, generation = 0) {
       conversationId: conv.conversationId,
       turnId,
       generation,
-      row: { ...conv.stamp, content: "fire", lastInboundMessageId: cursor },
+      origin: { kind: "unclassed" }, row: { ...conv.stamp, content: "fire", lastInboundMessageId: cursor },
     },
   );
 }

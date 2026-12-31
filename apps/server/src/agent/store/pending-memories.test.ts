@@ -36,6 +36,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "homelab IP is 10.0.10.10",
           source: "live_retain",
         }),
@@ -63,6 +64,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "the build is green",
           source: "skill",
           skillName: "ci_watch",
@@ -115,6 +117,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: profile.id,
+          origin: { kind: "unclassed" },
           content: "we made up after the argument",
           source: "live_retain",
         }),
@@ -124,6 +127,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "wife's birthday is March 15",
           source: "migration",
         }),
@@ -197,6 +201,7 @@ describe("DrizzlePendingMemoryStore", () => {
           store.stagePendingMemory(trx, {
             userId,
             profileId: other.id,
+            origin: { kind: "unclassed" },
             content: `first-party fact ${i}`,
             source: "live_retain",
           }),
@@ -206,6 +211,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: own.id,
+          origin: { kind: "unclassed" },
           content: "staged by the third-party profile",
           source: "live_retain",
         }),
@@ -246,6 +252,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: org.id,
+          origin: { kind: "unclassed" },
           content: "staged by the org profile",
           source: "live_retain",
         }),
@@ -290,6 +297,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: profile.id,
+          origin: { kind: "unclassed" },
           content: "fact staged under intimate",
           source: "live_retain",
         }),
@@ -320,6 +328,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: profile.id,
+          origin: { kind: "unclassed" },
           content: "a fact",
           source: "live_retain",
         }),
@@ -340,6 +349,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "wife's birthday is March 15",
           context: "while planning a gift",
           source: "live_retain",
@@ -357,6 +367,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "first",
           source: "live_retain",
         }),
@@ -367,6 +378,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "second",
           source: "migration",
         }),
@@ -384,6 +396,7 @@ describe("DrizzlePendingMemoryStore", () => {
           store.stagePendingMemory(trx, {
             userId,
             profileId: null,
+            origin: { kind: "unclassed" },
             content: `fact ${i}`,
             source: "live_retain",
           }),
@@ -407,6 +420,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId: userA,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "A's fact",
           source: "live_retain",
         }),
@@ -415,6 +429,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId: userB,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "B's fact",
           source: "live_retain",
         }),
@@ -435,6 +450,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "fact A",
           source: "live_retain",
         }),
@@ -443,6 +459,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "fact B",
           source: "live_retain",
         }),
@@ -461,6 +478,7 @@ describe("DrizzlePendingMemoryStore", () => {
         store.stagePendingMemory(trx, {
           userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content: "fact",
           source: "live_retain",
         }),
@@ -480,6 +498,7 @@ describe("DrizzlePendingMemoryStore", () => {
           store.stagePendingMemory(trx, {
             userId,
             profileId: null,
+            origin: { kind: "unclassed" },
             content: "fact",
             source: "bogus" as any,
           }),
@@ -498,7 +517,13 @@ describe("DrizzlePendingMemoryStore", () => {
       const [closed, shared] = [await profileOf("mail"), await profileOf("work")];
       const stage = (profileId: string | null, content: string) =>
         tx((trx) =>
-          store.stagePendingMemory(trx, { userId, profileId, content, source: "live_retain" }),
+          store.stagePendingMemory(trx, {
+            userId,
+            profileId,
+            origin: { kind: "unclassed" },
+            content,
+            source: "live_retain",
+          }),
         );
       const held = await stage(closed, "from the mailbox");
       const kept = [await stage(shared, "from work"), await stage(null, "from nowhere")];

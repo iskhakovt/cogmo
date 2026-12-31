@@ -9,8 +9,10 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import type { Transaction } from "../../../db/index.js";
 import { logger } from "../../../logger.js";
 import { loggableError } from "../../../util/loggable-error.js";
+import { isSameOrigin } from "../../memory-tags.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
@@ -54,8 +56,6 @@ export interface ObserveTurnMemoriesDeps extends MemoryExtractionDeps, RetainTur
 export interface ObserveTurnMemoriesArgs extends RetainTurnMemoriesArgs {
   /** The run extracting, recorded on the stored extraction. */
   runId: string;
-  /** The fire's profile's `profile_class`, recorded on the extraction to tag every fact. */
-  profileClass: string | null;
 }
 
 /** The row as the step finds it, with what a `pending` turn needs. */
@@ -66,7 +66,7 @@ type Loaded =
       kind: "pending";
       attempts: number;
       rules: ReadonlyArray<MemoryRule>;
-      /** The cursor of the turn answered before this one: the context. */
+      /** The cursor of the turn answered before this one: the context, if of the same origin. */
       previous: string | undefined;
       rows: ReadonlyArray<TurnMessage>;
       saidAt: Date;
@@ -98,11 +98,12 @@ export async function observeTurnMemories(
           profileIds: [fire.profileId],
           userId: fire.userId,
         });
-        const previous = await store.findAnsweredCursorBefore(
+        const before = await store.findAnsweredCursorBefore(
           tx,
           fire.conversationId,
           turn.firstMessageId,
         );
+        const previous = await contextOf(store, tx, fire.conversationId, turn.cursor, before);
         const cursors = previous === undefined ? [turn.cursor] : [turn.cursor, previous];
         const rows = await store.listTurnMessages(tx, fire.conversationId, cursors);
         const saidAt = await store.getMessageCreatedAt(tx, turn.firstMessageId);
@@ -116,6 +117,24 @@ export async function observeTurnMemories(
     .with({ kind: "extracted" }, () => retainTurnMemories(deps, args))
     .with({ kind: "pending" }, (pending) => observePending(deps, args, pending))
     .exhaustive();
+}
+
+/**
+ * The turn before, where both hold the words of one known origin. Read beside
+ * another class's words, a pronoun of this turn can stand for a detail of
+ * theirs, which the fact would then state as this turn's.
+ */
+async function contextOf(
+  store: Pick<AgentStore, "getTurnOrigins">,
+  tx: Transaction,
+  conversationId: string,
+  cursor: string,
+  before: string | undefined,
+): Promise<string | undefined> {
+  if (before === undefined) return undefined;
+  const origins = await store.getTurnOrigins(tx, conversationId, [cursor, before]);
+  const [own, other] = [origins.get(cursor), origins.get(before)];
+  return own !== undefined && other !== undefined && isSameOrigin(own, other) ? before : undefined;
 }
 
 async function observePending(
@@ -177,7 +196,6 @@ async function observePending(
       phase: "memories",
       runId: args.runId,
       profileId: fire.profileId,
-      profileClass: args.profileClass,
       seesUserRules: fire.seesUserRules,
       items,
       dropped: { noEvidence },

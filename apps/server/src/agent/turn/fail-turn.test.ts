@@ -471,7 +471,7 @@ describe("failTurn", () => {
         conversationId: conv.conversationId,
         turnId,
         generation: 0,
-        row: { ...conv.stamp, content: "fire", lastInboundMessageId: row },
+        origin: { kind: "unclassed" }, row: { ...conv.stamp, content: "fire", lastInboundMessageId: row },
       },
     );
     const reply = await tx((trx) =>

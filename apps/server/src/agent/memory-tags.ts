@@ -4,9 +4,11 @@
  * take them from here.
  */
 
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { RetainBatchItem } from "../memory/provider.js";
 import type { ClassifiedMemory } from "./evolution/memory-extraction-schema.js";
+import type { Profile } from "./store/index.js";
 
 /**
  * The origin of a fact a profile without a class wrote. Outside the
@@ -29,6 +31,24 @@ export type MemoryOrigin =
 /** The origin of what a profile of this class, or of none, says or stages. */
 export function originOf(profileClass: string | null): MemoryOrigin {
   return profileClass === null ? { kind: "unclassed" } : { kind: "class", name: profileClass };
+}
+
+/**
+ * The origin of what a profile says to `userId`. Another user's profile has
+ * classes of another registry, which say nothing about this user's bank.
+ */
+export function speakerOrigin(
+  profile: Pick<Profile, "userId" | "profileClass"> | undefined,
+  userId: string,
+): MemoryOrigin {
+  if (profile === undefined) return { kind: "unknown" };
+  if (profile.userId !== null && profile.userId !== userId) return { kind: "unknown" };
+  return originOf(profile.profileClass);
+}
+
+/** Whether two origins are known and the same. */
+export function isSameOrigin(a: MemoryOrigin, b: MemoryOrigin): boolean {
+  return a.kind !== "unknown" && R.isDeepEqual(a, b);
 }
 
 /**

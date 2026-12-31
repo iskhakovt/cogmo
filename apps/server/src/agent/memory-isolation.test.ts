@@ -323,7 +323,16 @@ describe("a staged fact whose origin nothing records any more", () => {
       content: string,
       profileId: string | null,
       source: "live_retain" | "migration",
-    ) => tx((trx) => store.stagePendingMemory(trx, { userId, profileId, content, source }));
+    ) =>
+      tx((trx) =>
+        store.stagePendingMemory(trx, {
+          userId,
+          profileId,
+          origin: { kind: "unclassed" },
+          content,
+          source,
+        }),
+      );
     await stage("known", plain, "live_retain");
     await stage("of a deleted profile", removed, "live_retain");
     await stage("of another user's profile", foreign, "live_retain");

@@ -109,7 +109,7 @@ async function providerFor(
 
 /**
  * What a turn's step loads before the turn: the provider and, for its
- * memories, the compartments and the profile's class. A failure here isn't the turn's, so it is returned as
+ * memories, the compartments. A failure here isn't the turn's, so it is returned as
  * `extraction_unavailable`, which leaves the turn uncounted.
  */
 async function loadForTurn<T>(
@@ -139,14 +139,6 @@ function loadCompartments(
       description: c.description,
     })),
   );
-}
-
-/** The profile's class: a `profile_class:<class>` tag on every fact a turn retains. */
-async function loadProfileClass(deps: ObserverDeps, profileId: string): Promise<string | null> {
-  const profile = await deps.runInTx((tx) => deps.agentStore.getProfile(tx, profileId));
-  // Untagged facts would escape the class's isolation, so a missing profile is no class of null.
-  if (!profile) throw new Error(`profile ${profileId} is missing`);
-  return profile.profileClass;
 }
 
 /**
@@ -224,21 +216,19 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
           (await providerFor(deps, model, cancel)).asyncMap(async (provider) => ({
             provider,
             customCompartments: await loadCompartments(deps, args.fire.userId),
-            profileClass: await loadProfileClass(deps, args.fire.profileId),
           })),
         );
         if (inputs.isErr()) return err(inputs.error);
-        const { profileClass, ...loaded } = inputs.value;
         return observeTurnMemories(
           {
-            ...loaded,
+            ...inputs.value,
             model,
             runInTx,
             store,
             memory: deps.memory,
             timezone: deps.timezone,
           },
-          { ...args, profileClass },
+          args,
         );
       },
       OBSERVER_STEP_DISPOSITIONS,

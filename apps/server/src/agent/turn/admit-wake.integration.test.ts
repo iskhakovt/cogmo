@@ -139,7 +139,7 @@ async function openTurn(conv: Seeded): Promise<{ turnId: string; row: string }> 
       conversationId: conv.conversationId,
       turnId: admission.turn.id,
       generation: 0,
-      row: { profileId: conv.profileId, model: MODEL, content: "fire", lastInboundMessageId: row },
+      origin: { kind: "unclassed" }, row: { profileId: conv.profileId, model: MODEL, content: "fire", lastInboundMessageId: row },
     },
   ).then(expectOk);
   return { turnId: admission.turn.id, row };
@@ -536,7 +536,7 @@ describe("a stopped turn's settlement wake", () => {
           conversationId: conv.conversationId,
           turnId,
           generation: 0,
-          row: {
+          origin: { kind: "unclassed" }, row: {
             profileId: conv.profileId,
             model: MODEL,
             content: "question",

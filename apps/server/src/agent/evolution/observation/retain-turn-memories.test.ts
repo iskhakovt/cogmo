@@ -59,7 +59,6 @@ const EXTRACTION: TurnExtraction = {
   phase: "memories",
   runId: "run-0",
   profileId: "profile-extracting",
-  profileClass: "assistant",
   seesUserRules: true,
   items: [HOMELAB, TRAINS],
   dropped: { noEvidence: 2 },

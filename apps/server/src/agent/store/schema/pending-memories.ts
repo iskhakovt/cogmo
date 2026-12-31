@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { check, index, pgEnum, pgTable, text, uuid } from "drizzle-orm/pg-core";
 import { pk, ts } from "../../../db/helpers.js";
 import { profiles } from "./profiles.js";
+import { memoryOrigin } from "./turn-origins.js";
 import { users } from "./users.js";
 
 /**
@@ -21,15 +22,13 @@ export const pendingMemorySource = pgEnum("pending_memory_source", [
  * Hindsight. User-scoped (not conversation-scoped) so /reset doesn't
  * destroy pending rows; drain on any subsequent conversation/idle.
  *
- * `profile_id` snapshots the profile that staged the row so the drain
- * can stamp the correct `profile_class:<class>` tag at retain time —
- * without it, a row staged by profile A but drained by an idle on a
- * profile B conversation would be tagged with B's class and leak across
- * the speaker-isolation boundary. Nullable because migration-sourced
- * rows (`source: "migration"`) and any pre-existing live retains have
- * no staging-time profile lineage. `ON DELETE SET NULL` so deleting a
- * profile doesn't cascade-destroy the user's pending writes — the row's
- * origin is then unknown, and no profile reads the fact it drains to.
+ * `origin` and `profile_class` say whose words the row holds, recorded when
+ * it was staged. The drain labels the fact with them, whichever profile it
+ * fires under and whatever class the staging profile has by then.
+ *
+ * `profile_id` is the profile that staged the row, whose memory rules the
+ * drain applies. Null for a `migration` row, which has none, and once the
+ * profile is deleted: the user's pending writes outlive it.
  *
  * `skill_name` names the skill that staged a `skill` row, and is null on
  * every other source; the drain writes it to Hindsight's `metadata.skill`.
@@ -43,6 +42,9 @@ export const pendingMemories = pgTable(
       .notNull()
       .references(() => users.id),
     profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "set null" }),
+    origin: memoryOrigin("origin").notNull(),
+    /** The class's name, exactly when `origin` is `class`. */
+    profileClass: text("profile_class"),
     content: text("content").notNull(),
     context: text("context"),
     source: pendingMemorySource("source").notNull(),
@@ -51,6 +53,10 @@ export const pendingMemories = pgTable(
   },
   (t) => [
     index("idx_pending_memories_user").on(t.userId, t.createdAt),
+    check(
+      "chk_pending_memories_origin",
+      sql`(${t.origin} = 'class') = (${t.profileClass} IS NOT NULL)`,
+    ),
     check(
       "chk_pending_memories_skill_name",
       sql`(${t.source} = 'skill') = (${t.skillName} IS NOT NULL)`,

@@ -1,19 +1,21 @@
 /**
  * The turn's user row (design/turn-batching.md → What reads the turn): the
- * insert and `turns.user_message_id` in one transaction, so a re-run after
+ * insert, the turn's origin and `turns.user_message_id` in one transaction, so a re-run after
  * the commit finds the id set and writes nothing. One user row per execution.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { TranscriptStore } from "../store/index.js";
+import type { MemoryOrigin } from "../memory-tags.js";
+import type { TranscriptStore, TurnOriginStore } from "../store/index.js";
 import type { TurnStore } from "../store/turns.js";
 
 export interface RecordTurnUserMessageDeps {
   runInTx: Transactor;
   turnStore: Pick<TurnStore, "getTurn" | "setTurnUserMessage">;
-  transcriptStore: Pick<TranscriptStore, "insertMessage">;
+  transcriptStore: Pick<TranscriptStore, "insertMessage"> &
+    Pick<TurnOriginStore, "recordTurnOrigin">;
 }
 
 /** The user row, as `insertMessage` writes it on the turn's conversation. */
@@ -28,6 +30,8 @@ export interface RecordTurnUserMessageArgs {
   /** The pause generation the writer runs at; the row is written only at it. */
   generation: number;
   row: TurnUserRow;
+  /** Whose words the turn holds, by the profile its writer loaded. */
+  origin: MemoryOrigin;
 }
 
 /**
@@ -55,6 +59,7 @@ export async function recordTurnUserMessage(
       // A turn with a `turns` row names its batch there.
       firstInboundMessageId: null,
     });
+    await deps.transcriptStore.recordTurnOrigin(tx, inserted.id, args.origin);
     const set = await deps.turnStore.setTurnUserMessage(tx, turn.id, args.generation, inserted.id);
     return match(set)
       .returnType<Result<{ userMessageId: string }, RecordTurnUserMessageError>>()
