@@ -276,7 +276,7 @@ function unrestrictMessage(change: {
     ...(change.opens ? ["lets your other profiles read everything it has remembered so far"] : []),
     ...(change.deletesIdentity
       ? ["deletes the class's own identity block, so it reads the shared one"]
-      : []),
+      : ["deletes an identity block of its own that it saves before you confirm"]),
   ];
   return `Unrestricting "${change.name}" ${effects.join(", and ")}. To go ahead: /classes unrestrict ${change.name} confirm`;
 }

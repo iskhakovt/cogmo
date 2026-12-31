@@ -282,7 +282,8 @@ describe("handleClasses", () => {
     {
       opens: true,
       deletesIdentity: false,
-      effects: "lets your other profiles read everything it has remembered so far",
+      effects:
+        "lets your other profiles read everything it has remembered so far, and deletes an identity block of its own that it saves before you confirm",
     },
     {
       opens: false,

@@ -408,8 +408,10 @@ describe("renderModelList", () => {
 });
 
 describe("formatScope", () => {
-  it("null → 'unscoped (recalls all but restricted classes)'", () => {
-    expect(formatScope(null)).toBe("unscoped (recalls all but restricted classes)");
+  it("null → 'unscoped (recalls all but the restricted classes of other profiles)'", () => {
+    expect(formatScope(null)).toBe(
+      "unscoped (recalls all but the restricted classes of other profiles)",
+    );
   });
 
   it("set scope renders compartments + trust", () => {

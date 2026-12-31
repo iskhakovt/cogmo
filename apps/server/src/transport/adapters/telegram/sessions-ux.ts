@@ -132,7 +132,7 @@ export function formatScope(
   restrictedClasses?: ReadonlySet<string>,
   speakerClass?: string | null,
 ): string {
-  if (scope === null) return "unscoped (recalls all but restricted classes)";
+  if (scope === null) return "unscoped (recalls all but the restricted classes of other profiles)";
   let sawCustom = false;
   let sawRestricted = false;
   const renderedCompartments = scope.compartments.map((c) => {

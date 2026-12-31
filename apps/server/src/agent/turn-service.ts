@@ -7,6 +7,7 @@
  */
 
 import { ok } from "neverthrow";
+import * as R from "remeda";
 import type { Transaction, Transactor } from "../db/index.js";
 import type { MemoryProvider } from "../memory/provider.js";
 import type { SkillsService } from "../skills/skills-service.js";
@@ -68,13 +69,12 @@ export async function buildTurnService(
 ): Promise<Service> {
   const { userId, profile } = args;
 
-  const { reader, classes } = await loadReader(deps, userId, profile?.id);
+  const { readers, classes } = await loadReaders(deps, userId, profile);
 
   const service = createService(
     deps.memory,
     userId,
-    reader.scope,
-    reader.speakerClass,
+    readers,
     classes,
     args.conversationId !== null
       ? deps.fileWorkspace.forConversation(args.conversationId)
@@ -106,27 +106,29 @@ export async function buildTurnService(
 }
 
 /**
- * What the profile may read now. Its grants and the registry come from one
- * snapshot: a grant from an earlier one could name a class removed since and
- * made again. The registry is the conversation user's, not the profile's, since
- * an org profile speaks for that user.
+ * Whom the turn reads for: the profile as its caller loaded it, and as it is in
+ * the registry's snapshot. Its tools and skills came with the first, so a grant
+ * made since isn't theirs; and the first alone could grant a class removed
+ * since and made again. The registry is the conversation user's, not the
+ * profile's, since an org profile speaks for that user.
  */
-async function loadReader(
+async function loadReaders(
   deps: Pick<TurnServiceDeps, "runInTx" | "agentStore">,
   userId: string,
-  profileId: string | undefined,
-): Promise<{ reader: MemoryReader; classes: ReadonlyArray<ClassPolicy> }> {
+  loaded: Profile | undefined,
+): Promise<{ readers: ReadonlyArray<MemoryReader>; classes: ReadonlyArray<ClassPolicy> }> {
   return deps.runInTx(async (tx) => {
     const classes = await deps.agentStore.listProfileClasses(tx, userId);
-    if (profileId === undefined) return { reader: { scope: null, speakerClass: null }, classes };
-    const profile = await deps.agentStore.getProfile(tx, profileId);
+    if (loaded === undefined) return { readers: [{ scope: null, speakerClass: null }], classes };
+    const current = await deps.agentStore.getProfile(tx, loaded.id);
     // Its conversation or run refers to it, so it can't be deleted.
-    if (profile === undefined) throw new Error(`profile ${profileId} not found`);
-    return {
-      reader: { scope: profile.memoryScope, speakerClass: profile.profileClass },
-      classes,
-    };
+    if (current === undefined) throw new Error(`profile ${loaded.id} not found`);
+    return { readers: R.uniqueWith([loaded, current].map(readerOf), R.isDeepEqual), classes };
   });
+}
+
+function readerOf(profile: Profile): MemoryReader {
+  return { scope: profile.memoryScope, speakerClass: profile.profileClass };
 }
 
 /** A skill's write stages as `skill`, naming it; every other write as `live_retain`. */

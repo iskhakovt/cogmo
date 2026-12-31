@@ -234,8 +234,12 @@ describe("memory tools through a scope-filtered Service", () => {
     const svc = createService(
       provider,
       "user-123",
-      { compartments: ["work", "technical"], trust: ["first-party"] },
-      null,
+      [
+        {
+          scope: { compartments: ["work", "technical"], trust: ["first-party"] },
+          speakerClass: null,
+        },
+      ],
       [],
       mockFilesService(),
       { get: vi.fn().mockResolvedValue([]), update: vi.fn().mockResolvedValue(undefined) },

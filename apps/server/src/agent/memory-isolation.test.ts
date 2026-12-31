@@ -89,8 +89,7 @@ async function sentFilter(
   const service = createService(
     memory,
     "bank",
-    reader.scope,
-    reader.speakerClass,
+    [reader],
     CLASSES,
     mock<Service["files"]>(),
     mock<Service["coreMemory"]>(),

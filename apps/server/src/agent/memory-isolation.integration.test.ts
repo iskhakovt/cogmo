@@ -223,8 +223,7 @@ function serviceFor(bankId: string, reader: Reader): Service {
   return createService(
     memory,
     bankId,
-    reader.scope,
-    reader.speakerClass,
+    [reader],
     CLASSES,
     mock<Service["files"]>(),
     mock<Service["coreMemory"]>(),
