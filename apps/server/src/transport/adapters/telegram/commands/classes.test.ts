@@ -278,39 +278,16 @@ describe("handleClasses", () => {
     expect(ctx.reply.mock.calls[0]?.[0]).toContain("no longer restricted");
   });
 
-  it.each([
-    {
-      opens: true,
-      deletesIdentity: false,
-      effects:
-        "lets your other profiles read everything it has remembered so far, and deletes an identity block of its own that it saves before you confirm",
-    },
-    {
-      opens: false,
-      deletesIdentity: true,
-      effects: "deletes the class's own identity block, so it reads the shared one",
-    },
-    {
-      opens: true,
-      deletesIdentity: true,
-      effects:
-        "lets your other profiles read everything it has remembered so far, and deletes the class's own identity block, so it reads the shared one",
-    },
-  ])(
-    "/classes unrestrict says what it does and how to confirm (opens $opens, identity $deletesIdentity)",
-    async ({ effects, ...change }) => {
-      const setRestricted = vi
-        .fn()
-        .mockResolvedValue(
-          err({ code: "profile_class_unrestrict_unconfirmed", name: "game", ...change }),
-        );
-      const ctx = mkCtx("unrestrict game");
-      await handleClasses(transportWith({ profileClasses: { setRestricted } }), ctx);
-      expect(ctx.reply).toHaveBeenCalledWith(
-        `Unrestricting "game" ${effects}. To go ahead: /classes unrestrict game confirm`,
-      );
-    },
-  );
+  it("/classes unrestrict says all that the confirmation covers, and how to give it", async () => {
+    const setRestricted = vi
+      .fn()
+      .mockResolvedValue(err({ code: "profile_class_unrestrict_unconfirmed", name: "game" }));
+    const ctx = mkCtx("unrestrict game");
+    await handleClasses(transportWith({ profileClasses: { setRestricted } }), ctx);
+    expect(ctx.reply).toHaveBeenCalledWith(
+      'Unrestricting "game" lets your other profiles read everything it has remembered so far. If it has an identity block of its own, that is deleted, and the class reads the shared one. To go ahead: /classes unrestrict game confirm',
+    );
+  });
 
   it("/classes unrestrict <name> confirm passes the confirmation and names the deleted override", async () => {
     const setRestricted = vi.fn().mockResolvedValue(ok({ overrideDeleted: true }));

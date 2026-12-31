@@ -4,15 +4,14 @@ import type { AgentStore } from "../store/index.js";
 import { IDENTITY_BLOCK_KEY } from "./scope.js";
 
 /** Why a restricted-flag change changed nothing. */
-export type SetProfileClassRestrictedRefusal =
-  /** `opens` the class's memories to other profiles; `deletesIdentity`, the class's own override. */
-  { kind: "unconfirmed"; opens: boolean; deletesIdentity: boolean } | { kind: "not_found" };
+export type SetProfileClassRestrictedRefusal = { kind: "unconfirmed" } | { kind: "not_found" };
 
 /**
  * Set or clear the `restricted` flag on one of the user's profile classes.
  * Unrestricting lets every profile read what the class has remembered so far,
- * so it needs `confirm`. Only a restricted class may override the shared
- * `identity` block, so unrestricting also deletes the class's override in the
+ * so it needs `confirm`. One confirmation covers that and the deletion below,
+ * since either can come to apply before it arrives: only a restricted class may
+ * override the shared `identity` block, so unrestricting also deletes the class's override in the
  * same transaction, and reports whether there was one.
  *
  * Runs in the caller's transaction so the caller's identity check and the
@@ -37,7 +36,7 @@ export async function setProfileClassRestricted(
     (await agentStore.listCoreMemoryKeys(tx, userId, name)).includes(IDENTITY_BLOCK_KEY);
   const opens = cls.restricted && !restricted;
   if ((opens || override) && !confirm) {
-    return err({ kind: "unconfirmed", opens, deletesIdentity: override });
+    return err({ kind: "unconfirmed" });
   }
   const result = await agentStore.setProfileClassRestricted(tx, userId, name, restricted);
   if (!result.updated) return err({ kind: "not_found" });

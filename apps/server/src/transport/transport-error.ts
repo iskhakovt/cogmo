@@ -14,8 +14,6 @@ export type TransportError =
   | {
       code: "profile_class_unrestrict_unconfirmed";
       name: string;
-      opens: boolean;
-      deletesIdentity: boolean;
     }
   | { code: "profile_class_named_in_scope"; name: string; profiles: string[] }
   | { code: "profile_class_has_blocks"; keys: string[] }
