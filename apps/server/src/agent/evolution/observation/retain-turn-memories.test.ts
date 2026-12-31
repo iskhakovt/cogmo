@@ -174,6 +174,22 @@ describe("retainTurnMemories", () => {
     ]);
   });
 
+  it.each([
+    { whose: "the user's own", userId: "user-1", origin: ["origin:unclassed"] },
+    { whose: "the org's", userId: null, origin: ["origin:unclassed"] },
+    { whose: "another user's", userId: "user-2", origin: [] },
+  ])("tags what $whose profile without a class said: $origin", async ({ userId, origin }) => {
+    const { memory, run } = setup({
+      extraction: { ...EXTRACTION, profileClass: null },
+      store: { getProfile: vi.fn().mockResolvedValue({ userId }) },
+    });
+
+    await run();
+
+    const [, items] = expectDefined(memory.retainBatch.mock.calls[0], "retain");
+    expect(items.map((i) => i.tags?.slice(3))).toEqual([origin, origin]);
+  });
+
   it("applies a turn with no facts without a retain", async () => {
     const { store, memory, run } = setup({
       extraction: { ...EXTRACTION, items: [], dropped: { noEvidence: 1 } },
