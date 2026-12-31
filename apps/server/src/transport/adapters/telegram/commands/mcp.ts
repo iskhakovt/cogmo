@@ -285,9 +285,11 @@ async function replyToolChange(
     ...changes,
   ]);
   if (messages.length > MAX_CHANGE_MESSAGES) {
-    await ctx.reply(
-      `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${reviewToolChangeCommand({ serverName, toolName: tool.toolName })}`,
-    );
+    const lines = [
+      `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:`,
+      reviewToolChangeCommand({ serverName, toolName: tool.toolName }),
+    ];
+    for (const text of splitTelegramMessages(lines)) await ctx.reply(text);
     return;
   }
   for (const text of messages.slice(0, -1)) await ctx.reply(text);

@@ -244,19 +244,27 @@ describe("handleMcp", () => {
     );
   });
 
-  it("offers no approval for a change too long to show", async () => {
-    const { reply } = await approveTool(
-      ok(
-        pinned({
-          schemaSnapshot: { description: "x".repeat(50_000), inputSchema: {} },
-          approvedSnapshot: { description: "short", inputSchema: {} },
-        }),
-      ),
-    );
-    expect(reply.mock.calls).toEqual([
-      [expect.stringContaining("\ncogmo mcp approve github create_pr")],
-    ]);
-  });
+  it.each([
+    ["report$year", "cogmo mcp approve -- github 'report$year'"],
+    ["'".repeat(800), `cogmo mcp approve -- github '${"'\\''".repeat(800)}'`],
+  ])(
+    "names the server's command for a change too long to show: %.12s",
+    async (toolName, command) => {
+      const { reply } = await approveTool(
+        ok(
+          pinned({
+            toolName,
+            schemaSnapshot: { description: "x".repeat(50_000), inputSchema: {} },
+            approvedSnapshot: { description: "short", inputSchema: {} },
+          }),
+        ),
+      );
+      const sent = reply.mock.calls.map(([text]) => String(text));
+      expect(sent.join("\n")).toContain(command);
+      expect(sent.every((text) => text.length <= 4096)).toBe(true);
+      expect(reply.mock.calls.every(([, options]) => options === undefined)).toBe(true);
+    },
+  );
 
   it("approve <name> <typo> says there is no such tool", async () => {
     const { approve, reply } = await approveTool(
