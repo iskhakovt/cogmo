@@ -40,7 +40,7 @@ One row per tool a server listed when it was last approved: `server_id` (cascade
 
 `/mcp approve <server>` is the only thing that lists a server's tools. In one transaction it pins each tool's hash and schema and approves the server: an unchanged tool keeps its approval, a new or changed one becomes `pending`, and a vanished one loses its row. `/mcp approve <server> <tool>` then approves each tool. `/mcp reject <server> <tool>` hides one, until its schema changes or it is approved.
 
-`[residual]` Approval reads only the first page of `tools/list` and ignores `nextCursor`. A server that pages its tools has the later ones left out, and an approved tool that moves to a later page loses its pin.
+Approval reads every page of `tools/list`. A list longer than 100 pages fails the approval with that reason.
 
 **Not built `[proposed]`:** comparing the server's tools with their pins when it connects and when it announces a change, marking it `needs_reapproval`, and failing its calls until it is approved again. `diffPins`, `needs_reapproval` and `onToolsChanged` exist and have no production caller (`todo.md`: "Enforce MCP schema pins at connect and call time").
 

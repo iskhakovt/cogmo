@@ -16,9 +16,8 @@
  * longer steal the whole task budget), wire in delegated-slice limits as
  * a follow-up — the slice name is already plumbed end-to-end.
  *
- * **Systemd-only.** The deployment target is Linux + systemd (matches our
- * GHA `ubuntu-24.04` runner and the `mcr.microsoft.com/devcontainers/base:
- * ubuntu-24.04` devbase image). Cgroupfs fallback for non-systemd hosts is
+ * **Systemd-only.** The deployment target is Linux + systemd, as on our GHA
+ * `ubuntu-24.04` runner. Cgroupfs fallback for non-systemd hosts is
  * out of scope; document linux-with-systemd as the supported config.
  */
 

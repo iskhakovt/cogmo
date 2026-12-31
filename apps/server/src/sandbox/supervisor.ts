@@ -444,7 +444,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
 
     // Home volume mounted at /home/vscode — coding-delegation contract:
     // task images run as user `vscode` (devbase inherits this from
-    // mcr.microsoft.com/devcontainers/base:ubuntu-24.04). The container tier
+    // mcr.microsoft.com/devcontainers/base). The container tier
     // omits the home volume entirely. When custom devcontainer support
     // grows, the mount target needs to become image-declared.
     const mounts: DockerodeMountSettings[] = [];
