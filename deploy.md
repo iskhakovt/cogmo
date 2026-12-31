@@ -475,6 +475,8 @@ The image entrypoint dispatches based on the first arg:
 | `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store a new one for a skill or a tool server. See [Replacing a secret](#replacing-a-secret). |
 | `profile` | List the profiles with their tool sets (`list`), replace one's tool set (`tools <profile> <tool>...`) and mark one private (`private <profile> --yes`), org profiles included; see [Profiles](#profiles). |
 | `mcp private <server>` | Offer a tool server's tools only to private profiles that name it; see [A private tool server](#a-private-tool-server). |
+| `mcp approve <server> <tool> [--revision <hash>]` | Show all that changed in a tool since you approved it, and, with the `--revision` it prints, approve it. For a change too large for a chat. |
+| `mcp trust <server>` | Let a stdio tool server run. It is a program with Cogmo's own rights, so it can read Cogmo's secrets; untrusted, it doesn't start. A server reached over HTTP needs none. |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister and list skills, and run a wasm-tier one. `skills egress-check` and `skills rotate-egress-ca` serve the [egress proxy](#skills-runtime). |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |

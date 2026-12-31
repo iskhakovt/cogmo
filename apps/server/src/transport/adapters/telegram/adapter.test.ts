@@ -2393,6 +2393,20 @@ describe("TelegramAdapter", () => {
       );
     });
 
+    it("posts a notice to the session's chat through the bot", async () => {
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_notice",
+        platformAddress: "42",
+        text: "A stage has fewer tools.",
+      });
+
+      expect(verdict).toEqual({ kind: "performed", action: "post_notice", outcome: "posted" });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "A stage has fewer tools.");
+    });
+
     it("posts a coding task's failure to the session's chat through the bot", async () => {
       // The text is covered in coding-failure-notice-poster.test.ts.
       const { adapter } = await createAdapter();

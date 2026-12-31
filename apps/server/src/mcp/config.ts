@@ -62,6 +62,17 @@ export function secretNamesOf(config: McpServerConfig): ReadonlyArray<string> {
     .map((source) => source.name);
 }
 
+/** What a stdio server runs, and with what. */
+export type StdioConfig = z.infer<typeof StdioConfigSchema>;
+
+/**
+ * Whether the server would run as a program without the owner having trusted
+ * it. Such a program has Cogmo's own rights, so it can read what Cogmo can.
+ */
+export function isUntrustedStdio(server: Pick<McpServer, "config" | "trusted">): boolean {
+  return server.config.transport === "stdio" && !server.trusted;
+}
+
 // --- Tool schema pinning ---
 
 /**
@@ -112,6 +123,8 @@ export interface McpServer {
   approvalStatus: McpServerApprovalStatus;
   /** Its tools go only to a private profile that names it, and its secrets to no skill. */
   private: boolean;
+  /** The owner lets it run as a program beside Cogmo; {@link isUntrustedStdio}. */
+  trusted: boolean;
   lastConnectedAt: Date | null;
   lastError: string | null;
   createdAt: Date;
@@ -120,6 +133,8 @@ export interface McpServer {
 export interface McpServerStatus extends McpServer {
   toolCount: number;
   approvedToolCount: number;
+  /** Tools whose definition changed since they were approved, and that wait for approval again. */
+  changedTools: ReadonlyArray<string>;
 }
 
 export interface McpToolDescriptor {
@@ -135,8 +150,13 @@ export interface McpToolPin {
   schemaHash: string;
   schemaSnapshot: ToolSchemaSnapshot;
   approvalStatus: McpToolApprovalStatus;
+  /** What was approved before the definition changed or the tool was rejected; null once this one is approved. */
+  approvedSnapshot: ToolSchemaSnapshot | null;
   createdAt: Date;
 }
+
+/** One listed tool as it is pinned. */
+export type PinnedToolSnapshot = Pick<McpToolPin, "toolName" | "schemaHash" | "schemaSnapshot">;
 
 // --- Tool naming ---
 
