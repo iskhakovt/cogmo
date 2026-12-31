@@ -165,7 +165,10 @@ What a profile only heard doesn't become its own:
 - **Memories read back.** The Observer's prompt and its evidence check leave out the results of `memory_recall` and `memory_reflect`, so a fact another class wrote isn't extracted again as this turn's.
 - **The turn before** is context only if both turns have the same known origin. Otherwise a pronoun could pull another class's detail into this turn's fact.
 
-**Residual.** The rows don't show a class that changed and changed back within one turn, or in the moment between a stage loading its profile and writing its prompt. What the turn read as the other class then takes the label its rows agree on.
+**Residual.** The rows don't show a class that changed and changed back within one turn, or in the moment between a stage loading its profile and writing its prompt. What the turn read as the other class then takes the label its rows agree on. And words are labelled when a turn writes them, not when they were first sent or produced, so a class changed in between labels them with the later one:
+
+- A message that waited, or is answered again after its turn failed.
+- A stage's output, handed to the next stage of a pipeline that waited at a gate.
 
 ### Beyond memory `[confirmed]`
 
