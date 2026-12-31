@@ -175,7 +175,7 @@ pending_memories (
 )
 ```
 
-- **Freshness.** A live retain isn't searchable from another conversation until a drain runs: at the next idle, an hour after a reply by default (`SESSION_IDLE_TIMEOUT_MINUTES`), or on `/reflect`. In its own conversation the fact is in context already. Rows are per user, so they survive `/reset`, and any of the user's fires takes them, at most 100 at a time. A scheduled skill's row waits for the user's next idle, however long.
+- **Freshness.** A live retain isn't searchable from another conversation until a drain runs: at the next idle, an hour after a reply by default (`SESSION_IDLE_TIMEOUT_MINUTES`), or on `/reflect`. In its own conversation the fact is in context already. Rows are per user, so they survive `/reset`, and any of the user's fires takes them, at most 100 at a time. A scheduled skill's row waits for the user's next fire, however long.
 - **Which fires drain.** A private profile's fire doesn't. A third-party profile's takes only the rows its own profile staged that no rule of the user's binds.
 - **Rules withhold a row.** A `live_retain` or `skill` row is classified under the live `memory`-category rules its staging profile sees ("Don't save anything about my health"). A withheld one is deleted without a retain and counted ([evolution.md](evolution.md#observer-and-consolidation-confirmed) → Observer and Consolidation).
 - **A failed classification** leaves the row pending for the next fire, with no count: an outage reads as a drain of 0.
@@ -286,7 +286,7 @@ Letta attaches shared and private blocks to agents, and Claude's projects each h
 
 ## Observer Pattern (Post-Conversation Extraction) `[confirmed]`
 
-The Observer extracts facts after a conversation goes idle rather than leaving it to the agent, after Mastra's approach (94.87% on LongMemEval). [observation.md](observation.md) says how a fire walks the turns and [how far it reads](observation.md#how-far-a-fire-reads-confirmed): **the turns past a fire's cap wait for the conversation's next idle fire, which an ended conversation never gets.**
+The Observer extracts facts after a conversation goes idle rather than leaving it to the agent, after Mastra's approach (94.87% on LongMemEval). [observation.md](observation.md) says how a fire walks the turns and [how far it reads](observation.md#how-far-a-fire-reads-confirmed): follow-up fires take the turns past a fire's cap, within a chain and a daily budget.
 
 ### Memory Extraction `[confirmed]`
 

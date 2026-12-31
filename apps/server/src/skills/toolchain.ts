@@ -21,9 +21,10 @@ export const SKILLS_CHECK_COMMAND = "uv run --locked --group dev .cogmo/verify";
 
 /**
  * uv's cache and Python in the directory the stage session fills and the suite
- * session, which has no network, reads. A managed Python alone, since the two
- * sessions share no other. Copied, not hard-linked, since the cache and the tree
- * are separate mounts: uv warns of each failed link in the output a fix pass reads.
+ * session, which has no network, reads. A managed Python alone, so both run the
+ * release the pinned uv picks, whatever Python the task image has. Copied, not
+ * hard-linked, since the cache and the tree are separate mounts: uv warns of each
+ * failed link in the output a fix pass reads.
  */
 const VERIFY_UV_ENV =
   'export UV_CACHE_DIR="$COGMO_VERIFY_CACHE/uv" UV_PYTHON_INSTALL_DIR="$COGMO_VERIFY_CACHE/python" UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy';

@@ -185,7 +185,7 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 `runObserver` (`observer.ts`) is one pure sequence over the fire's steps. Two callers run it:
 
 - **`conversation/idle`** and **`observer/backlog`** start `observerWorkflow`, as the functions `observer` and `observer-backlog`, on one lane of one run per conversation, each step an activity with 2 attempts. Database steps time out after 1 minute, model and Hindsight steps after 15, heartbeating every 10 seconds under a one-minute timeout. `runId` is the workflow id.
-- **`/reflect`** (`trigger-reflection.ts`) calls each step once, in-process and beside the lane, with a fresh uuid as `runId`. A step that throws reaches the user who asked and counts nothing; a failure the turn caused is [counted](#which-failures-count) as on idle.
+- **`/reflect`** (`trigger-reflection.ts`) calls each step once, in-process and beside the lane, with a fresh uuid as `runId`. A step that throws ends the fire, counts nothing and is only logged, so the user gets no answer (`todo.md`); a failure the turn caused is [counted](#which-failures-count) as on idle.
 
 | | Step | What it does |
 |-|-|-|
@@ -195,8 +195,8 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 | 4 | `consolidateCorrectionRules` | Only when the last applied turn saw more than 20 live learned rules |
 | 5 | `discoverMemoryTurns` | Releases held turns, then discovers and plans `pending` and `extracted` ones |
 | 6 | `observeMemoryTurn`, per planned turn | Holds, skips or extracts; then retains, outside any transaction, waiting at most two minutes. The wait ends and the request goes on, so Hindsight can still accept a retain the fire reported as `retain_unavailable`; the re-send names the same documents |
-| 7 | `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The [drain](memory.md#live-retains-via-staging-confirmed) of at most 100 staged rows. Each step re-reads its rows by id |
-| 8 | `recordObserverEvent` | The [audit row](evolution.md#audit-log--manual-trigger-confirmed), unless nothing was planned or staged and no phase failed (`nothing_new`). It is keyed on the workflow's execution, `<workflowId>@<runId>`, since a rebuilt Temporal can start a workflow id again |
+| 7 | `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The [drain](memory.md#live-retains-via-staging-confirmed) of at most 100 staged rows. Classifying and retaining re-read their rows by id |
+| 8 | `recordObserverEvent` | The [audit row](evolution.md#audit-log--manual-trigger-confirmed), unless nothing was planned or staged, no phase failed and the follow-up verdict is `none` (`nothing_new`). It is keyed on the workflow's execution, `<workflowId>@<runId>`, since a rebuilt Temporal can start a workflow id again |
 | 9 | The [follow-up](#follow-ups-confirmed)'s send | After the audit row, so the next fire's daily budget counts this one |
 
 `recordObservationAttempt` runs after a turn's step that failed for good for a [counted](#which-failures-count) reason.
@@ -321,7 +321,7 @@ Residuals:
 
 | Crash or retry point | Resulting state | Why it is safe, or the residual |
 |-|-|-|
-| The audit row commits, then the worker dies before the follow-up is sent | The row | The workflow resumes at `emit`, which is retried until Temporal takes it. Under `/reflect` a send that fails is logged and named in the reply, though the row still says `immediate`, and the turns wait for the next idle fire |
+| The audit row commits, then the worker dies before the follow-up is sent | The row | The workflow resumes at `emit`, which is retried until Temporal takes it. Under `/reflect` a send that fails is logged and named in the reply, though the row still names the follow-up, and the turns wait for the next idle fire |
 | `observer-backlog-delay` is terminated in its sleep, or its send is repeated | Unchanged | Terminated, it sends no follow-up: the next turn's idle fire, a `/reflect` or a catch-up resumes. A repeated send has the same event id and starts nothing while Temporal retains the run it started; after that, the extra fire only moves rows still open |
 | A deploy finds a fire open from before follow-ups existed | The run finishes without one | Its `emit` is behind `patched("observer-follow-ups")` |
 

@@ -1162,7 +1162,7 @@ A repo must be registered before Cogmo works on it, in Telegram with `/repo add`
 
 ## Base Image `[confirmed]`
 
-`cogmo/devbase` is the image of a task whose repo stores none, which is every repo `/repo add` registers (`COGMO_DEVBASE_IMAGE`; by default the release's published build, or `latest` outside a release image): Node 26 with pnpm, Python 3.12 with uv, git, gh, ripgrep, fd, jq, curl, and the Claude Code CLI, run by the non-root user `vscode` (uid 1000). It has no Codex, Go or Rust.
+`cogmo/devbase` is the image of a task whose repo stores none, which is every repo `/repo add` registers (`COGMO_DEVBASE_IMAGE`; by default the release's published build, or `latest` outside a release image): Ubuntu 26.04 with Node 26 and pnpm, Python 3.14 and uv, git, fd, jq, curl, and the Claude Code CLI, run by the non-root user `vscode` (uid 1000). It has no Codex, Go or Rust.
 
 - A task can't install system packages: `no-new-privileges` blocks `sudo`. A deployment whose repos need more sets `COGMO_DEVBASE_IMAGE` to an image that has them.
 - The pins (`claude`, npm, pnpm, uv) live in `docker-bake.hcl` alone; the Dockerfile's ARGs have no defaults, and `docker-bake.integration.test.ts` holds the two together.

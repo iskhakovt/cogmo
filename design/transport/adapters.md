@@ -101,7 +101,7 @@ interface ChannelActions {
 | `post_coding_failure` | Posts a coding task's failure | [coding-delegation.md](../coding-delegation.md) |
 | `post_skill_deploy_outcome` | Posts how a skill's register ended | [skills-deploy.md](../skills-deploy.md#notifications-and-undo) |
 | `post_skill_draft_card` | Asks a draft's owner to decide | [skill-drafts.md](../skill-drafts.md) |
-| `post_skill_result` | Posts what a scheduled skill returned. The one kind every channel performs: a message on Telegram, a notice on Direct's feed (`unsupported` for a session with no client), a history frame to web tabs, `posted` even with none open | [skills-runs.md](../skills-runs.md#scheduled-results-confirmed) |
+| `post_skill_result` | Posts what a scheduled skill returned. The one kind every channel performs: a message on Telegram, a notice on Direct's feed (`unsupported` for an address that isn't a client's, `post_failed` for a client that is gone or revoked), a history frame to web tabs, `posted` even with none open | [skills-runs.md](../skills-runs.md#scheduled-results-confirmed) |
 
 - **Actions and verdicts are plain data**, so an adapter in another process could take them over RPC. The port parses an action before the adapter sees it.
 - **The answer** is `performed` with the kind and its outcome, `unsupported` (also for an adapter with no `act`), or `no_channel` when none runs for the id. An answer for another kind is a bug, and the port throws.

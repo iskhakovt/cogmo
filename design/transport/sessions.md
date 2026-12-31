@@ -121,9 +121,10 @@ send prompt, persist boundary_pending, announce boundary/pending (best effort)
 
 Any message the user sends during a hold joins its buffer. Resolving drains the buffer into `inbound_messages` in arrival order, and owes one `inbound/arrived` per row and the hold's `conversation/boundary/resolved` in the same transaction ([owed-events.md](../owed-events.md)).
 
-**Known gaps in a hold** (`todo.md` has the second and third):
+The adapter attaches the keyboard after the hold commits. If that edit fails, the hold keeps the message and the adapter resolves it as a fresh chat at once (`prompt_failed`); if that fails too, its timeout does.
 
-- The adapter attaches the keyboard after the hold commits. If that edit fails, it deletes the prompt and sends the message on into a new conversation, but the hold stays open with the same message in its buffer. Later messages join the hold, and the waiter then opens another conversation and drains the first message a second time.
+**Known gaps in a hold** (`todo.md`):
+
 - An append that races the resolve updates no row, and its message is lost.
 - A `/sessions` button tapped during a hold doesn't resolve it, so the timeout supersedes the session it resumed.
 
