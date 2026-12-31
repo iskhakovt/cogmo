@@ -254,7 +254,7 @@ describe("handleMcp", () => {
       ),
     );
     expect(reply.mock.calls).toEqual([
-      [expect.stringContaining("`cogmo mcp approve github create_pr` on the server")],
+      [expect.stringContaining("\ncogmo mcp approve github create_pr")],
     ]);
   });
 

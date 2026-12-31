@@ -5,9 +5,13 @@ import { match } from "ts-pattern";
 import type { AgentStore, Profile } from "../agent/store/index.js";
 import { secretNamesOf } from "../mcp/config.js";
 import { type MarkServerPrivateDeps, markServerPrivate } from "../mcp/mark-server-private.js";
-import { type ReviewToolChangeDeps, reviewToolChange } from "../mcp/review-tool-change.js";
+import {
+  type ReviewToolChangeDeps,
+  reviewToolChange,
+  reviewToolChangeCommand,
+} from "../mcp/review-tool-change.js";
 import { type TrustServerDeps, trustServer } from "../mcp/trust-server.js";
-import { identifier, optionalOption } from "./args.js";
+import { identifier, optionalOption, text } from "./args.js";
 import type { CliIo, LoadDeps } from "./run.js";
 
 export interface McpCliDeps extends MarkServerPrivateDeps {
@@ -59,7 +63,8 @@ export function mcpCli(io: CliIo, loadDeps: LoadDeps<McpCliDeps>) {
             description: "The name given to /mcp add.",
           }),
           tool: positional({
-            type: identifier("tool"),
+            // A server may name a tool with a leading `-`, given after `--`.
+            type: text,
             displayName: "tool",
             description: "The tool, as /mcp pending names it.",
           }),
@@ -152,7 +157,7 @@ async function approveChange(
           );
           for (const change of changes) io.out(change);
           io.out(
-            `To approve it: cogmo mcp approve ${server} ${JSON.stringify(tool)} --revision ${schemaHash}`,
+            `To approve it: ${reviewToolChangeCommand({ serverName: server, toolName: tool, revision: schemaHash })}`,
           );
         })
         .exhaustive();

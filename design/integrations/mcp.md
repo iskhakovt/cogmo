@@ -46,7 +46,7 @@ The model is offered the pin: `resolveTools` builds each tool from `schema_snaps
 
 Approval, and the check before a call, read every page of `tools/list`. A list longer than 100 pages fails either with that reason.
 
-Nor does the changed tool run. Before each call, `checkToolDefinition` (`src/mcp/tool-definitions.ts`) lists the server's tools in the call's session and holds them against the pins, so a call costs one request more. Any approved or pending tool listed under another definition is pinned as `pending` with that definition, the last approved one kept in `approved_snapshot`; the server's other tools keep working. Then:
+Nor does the changed tool run. Before each call, `checkToolDefinition` (`src/mcp/tool-definitions.ts`) lists the server's tools in the call's session and holds them against the pins, so a call costs one request more for each page of the listing. Any approved or pending tool listed under another definition is pinned as `pending` with that definition, the last approved one kept in `approved_snapshot`; the server's other tools keep working. Then:
 
 | The tool called | The call |
 |-|-|
@@ -58,7 +58,7 @@ Nor does the changed tool run. Before each call, `checkToolDefinition` (`src/mcp
 
 A change the server announces (`tools/list_changed`) during the listing starts it over, twice at most. Cancelling the call cancels the listing. A tool whose definition holds what `jsonb` can't, NUL or a lone surrogate, counts as not listed.
 
-A tool that loses its approval this way is also named to the owner, once, in the chats of the conversation that called, as a `post_notice` ([adapters.md](../transport/adapters.md) → Channel actions): in a scheduled turn or a pipeline stage nobody may read what the model says of it. It says no more until the tool is approved again, however often its definition changes meanwhile. `[residual]` The post is tried once. A conversation with no chat that takes a notice, and a crash after the commit, leave the log's warning and `/mcp pending`.
+A tool that loses its approval this way is also named to the owner, once, in the chats of the conversation that called, as a `post_notice` ([adapters.md](../transport/adapters.md) → Channel actions): in a scheduled turn or a pipeline stage nobody may read what the model says of it. It says no more until the tool is approved again, however often its definition changes meanwhile. `[residual]` The post is tried once. A conversation with no chat that takes a notice leaves the log's warning and `/mcp pending`; a crash right after the commit may leave only `/mcp pending`.
 
 | Approval | Guard | Does |
 |-|-|-|

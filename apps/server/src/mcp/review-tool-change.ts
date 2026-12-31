@@ -6,6 +6,24 @@ import { describeToolChange } from "./approval.js";
 import type { UnknownServer } from "./mark-server-private.js";
 import type { McpStore } from "./store/index.js";
 
+/**
+ * The command that shows a tool's change, or approves the revision it printed.
+ * The server chose the tool's name, so one that is more than a plain word is
+ * quoted for the shell, and kept from reading as a flag.
+ */
+export function reviewToolChangeCommand(args: {
+  serverName: string;
+  toolName: string;
+  revision?: string;
+}): string {
+  const { serverName, toolName, revision } = args;
+  const flag = revision === undefined ? "" : ` --revision ${revision}`;
+  const name = /^\w[\w.-]*$/.test(toolName)
+    ? `${serverName} ${toolName}`
+    : `-- ${serverName} '${toolName.replaceAll("'", "'\\''")}'`;
+  return `cogmo mcp approve${flag} ${name}`;
+}
+
 export interface ReviewToolChangeDeps {
   runInTx: Transactor;
   mcpStore: Pick<McpStore, "listServers" | "getToolPin" | "approveTool">;

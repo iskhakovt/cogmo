@@ -396,9 +396,10 @@ export class DrizzleMcpStore implements McpStore {
           ),
         );
     }
-    return changed
-      .filter(({ pin }) => pin.approvalStatus === "approved")
-      .map(({ pin }) => pin.toolName);
+    // Pages that overlap list a tool twice.
+    return R.unique(
+      changed.filter(({ pin }) => pin.approvalStatus === "approved").map(({ pin }) => pin.toolName),
+    );
   }
 
   async deleteToolPin(tx: Transaction, serverId: string, toolName: string): Promise<void> {

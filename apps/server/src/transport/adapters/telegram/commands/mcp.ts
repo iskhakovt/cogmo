@@ -8,6 +8,7 @@ import {
   SERVER_NAME_RE,
 } from "../../../../mcp/config.js";
 import { describeUntrustedStdio } from "../../../../mcp/errors.js";
+import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
 import { buildMcpToolKeyboard } from "../../../../mcp/tool-keyboard.js";
 import { truncate } from "../../../../util/string.js";
 import type { Transport } from "../../../transport.js";
@@ -285,7 +286,7 @@ async function replyToolChange(
   ]);
   if (messages.length > MAX_CHANGE_MESSAGES) {
     await ctx.reply(
-      `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. \`cogmo mcp approve ${serverName} ${tool.toolName}\` on the server shows it all and approves it.`,
+      `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${reviewToolChangeCommand({ serverName, toolName: tool.toolName })}`,
     );
     return;
   }

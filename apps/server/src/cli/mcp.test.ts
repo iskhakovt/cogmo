@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import type { McpToolPin } from "../mcp/config.js";
+import { expectDefined } from "../test/assertions.js";
 import {
   captureIo,
   fakeRunInTx,
@@ -176,7 +178,7 @@ describe("mcpCli approve", () => {
     const { run, mcpStore, out } = pinned(PIN);
     expect(await run("approve", "mail", "send")).toBe(0);
     expect(out.join("\n")).toContain(PIN.schemaSnapshot.description);
-    expect(out.at(-1)).toBe(`To approve it: cogmo mcp approve mail "send" --revision ${HASH}`);
+    expect(out.at(-1)).toBe(`To approve it: cogmo mcp approve --revision ${HASH} mail send`);
     expect(mcpStore.approveTool).not.toHaveBeenCalled();
   });
 
@@ -188,6 +190,18 @@ describe("mcpCli approve", () => {
       revision: HASH,
     });
     expect(out).toEqual(['Tool "mail.send" approved.']);
+  });
+
+  it("prints a command that keeps an odd name whole, and takes it", async () => {
+    const { run, mcpStore, out } = pinned(PIN);
+    const odd = "-it's $HOME";
+    expect(await run("approve", "--", "mail", odd)).toBe(0);
+    expect(mcpStore.getToolPin).toHaveBeenCalledWith(expect.anything(), MAIL.id, odd);
+    const command = expectDefined(out.at(-1), "command").replace("To approve it: cogmo mcp ", "");
+    const argv = execFileSync("sh", ["-c", `printf '%s\\n' ${command}`], { encoding: "utf8" });
+    expect(argv.trimEnd().split("\n")).toEqual([
+      ...["approve", "--revision", HASH, "--", "mail", odd],
+    ]);
   });
 
   it("refuses another revision, a part of this one included", async () => {

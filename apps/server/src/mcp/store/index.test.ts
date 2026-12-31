@@ -345,9 +345,10 @@ describe("DrizzleMcpStore", () => {
     it("pins an approved tool's new definition as pending, beside the approved one", async () => {
       const { server } = await seedPin("approved");
 
-      expect(await tx((trx) => store.recordToolChanges(trx, server.id, changed))).toEqual([
-        "create_pr",
-      ]);
+      // Listed twice, as by pages that overlap, and named once.
+      expect(
+        await tx((trx) => store.recordToolChanges(trx, server.id, [...changed, ...changed])),
+      ).toEqual(["create_pr"]);
 
       expect(await tx((trx) => store.getToolPin(trx, server.id, "create_pr"))).toMatchObject({
         approvalStatus: "pending",
