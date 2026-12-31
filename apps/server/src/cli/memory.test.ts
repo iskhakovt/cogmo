@@ -1,0 +1,239 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectDefined } from "../test/assertions.js";
+import { captureIo, fakeRunInTx, mockAgentStore } from "../test/factories.js";
+import { FakeMemoryBank } from "../test/fake-memory-bank.js";
+import { memoryCli } from "./memory.js";
+import { EXIT_USAGE, runCli } from "./run.js";
+
+const USER = "019d0000-0000-7000-8000-000000000001";
+const OTHER = "019d0000-0000-7000-8000-000000000002";
+const CURSOR = "019d0000-0000-7000-8000-00000000000a";
+const LABELS = ["trust:first-party"];
+const TURN = `observer:turn:${CURSOR}:0`;
+
+let root: string;
+let dir: string;
+let bank: FakeMemoryBank;
+let store: ReturnType<typeof mockAgentStore>;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "memory-cli-"));
+  dir = join(root, "audit");
+  bank = new FakeMemoryBank([
+    { id: TURN, tags: LABELS, facts: [{ id: "turn-fact", text: "the secret text" }] },
+    { id: "staged", tags: LABELS, facts: [{ id: "staged-fact", source: "live_retain" }] },
+    { id: "classed", tags: [...LABELS, "profile_class:open"], facts: [{ id: "classed-fact" }] },
+  ]);
+  store = mockAgentStore({
+    listUsers: vi.fn().mockResolvedValue([{ id: USER }]),
+    listProfileClasses: vi
+      .fn()
+      .mockResolvedValue([{ name: "open", restricted: false, createdAt: new Date("2026-01-01") }]),
+    listTurnSpeakers: vi.fn().mockResolvedValue(new Map([[CURSOR, ["profile-7"]]])),
+  });
+});
+
+afterEach(() => rm(root, { recursive: true }));
+
+async function run(...argv: string[]) {
+  const { io, out, err } = captureIo();
+  let clock = Date.parse("2026-07-01T00:00:00Z");
+  const cli = memoryCli(io, async () => ({
+    runInTx: fakeRunInTx,
+    store,
+    bank,
+    now: () => new Date(clock),
+    sleep: async (ms) => {
+      clock += ms;
+      bank.tick();
+    },
+  }));
+  const code = await runCli(cli, argv, io);
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+/** The group the last audit put a document in. */
+async function groupOf(source: string): Promise<string> {
+  const { out } = await run("audit", "--dir", dir);
+  const line = out.split("\n").find((l) => l.split("\t")[5] === source && l.split("\t")[3] !== "-");
+  return expectDefined(line?.split("\t")[0], `a group of ${source}`);
+}
+
+describe("cogmo memory audit", () => {
+  it("saves the bank for the owner alone and lists groups without any text", async () => {
+    const { code, out } = await run("audit", "--dir", dir);
+
+    expect(code).toBe(0);
+    expect(out).toContain("3 documents, 3 facts");
+    expect(out).toContain("2 document(s) need a decision");
+    expect(out).toContain("profile-7");
+    expect(out).not.toContain("secret");
+    expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(dir, "inventory-1.json"))).mode & 0o777).toBe(0o600);
+    expect(bank.calls).toEqual([]);
+    expect(store.listTurnSpeakers).toHaveBeenCalledWith(expect.anything(), USER, [CURSOR]);
+  });
+
+  it("keeps every earlier inventory", async () => {
+    await run("audit", "--dir", dir);
+    const first = await readFile(join(dir, "inventory-1.json"), "utf8");
+    await run("audit", "--dir", dir);
+    expect(await readdir(dir)).toEqual(["inventory-1.json", "inventory-2.json"]);
+    expect(await readFile(join(dir, "inventory-1.json"), "utf8")).toBe(first);
+  });
+
+  it("refuses a directory others can read", async () => {
+    await mkdir(dir, { mode: 0o755 });
+    const { code, err } = await run("audit", "--dir", dir);
+    expect(code).toBe(1);
+    expect(err).toContain("chmod 700");
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("refuses a bank that is still changing", async () => {
+    bank.retain({ id: "late", tags: LABELS, facts: [] });
+    const { code, err } = await run("audit", "--dir", dir);
+    expect(code).toBe(1);
+    expect(err).toContain("Stop `cogmo serve`");
+  });
+
+  it("asks which user where there are several", async () => {
+    vi.mocked(store.listUsers).mockResolvedValue([{ id: USER }, { id: OTHER }]);
+    expect(await run("audit", "--dir", dir)).toMatchObject({
+      code: 1,
+      err: `error: there are several users, pick one with --user: ${USER}, ${OTHER}`,
+    });
+    expect((await run("audit", "--dir", dir, "--user", OTHER)).code).toBe(0);
+    expect(store.listProfileClasses).toHaveBeenCalledWith(expect.anything(), OTHER);
+  });
+});
+
+describe("cogmo memory review", () => {
+  it("lists a group's documents and writes the text to a private new file", async () => {
+    const group = await groupOf("conversation");
+
+    const { code, out } = await run("review", "--dir", dir, "--group", group);
+
+    expect(code).toBe(0);
+    expect(out).toContain(TURN);
+    expect(out).not.toContain("secret");
+    const file = join(dir, `review-${group}.txt`);
+    expect(await readFile(file, "utf8")).toContain("the secret text");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(await run("review", "--dir", dir, "--group", group)).toMatchObject({
+      code: 1,
+      err: `error: ${file} is there already`,
+    });
+  });
+
+  it.each([
+    { given: "neither a group nor a document", args: [] },
+    { given: "both", args: ["--group", "g", "--document", "d"] },
+  ])("refuses $given", async ({ args }) => {
+    expect((await run("review", "--dir", dir, ...args)).code).toBe(EXIT_USAGE);
+  });
+
+  it("says when nothing was audited, and when nothing goes by the name", async () => {
+    expect((await run("review", "--dir", dir, "--group", "g")).err).toContain("no audit in");
+    await run("audit", "--dir", dir);
+    expect((await run("review", "--dir", dir, "--group", "g")).err).toContain("no group g");
+  });
+});
+
+describe("cogmo memory decide and repair", () => {
+  it("repairs a bank once every document in doubt is decided", async () => {
+    const group = await groupOf("conversation");
+    expect((await run("repair", "--dir", dir)).err).toContain("no decision yet on 2");
+
+    const decided = await run("decide", "--dir", dir, "--group", group, "--origin", "class:open");
+    expect(decided.out).toBe("1 document(s): class:open. 1 document(s) still need a decision.");
+    await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+
+    const preview = await run("repair", "--dir", dir);
+    expect(preview).toMatchObject({ code: 0 });
+    expect(preview.out).toContain("profile_class:open\t2\t2");
+    expect(preview.out).toContain("withheld\t1\t1");
+    expect(bank.calls).toEqual([]);
+
+    const repaired = await run("repair", "--dir", dir, "--apply");
+    expect(repaired).toMatchObject({ code: 0, err: "" });
+    expect(Object.fromEntries(bank.facts.map((f) => [f.id, f.tags]))).toEqual({
+      "turn-fact": [...LABELS, "profile_class:open"],
+      "staged-fact": LABELS,
+      "classed-fact": [...LABELS, "profile_class:open"],
+    });
+    expect(JSON.parse(await readFile(join(dir, "withheld.json"), "utf8"))).toMatchObject({
+      factIds: ["staged-fact"],
+    });
+  });
+
+  it("shows a decision in the next audit", async () => {
+    await groupOf("conversation");
+    await run("decide", "--dir", dir, "--document", "staged", "--origin", "withhold");
+    const { out } = await run("audit", "--dir", dir);
+    expect(out).toContain("1 document(s) need a decision");
+    expect(out.split("\n").find((l) => l.includes("live_retain"))).toMatch(/\twithhold$/);
+  });
+
+  it.each([
+    {
+      why: "a class that doesn't exist",
+      args: ["--document", "staged", "--origin", "class:x"],
+      code: 1,
+    },
+    {
+      why: "an origin it can't read",
+      args: ["--document", "staged", "--origin", "x"],
+      code: EXIT_USAGE,
+    },
+    {
+      why: "an origin for whatever is left",
+      args: ["--undecided", "--origin", "unclassed"],
+      code: EXIT_USAGE,
+    },
+    {
+      why: "two selections",
+      args: ["--undecided", "--document", "staged", "--origin", "withhold"],
+      code: EXIT_USAGE,
+    },
+    { why: "no selection", args: ["--origin", "withhold"], code: EXIT_USAGE },
+  ])("refuses to decide $why", async ({ args, code }) => {
+    await run("audit", "--dir", dir);
+    expect((await run("decide", "--dir", dir, ...args)).code).toBe(code);
+    expect(await readdir(dir)).toEqual(["inventory-1.json"]);
+  });
+
+  it("exits nonzero and names what is wrong when the bank doesn't verify", async () => {
+    await run("audit", "--dir", dir);
+    await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+    bank.observations.push({ id: "orphan", text: "x", tags: [], sourceIds: [] });
+
+    const { code, err } = await run("repair", "--dir", dir, "--apply");
+
+    expect(code).toBe(1);
+    expect(err).toContain("observation_sources: 1 (orphan)");
+    expect(await readdir(dir)).not.toContain("withheld.json");
+  });
+
+  it("exits nonzero when Hindsight doesn't finish in time", async () => {
+    await run("audit", "--dir", dir);
+    await run("decide", "--dir", dir, "--undecided", "--origin", "withhold");
+    bank.stuck = true;
+
+    const { code, err } = await run("repair", "--dir", dir, "--apply", "--timeout-minutes", "1");
+
+    expect(code).toBe(1);
+    expect(err).toContain("1 operation(s) open, 3 fact(s) waiting, 0 failed");
+  });
+
+  it("refuses files it didn't write", async () => {
+    await run("audit", "--dir", dir);
+    await writeFile(join(dir, "decisions.jsonl"), "{}\n");
+    expect((await run("repair", "--dir", dir)).err).toContain("decisions.jsonl is not a file");
+    await writeFile(join(dir, "inventory-2.json"), "nonsense");
+    expect((await run("repair", "--dir", dir)).err).toContain("inventory-2.json is not a file");
+  });
+});

@@ -1,0 +1,350 @@
+import { describe, expect, it } from "vitest";
+import { assertKind, expectOk } from "../../test/assertions.js";
+import { FakeMemoryBank, type SeedDocument } from "../../test/fake-memory-bank.js";
+import { type Decision, decide } from "./decisions.js";
+import type { Inventory } from "./inventory.js";
+import { previewRepair, type RepairDeps, repairBank } from "./repair-bank.js";
+import { reviewDocuments } from "./review.js";
+
+const LABELS = ["network:world", "compartment:personal", "trust:first-party"];
+const CLASSES = [
+  { name: "open", restricted: false, createdAt: "2026-03-01T00:00:00.000Z" },
+  { name: "sealed", restricted: true, createdAt: "2026-04-01T00:00:00.000Z" },
+];
+const UNCLASSED = "origin:unclassed";
+const OPEN = "profile_class:open";
+const SEALED = "profile_class:sealed";
+const NOW = new Date("2026-07-01T00:00:00Z");
+
+/** A bank as the writers before the one-origin rule left it. */
+const LEGACY: ReadonlyArray<SeedDocument> = [
+  { id: "plain", tags: LABELS, facts: [{ id: "plain-1" }, { id: "plain-2" }] },
+  { id: "sealed", tags: [...LABELS, SEALED], facts: [{ id: "sealed-1" }] },
+  { id: "both", tags: [...LABELS, OPEN, SEALED], facts: [{ id: "both-1" }] },
+  { id: "gone", tags: [...LABELS, "profile_class:gone"], facts: [{ id: "gone-1" }] },
+  {
+    id: "mixed",
+    tags: [...LABELS, OPEN],
+    facts: [
+      { id: "mixed-1" },
+      { id: "mixed-2", tags: [...LABELS, SEALED] },
+      { id: "mixed-3", tags: LABELS },
+    ],
+  },
+];
+
+async function audited(bank: FakeMemoryBank): Promise<Inventory> {
+  return {
+    version: 1,
+    userId: "user-1",
+    takenAt: NOW.toISOString(),
+    classes: CLASSES,
+    speakers: {},
+    ...(await bank.read()),
+  };
+}
+
+function decisions(inventory: Inventory, origins: Record<string, string | null>): Decision[] {
+  const documents = reviewDocuments(inventory);
+  return Object.entries(origins).map(([id, origin]) =>
+    decide(
+      documents.filter((d) => d.id === id),
+      origin,
+      NOW,
+    ),
+  );
+}
+
+const DECIDED = { plain: UNCLASSED, both: SEALED, gone: null, mixed: SEALED };
+
+function setup(seed: ReadonlyArray<SeedDocument> = LEGACY) {
+  const bank = new FakeMemoryBank(seed);
+  let clock = 0;
+  const deps: RepairDeps = {
+    bank,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      bank.tick();
+    },
+    progress: () => {},
+  };
+  return { bank, deps };
+}
+
+const WAIT = { settleMs: 600_000, pollMs: 5_000 };
+
+async function legacyRepair(seed?: ReadonlyArray<SeedDocument>) {
+  const { bank, deps } = setup(seed);
+  const inventory = await audited(bank);
+  const args = {
+    audited: inventory,
+    classes: CLASSES,
+    decisions: decisions(inventory, DECIDED),
+    ...WAIT,
+  };
+  return { bank, deps, args, before: await bank.read() };
+}
+
+function tagsByFact(bank: FakeMemoryBank): Record<string, string[]> {
+  return Object.fromEntries(bank.facts.map((f) => [f.id, [...f.tags].sort()]));
+}
+
+const sorted = (...tags: string[]) => [...LABELS, ...tags].sort();
+
+const REPAIRED = {
+  "plain-1": sorted(UNCLASSED),
+  "plain-2": sorted(UNCLASSED),
+  "sealed-1": sorted(SEALED),
+  "both-1": sorted(SEALED),
+  "gone-1": sorted(),
+  "mixed-1": sorted(SEALED),
+  "mixed-2": sorted(SEALED),
+  "mixed-3": sorted(SEALED),
+};
+
+describe("repairBank", () => {
+  it("gives every fact its one decided origin and rebuilds observations from them", async () => {
+    const { bank, deps, args, before } = await legacyRepair();
+    expect(before.observations.some((o) => o.tags.length === 1)).toBe(true);
+
+    const repaired = expectOk(await repairBank(deps, args));
+
+    expect(repaired).toEqual({ relabelled: 5, withheldFactIds: ["gone-1"] });
+    expect(tagsByFact(bank)).toEqual(REPAIRED);
+    const facts = new Map(bank.facts.map((f) => [f.id, f]));
+    expect(bank.observations).not.toHaveLength(0);
+    for (const o of bank.observations) {
+      for (const id of o.sourceIds) {
+        expect([...(facts.get(id)?.tags ?? [])].sort()).toEqual([...o.tags].sort());
+      }
+    }
+  });
+
+  it("keeps every id, text and date", async () => {
+    const { bank, deps, args, before } = await legacyRepair();
+
+    expectOk(await repairBank(deps, args));
+
+    const kept = (facts: typeof before.facts) =>
+      facts.map(({ tags: _, consolidation: __, ...rest }) => rest);
+    expect(kept(bank.facts)).toEqual(kept(before.facts));
+    expect(bank.documents.map((d) => [d.id, d.createdAt])).toEqual(
+      before.documents.map((d) => [d.id, d.createdAt]),
+    );
+  });
+
+  it("changes nothing the second time", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    expectOk(await repairBank(deps, args));
+    const [after, calls] = [await bank.read(), bank.calls.length];
+
+    expect(expectOk(await repairBank(deps, args)).relabelled).toBe(0);
+
+    expect(bank.calls).toHaveLength(calls);
+    expect(await bank.read()).toEqual(after);
+  });
+
+  it("finishes from wherever an earlier run died", async () => {
+    const whole = await legacyRepair();
+    expectOk(await repairBank(whole.deps, whole.args));
+    const steps = whole.bank.calls.length;
+    expect(steps).toBeGreaterThan(5);
+
+    for (let died = 0; died < steps; died++) {
+      const { bank, deps, args } = await legacyRepair();
+      bank.beforeCall = () => {
+        if (bank.calls.length === died) throw new Error("the process died");
+      };
+      await expect(repairBank(deps, args)).rejects.toThrow("the process died");
+      bank.beforeCall = () => {};
+
+      expectOk(await repairBank(deps, args));
+      expect(tagsByFact(bank)).toEqual(REPAIRED);
+    }
+  });
+
+  it("asks again when Hindsight lost the consolidation, and when one failed", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.loseSubmissions = true;
+    bank.failing.add("plain-1");
+
+    expectOk(await repairBank(deps, args));
+
+    expect(bank.calls.filter((c) => c === "consolidate")).toHaveLength(2);
+    expect(bank.facts.every((f) => f.consolidation === "done")).toBe(true);
+  });
+
+  it("gives up on a bank that never settles, and says what is left", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.stuck = true;
+
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({
+      kind: "not_settled",
+      openOperations: 1,
+      waitingFacts: 8,
+      failedFacts: 0,
+    });
+  });
+
+  it("clears an observation that survived with other tags than its facts", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    expectOk(await repairBank(deps, args));
+    bank.observations.push({ id: "stale", text: "x", tags: [OPEN], sourceIds: ["sealed-1"] });
+
+    expectOk(await repairBank(deps, args));
+
+    expect(bank.calls).toContain("clear sealed-1");
+    expect(bank.observations.map((o) => o.id)).not.toContain("stale");
+  });
+
+  it.each([
+    { sources: "none", sourceIds: [] },
+    { sources: "one the bank doesn't hold", sourceIds: ["nowhere"] },
+  ])("fails on an observation with $sources for a source", async ({ sourceIds }) => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.observations.push({ id: "orphan", text: "x", tags: [OPEN], sourceIds });
+
+    const error = (await repairBank(deps, args))._unsafeUnwrapErr();
+
+    expect(error).toEqual({
+      kind: "not_verified",
+      issues: [{ kind: "observation_sources", id: "orphan" }],
+    });
+  });
+
+  it("fails when a fact arrives while it runs", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.beforeCall = (call) => {
+      if (call !== "relabel gone") return;
+      bank.retain({
+        id: "late",
+        tags: [...LABELS, UNCLASSED],
+        scopes: "combined",
+        facts: [{ id: "late-1" }],
+      });
+    };
+
+    const error = (await repairBank(deps, args))._unsafeUnwrapErr();
+
+    assertKind(error, "not_verified");
+    expect(error.issues).toContainEqual({ kind: "changed", id: "late-1" });
+  });
+
+  it("fails when a document it corrected is retained again under its id", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.beforeCall = (call) => {
+      if (call !== "relabel gone") return;
+      bank.retain({
+        id: "both",
+        tags: [...LABELS, OPEN],
+        scopes: "combined",
+        facts: [{ id: "both-new" }],
+      });
+    };
+
+    const error = (await repairBank(deps, args))._unsafeUnwrapErr();
+
+    assertKind(error, "not_verified");
+    expect(error.issues).toContainEqual({ kind: "fact_origin", id: "both-new" });
+  });
+});
+
+describe("previewRepair", () => {
+  it("names the documents to change and changes nothing", async () => {
+    const { bank, args, before } = await legacyRepair();
+
+    const plan = expectOk(await previewRepair({ bank }, args));
+
+    expect(plan.relabel.map((r) => r.documentId).sort()).toEqual([
+      "both",
+      "gone",
+      "mixed",
+      "plain",
+      "sealed",
+    ]);
+    expect(Object.fromEntries(plan.targets)).toEqual({ ...DECIDED, sealed: SEALED });
+    expect(await bank.read()).toEqual(before);
+  });
+
+  it("refuses while an operation is open", async () => {
+    const { bank, args } = await legacyRepair();
+    bank.retain({ id: "late", tags: LABELS, facts: [] });
+
+    expect((await previewRepair({ bank }, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
+  });
+
+  it("refuses while a document with a disputed origin is undecided", async () => {
+    const { bank, args } = await legacyRepair();
+    const some = { ...args, decisions: args.decisions.slice(0, 2) };
+
+    expect((await previewRepair({ bank }, some))._unsafeUnwrapErr()).toEqual({
+      kind: "undecided",
+      documentIds: ["gone", "mixed"],
+    });
+  });
+
+  it("refuses a decision for a class that is gone since", async () => {
+    const { bank, args } = await legacyRepair();
+    const classes = CLASSES.filter((c) => c.name !== "sealed");
+
+    const withdrawn = {
+      ...args,
+      classes,
+      decisions: [...args.decisions, ...decisions(args.audited, { sealed: SEALED })],
+    };
+
+    expect((await previewRepair({ bank }, withdrawn))._unsafeUnwrapErr()).toEqual({
+      kind: "decided_on_unknown_class",
+      documentIds: ["sealed", "both", "mixed"],
+    });
+  });
+
+  it.each([
+    {
+      change: "a document retained since",
+      by: (bank: FakeMemoryBank) => {
+        bank.retain({ id: "late", tags: LABELS, facts: [{ id: "late-1" }] });
+      },
+      ids: ["late", "late-1"],
+    },
+    {
+      change: "a fact edited since",
+      by: (bank: FakeMemoryBank) => {
+        bank.facts = bank.facts.map((f) => (f.id === "both-1" ? { ...f, text: "edited" } : f));
+      },
+      ids: ["both-1"],
+    },
+    {
+      change: "an undecided document given another origin since",
+      by: (bank: FakeMemoryBank) => {
+        bank.documents = bank.documents.map((d) =>
+          d.id === "sealed" ? { ...d, tags: [...LABELS, OPEN] } : d,
+        );
+        bank.facts = bank.facts.map((f) =>
+          f.id === "sealed-1" ? { ...f, tags: [...LABELS, OPEN] } : f,
+        );
+      },
+      ids: ["sealed", "sealed-1"],
+    },
+  ])("refuses $change", async ({ by, ids }) => {
+    const { bank, args } = await legacyRepair();
+    by(bank);
+    bank.tick();
+
+    expect((await previewRepair({ bank }, args))._unsafeUnwrapErr()).toEqual({
+      kind: "changed_since_audit",
+      ids,
+    });
+  });
+
+  it("refuses a fact without a document, which no relabel reaches", async () => {
+    const { bank, args } = await legacyRepair();
+    bank.facts = bank.facts.map((f) => (f.id === "plain-1" ? { ...f, documentId: null } : f));
+
+    expect((await previewRepair({ bank }, args))._unsafeUnwrapErr()).toEqual({
+      kind: "facts_without_document",
+      factIds: ["plain-1"],
+    });
+  });
+});
