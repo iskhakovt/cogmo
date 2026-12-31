@@ -96,7 +96,7 @@ export function handoverWork(db: Database, tx: Transactor) {
     scheduledFor: Date,
   ): Promise<string> {
     return tx(async (trx) => {
-      const { id: taskId } = await agentStore.createScheduledTask(trx, {
+      const { id: taskId, scheduleId } = await agentStore.createScheduledTask(trx, {
         userId,
         profileId,
         kind: "recurring",
@@ -110,7 +110,7 @@ export function handoverWork(db: Database, tx: Transactor) {
         source: "wizard",
       });
       await agentStore.insertOrRecoverFire(trx, {
-        taskId,
+        scheduleId,
         scheduledFor,
         missedSlots: 0,
         expiresAt: null,

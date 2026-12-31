@@ -55,6 +55,15 @@ beforeEach(async () => {
   await db.execute(
     sql`ALTER TABLE scheduled_tasks DROP CONSTRAINT IF EXISTS chk_scheduled_tasks_lateness`,
   );
+  await db.execute(sql`
+    ALTER TABLE scheduled_tasks
+      DROP COLUMN IF EXISTS schedule_id,
+      ADD COLUMN IF NOT EXISTS kind schedule_kind NOT NULL,
+      ADD COLUMN IF NOT EXISTS cron text,
+      ADD COLUMN IF NOT EXISTS timezone text NOT NULL,
+      ADD COLUMN IF NOT EXISTS next_run_at timestamptz NOT NULL,
+      ADD COLUMN IF NOT EXISTS last_run_at timestamptz,
+      ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL`);
   await db.execute(sql`ALTER TABLE scheduled_tasks DROP COLUMN IF EXISTS lateness`);
   await db.execute(sql`ALTER TABLE scheduled_tasks DROP COLUMN IF EXISTS catchup_missed`);
   await db.execute(sql`ALTER TABLE scheduled_tasks ADD COLUMN catchup_missed boolean`);

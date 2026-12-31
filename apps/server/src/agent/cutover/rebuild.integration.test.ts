@@ -53,7 +53,7 @@ import { addProvider } from "../provider/add-provider.js";
 vi.unmock("../../temporal/task-queue.js");
 
 const { conversations, messages, modelProviders, orchestrationCutovers, pipelineRuns } = schema;
-const { profiles, scheduledTaskFires, turns } = schema;
+const { profiles, scheduledTasks, scheduleFires, turns } = schema;
 
 const CHAT = "planted-chat-61d0";
 const SECOND_CHAT = "planted-second-chat-a7f3";
@@ -245,7 +245,7 @@ async function startRun(at: Seat, stages: [Stage, ...Stage[]]): Promise<string> 
 async function owedFire(at: Seat) {
   const scheduledFor = new Date(Math.floor(Date.now() / 60_000) * 60_000);
   const taskId = await core.runInTx(async (tx) => {
-    const { id } = await core.agentStore.createScheduledTask(tx, {
+    const { id, scheduleId } = await core.agentStore.createScheduledTask(tx, {
       userId: at.userId,
       profileId: at.profileId,
       kind: "recurring",
@@ -259,7 +259,7 @@ async function owedFire(at: Seat) {
       source: "wizard",
     });
     await core.agentStore.insertOrRecoverFire(tx, {
-      taskId: id,
+      scheduleId,
       scheduledFor,
       missedSlots: 0,
       expiresAt: null,
@@ -303,9 +303,10 @@ const closed = (namespace: string, workflowIds: string[]) => async () => {
 
 async function fireStatus(database: Database, taskId: string): Promise<string> {
   const [row] = await database
-    .select()
-    .from(scheduledTaskFires)
-    .where(eq(scheduledTaskFires.taskId, taskId));
+    .select({ status: scheduleFires.status })
+    .from(scheduleFires)
+    .innerJoin(scheduledTasks, eq(scheduledTasks.scheduleId, scheduleFires.scheduleId))
+    .where(eq(scheduledTasks.id, taskId));
   return expectDefined(row, "fire").status;
 }
 
@@ -492,7 +493,7 @@ describe("a lost Temporal", { timeout: 600_000 }, () => {
     const observer = postgres(fileDatabaseUrl(), { max: 1 });
     try {
       await blocker.begin(async (sql) => {
-        await sql`LOCK TABLE scheduled_task_fires IN ACCESS EXCLUSIVE MODE`;
+        await sql`LOCK TABLE schedule_fires IN ACCESS EXCLUSIVE MODE`;
         const killed = await boot(C, fileDatabaseUrl());
         printEarlyExit(killed);
         await until(async () => {

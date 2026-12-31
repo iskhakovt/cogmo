@@ -148,7 +148,7 @@ async function askFromChat(opts: { address?: string; isPrivate?: boolean } = {})
           source: "wizard",
         });
         await agentStore.insertOrRecoverFire(trx, {
-          taskId: task.id,
+          scheduleId: task.scheduleId,
           scheduledFor,
           missedSlots: 0,
           expiresAt: null,

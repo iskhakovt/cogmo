@@ -9,8 +9,8 @@ import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { DrizzleAgentStore, type Lateness, type ScheduledTaskFire } from "../store/index.js";
-import { scheduledTaskFires } from "../store/schema.js";
+import { DrizzleAgentStore, type Lateness, type ScheduleFire } from "../store/index.js";
+import { scheduleFires } from "../store/schema.js";
 import {
   createSchedulingTickerActivities,
   type SchedulingTickerDeps,
@@ -179,7 +179,7 @@ describe("advanceDueScheduledTasks", () => {
     });
 
     expect(events).toEqual([{ taskId: task.id, scheduledFor: "2026-06-03T09:00:00.000Z" }]);
-    const fires = await db.select().from(scheduledTaskFires);
+    const fires = await db.select().from(scheduleFires);
     expect(fires).toEqual([
       expect.objectContaining({ scheduledFor: new Date("2026-06-03T09:00:00Z"), missedSlots: 2 }),
     ]);
@@ -199,7 +199,7 @@ describe("advanceDueScheduledTasks", () => {
     const events = await tick({ runInTx: tx, store, now: () => new Date("2026-06-02T09:00:00Z") });
 
     expect(events).toEqual([{ taskId: task.id, scheduledFor: "2026-06-02T09:00:00.000Z" }]);
-    expect((await db.select().from(scheduledTaskFires))[0]?.missedSlots).toBe(1);
+    expect((await db.select().from(scheduleFires))[0]?.missedSlots).toBe(1);
   });
 
   it("one-off rows fire once and flip enabled=false", async () => {
@@ -330,6 +330,7 @@ describe("advanceDueScheduledTasks", () => {
     fakeStore.lockDueScheduledTasks.mockResolvedValue([
       {
         id: "task-malformed",
+        scheduleId: "schedule-malformed",
         userId: "user-1",
         profileId: "profile-1",
         kind: "recurring",
@@ -354,8 +355,8 @@ describe("advanceDueScheduledTasks", () => {
         now: () => new Date("2026-06-01T09:30:00Z"),
       }),
     ).rejects.toThrow(/kind='recurring' but cron is null/);
-    // And NEVER advances the row (the throw fires before advanceScheduledTask).
-    expect(fakeStore.advanceScheduledTask).not.toHaveBeenCalled();
+    // And NEVER advances the row (the throw fires before advanceSchedule).
+    expect(fakeStore.advanceSchedule).not.toHaveBeenCalled();
   });
 });
 
@@ -539,7 +540,7 @@ describe("advanceDueScheduledTasks's fires", () => {
   const NOW = new Date("2026-06-01T09:00:00Z");
 
   async function fireRows() {
-    return db.select().from(scheduledTaskFires);
+    return db.select().from(scheduleFires);
   }
 
   it.each([
@@ -563,7 +564,7 @@ describe("advanceDueScheduledTasks's fires", () => {
 
       expect(await fireRows()).toEqual([
         expect.objectContaining({
-          taskId: task.id,
+          scheduleId: task.scheduleId,
           scheduledFor: new Date("2026-06-01T08:00:00Z"),
           status: "owed",
           missedSlots: 0,
@@ -680,7 +681,7 @@ describe("advanceDueScheduledTasks's fires", () => {
       const { userId, profileId } = await seedUserAndProfile();
       const task = await seedRecurring(userId, profileId, { cron, nextRunAt: new Date(from) });
       await db.execute(
-        sql`UPDATE scheduled_tasks SET timezone = ${timezone} WHERE id = ${task.id}`,
+        sql`UPDATE schedules SET timezone = ${timezone} WHERE id = ${task.scheduleId}`,
       );
 
       // Forward enumeration from the cursor: every occurrence in [from, now].
@@ -745,7 +746,7 @@ describe("advanceDueScheduledTasks's fires", () => {
     const task = await seedRecurring(userId, profileId, { nextRunAt: slot });
     await tx((trx) =>
       store.insertOrRecoverFire(trx, {
-        taskId: task.id,
+        scheduleId: task.scheduleId,
         scheduledFor: slot,
         missedSlots: 0,
         expiresAt: null,
@@ -776,7 +777,7 @@ describe("advanceDueScheduledTasks's fires", () => {
       nextRunAt: new Date("2026-06-01T07:00:00Z"),
     });
     await db.execute(
-      sql`UPDATE scheduled_tasks SET timezone = 'Nowhere/Bad' WHERE id = ${broken.id}`,
+      sql`UPDATE schedules SET timezone = 'Nowhere/Bad' WHERE id = ${broken.scheduleId}`,
     );
     const other = await seedRecurring(userId, profileId, {
       nextRunAt: new Date("2026-06-01T08:00:00Z"),
@@ -822,8 +823,9 @@ describe("advanceDueScheduledTasks's fires", () => {
     const broken = await seedRecurring(userId, profileId, {
       nextRunAt: new Date("2026-06-01T07:00:00Z"),
     });
+    await db.execute(sql`UPDATE schedules SET cron = '0 25 * * *' WHERE id = ${broken.scheduleId}`);
     await db.execute(
-      sql`UPDATE scheduled_tasks SET cron = '0 25 * * *', prompt = 'Send the "daily" brief' WHERE id = ${broken.id}`,
+      sql`UPDATE scheduled_tasks SET prompt = 'Send the "daily" brief' WHERE id = ${broken.id}`,
     );
     const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
 
@@ -885,7 +887,7 @@ describe("advanceDueScheduledTasks's fires", () => {
     const broken = await seedRecurring(userId, profileId, {
       nextRunAt: new Date("2026-06-01T07:00:00Z"),
     });
-    await db.execute(sql`UPDATE scheduled_tasks SET cron = '' WHERE id = ${broken.id}`);
+    await db.execute(sql`UPDATE schedules SET cron = '' WHERE id = ${broken.scheduleId}`);
     const other = await seedRecurring(userId, profileId, {
       nextRunAt: new Date("2026-06-01T08:00:00Z"),
     });
@@ -958,8 +960,8 @@ describe("advanceDueScheduledTasks's fires", () => {
     });
     const later = new Date("2999-06-01T00:00:00Z");
     expect(await tick({ runInTx: tx, store, now: () => later })).toHaveLength(1);
-    await db.execute(sql`DELETE FROM scheduled_task_fires WHERE task_id = ${task.id}`);
-    await db.execute(sql`UPDATE scheduled_tasks SET enabled = true WHERE id = ${task.id}`);
+    await db.execute(sql`DELETE FROM schedule_fires WHERE schedule_id = ${task.scheduleId}`);
+    await db.execute(sql`UPDATE schedules SET enabled = true WHERE id = ${task.scheduleId}`);
 
     expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([]);
   });
@@ -970,7 +972,7 @@ describe("advanceDueScheduledTasks's fires", () => {
       kind: "none",
     });
     expect(await tick({ runInTx: tx, store, now: () => NOW })).toHaveLength(1);
-    await db.execute(sql`UPDATE scheduled_tasks SET enabled = true WHERE id = ${task.id}`);
+    await db.execute(sql`UPDATE schedules SET enabled = true WHERE id = ${task.scheduleId}`);
 
     expect(await tick({ runInTx: tx, store, now: () => NOW })).toEqual([]);
   });
@@ -983,7 +985,7 @@ describe("advanceDueScheduledTasks's fires", () => {
     const insert = (scheduledFor: Date, expiresAt: Date | null) =>
       tx((trx) =>
         store.insertOrRecoverFire(trx, {
-          taskId: task.id,
+          scheduleId: task.scheduleId,
           scheduledFor,
           missedSlots: 0,
           expiresAt,
@@ -999,7 +1001,7 @@ describe("advanceDueScheduledTasks's fires", () => {
 
     await tick({ runInTx: tx, store, now: () => NOW });
 
-    const byId = new Map<string, ScheduledTaskFire | undefined>();
+    const byId = new Map<string, ScheduleFire | undefined>();
     for (const { fire } of [expired, live, old, recent]) {
       byId.set(fire.id, await tx((trx) => store.getFire(trx, fire.id)));
     }

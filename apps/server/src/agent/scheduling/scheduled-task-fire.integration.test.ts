@@ -131,7 +131,7 @@ async function seed(): Promise<{ taskId: string; fireId: string }> {
       source: "wizard",
     });
     const { fire } = await agentStore.insertOrRecoverFire(tx, {
-      taskId: task.id,
+      scheduleId: task.scheduleId,
       scheduledFor: new Date(SLOT),
       missedSlots: 0,
       expiresAt: null,

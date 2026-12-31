@@ -572,7 +572,7 @@ export function buildModelCatalogRefreshRequested(requestId: string) {
 
 /**
  * One fire of a user/agent-defined scheduled task: the slot of a
- * `scheduled_task_fires` row the `scheduled-task-ticker` wrote. The fire
+ * `schedule_fires` row the `scheduled-task-ticker` wrote. The fire
  * function's admission reads the task's user, profile and prompt from the
  * row, and the fire's state from its own (design/scheduling.md → Fires).
  *
