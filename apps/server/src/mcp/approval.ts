@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { McpToolDescriptor, McpToolPin, ToolSchemaSnapshot } from "./config.js";
+import * as R from "remeda";
+import type { McpToolDescriptor, PinnedToolSnapshot, ToolSchemaSnapshot } from "./config.js";
 
 /**
  * Stable SHA-256 of `{description, inputSchema}`. Object keys are recursively
@@ -25,51 +26,49 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
-export interface PinDiff {
-  /** Tools the server now exposes but we have no pin for. */
-  added: readonly McpToolDescriptor[];
-  /** Pinned tool names the server no longer exposes. */
-  removed: readonly string[];
-  /** Tools whose description or schema changed since the pin was made. */
-  mutated: ReadonlyArray<{ tool: McpToolDescriptor; pin: McpToolPin }>;
-  /** Tools whose pin is still byte-identical to what the server reports. */
-  unchanged: readonly McpToolPin[];
+/** A listed tool as a pin holds it. */
+export function pinnedTool({
+  name,
+  description,
+  inputSchema,
+}: McpToolDescriptor): PinnedToolSnapshot {
+  const schemaSnapshot = { description, inputSchema };
+  return { toolName: name, schemaHash: hashToolSchema(schemaSnapshot), schemaSnapshot };
 }
 
 /**
- * Diff a fresh `listTools()` against persisted pins. Pure function — no DB
- * writes; the caller decides how to apply the diff (typically: upsert added
- * + mutated as `pending`, delete removed, leave unchanged alone).
+ * What differs between the approved definition and the current one, one line
+ * per value, by its path. Characters that don't show are written as escapes,
+ * so the owner sees all that the model would read. Empty when nothing differs.
  */
-export function diffPins(
-  current: readonly McpToolDescriptor[],
-  pinned: readonly McpToolPin[],
-): PinDiff {
-  const pinsByName = new Map(pinned.map((p) => [p.toolName, p]));
-  const currentByName = new Map(current.map((t) => [t.name, t]));
+export function describeToolChange(
+  approved: ToolSchemaSnapshot,
+  current: ToolSchemaSnapshot,
+): string[] {
+  return changedLines("", canonicalize(approved), canonicalize(current));
+}
 
-  const added: McpToolDescriptor[] = [];
-  const mutated: { tool: McpToolDescriptor; pin: McpToolPin }[] = [];
-  const unchanged: McpToolPin[] = [];
-
-  for (const tool of current) {
-    const pin = pinsByName.get(tool.name);
-    if (!pin) {
-      added.push(tool);
-      continue;
-    }
-    const newHash = hashToolSchema({
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-    });
-    if (newHash !== pin.schemaHash) {
-      mutated.push({ tool, pin });
-    } else {
-      unchanged.push(pin);
-    }
+function changedLines(path: string, before: unknown, after: unknown): string[] {
+  if (JSON.stringify(before) === JSON.stringify(after)) return [];
+  if (isRecord(before) && isRecord(after)) {
+    return R.unique([...Object.keys(before), ...Object.keys(after)]).flatMap((key) =>
+      changedLines(path === "" ? key : `${path}.${key}`, before[key], after[key]),
+    );
   }
+  return [`${visible(path)}\n  was: ${shown(before)}\n  now: ${shown(after)}`];
+}
 
-  const removed = pinned.filter((p) => !currentByName.has(p.toolName)).map((p) => p.toolName);
+function shown(value: unknown): string {
+  return value === undefined ? "(not there)" : visible(JSON.stringify(value));
+}
 
-  return { added, removed, mutated, unchanged };
+function visible(text: string): string {
+  return text.replace(
+    /[\p{C}\p{Default_Ignorable_Code_Point}]|(?! )\p{Z}/gu,
+    (c) => `\\u{${c.codePointAt(0)?.toString(16)}}`,
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

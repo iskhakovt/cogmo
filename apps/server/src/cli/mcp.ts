@@ -1,20 +1,23 @@
-/** `cogmo mcp <command>` — what chat commands can't change about a tool server: its private mark. */
+/** `cogmo mcp <command>` — what chat commands can't change about a tool server: its private mark, and whether a program may run. */
 
 import { command, positional, subcommands } from "cmd-ts";
+import { match } from "ts-pattern";
 import type { AgentStore, Profile } from "../agent/store/index.js";
 import { secretNamesOf } from "../mcp/config.js";
 import { type MarkServerPrivateDeps, markServerPrivate } from "../mcp/mark-server-private.js";
+import { type TrustServerDeps, trustServer } from "../mcp/trust-server.js";
 import { identifier } from "./args.js";
 import type { CliIo, LoadDeps } from "./run.js";
 
 export interface McpCliDeps extends MarkServerPrivateDeps {
   agentStore: Pick<AgentStore, "getFirstUser" | "listProfiles">;
+  mcpStore: MarkServerPrivateDeps["mcpStore"] & TrustServerDeps["mcpStore"];
 }
 
 export function mcpCli(io: CliIo, loadDeps: LoadDeps<McpCliDeps>) {
   return subcommands({
     name: "mcp",
-    description: "Keep a tool server's data to the profiles meant to have it.",
+    description: "Decide what a tool server may run and which profiles get its data.",
     cmds: {
       private: command({
         name: "private",
@@ -28,6 +31,19 @@ export function mcpCli(io: CliIo, loadDeps: LoadDeps<McpCliDeps>) {
           }),
         },
         handler: async ({ server }) => markPrivate(server, await loadDeps(), io),
+      }),
+      trust: command({
+        name: "trust",
+        description:
+          "Let a stdio server's program run with Cogmo's own rights, so it can read Cogmo's secrets. Removing the server is the only way back.",
+        args: {
+          server: positional({
+            type: identifier("server"),
+            displayName: "server",
+            description: "The name given to /mcp add.",
+          }),
+        },
+        handler: async ({ server }) => trust(server, await loadDeps(), io),
       }),
     },
   });
@@ -61,14 +77,42 @@ async function markPrivate(name: string, deps: McpCliDeps, io: CliIo): Promise<n
       return 0;
     },
     ({ known }) => {
+      io.err(unknownServer(name, known));
+      return 1;
+    },
+  );
+}
+
+async function trust(name: string, deps: McpCliDeps, io: CliIo): Promise<number> {
+  const result = await trustServer(deps, name);
+  return result.match(
+    ({ server, config, trusted }) => {
+      io.out(`Tool server "${name}" is ${trusted ? "trusted" : "already trusted"}.`);
+      io.out(`It runs: ${JSON.stringify([config.command, ...config.args])}`);
+      const secrets = secretNamesOf(config);
+      if (secrets.length > 0) io.out(`It is given: ${secrets.join(", ")}`);
+      if (server.approvalStatus !== "approved") io.out(`Next, in chat: /mcp approve ${name}`);
+      return 0;
+    },
+    (error) => {
       io.err(
-        known.length === 0
-          ? "No tool server is configured. Add one in chat with /mcp add."
-          : `No tool server named "${name}". Servers: ${known.join(", ")}`,
+        match(error)
+          .with({ kind: "unknown_server" }, ({ known }) => unknownServer(name, known))
+          .with(
+            { kind: "not_stdio" },
+            () => `Tool server "${name}" is reached over HTTP and runs nothing here to trust.`,
+          )
+          .exhaustive(),
       );
       return 1;
     },
   );
+}
+
+function unknownServer(name: string, known: ReadonlyArray<string>): string {
+  return known.length === 0
+    ? "No tool server is configured. Add one in chat with /mcp add."
+    : `No tool server named "${name}". Servers: ${known.join(", ")}`;
 }
 
 /** With ids, since an org profile and the user's own can share a name. */

@@ -8,22 +8,27 @@ import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
 import { mcpDescriptorToToolSpec } from "./adapter.js";
-import { hashToolSchema } from "./approval.js";
+import { pinnedTool } from "./approval.js";
 import { McpConnectionPool } from "./client/pool.js";
 import type { Runner } from "./client/runner.js";
 import {
   composeMcpToolName,
+  isUntrustedStdio,
   type McpServer,
   type McpServerSpec,
   type McpServerStatus,
+  type McpToolDescriptor,
+  type McpToolPin,
   validateServerName,
 } from "./config.js";
 import {
   describeMcpPoolError,
   type McpAddServerError,
   type McpApproveServerError,
+  type McpSessionEnded,
 } from "./errors.js";
-import { MCP_SERVER_NAME_CONSTRAINT, type McpStore } from "./store/index.js";
+import { MCP_SERVER_NAME_CONSTRAINT, type McpStore, type ToolApproval } from "./store/index.js";
+import { ToolDefinitions } from "./tool-definitions.js";
 
 export interface ResolveToolsParams {
   /** The turn's profile. An empty tool set surfaces no MCP tool. */
@@ -33,6 +38,7 @@ export interface ResolveToolsParams {
 }
 
 export interface McpRegistry {
+  /** Warn of approved servers that can't start. Connections are lazy, so nothing connects here. */
   start(): Promise<void>;
   stop(): Promise<void>;
   /**
@@ -58,23 +64,23 @@ export interface McpRegistry {
    * Connect, refresh the tool pin set against the server's current `listTools`
    * (added → pending; mutated → pending; removed → deleted; unchanged → keep
    * existing approval status), and flip the server's own approval to
-   * `approved`. Per-tool approval still requires `approveTool`.
+   * `approved`. Per-tool approval still requires `approveTool`. A stdio server
+   * the owner hasn't trusted is refused.
    *
    * Resets any prior `unhealthy` pool state — operator action implies the
    * intent to retry.
    */
   approveServer(id: string): Promise<Result<void, McpApproveServerError>>;
-  /**
-   * Flip a single tool to `approved`. Returns `true` if the pin existed and
-   * was updated, `false` if no pin exists for `(serverId, toolName)`. The
-   * boolean lets the operator-facing layer distinguish "approved" from
-   * "the tool name was a typo" — without it, Postgres reports a zero-row
-   * UPDATE as success and the operator gets a false-positive confirmation.
-   */
-  approveTool(serverId: string, toolName: string): Promise<boolean>;
-  /** Same not-found semantics as `approveTool`. */
+  /** A server's tool as it is pinned. */
+  getTool(serverId: string, toolName: string): Promise<McpToolPin | undefined>;
+  /** Approve the definition whose hash starts with `revision`, and no other. */
+  approveTool(params: { pinId: string; revision: string }): Promise<ToolApproval>;
+  /** Returns `false` if the server has no such tool. */
   rejectTool(serverId: string, toolName: string): Promise<boolean>;
 }
+
+/** The most a page of an approval's listing may take. */
+const LIST_TIMEOUT_MS = 60_000;
 
 export interface McpRegistryOptions {
   store: McpStore;
@@ -95,6 +101,7 @@ export class McpRegistryImpl implements McpRegistry {
   #store: McpStore;
   #runInTx: Transactor;
   #pool: McpConnectionPool;
+  #definitions: ToolDefinitions;
   #callTimeoutMs: number;
   #toolBudget: number;
 
@@ -103,6 +110,11 @@ export class McpRegistryImpl implements McpRegistry {
     this.#runInTx = opts.runInTx;
     this.#callTimeoutMs = opts.callTimeoutMs;
     this.#toolBudget = opts.toolBudget;
+    this.#definitions = new ToolDefinitions({
+      store: opts.store,
+      runInTx: opts.runInTx,
+      timeoutMs: opts.callTimeoutMs,
+    });
     this.#pool = new McpConnectionPool({
       store: opts.store,
       secrets: opts.secrets,
@@ -118,8 +130,14 @@ export class McpRegistryImpl implements McpRegistry {
   }
 
   async start(): Promise<void> {
-    // Connections are lazy; nothing to warm up. Reserved hook for future
-    // eager-connect of latency-sensitive servers.
+    const servers = await this.#runInTx((tx) => this.#store.listServers(tx));
+    const refused = servers.filter((s) => s.approvalStatus === "approved" && isUntrustedStdio(s));
+    if (refused.length > 0) {
+      logger.warn(
+        { servers: refused.map((s) => s.name) },
+        "these approved MCP servers run as programs with Cogmo's own rights and won't start until you trust each with `cogmo mcp trust <server>`",
+      );
+    }
   }
 
   async stop(): Promise<void> {
@@ -141,11 +159,8 @@ export class McpRegistryImpl implements McpRegistry {
       .map(({ server, pin }) =>
         mcpDescriptorToToolSpec({
           server,
-          descriptor: {
-            name: pin.toolName,
-            description: pin.schemaSnapshot.description,
-            inputSchema: pin.schemaSnapshot.inputSchema,
-          },
+          pin,
+          definitions: this.#definitions,
           pool: this.#pool,
           timeoutMs: this.#callTimeoutMs,
         }),
@@ -197,15 +212,19 @@ export class McpRegistryImpl implements McpRegistry {
 
     // A session of its own: the listing never runs in a conversation's.
     const session = await this.#pool.withSession(id, Symbol("approveServer"), async (connection) =>
-      ok(
+      (
         await ResultAsync.fromPromise(
-          connection.listTools(),
+          connection.listTools({ timeoutMs: LIST_TIMEOUT_MS }),
           (e): McpApproveServerError => ({
             code: "connection_failed",
             serverId: id,
             reason: describeError(e),
           }),
-        ),
+        )
+      ).match<Result<Result<readonly McpToolDescriptor[], McpApproveServerError>, McpSessionEnded>>(
+        // An ended session is listed once more, in a new one.
+        (listing) => listing.map((tools) => ok(tools)),
+        (failed) => ok(err(failed)),
       ),
     );
     const listed = session
@@ -217,6 +236,7 @@ export class McpRegistryImpl implements McpRegistry {
             code: "server_not_found",
             serverId: id,
           }))
+          .with({ code: "untrusted_stdio" }, (e) => e)
           .with(
             {
               code: P.union(
@@ -238,17 +258,7 @@ export class McpRegistryImpl implements McpRegistry {
       .andThen((tools) => tools);
     if (listed.isErr()) return err(listed.error);
 
-    const snapshots = listed.value.map((tool) => {
-      const schemaSnapshot = {
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-      };
-      return {
-        toolName: tool.name,
-        schemaHash: hashToolSchema(schemaSnapshot),
-        schemaSnapshot,
-      };
-    });
+    const snapshots = listed.value.map(pinnedTool);
 
     // One transaction: upsert all pins (preserving approved status when the
     // hash matches), delete pins for vanished tools, flip server status to
@@ -260,11 +270,15 @@ export class McpRegistryImpl implements McpRegistry {
     return ok(undefined);
   }
 
-  async approveTool(serverId: string, toolName: string): Promise<boolean> {
-    return this.#runInTx((tx) => this.#store.setToolApproval(tx, serverId, toolName, "approved"));
+  async getTool(serverId: string, toolName: string): Promise<McpToolPin | undefined> {
+    return this.#runInTx((tx) => this.#store.getToolPin(tx, serverId, toolName));
+  }
+
+  async approveTool(params: { pinId: string; revision: string }): Promise<ToolApproval> {
+    return this.#runInTx((tx) => this.#store.approveTool(tx, params));
   }
 
   async rejectTool(serverId: string, toolName: string): Promise<boolean> {
-    return this.#runInTx((tx) => this.#store.setToolApproval(tx, serverId, toolName, "rejected"));
+    return this.#runInTx((tx) => this.#store.rejectTool(tx, serverId, toolName));
   }
 }

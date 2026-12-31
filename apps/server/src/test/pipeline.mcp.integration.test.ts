@@ -10,6 +10,7 @@ import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { pinOrgProfileToCassetteModel } from "./cassette-model.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
+import { approvePinnedTool } from "./mcp.js";
 
 /**
  * LLM-driven MCP pipeline integration test. Drives the chat turn
@@ -91,7 +92,7 @@ async function seedEchoServer(): Promise<string> {
     })
   )._unsafeUnwrap();
   (await mcpRegistry.approveServer(server.id))._unsafeUnwrap();
-  await mcpRegistry.approveTool(server.id, "echo");
+  await approvePinnedTool(mcpRegistry, server.id, "echo");
   return server.id;
 }
 

@@ -103,3 +103,50 @@ describe("mcpCli private", () => {
     expect(loadDeps).not.toHaveBeenCalled();
   });
 });
+
+describe("mcpCli trust", () => {
+  const LOCAL = mcpServer({
+    name: "local",
+    approvalStatus: "pending",
+    config: {
+      transport: "stdio",
+      command: "tool-server",
+      args: ["--read only"],
+      env: { TOKEN: { kind: "secret", name: "mcp:local:token" } },
+    },
+  });
+
+  it("trusts a stdio server and says what it runs and is given", async () => {
+    const { run, mcpStore, out } = setup([]);
+    mcpStore.listServers.mockResolvedValue([LOCAL]);
+
+    expect(await run("trust", "local")).toBe(0);
+
+    expect(mcpStore.trustServer).toHaveBeenCalledWith(expect.anything(), LOCAL.id);
+    expect(out).toEqual([
+      'Tool server "local" is trusted.',
+      'It runs: ["tool-server","--read only"]',
+      "It is given: mcp:local:token",
+      "Next, in chat: /mcp approve local",
+    ]);
+  });
+
+  it("says when it was trusted already", async () => {
+    const { run, mcpStore, out } = setup([]);
+    mcpStore.listServers.mockResolvedValue([{ ...LOCAL, trusted: true }]);
+    mcpStore.trustServer.mockResolvedValue(false);
+    expect(await run("trust", "local")).toBe(0);
+    expect(out[0]).toContain("already trusted");
+  });
+
+  it("refuses a server reached over HTTP and an unknown one (exit 1)", async () => {
+    const { run, mcpStore, err } = setup([]);
+    expect(await run("trust", "mail")).toBe(1);
+    expect(await run("trust", "male")).toBe(1);
+    expect(err).toEqual([
+      expect.stringContaining("over HTTP"),
+      'No tool server named "male". Servers: mail',
+    ]);
+    expect(mcpStore.trustServer).not.toHaveBeenCalled();
+  });
+});

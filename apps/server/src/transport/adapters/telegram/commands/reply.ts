@@ -3,6 +3,7 @@
 import { match } from "ts-pattern";
 import { CORE_COMPARTMENTS } from "../../../../agent/evolution/memory-extraction-schema.js";
 import type { PipelineRunStatus } from "../../../../agent/pipeline/store/index.js";
+import { describeUntrustedStdio } from "../../../../mcp/errors.js";
 import { describeDraftStatus } from "../../../../skills/draft/describe-status.js";
 import type { TransportError } from "../../../transport.js";
 import type { InlineButton } from "../sessions-ux.js";
@@ -151,6 +152,12 @@ export function errorMessage(err: TransportError): string {
       return `Invalid MCP server config: ${err.reason}`;
     case "mcp_tool_not_found":
       return `Tool "${err.toolName}" not found on server ${shortenId(err.serverId)}.`;
+    case "mcp_tool_changed":
+      return `Tool "${err.toolName}" changed again after this message. See what changed with /mcp approve <server> ${err.toolName}.`;
+    case "mcp_tool_removed":
+      return "This tool's server was removed, or no longer lists it.";
+    case "mcp_untrusted_stdio":
+      return describeUntrustedStdio(err.name);
     case "mcp_connection_failed":
       return `MCP connection failed: ${err.reason}`;
     case "profile_class_in_use":

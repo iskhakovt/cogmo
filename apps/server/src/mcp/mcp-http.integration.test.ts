@@ -6,6 +6,7 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { approvePinnedTool } from "../test/mcp.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { HostRunner } from "./client/runner.js";
 import { McpRegistryImpl } from "./registry.js";
@@ -139,7 +140,7 @@ describe("MCP HTTP end-to-end against server-everything streamableHttp", () => {
     expect(pins.length).toBeGreaterThan(1);
     expect(pins.every((p) => p.schemaHash.length === 64)).toBe(true);
 
-    await registry.approveTool(server.id, "echo");
+    await approvePinnedTool(registry, server.id, "echo");
     const tools = await registry.resolveTools({
       profile: { toolSet: ["mcp__everything_http__*"], private: false },
     });

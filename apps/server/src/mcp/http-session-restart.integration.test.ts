@@ -12,6 +12,7 @@ import type { Database, Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { expectDefined } from "../test/assertions.js";
 import { toolCallContext } from "../test/factories.js";
+import { approvePinnedTool } from "../test/mcp.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { HostRunner } from "./client/runner.js";
 import { McpRegistryImpl } from "./registry.js";
@@ -108,7 +109,7 @@ async function visitTool(port: number) {
     await registry.addServer({ name: "visits", config, enabled: true })
   )._unsafeUnwrap();
   (await registry.approveServer(server.id))._unsafeUnwrap();
-  await registry.approveTool(server.id, "visit");
+  await approvePinnedTool(registry, server.id, "visit");
   const [tool] = await registry.resolveTools({ profile: { toolSet: ["mcp__*"], private: false } });
   const { handler } = expectDefined(tool, "visit tool");
   return async (conversationId: string, by: string) =>

@@ -1016,6 +1016,13 @@
       "when": 1798658536610,
       "tag": "0144_observer_backlog",
       "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1798676072604,
+      "tag": "0145_mcp_trust_and_changed_tools",
+      "breakpoints": true
     }
   ]
 }

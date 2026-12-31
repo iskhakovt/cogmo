@@ -292,39 +292,100 @@ describe("DrizzleMcpStore", () => {
     });
   });
 
-  describe("setToolApproval / deleteToolPin", () => {
-    it("transitions tool approval state and returns true", async () => {
+  describe("approveTool / rejectTool / recordToolChanges / deleteToolPin", () => {
+    const OLD = { description: "old", inputSchema: {} };
+    const NEW = { description: "new", inputSchema: {} };
+
+    async function seedPin(approvalStatus: "pending" | "approved" | "rejected") {
       const server = await seedServer();
-      await tx((trx) =>
+      const pin = await tx((trx) =>
         store.upsertToolPin(trx, {
           serverId: server.id,
           toolName: "create_pr",
-          schemaHash: "h",
-          schemaSnapshot: { description: "d", inputSchema: {} },
-          approvalStatus: "pending",
+          schemaHash: "aa11",
+          schemaSnapshot: OLD,
+          approvalStatus,
         }),
       );
-      const updated = await tx((trx) =>
-        store.setToolApproval(trx, server.id, "create_pr", "approved"),
-      );
-      expect(updated).toBe(true);
-      const pins = await tx((trx) => store.getToolPins(trx, server.id));
-      expect(pins.map((p) => [p.toolName, p.approvalStatus])).toEqual([["create_pr", "approved"]]);
+      return { server, pin };
+    }
+    const changed = [{ toolName: "create_pr", schemaHash: "bb22", schemaSnapshot: NEW }];
+
+    it("approves the definition a revision starts, and no other", async () => {
+      const { server, pin } = await seedPin("pending");
+      const approve = (pinId: string, revision: string) =>
+        tx((trx) => store.approveTool(trx, { pinId, revision }));
+
+      expect(await approve(pin.id, "bb")).toEqual({ kind: "stale", toolName: "create_pr" });
+      expect(await approve(server.id, "aa")).toEqual({ kind: "not_found" });
+      expect(
+        (await tx((trx) => store.getToolPin(trx, server.id, "create_pr")))?.approvalStatus,
+      ).toBe("pending");
+
+      expect(await approve(pin.id, "aa")).toEqual({ kind: "approved", toolName: "create_pr" });
+      expect(
+        (await tx((trx) => store.getToolPin(trx, server.id, "create_pr")))?.approvalStatus,
+      ).toBe("approved");
     });
 
-    it("returns false when no pin exists for the tool name", async () => {
-      const server = await seedServer();
-      const updated = await tx((trx) =>
-        store.setToolApproval(trx, server.id, "no_such_tool", "approved"),
-      );
-      expect(updated).toBe(false);
+    it("rejects a tool, and says when there is none", async () => {
+      const { server } = await seedPin("approved");
+      expect(await tx((trx) => store.rejectTool(trx, server.id, "create_pr"))).toBe(true);
+      expect(await tx((trx) => store.rejectTool(trx, server.id, "no_such_tool"))).toBe(false);
+      expect(
+        (await tx((trx) => store.getToolPin(trx, server.id, "create_pr")))?.approvalStatus,
+      ).toBe("rejected");
     });
 
-    it("returns false when the server id is unknown", async () => {
-      const updated = await tx((trx) =>
-        store.setToolApproval(trx, "00000000-0000-0000-0000-000000000000", "create_pr", "approved"),
-      );
-      expect(updated).toBe(false);
+    it("pins an approved tool's new definition as pending, beside the approved one", async () => {
+      const { server } = await seedPin("approved");
+
+      expect(await tx((trx) => store.recordToolChanges(trx, server.id, changed))).toEqual([
+        "create_pr",
+      ]);
+
+      expect(await tx((trx) => store.getToolPin(trx, server.id, "create_pr"))).toMatchObject({
+        approvalStatus: "pending",
+        schemaHash: "bb22",
+        schemaSnapshot: NEW,
+        approvedSnapshot: OLD,
+      });
+      const [status] = await tx((trx) => store.listServerStatuses(trx));
+      expect(status?.changedTools).toEqual(["create_pr"]);
+    });
+
+    it.each(["pending", "rejected"] as const)("leaves a %s tool as it is", async (status) => {
+      const { server } = await seedPin(status);
+      expect(await tx((trx) => store.recordToolChanges(trx, server.id, changed))).toEqual([]);
+      expect(await tx((trx) => store.getToolPin(trx, server.id, "create_pr"))).toMatchObject({
+        approvalStatus: status,
+        schemaHash: "aa11",
+        approvedSnapshot: null,
+      });
+    });
+
+    it("keeps what was approved across later listings, until the owner approves", async () => {
+      const { server, pin } = await seedPin("approved");
+      const list = (schemaHash: string, description: string) =>
+        tx((trx) =>
+          store.syncServerApproval(trx, {
+            serverId: server.id,
+            snapshots: [
+              {
+                toolName: "create_pr",
+                schemaHash,
+                schemaSnapshot: { description, inputSchema: {} },
+              },
+            ],
+          }),
+        );
+      const current = () => tx((trx) => store.getToolPin(trx, server.id, "create_pr"));
+      await list("bb22", "new");
+      await list("cc33", "newer");
+      expect(await current()).toMatchObject({ approvalStatus: "pending", approvedSnapshot: OLD });
+
+      await tx((trx) => store.approveTool(trx, { pinId: pin.id, revision: "cc33" }));
+      expect(await current()).toMatchObject({ approvalStatus: "approved", approvedSnapshot: null });
     });
 
     it("deletes a single pin without affecting siblings", async () => {

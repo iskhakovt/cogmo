@@ -4,7 +4,7 @@ import {
   ErrorCode,
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { externalContent } from "../agent/envelope.js";
@@ -15,12 +15,20 @@ import { describeError } from "../util/describe-error.js";
 import { loggableError } from "../util/loggable-error.js";
 import type { McpConnection } from "./client/client.js";
 import type { McpConnectionPool } from "./client/pool.js";
-import { composeMcpToolName, type McpServer, type McpToolDescriptor } from "./config.js";
+import {
+  composeMcpToolName,
+  type McpServer,
+  type PinnedToolSnapshot,
+  type ToolSchemaSnapshot,
+} from "./config.js";
 import { describeMcpPoolError, type McpPoolError, type McpSessionEnded } from "./errors.js";
+import type { DefinitionVerdict, ToolDefinitions } from "./tool-definitions.js";
 
 export interface McpToolAdapterOptions {
   server: McpServer;
-  descriptor: McpToolDescriptor;
+  /** The approved definition, which the model is offered. */
+  pin: PinnedToolSnapshot;
+  definitions: ToolDefinitions;
   pool: McpConnectionPool;
   /** Per-call timeout in ms, passed straight through to the SDK. */
   timeoutMs: number;
@@ -29,16 +37,17 @@ export interface McpToolAdapterOptions {
 /**
  * Wrap an MCP tool descriptor as a `ToolSpec` the agent loop dispatches
  * through. A call goes through its conversation's own session with the server;
- * one with no conversation gets a session for itself alone. It reaches an
+ * one with no conversation gets a session for itself alone, and only while the
+ * server still lists the approved definition. It reaches an
  * external system whose effect is unknown, so it is retried by no attempt
  * (`retry: "once"`). All the server wrote, errors included, reaches the model
  * as external content (design/agents.md → Content from Outside).
  */
 export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
   return {
-    name: composeMcpToolName(opts.server.name, opts.descriptor.name),
-    description: opts.descriptor.description,
-    inputSchema: descriptorToJsonSchema(opts.descriptor),
+    name: composeMcpToolName(opts.server.name, opts.pin.toolName),
+    description: opts.pin.schemaSnapshot.description,
+    inputSchema: toJsonSchema(opts.pin.schemaSnapshot),
     // Retry once: the server's effect is unknown and the contract has no key slot.
     retry: "once",
     requires: "any_turn",
@@ -62,9 +71,13 @@ async function callTool(
   input: Record<string, unknown>,
   ctx: ToolCallContext | undefined,
 ): Promise<Result<ToolOutcome, McpSessionEnded>> {
+  const refused = await refusedDefinition(opts, connection);
+  if (refused.isErr()) return err(refused.error);
+  if (refused.value !== null) return ok(reject(refused.value));
+  ctx?.signal.throwIfAborted();
   let result: Result<unknown, McpSessionEnded>;
   try {
-    result = await connection.callTool(opts.descriptor.name, input, {
+    result = await connection.callTool(opts.pin.toolName, input, {
       timeoutMs: opts.timeoutMs,
       ...(ctx !== undefined && { signal: ctx.signal }),
     });
@@ -79,6 +92,33 @@ async function callTool(
     throw new McpCallError(e);
   }
   return result.map(serializeCallToolResult);
+}
+
+/** Why the tool can't be called under its current definition; null when it can. */
+async function refusedDefinition(
+  { definitions, server, pin }: McpToolAdapterOptions,
+  connection: McpConnection,
+): Promise<Result<string | null, McpSessionEnded>> {
+  let verdict: Result<DefinitionVerdict, McpSessionEnded>;
+  try {
+    verdict = await definitions.check(connection, { serverId: server.id, ...pin });
+  } catch (e) {
+    logger.warn({ err: loggableError(e), serverId: server.id }, "listing MCP tools failed");
+    return ok(
+      `the tool did not run: Cogmo couldn't check that its definition is still the approved one: ${externalContent(describeError(e))}`,
+    );
+  }
+  return verdict.map((v) =>
+    match(v)
+      .with("current", () => null)
+      .with(
+        "changed",
+        () =>
+          `the tool did not run: the MCP server changed its definition since your user approved it. Tell your user, who can see what changed and approve it with /mcp approve ${server.name} ${pin.toolName}. The server's other tools still work.`,
+      )
+      .with("gone", () => "the tool did not run: the MCP server no longer lists it")
+      .exhaustive(),
+  );
 }
 
 /**
@@ -112,7 +152,15 @@ function poolFailure(error: McpPoolError): string {
         `${CALL_FAILED} the server answered 404, as if it had ended the session, and again in a new session: ${externalContent(describeError(e.error))}`,
     )
     .with(
-      { code: P.union("server_not_found", "at_capacity", "evicted", "pool_closed") },
+      {
+        code: P.union(
+          "server_not_found",
+          "untrusted_stdio",
+          "at_capacity",
+          "evicted",
+          "pool_closed",
+        ),
+      },
       describeMcpPoolError,
     )
     .exhaustive();
@@ -147,19 +195,18 @@ function isRefusedCall(e: unknown): e is McpError {
   return e instanceof McpError && REFUSED_CALL_CODES.has(e.code);
 }
 
-function descriptorToJsonSchema(descriptor: McpToolDescriptor): JsonSchema {
+function toJsonSchema({ inputSchema }: ToolSchemaSnapshot): JsonSchema {
   // MCP tool input schemas are always JSON-Schema objects per the spec.
-  // The descriptor shape preserves whatever fields the server declared
+  // The snapshot preserves whatever fields the server declared
   // (properties, required, additionalProperties, etc.) — we just enforce
   // the type discriminator.
-  const schema = descriptor.inputSchema;
   // The cast is structurally safe: `JsonSchema` is `{ type: "object";
   // [k: string]: unknown }`, the spread provides the index signature, and
   // the explicit `type: "object"` after the spread guarantees the literal
   // discriminator (TypeScript can't narrow the spread's index-signature
   // value back to the literal). Refactoring to a type guard would buy
   // nothing — the runtime invariant is the same.
-  return { ...schema, type: "object" } as JsonSchema;
+  return { ...inputSchema, type: "object" } as JsonSchema;
 }
 
 type McpContentBlock = CallToolResult["content"][number];

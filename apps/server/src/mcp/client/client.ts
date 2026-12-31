@@ -30,8 +30,13 @@ export interface McpConnection {
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<Result<unknown, McpSessionEnded>>;
-  /** Every tool the server offers, across the pages of `tools/list`. */
-  listTools(): Promise<readonly McpToolDescriptor[]>;
+  /**
+   * Every tool the server offers, across the pages of `tools/list`. Each page
+   * has `timeoutMs`.
+   */
+  listTools(opts: {
+    timeoutMs: number;
+  }): Promise<Result<readonly McpToolDescriptor[], McpSessionEnded>>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
   /** Subscribe to transport close. Returns an unsubscribe fn. */
@@ -113,12 +118,16 @@ export class SdkMcpConnection implements McpConnection {
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<Result<unknown, McpSessionEnded>> {
+    return this.#inSession(() => this.#callTool(name, input, opts));
+  }
+
+  async #inSession<T>(request: () => Promise<T>): Promise<Result<T, McpSessionEnded>> {
     if (this.#closed) throw new Error("MCP connection is closed");
     // The spec has a server answer an ended session's id with 404. Without an
     // id, a 404 is about the address.
     const inSession = this.#transport.sessionId !== undefined;
     try {
-      return ok(await this.#callTool(name, input, opts));
+      return ok(await request());
     } catch (e) {
       if (inSession && e instanceof StreamableHTTPError && e.code === 404) {
         this.#sessionEnded = true;
@@ -155,12 +164,19 @@ export class SdkMcpConnection implements McpConnection {
     }
   }
 
-  async listTools(): Promise<readonly McpToolDescriptor[]> {
-    if (this.#closed) throw new Error("MCP connection is closed");
+  async listTools(opts: {
+    timeoutMs: number;
+  }): Promise<Result<readonly McpToolDescriptor[], McpSessionEnded>> {
+    return this.#inSession(() => this.#listTools(opts.timeoutMs));
+  }
+
+  async #listTools(timeoutMs: number): Promise<readonly McpToolDescriptor[]> {
     const pages: McpToolDescriptor[][] = [];
     let cursor: string | undefined;
     while (pages.length < MAX_TOOL_PAGES) {
-      const result = await this.#client.listTools(cursor === undefined ? {} : { cursor });
+      const result = await this.#client.listTools(cursor === undefined ? {} : { cursor }, {
+        timeout: timeoutMs,
+      });
       pages.push(
         result.tools.map((t) => ({
           name: t.name,

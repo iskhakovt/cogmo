@@ -5,7 +5,7 @@ import { logger } from "../../logger.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { describeError } from "../../util/describe-error.js";
 import { loggableError } from "../../util/loggable-error.js";
-import type { McpServer } from "../config.js";
+import { isUntrustedStdio, type McpServer } from "../config.js";
 import type { McpPoolError, McpSessionEnded } from "../errors.js";
 import type { McpStore } from "../store/index.js";
 import type { McpConnection } from "./client.js";
@@ -60,6 +60,7 @@ interface ConnectFailure {
  *   once more in a new session, shared with the conversation's other calls answered so.
  * - **Idle eviction.** Each live connection has a timer, closing it once it
  *   has gone `idleEvictionMs` unused.
+ * - **Trust.** A stdio server the owner hasn't trusted is never started.
  * - **Cap.** A server has at most `maxSessionsPerServer` sessions.
  * - **Teardown.** `evict` and `close` abort in-flight connects, close what
  *   they still yield, and resolve once the connections are closed.
@@ -266,6 +267,9 @@ export class McpConnectionPool {
       (e: unknown) => err({ code: "connect_failed", error: asError(e) }),
     );
     if (found.isErr()) return err({ failure: found.error, spent: false });
+    if (isUntrustedStdio(found.value)) {
+      return err({ failure: { code: "untrusted_stdio", name: found.value.name }, spent: false });
+    }
     try {
       signal.throwIfAborted();
       return ok(await this.#runner.spawn(found.value, this.#secrets, this.#runInTx, signal));
