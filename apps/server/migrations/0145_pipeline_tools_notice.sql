@@ -9,4 +9,4 @@ WHERE ("active" OR EXISTS (SELECT 1 FROM "pipeline_runs" r
 			AND r."status" NOT IN ('completed', 'failed', 'cancelled')))
 	AND EXISTS (SELECT 1 FROM jsonb_array_elements("compiled"->'stages') s
 		WHERE s->>'kind' = 'agentic' AND (s->'tools' IS NULL
-			OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(s->'tools') t WHERE t !~ '^[A-Za-z0-9_-]+$')));
+			OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(s->'tools') t WHERE t !~ '^[A-Za-z0-9_.-]+$')));

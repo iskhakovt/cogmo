@@ -8,7 +8,7 @@
  */
 
 import { match } from "ts-pattern";
-import { DEFAULT_STAGE_TOOLS } from "./stage-tool-list.js";
+import { DEFAULT_STAGE_TOOLS, stageToolPatterns } from "./stage-tool-list.js";
 import type { PipelineDefinition, Stage, StageOutput, TimeoutAction } from "./types.js";
 
 export function renderPipelinePreview(definition: PipelineDefinition): string {
@@ -62,9 +62,11 @@ function renderStage(stage: Stage, definition: PipelineDefinition): string {
 }
 
 function renderTools(tools: Stage["tools"]): string {
-  return tools === undefined
-    ? `only reading: ${DEFAULT_STAGE_TOOLS.join(", ")}`
-    : tools.map(shown).join(", ");
+  if (tools === undefined) return `only reading: ${DEFAULT_STAGE_TOOLS.join(", ")}`;
+  const patterns = new Set(stageToolPatterns(tools));
+  return tools
+    .map((tool) => (patterns.has(tool) ? `${shown(tool)} (Cogmo's own only)` : shown(tool)))
+    .join(", ");
 }
 
 function renderOutput(output: StageOutput): string {

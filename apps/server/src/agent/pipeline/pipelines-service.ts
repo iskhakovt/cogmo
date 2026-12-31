@@ -13,7 +13,11 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
-import { activationRequest, type PipelineActivationRequest } from "./activation-request.js";
+import {
+  activationRequest,
+  loadPipelineStanding,
+  type PipelineActivationRequest,
+} from "./activation-request.js";
 import { type CompileError, compilePipeline } from "./compile.js";
 import { renderPipelinePreview } from "./preview.js";
 import {
@@ -38,7 +42,12 @@ export type PipelinesError =
   | { kind: "source_too_long"; length: number; maxLength: number }
   | { kind: "definition_cap_exceeded"; limit: number; current: number }
   | { kind: "not_found"; name: string; version?: number }
-  | { kind: "activation_not_shown"; name: string; reason: "no_channel" | "post_failed" }
+  | {
+      kind: "activation_not_shown";
+      name: string;
+      version: number;
+      reason: "no_channel" | "post_failed";
+    }
   | { kind: "not_active"; name: string }
   | { kind: "unsupported_features"; name: string; features: ReadonlyArray<string> }
   | { kind: "no_reachable_channel" }
@@ -209,12 +218,12 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
 
     async requestActivation(args) {
       const found = await deps.runInTx(async (tx) => {
-        const latest = await deps.store.getDefinitionByName(tx, deps.userId, args.name);
-        const row =
-          args.version === undefined
-            ? latest
-            : await deps.store.getDefinitionByName(tx, deps.userId, args.name, args.version);
-        return latest !== undefined && row !== undefined ? { row, latest } : null;
+        const row = await deps.store.getDefinitionByName(tx, deps.userId, args.name, args.version);
+        const standing = await loadPipelineStanding(tx, deps.store, {
+          userId: deps.userId,
+          name: args.name,
+        });
+        return row !== undefined && standing !== null ? { row, standing } : null;
       });
       if (found === null) {
         return err({
@@ -223,14 +232,14 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
           ...(args.version !== undefined && { version: args.version }),
         });
       }
-      const { row, latest } = found;
+      const { row, standing } = found;
       const { name, version } = row;
       if (row.active) return ok({ name, version, status: "already_active" as const });
-      const post = await deps.postActivation(activationRequest(row, latest.version));
+      const post = await deps.postActivation(activationRequest(row, standing));
       return match(post)
         .with("posted", () => ok({ name, version, status: "requested" as const }))
         .with("no_channel", "post_failed", (reason) =>
-          err({ kind: "activation_not_shown" as const, name, reason }),
+          err({ kind: "activation_not_shown" as const, name, version, reason }),
         )
         .exhaustive();
     },

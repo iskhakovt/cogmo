@@ -133,12 +133,12 @@ describe("activate_pipeline", () => {
   });
 
   it.each([
-    ["no_channel", "cogmo pipeline activate issue-to-pr"],
+    ["no_channel", "cogmo pipeline activate issue-to-pr --revision 2"],
     ["post_failed", "Try again"],
   ] as const)("rejects a preview nobody was shown: %s", async (reason, says) => {
     const pipelines = mock<PipelinesService>();
     pipelines.requestActivation.mockResolvedValue(
-      err({ kind: "activation_not_shown", name: "issue-to-pr", reason }),
+      err({ kind: "activation_not_shown", name: "issue-to-pr", version: 2, reason }),
     );
     const result = await activatePipelineTool.handler(
       { name: "issue-to-pr" },

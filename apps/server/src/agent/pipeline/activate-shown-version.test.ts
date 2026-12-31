@@ -41,10 +41,13 @@ const activeVersion = async (userId: string) =>
 const activate = (userId: string, { definitionId, token }: ReturnType<typeof activationRequest>) =>
   activateShownVersion({ runInTx: tx, store }, { userId, definitionId, token });
 
+/** The first version, before any is active. */
+const ONLY = { latestVersion: 1, activeVersion: null };
+
 describe("activateShownVersion", () => {
   it("activates the version shown, and again without a change", async () => {
     const userId = await createUser();
-    const shown = activationRequest(await define(userId), 1);
+    const shown = activationRequest(await define(userId), ONLY);
 
     for (const _tap of ["first", "second"]) {
       expect((await activate(userId, shown))._unsafeUnwrap()).toEqual({
@@ -57,7 +60,7 @@ describe("activateShownVersion", () => {
 
   it("refuses a preview shown before another version was defined", async () => {
     const userId = await createUser();
-    const shown = activationRequest(await define(userId), 1);
+    const shown = activationRequest(await define(userId), ONLY);
     await define(userId);
 
     expect((await activate(userId, shown))._unsafeUnwrapErr()).toEqual({
@@ -71,10 +74,25 @@ describe("activateShownVersion", () => {
     const userId = await createUser();
     const v1 = await define(userId);
     const v2 = await define(userId);
-    await activate(userId, activationRequest(v2, 2));
+    await activate(userId, activationRequest(v2, { latestVersion: 2, activeVersion: null }));
 
-    expect((await activate(userId, activationRequest(v1, 2))).isOk()).toBe(true);
+    expect(
+      (
+        await activate(userId, activationRequest(v1, { latestVersion: 2, activeVersion: 2 }))
+      ).isOk(),
+    ).toBe(true);
     expect(await activeVersion(userId)).toBe(1);
+  });
+
+  it("doesn't let an accepted tap that is delivered again undo a later activation", async () => {
+    const userId = await createUser();
+    const v1 = activationRequest(await define(userId), { latestVersion: 2, activeVersion: null });
+    const v2 = await define(userId);
+    await activate(userId, v1);
+    await activate(userId, activationRequest(v2, { latestVersion: 2, activeVersion: 1 }));
+
+    expect((await activate(userId, v1))._unsafeUnwrapErr().kind).toBe("outdated_preview");
+    expect(await activeVersion(userId)).toBe(2);
   });
 
   it("refuses a preview that reads differently from the stored definition", async () => {
@@ -82,14 +100,14 @@ describe("activateShownVersion", () => {
     const row = await define(userId);
     const other = activationRequest(
       { ...row, compiled: { ...row.compiled, stages: row.compiled.stages.slice(0, 1) } },
-      1,
+      ONLY,
     );
     expect((await activate(userId, other))._unsafeUnwrapErr().kind).toBe("outdated_preview");
     expect(await activeVersion(userId)).toBeUndefined();
   });
 
   it("finds no definition of another user", async () => {
-    const shown = activationRequest(await define(await createUser()), 1);
+    const shown = activationRequest(await define(await createUser()), ONLY);
     expect((await activate(await createUser(), shown))._unsafeUnwrapErr()).toEqual({
       kind: "not_found",
     });

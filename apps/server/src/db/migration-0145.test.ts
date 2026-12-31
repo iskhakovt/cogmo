@@ -49,7 +49,7 @@ describe("migration 0145", { timeout: 30_000 }, () => {
     await db.execute(sql`INSERT INTO users DEFAULT VALUES`);
     await store("no-list", [agentic(), gate], true);
     await store("pattern", [agentic(["web_search", "mcp__github__*"])], true);
-    await store("names", [agentic(["web_search", "mcp__my-server__do"]), gate], true);
+    await store("names", [agentic(["web_search", "mcp__my-server__do.it"]), gate], true);
     await store("inactive", [agentic()], false);
 
     await applyFirstMigrations(client, BEFORE + 1);

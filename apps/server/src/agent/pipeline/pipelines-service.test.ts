@@ -152,7 +152,9 @@ describe("pipelines service", () => {
         version: 2,
         status: "requested",
       });
-      expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(activationRequest(stored, 2));
+      expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(
+        activationRequest(stored, { latestVersion: 2, activeVersion: null }),
+      );
       expect(deps.store.activateDefinition).not.toHaveBeenCalled();
     });
 
@@ -162,10 +164,13 @@ describe("pipelines service", () => {
       deps.store.getDefinitionByName.mockImplementation(async (_tx, _user, _name, version) =>
         version === 1 ? v1 : v2,
       );
+      deps.store.getActiveDefinition.mockResolvedValue(v2);
 
       await createPipelinesService(deps).requestActivation({ name: "issue-to-pr", version: 1 });
 
-      expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(activationRequest(v1, 2));
+      expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(
+        activationRequest(v1, { latestVersion: 2, activeVersion: 2 }),
+      );
     });
 
     it("asks nothing about a version that is active", async () => {
@@ -187,6 +192,7 @@ describe("pipelines service", () => {
         expect(result._unsafeUnwrapErr()).toEqual({
           kind: "activation_not_shown",
           name: "issue-to-pr",
+          version: 1,
           reason,
         });
       },

@@ -20,8 +20,8 @@ export const pipelineToolsNotice = pgEnum("pipeline_tools_notice", ["owed", "sen
 
 /**
  * Versioned user-defined pipeline definitions (design/pipelines.md → Data
- * Model). Rows are immutable in every column except `active` — activation
- * is a status transition, like `coding_tasks.status`. The user's free text
+ * Model). Rows are immutable in every column except `active` and
+ * `tools_notice`, status transitions like `coding_tasks.status`. The user's free text
  * is the editable source; editing recompiles into a new version row.
  */
 export const pipelineDefinitions = pgTable(

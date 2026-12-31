@@ -218,7 +218,7 @@ describe("Transport.pipelines.resolveGate", () => {
 describe("Transport.pipelines.activate", () => {
   const { definition } = loaded();
   const row = { ...definition, active: false };
-  const { definitionId, token } = activationRequest(row, 1);
+  const { definitionId, token } = activationRequest(row, { latestVersion: 1, activeVersion: null });
 
   function stored() {
     const store = mock<PipelineStore>();

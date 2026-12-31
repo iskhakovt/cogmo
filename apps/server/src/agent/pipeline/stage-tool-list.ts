@@ -42,7 +42,7 @@ export function stageToolMatcher(
   return ({ name, source }) => (source === "cogmo" ? covers(name) : list.includes(name));
 }
 
-/** Entries of a stage's list that are patterns, not a tool's name. */
+/** Entries of a stage's list that are patterns, not a tool's name, which may hold a dot. */
 export function stageToolPatterns(list: ReadonlyArray<string>): string[] {
-  return list.filter((entry) => !/^[\w-]+$/.test(entry));
+  return list.filter((entry) => !/^[\w.-]+$/.test(entry));
 }

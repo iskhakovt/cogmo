@@ -46,6 +46,13 @@ describe("renderPipelinePreview", () => {
     expect(preview).toContain("Hold for the review.");
   });
 
+  it("says whose tools a pattern covers", () => {
+    const preview = renderPipelinePreview(
+      withFirstStage({ tools: ["mcp__github__*", "mcp__work__calendar.list"] }),
+    );
+    expect(preview).toContain("Tools: mcp__github__* (Cogmo's own only), mcp__work__calendar.list");
+  });
+
   it("names the tools a stage without a list gets", () => {
     const def = validPipelineDefinition();
     delete expectDefined(def.stages[0], "first stage").tools;

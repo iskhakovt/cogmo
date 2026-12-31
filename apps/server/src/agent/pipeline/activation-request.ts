@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import type { Transaction } from "../../db/index.js";
 import { UUID_PATTERN } from "../../util/uuid.js";
 import { renderPipelinePreview } from "./preview.js";
-import type { PipelineDefinitionRow } from "./store/index.js";
+import type { PipelineDefinitionRow, PipelineStore } from "./store/index.js";
 
 /**
  * The Activate button under a pipeline's preview, and the token that ties it to
@@ -25,18 +26,35 @@ export interface PipelineActivationRequest extends PipelineActivationTap {
   preview: string;
 }
 
+/** A pipeline's versions as its owner chooses between them. */
+export interface PipelineStanding {
+  latestVersion: number;
+  activeVersion: number | null;
+}
+
+export async function loadPipelineStanding(
+  tx: Transaction,
+  store: Pick<PipelineStore, "getDefinitionByName" | "getActiveDefinition">,
+  { userId, name }: { userId: string; name: string },
+): Promise<PipelineStanding | null> {
+  const latest = await store.getDefinitionByName(tx, userId, name);
+  if (latest === undefined) return null;
+  const active = await store.getActiveDefinition(tx, userId, name);
+  return { latestVersion: latest.version, activeVersion: active?.version ?? null };
+}
+
 /**
- * `latestVersion` is the newest of the pipeline's versions, this one or a later
- * one. The token is of it and of the preview's text, so it goes stale once
- * another version is defined, or this build reads the definition differently.
+ * The token is of the pipeline's standing and of the preview's text, so it goes
+ * stale once another version is defined or activated, or this build reads the
+ * definition differently.
  */
 export function activationRequest(
   row: PipelineDefinitionRow,
-  latestVersion: number,
+  { latestVersion, activeVersion }: PipelineStanding,
 ): PipelineActivationRequest {
   const preview = renderPipelinePreview(row.compiled);
   const token = createHash("sha256")
-    .update(JSON.stringify([row.id, latestVersion, preview]))
+    .update(JSON.stringify([row.id, latestVersion, activeVersion, preview]))
     .digest("hex")
     .slice(0, 16);
   return { definitionId: row.id, token, name: row.name, version: row.version, preview };

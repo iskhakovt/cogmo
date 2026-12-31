@@ -233,9 +233,9 @@ function pipelinesRejection(error: PipelinesError): ToolRejection {
       (e) =>
         `No pipeline named "${e.name}"${e.version !== undefined ? ` with version ${e.version}` : ""}. Use list_pipelines to see what exists.`,
     )
-    .with({ kind: "activation_not_shown" }, ({ name, reason }) =>
+    .with({ kind: "activation_not_shown" }, ({ name, version, reason }) =>
       reason === "no_channel"
-        ? `No chat of this conversation can show the Activate button, so "${name}" stays inactive. The user can ask again from Telegram, or activate it on the server with \`cogmo pipeline activate ${name}\`.`
+        ? `No chat of this conversation can show the Activate button, so "${name}" stays inactive. The user can ask again from Telegram, or activate it on the server with \`cogmo pipeline activate ${name} --revision ${version}\`.`
         : `The preview of "${name}" could not be sent, so the user has no Activate button. Try again.`,
     )
     .with(

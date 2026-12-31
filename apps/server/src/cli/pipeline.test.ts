@@ -129,7 +129,9 @@ describe("cogmo pipeline activate", () => {
     const shown = await cli("activate", "issue-to-pr");
     await define();
 
-    const { code, err } = await cli("activate", "issue-to-pr", "--code", codeIn(shown.out));
+    const { code, err } = await cli(
+      ...["activate", "issue-to-pr", "--revision", "1", "--code", codeIn(shown.out)],
+    );
     expect(code).toBe(1);
     expect(err).toContain("nothing was activated");
     expect(await activeVersion()).toBeUndefined();

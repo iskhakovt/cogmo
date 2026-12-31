@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { command, positional, subcommands } from "cmd-ts";
 import { match } from "ts-pattern";
 import { activateShownVersion } from "../agent/pipeline/activate-shown-version.js";
-import { activationRequest } from "../agent/pipeline/activation-request.js";
+import { activationRequest, loadPipelineStanding } from "../agent/pipeline/activation-request.js";
 import { resumePipelineRun } from "../agent/pipeline/resume-run.js";
 import type { PipelineRunStore, PipelineStore } from "../agent/pipeline/store/index.js";
 import type { Transactor } from "../db/index.js";
@@ -22,7 +22,7 @@ export interface PipelineCliDeps {
   user: { id: string };
   pipelineStore: Pick<
     PipelineStore,
-    "getDefinition" | "getDefinitionByName" | "activateDefinition"
+    "getDefinition" | "getDefinitionByName" | "getActiveDefinition" | "activateDefinition"
   >;
   pipelineRunStore: Pick<PipelineRunStore, "getRun" | "getRunWithDefinition" | "nextGateWaiter">;
   owedEventStore: Pick<OwedEventStore, "record">;
@@ -83,12 +83,9 @@ async function activate(
   io: CliIo,
 ): Promise<number> {
   const request = await runInTx(async (tx) => {
-    const latest = await store.getDefinitionByName(tx, user.id, args.name);
-    const row =
-      args.revision === undefined
-        ? latest
-        : await store.getDefinitionByName(tx, user.id, args.name, args.revision);
-    return latest && row ? activationRequest(row, latest.version) : null;
+    const row = await store.getDefinitionByName(tx, user.id, args.name, args.revision);
+    const standing = await loadPipelineStanding(tx, store, { userId: user.id, name: args.name });
+    return row && standing ? activationRequest(row, standing) : null;
   });
   if (request === null) {
     io.err(`No such version of a pipeline named "${args.name}".`);
