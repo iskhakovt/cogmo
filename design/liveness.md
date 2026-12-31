@@ -11,7 +11,7 @@ Two decisions await the owner's confirmation: cron heartbeats store nothing in P
 | Telegram adapter | Yes: polling goes down on a 401 or a setup rejection, a second poller keeps it restarting, grammY retries other `getUpdates` errors forever, and a hung handler stalls it | `telegram:polling`, one entry per channel row |
 | Cron-triggered functions | Yes: the cron just stops firing | `crons:heartbeat`, one entry per function |
 | Owed-event relay | Yes: a stopped loop or Temporal down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness-confirmed)) |
-| Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
+| Fires of scheduled tasks and skills | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
 | Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-confirmed)) |
 | Temporal workflows | Yes: the server retries a failing workflow task indefinitely, and every job behind the workflow waits | `workflows:stalled`, one entry ([Stalled workflows](#stalled-workflows-confirmed)) |
 | Skills egress proxy | Yes: a proxy that is down fails every skill's requests, and its listener retries by itself | `skills:egress`, one entry where the proxy is on ([Skills egress listener](#skills-egress-listener-confirmed)) |

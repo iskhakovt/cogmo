@@ -109,9 +109,9 @@ Each move is a conditional UPDATE that also revokes the run's egress credential.
 
 ## Cron fires `[confirmed]`
 
-`skill-cron-ticker` runs every minute. One transaction locks the due `skills` rows (`FOR UPDATE SKIP LOCKED`), advances `next_run_at` and owes one `skills/cron.fire` per row, id `<skillId>:<scheduledFor>` ([owed-events.md](owed-events.md)). `skill-cron-fire` runs each on its skill's lane, so a skill's fires never overlap. A schedule that can't be read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)). A schedule with no later occurrence fires its last one, keeps it as `next_run_at`, and the tick passes over it from then on.
+`skill-cron-ticker` runs every minute. One transaction locks the due schedules of enabled skills (`FOR UPDATE SKIP LOCKED`) and, for each, writes the fire of its latest slot, advances it and owes one `skills/cron.fire`, id `<skillId>:<scheduledFor>` ([owed-events.md](owed-events.md)). The schedule, the fire, its deadline and its claim are the scheduler's that fires prompts ([scheduling.md → Skills on this scheduler](scheduling.md#skills-on-this-scheduler-confirmed)). `skill-cron-fire` runs each on its skill's lane, so a skill's fires never overlap. A schedule that can't be read holds up no other skill, and its owner is told once ([scheduling.md](scheduling.md#unreadable-schedules)).
 
-The fire reads its run by key before it looks at the skill: a run in flight is waited out (every 5 s, heartbeating), a finished one gives its result whatever happened to the skill since. A fire with no run, or one left `executed`, meets the skill's checks. Every fire that doesn't run writes a **skip tombstone** under its key, so an attempt still preparing can't run later:
+The fire reads its run by key before it looks at the skill: a run in flight is waited out (every 5 s, heartbeating), a finished one gives its result whatever happened to the skill since. A fire with no run, or one left `executed`, meets the skill's checks. A new run's row commits with the fire's claim, which skips a fire that is too late. Every other fire that doesn't run writes a **skip tombstone** under its key, so an attempt still preparing can't run later:
 
 | `skip_reason` | When |
 |-|-|
@@ -127,15 +127,13 @@ The fire reads its run by key before it looks at the skill: a run in flight is w
 | The same after the run reached `executed` | `executed` | `[residual]` the fire skips and the row stays unfinished |
 | A skip races a stalled attempt's insert | one row per key | whichever commits first holds it; a skip that finds a run in flight waits for it instead |
 | The dispatch fails for good, or is cancelled | a tombstone, or the run's own outcome | the closing activity (`fenceSkillCronFire`) writes the tombstone, closes a run still `started` as swept, and waits out a dispatched one. On a cancel it runs in a non-cancellable scope |
-| The closing activity fails too | no tombstone | `[residual]` logged; an attempt still preparing may run |
+| The closing activity fails too | no tombstone, the fire `owed` | `[residual]` logged; an attempt still preparing may run |
 
-### Fires as rows `[proposed]`
+### A second fire `[proposed]`
 
-S12 (`todo.md`) moves scheduled skills onto the scheduler that fires prompts ([scheduling.md → Skills on this scheduler](scheduling.md#skills-on-this-scheduler-proposed)), so a skill's fire is a row and why a digest didn't run is a query. For a scheduled skill that changes:
+S12 (`todo.md`): a run that ends in a [pausing kind](#run-failures-confirmed) is fired once more.
 
-- **A late tick** fires the latest due slot and counts the earlier ones. A fire past its deadline is skipped.
-- **The fire ends when its run is inserted**, in that transaction. What follows is the run's, under the state machine above.
-- **A run that ends in a [pausing kind](#run-failures-confirmed) is fired once more.** The transaction that finishes it, the sweeper's included, inserts the slot's second fire, `attempt` 1, with the first's deadline. It is `retry_owed` until a backoff ends; the tick then owes its event, whose id gains `:retry`, or skips it as expired. Only a later slot supersedes it, since the first attempt has already dispatched its own.
+- **The transaction that finishes the run**, the sweeper's included, inserts the slot's second fire, `attempt` 1, with the first's deadline. A fire's key gains `attempt` and its states `retry_owed`, which it is in until a backoff ends; the tick then owes its event, whose id gains `:retry`, or skips it as expired. Only a later slot supersedes it, since the first attempt has already dispatched its own. A prompt's fire uses neither, since its turn pauses and resumes by itself.
 - **The second run's key** gains `:retry` too, while its `ctx.run()["key"]` is the first's, so a skill that sends it as `Idempotency-Key` repeats the first's value.
 - **A `sandbox_unavailable`** is retried within the fire, as a `wasm_packages_unavailable` that a retry can clear is.
 

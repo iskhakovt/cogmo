@@ -152,7 +152,7 @@ The agent drafts a skill, which goes live after automated checks and either a re
 - [x] Scheduled results — what a scheduled run returns is sent to its user, and the conversation's next turn knows it ([skills-runs.md](design/skills-runs.md) → Scheduled results)
 - [ ] Skill drafts, verify stage and automatic rounds (S10b)
 - [ ] Review stage (S11) — Claude Code and Codex reviewers in a read-only sandbox
-- [ ] Failure handling (S12) — scheduled skills on the scheduler that fires prompts, notifications for failed cron and event runs, one re-fire of a cron run that ended in a pausing failure, auto-disable on repeated defects, and audit views
+- [ ] Failure handling (S12) — notifications for failed cron and event runs, one re-fire of a cron run that ended in a pausing failure, auto-disable on repeated defects, and audit views
 
 ### P3.7 — Deferred (future `[research]`)
 

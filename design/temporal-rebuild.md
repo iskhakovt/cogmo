@@ -78,7 +78,7 @@ Both kinds run one list (`agent/cutover/handover-steps.ts`), in this order, over
 | 3 | **Idle timers** | `response/ready`, `response-ready-<messageId>` |
 | 4 | **Waiting inbounds** | `inbound/arrived` for each conversation's newest, `inbound-arrived-<inboundId>` |
 | 5 | **Cooldown lapses**: one consecutive failure, a waiting row, `lastErroredAt` within the bound | `conversation/cooldown/lapse-armed`, `cooldown-lapse-armed-<writeKey>`, unless `owed_events` holds it. The workflow sleeps the cooldown's length (60 s) and checks the epoch, so it wakes the rows whether the deadline is ahead or past |
-| 6 | **Scheduled fires** still `owed` | `agent/scheduled-task.fire`, `<taskId>:<slot>`; admission skips an expired one |
+| 6 | **Scheduled fires** still `owed` | `agent/scheduled-task.fire`, `<taskId>:<slot>`, or a skill's `skills/cron.fire`, `<skillId>:<slot>`; admission or the claim skips an expired one |
 | 7 | **Parked gates** | `gate(w)` → `gate(w + 1)` with its owed `pipeline/gate.pending`, w read from the listing and compared under the row's lock, so a gate that has moved on is left |
 | 8 | **Coding tasks** | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) |
 | 9 | **Running stages** | [Stages](#stages) |
@@ -188,7 +188,6 @@ The counts are taken in the transaction that writes the row, under each step's n
 | A coding task's work in `planning`, `executing`, `verifying` or `pushed` | `failed` `cutover_abandoned`, announced; its tree stays, and a `pushed` task's open PR is attached. With no coding sandbox configured, so do the tasks that would otherwise continue: `queued`, `pending_fix`, `pending_verify`, and `awaiting_approval` once approved or needing no approval |
 | A message waiting over 24 hours | `turns:open` warns, since it reads rows after the cutover from Inngest, whatever rebuilds follow; the next message or `cogmo turn wake <conversation-id>` |
 | A gate tap accepted and not resolved; a gate's keyboard published and not posted | The gate's timeout, or a tap on a keyboard that is there |
-| A skill cron fire its ticker had advanced and published | The next slot |
 | **A skill's registration** after its coding task reached `pr_open` | Until `cogmo skills register <branch>` by hand, whose schedule runs as the install's owner with the default profile, not as the task's user and profile. A skill draft's task isn't affected: the draft's workflow registers it |
 | A scheduled skill's result, published and not sent | `skill_runs` keeps the output |
 | A failure or skill deploy notice, or a boundary prompt's edit, published and not run | The row says what happened |

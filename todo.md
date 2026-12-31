@@ -129,7 +129,7 @@
 
 ### Boundaries (design/boundaries.md)
 
-Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) and Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
+Steps by letter, one PR at a time. Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
 
 - [ ] `p2` C — provider key checks out of `setup/validate.ts`, so `add-provider.ts` stops importing the wizard, and MCP answering which servers name a secret. (deep review A3)
 - [ ] `p2` D — the doubles left, one PR each:
@@ -247,7 +247,7 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 - [ ] `p2` Draft deadlines and reminders, build step 5 (design/skills-authoring.md → Build steps). A park ends the draft after 7 or 14 days, its deploy settled first (`expireDraftPark`), with `skill_drafts.end_reason`, since until then only the owner ends one. An unanswered card is posted again at a third and two thirds of its park's bound, each slot recorded on the card.
 - [ ] `p2` S12 — Failure events and audit views.
   - Skill activation (design/skills-deploy.md → Skill activation): `skills.activation`, with `disabled` its projection; enable, disable, deregister and the breaker as conditional UPDATEs; register and approve keep a disabled skill disabled unless the deploy is a Repair's, with `enabled: false` in `RegisterResult` for the toast, the CLI and the draft notification.
-  - Cron fires (step F of design/boundaries.md, after E and ahead of the rest of S12): move scheduled skills onto the scheduler that fires prompts (design/scheduling.md → Skills on this scheduler), first settling what that section lists as open, the shape above all. One re-fire after a pausing failure (design/skills-runs.md → Fires as rows).
+  - Cron fires: one re-fire after a pausing failure (design/skills-runs.md → A second fire).
   - Run failures (design/skills-runs.md → Run failures): `skills/run.failed` notifications, auto-disable, the `sandbox_unavailable` throw, `ctx_error_kind` with `CHECK ok = (error IS NULL)`, fail-closed secret audit, and the runs, run-log and activity views in the CLI and the web UI.
 - [ ] `p2` S13 — Wasm-tier pool: pre-booted single-use Pyodide children per lockfile hash, within the `max` shared with the container tier (design/skills-runtime.md → Wasm pool). Design its transitions first, extending `pool-state.ts` with each worker's tier, lockfile hash and a `booting` state: whether a booting child counts toward `max`, whether eviction can take one mid-boot, whether a container-tier waiter waits on a wasm-tier boot, and what a failed cold boot leaves.
 - [ ] `p2` Trust only the runner's error kinds from a container task, before S12's auto-disable and re-fire read them. Skill code shares the task process's stdout with the runner, so it can write its own `task_result` naming `runtime_unavailable` or `dependency_unavailable`, dodging auto-disable or earning a re-fire (design/skills-runs.md → Run failures). The relay can tell the two apart only if the runner reports on a channel skill code cannot write.

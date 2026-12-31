@@ -33,14 +33,14 @@ One primitive, `scheduled_tasks`, holds the tasks an agent creates with `schedul
 
 ### Pattern: DB-backed registry + 1-min ticker + fan-out
 
-A task is a prompt that points at a schedule, and one static Schedule runs the ticker that dispatches them.
+A task is a prompt that points at a schedule, and one static Schedule runs the ticker that dispatches them. A scheduled skill points at one too ([Skills on this scheduler](#skills-on-this-scheduler-confirmed)).
 
 ```
 schedules (                                      -- when something is due
   id              UUID v7 PK,
   kind            schedule_kind NOT NULL,        -- pgEnum: 'recurring' | 'one_off'
   cron            TEXT,                          -- nullable: only for kind='recurring'
-  timezone        TEXT NOT NULL,                 -- IANA tz, e.g. "Europe/London"
+  timezone        TEXT,                          -- IANA tz, e.g. "Europe/London"; NULL: `USER_TIMEZONE`, for a skill's
   next_run_at     TIMESTAMPTZ NOT NULL,
   last_run_at     TIMESTAMPTZ,
   last_dispatched_for TIMESTAMPTZ,               -- nullable: the highest slot dispatched; null = none yet
@@ -124,7 +124,7 @@ Residual: a process that can't see a tab's stream takes it for closed. That is `
 
 ### Fires `[confirmed]`
 
-**Unit.** A fire: one slot of one task, a `schedule_fires` row keyed `(schedule_id, scheduled_for)`. The tick writes it, one admission claims it, and every delivery of its event, duplicate, late or out of order, reads what the first one committed.
+**Unit.** A fire: one slot of one task or skill, a `schedule_fires` row keyed `(schedule_id, scheduled_for)`. The tick writes it, one admission claims it, and every delivery of its event, duplicate, late or out of order, reads what the first one committed.
 
 ```
 schedule_fires (
@@ -226,7 +226,7 @@ It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_
 A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it but a [handover to another Temporal](temporal-rebuild.md#the-steps), which records the event again for every fire still `owed` that has none on record, so not for one whose refused event hasn't been discarded; otherwise the operator does:
 
 - `cogmo schedules fires list` shows `owed` fires with their age, and the fires skipped in the last 24 hours with their reasons, so a short-period fire that failed and expired inside the warning's threshold is still seen.
-- `cogmo schedules fires retry <id>` calls the admission. An expired fire is resolved `expired` and reported, not run. A dispatched one's arrival is published by `serve`'s relay.
+- `cogmo schedules fires retry <id>` calls the admission, or for a skill owes its event again. An expired fire is resolved `expired` and reported, not run. A dispatched one's arrival is published by `serve`'s relay.
 - `cogmo schedules fires discard <id>` writes `skipped: discarded` on the fire alone, `WHERE status = 'owed'`.
 
 Neither command touches the fire's trigger in `owed_events`. A refused trigger keeps `events:owed` warning until `cogmo events owed discard`; retried there instead, it is delivered and reads whatever the fire has become.
@@ -270,6 +270,7 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 | Where a fire lands among the user's chats and tabs, one closing mid-admission included | `admit-scheduled-fire-destination.test.ts`, on PGlite |
 | The admission's verdict and write order, expiry at equality, a clock stepped back and forward | `admit-scheduled-fire.test.ts` |
 | Slot selection against forward enumeration across a DST gap and fold; a final slot; an unparseable schedule | `cron.test.ts`, `ticker.test.ts` |
+| A skill's claim, its tombstone and a skill changed under it; two claims at once | `skills/claim-fire.test.ts`, `claim-fire.integration.test.ts` |
 | Concurrent admissions, and one racing a resume, a profile switch, a new conversation, a discard and a delete | `admit-scheduled-fire.integration.test.ts`, on the real driver |
 
 #### Decisions
@@ -278,37 +279,48 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 2. **Defaults:** a recurring task's cutoff is the next occurrence with a five-minute floor. A one-off has none unless its creator sets `grace`.
 3. **`no_reachable_channel` is terminal**, even if a destination returns. A queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
 4. **Recovery of a fire nothing claims is manual**; revisit with a durable failure signal if such fires recur.
-5. **One scheduler for prompts and skills** `[proposed]` ([Skills on this scheduler](#skills-on-this-scheduler-proposed)).
+5. **One scheduler for prompts and skills** ([Skills on this scheduler](#skills-on-this-scheduler-confirmed)). A common row they both point at, rather than fires keyed on either: the schedule and its fires need neither to know what they start.
 
 Quartz, Airflow and APScheduler coalesce missed runs by default; Kubernetes, APScheduler and Temporal take a configurable deadline. A cutoff at the next occurrence is cogmo's own default.
 
-### Skills on this scheduler `[proposed]`
+### Skills on this scheduler `[confirmed]`
 
-A schedule supplies dated slots and says how late one may start. A fire records one attempt to hand a slot to what the schedule starts, a prompt or a skill. Handing over ends the fire; completion belongs to the turn or the skill run. S12 (`todo.md`) extends the scheduler above to skills, which until then have a ticker of their own and no fire rows ([skills-runs.md → Cron fires](skills-runs.md#cron-fires-confirmed)).
+A schedule supplies dated slots and says how late one may start. A fire records one attempt to hand a slot to what the schedule starts, a prompt or a skill. Handing over ends the fire; completion belongs to the turn or the skill run.
 
-**Settled by the rules above:**
+A scheduled skill points at a `schedules` row (`skills.schedule_id`), and its fires are `schedule_fires` rows. Both kinds share the slot, the missed count and the deadline (`advance-schedule.ts`), what is too late (`owed-fire.ts`), the sweep, the operator's commands and the handover's re-arm. A skill's schedule is always `recurring` with `next_occurrence`, so a late skill fires its latest slot.
 
-- Slot, missed count and deadline: [Lateness](#lateness), with `next_occurrence`.
-- An `owed` fire delivered after a later slot was dispatched is `superseded`, unless it has expired; a deploy leaves `last_dispatched_for` alone.
-- A schedule with no later occurrence fires its final slot and is disabled; the skill itself stays enabled and callable.
+| | A prompt | A skill |
+|-|-|-|
+| Tick | `scheduled-task-ticker`, which also sweeps both kinds' fires | `skill-cron-ticker`; neither tick's failure holds up the other's slots |
+| Time zone | The schedule's own | NULL: `USER_TIMEZONE` as it is at each tick. A changed one leaves `next_run_at` and moves every later slot |
+| Event | `agent/scheduled-task.fire`, `<taskId>:<slot>` | `skills/cron.fire`, `<skillId>:<slot>` |
+| Handed over by | [The admission](#admission), one short transaction that picks a chat | The claim (`skills/claim-fire.ts`), in the transaction that inserts the run under the fire's key, once its runtime is prepared. The dispatch then waits for the run, on its own skill's lane |
+| [Unreadable schedule](#unreadable-schedules) | Switched off | Left due, since it belongs to a registered version and the skill can still be called |
+| `fires retry` | Runs the admission | Owes the event again under a new id, since only `serve` runs a skill and the engine drops a repeated id within its retention |
 
-**The one addition** is a second fire of a slot after a pausing failure ([skills-runs.md → Fires as rows](skills-runs.md#fires-as-rows-proposed)), so a fire's key gains `attempt` and its states `retry_owed`. A prompt's fire uses neither, since its turn pauses and resumes by itself.
+**The claim** locks the skill's schedule and decides in this order:
 
-**Kept separate:**
+1. The skill's `git_sha` or run-as identity is not what the run was prepared from, or it has no schedule left: nothing is written, and the dispatch starts over on the skill as it is now.
+2. The fire is skipped already: no run starts.
+3. It is expired, or `superseded` at or below `last_dispatched_for`: it is skipped.
+4. Otherwise it is `dispatched`, `last_dispatched_for` is raised, and the run's row is inserted.
 
-- **The two dispatch handlers and their lanes.** A prompt's admission is one short transaction that picks a chat. A skill's dispatch prepares a runtime and waits for the run, minutes at a time, so it holds only its own skill's lane.
-- **The rule for an [unreadable schedule](#unreadable-schedules).** A skill's schedule belongs to a registered version, and the skill can still be called without it.
+A fire whose key holds a run never meets the claim: the run gives its result. An event with no fire row, from a release whose tick wrote none, gets its row in the claim, with no deadline.
 
-**Open until S12 starts:**
+- **A fire that can't run** ends `dispatched` with a [skip tombstone](skills-runs.md#cron-fires-confirmed), written in the same transaction, whose `skip_reason` says why. A fire the claim, the sweep or the operator skipped has its reason on its own row and no tombstone, so one skip has one record. A dispatch that fails for good is closed the same way, as `handler_failed`.
+- **A deploy** writes the schedule in place and switches it on, so the skill's fires and its highest dispatched slot stay. It moves `next_run_at` past a slot that is due but not yet ticked, which drops that slot. A deploy without a schedule deletes the row and its fires; an event still on its way then ends in a `not_scheduled` tombstone.
+- **A schedule with no later occurrence** fires its final slot and is switched off. The skill stays enabled and callable.
 
-- **The readers of a fire.** A skill points at a `schedules` row as a prompt does. `fires retry` and the rebuild's re-arm must tell a skill's fire from a prompt's.
-- **A fire nothing claims, or whose dispatch fails for good.** A prompt's stays `owed` for the [operator](#unresolved-fires); the workflow of a skill's failed dispatch tries to close it, as `handler_failed` when no run holds its key. One answer for both, or a redelivery for skills, under a new event id, since the engine drops a repeated one within its retention.
-- **Where a skill's own skip reasons live**, on the fire or on the run's tombstone. One skip has one record.
-- **The claim's reads.** Decide how the transaction claiming a fire and inserting a new run will verify that the schedule is still live and that the prepared version and run-as identity still match the same deployment.
-- **A slot due at a deploy.** A deploy, approval or rollback moves `next_run_at` past a slot that is due but not yet ticked, which drops it. Whether S12 keeps that is open.
-- **A changed `USER_TIMEZONE`.** A task stores its zone; a skill keeps its `next_run_at` and takes every later slot from the setting.
-- **One tick or two.** Neither kind's failure may hold up the other's slots.
-- **The upgrade:** existing skills' `next_run_at`, and events owed before fires had rows.
+| Crash point or race | State left | Why it is safe, or the residual |
+|-|-|-|
+| The dispatch dies before the claim | `owed` | The retry prepares again. A fire that passes its deadline meanwhile is expired |
+| The claim commits and its result is lost | `dispatched`, the run in flight | One transaction holds both, so the retry finds the run under the key |
+| Two attempts claim one fire | One run | The second waits for the schedule's lock and fails with `40001` on the raised `last_dispatched_for`; its retry finds the run |
+| A deploy or a disable commits before the claim | `owed` | Step 1 starts the dispatch over |
+| A discard or the sweep races the claim | One of the two | Each writes `WHERE status = 'owed'`; the later one fails with `40001` and reads the other |
+| The dispatch and its closing activity both fail | `owed`, no run | The sweep expires it; until then `fires:unresolved` warns and `fires retry` runs it |
+
+A second fire of a slot after a pausing failure is still to build ([skills-runs.md → A second fire](skills-runs.md#a-second-fire-proposed)).
 
 ### Idempotency, drift, catch-up
 
