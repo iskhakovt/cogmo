@@ -438,11 +438,12 @@ export function createConversations(
           if (outgoing?.private === true) {
             return err({ code: "private_profile_conversation" as const });
           }
-          // The present profile's class too: its turn may be running, unwritten.
-          const spoken = [
-            ...(await agentStore.listSpokenOrigins(tx, conversationId)),
-            speakerOrigin(await agentStore.getProfile(tx, conv.profileId), conv.userId),
-          ];
+          const spoken = [...(await agentStore.listSpokenOrigins(tx, conversationId))];
+          // A turn still held may write more under the present profile's class.
+          if (await agentStore.findHeldTurn(tx, conversationId)) {
+            const speaker = await agentStore.getProfile(tx, conv.profileId);
+            spoken.push(speakerOrigin(speaker, conv.userId));
+          }
           const target = await agentStore.getProfile(tx, profileId);
           const reader = {
             scope: target?.memoryScope ?? null,

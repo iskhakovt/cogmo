@@ -258,14 +258,37 @@ describe("conversations.setProfile", () => {
 
   it.each([
     // The profile left the class since.
-    { held: "under it once", spoken: [SEALED, UNCLASSED], from: OPEN, to: OPEN, moves: false },
-    { held: "under it once", spoken: [SEALED, UNCLASSED], from: OPEN, to: GRANTED, moves: true },
+    {
+      held: "under it once",
+      spoken: [SEALED, UNCLASSED],
+      turn: false,
+      from: OPEN,
+      to: OPEN,
+      moves: false,
+    },
+    {
+      held: "under it once",
+      spoken: [SEALED, UNCLASSED],
+      turn: false,
+      from: OPEN,
+      to: GRANTED,
+      moves: true,
+    },
     // A turn that hasn't written its row yet.
-    { held: "by its profile, unsaid", spoken: [], from: INSIDER, to: OPEN, moves: false },
-    { held: "by its profile, unsaid", spoken: [], from: INSIDER, to: INSIDER, moves: true },
+    { held: "by a turn", spoken: [], turn: true, from: INSIDER, to: OPEN, moves: false },
+    { held: "by a turn", spoken: [], turn: true, from: INSIDER, to: GRANTED, moves: true },
+    // Moved into the class by mistake, and nothing said since.
+    {
+      held: "without a word",
+      spoken: [UNCLASSED],
+      turn: false,
+      from: INSIDER,
+      to: OPEN,
+      moves: true,
+    },
   ] as const)(
     "moves a conversation held $held to a profile of $to.profileClass: $moves",
-    async ({ spoken, from, to, moves }) => {
+    async ({ spoken, turn, from, to, moves }) => {
       const profiles = new Map<string, object>([
         ["p-from", { id: "p-from", userId: "user-1", private: false, ...from }],
         ["p-to", { id: "p-to", userId: "user-1", private: false, ...to }],
@@ -282,6 +305,7 @@ describe("conversations.setProfile", () => {
         getProfile: vi.fn().mockImplementation(async (_tx, id: string) => profiles.get(id)),
         listProfileClasses: vi.fn().mockResolvedValue([{ name: "sealed", restricted: true }]),
         listSpokenOrigins: vi.fn().mockResolvedValue(spoken),
+        findHeldTurn: vi.fn().mockResolvedValue(turn && { id: "t1" }),
       });
       const { conversations } = setup({ agentStore });
 
