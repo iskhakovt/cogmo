@@ -4,9 +4,9 @@ import { describe, expect, it } from "vitest";
 
 /**
  * The production image copies `src/` without its test directories or
- * `*.test.ts` (`images/cogmo/Dockerfile.dockerignore`), and `pnpm build` typechecks what it copied. A
- * source file that imports from a test directory therefore compiles here and
- * fails the image build, which PR CI doesn't run.
+ * `*.test.ts` (`images/cogmo/Dockerfile.dockerignore`), and `pnpm build`
+ * typechecks what it copied. A source file that imports from a test directory
+ * therefore compiles here and fails the image build, which PR CI doesn't run.
  */
 const SRC = resolve(import.meta.dirname, "..");
 /** The directories that ignore file leaves out of the image. */

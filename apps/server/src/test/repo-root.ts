@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
  * directory holding `pnpm-workspace.yaml`.
  *
  * Vitest runs with the cwd set to the package that owns the config —
- * `apps/server` — while the workspace manifests, the `.env`, the bake file
- * and the images' Dockerfiles sit a level above it. A cwd-relative
- * path to any of those names the wrong directory, so callers reaching outside
- * the package take their root from here. Walking to a marker rather than
+ * `apps/server` — while the workspace manifests, the `.env`, the bake file and
+ * `images/` sit in the repo root. A cwd-relative path to any of those names the
+ * wrong directory, so callers reaching outside the package take their root from
+ * here. Walking to a marker rather than
  * counting `../` also keeps the answer right wherever the caller lives.
  */
 export function repoRoot(): string {
