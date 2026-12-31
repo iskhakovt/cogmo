@@ -1,10 +1,11 @@
 /**
- * Wizard step: the LLM provider — type, base URL and API key, validated and
- * stored through the same `addProvider` as `cogmo provider add`.
+ * Wizard step: the LLM provider — type, base URL and API key, validated before
+ * anything is written and stored through the same `addProvider` as `cogmo
+ * provider add`.
  */
 
 import * as p from "@clack/prompts";
-import { addProvider } from "../../agent/provider/add-provider.js";
+import { addProvider, validateProviderKey } from "../../agent/provider/add-provider.js";
 import { describeLlmCatalogError } from "../../agent/store/errors.js";
 import { defaultCacheDialect, PROVIDER_BASE_URLS, type ProviderType } from "../providers.js";
 import { stepAddModelsForProvider, stepAddModelToExisting } from "./llm-models.js";
@@ -53,6 +54,8 @@ const PROVIDER_HELP: Partial<Record<ProviderType, { url: string; path: string; k
 export async function stepConfigureProvider(deps: WizardDeps): Promise<void> {
   const existing = await deps.runInTx((tx) => deps.agentStore.listProviders(tx));
 
+  let replacing = false;
+
   if (existing.length > 0) {
     const names = existing.map((p) => p.name).join(", ");
     const action = await p.select({
@@ -70,11 +73,7 @@ export async function stepConfigureProvider(deps: WizardDeps): Promise<void> {
       await stepAddModelToExisting(deps, existing);
       return;
     }
-    if (action === "replace") {
-      for (const prov of existing) {
-        await deps.runInTx((tx) => deps.agentStore.deleteProvider(tx, prov.id));
-      }
-    }
+    replacing = action === "replace";
   }
 
   const providerType = cancelGuard(
@@ -121,36 +120,45 @@ export async function stepConfigureProvider(deps: WizardDeps): Promise<void> {
     throw new Error(`Base URL required for ${providerType} but not set`);
   }
 
-  // Validate + persist via the shared domain function, so this code path is
-  // identical to `cogmo provider add`.
   const s = p.spinner();
   s.start("Validating API key...");
+  const endpoint = { type: adapterType, ...(baseUrl && { baseUrl }), apiKey } as const;
+  const validation = await retryPrompt(
+    () => validateProviderKey(endpoint),
+    `validate the "${providerType}" API key`,
+  );
+  if (validation.valid) {
+    s.stop("API key validated.");
+  } else {
+    s.stop(`Validation warning: ${validation.error ?? "unknown"}`);
+    const proceed = await p.confirm({ message: "Save anyway and continue with model setup?" });
+    if (!cancelGuard(proceed)) return;
+  }
+
+  // Only now that the new key is to be saved, so a run that stops above keeps
+  // the providers it was to replace.
+  if (replacing) {
+    for (const prov of existing) {
+      await deps.runInTx((tx) => deps.agentStore.deleteProvider(tx, prov.id));
+    }
+  }
 
   const cacheDialect = defaultCacheDialect(providerType, undefined);
   const added = await retryPrompt(
     () =>
       addProvider(deps, {
         name: providerType,
-        type: adapterType,
-        ...(baseUrl && { baseUrl }),
-        apiKey,
+        ...endpoint,
         ...(cacheDialect && { cacheDialect }),
+        validation,
       }),
     `add provider "${providerType}"`,
   );
   if (added.isErr()) {
-    s.stop(`Failed to add provider: ${describeLlmCatalogError(added.error)}`);
+    p.log.error(`Failed to add provider: ${describeLlmCatalogError(added.error)}`);
     return;
   }
-  const { providerId, validation } = added.value;
-
-  if (!validation.valid) {
-    s.stop(`Validation warning: ${validation.error ?? "unknown"}`);
-    const proceed = await p.confirm({ message: "Save anyway and continue with model setup?" });
-    if (!cancelGuard(proceed)) return;
-  } else {
-    s.stop("API key validated.");
-  }
+  const { providerId } = added.value;
 
   // Pick + register at least one model for this provider. Loops so the
   // operator can add multiple models in one wizard pass; CLI covers the

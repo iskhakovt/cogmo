@@ -37,6 +37,8 @@ const testFile = expect.getState().testPath;
 if (testFile === undefined) throw new Error("per-file setup ran outside a test file");
 const suite = basename(testFile, ".integration.test.ts");
 
+// `DATABASE_URL_FILE` wins over `DATABASE_URL`, so one exported by the developer would be the database this seeds.
+delete process.env.DATABASE_URL_FILE;
 process.env.DATABASE_URL = await cloneDatabase(inject("postgresAdminUrl"), suite);
 process.env.INTEGRATION_DEFAULT_USER_ID = await seedDatabase(inject("telegramMockUrl"));
 

@@ -6,7 +6,7 @@
  *
  *  - **OpenRouter** (`openai_compatible` + base URL contains `openrouter.ai`):
  *    Returns `{data: [{id, name, context_length, top_provider:
- *    {max_completion_tokens}, ...}]}`. Limits come back inline — no
+ *    {context_length, max_completion_tokens}, ...}]}`. Limits come back inline — no
  *    LiteLLM lookup needed.
  *  - **OpenAI / xAI / Together / Groq / vLLM / etc.** (generic
  *    OpenAI-compat): Returns `{data: [{id, object, created, owned_by}]}`.
@@ -40,6 +40,9 @@ export interface DiscoveredModel {
 export type DiscoveryError =
   { kind: "unavailable"; message: string } | { kind: "rejected"; message: string };
 
+/** An endpoint's limit. An unusable one reads as absent, so a bad row doesn't cost the list its limits. */
+const EndpointLimitSchema = z.number().int().positive().nullable().optional().catch(null);
+
 const OpenRouterEntrySchema = z
   .object({
     id: z.string(),
@@ -47,7 +50,8 @@ const OpenRouterEntrySchema = z
     context_length: z.number().optional(),
     top_provider: z
       .object({
-        max_completion_tokens: z.number().nullable().optional(),
+        context_length: EndpointLimitSchema,
+        max_completion_tokens: EndpointLimitSchema,
       })
       .optional(),
   })
@@ -130,10 +134,18 @@ async function discoverOpenAICompat(
     return ok(
       orParsed.data.data.map((entry) => {
         const max = entry.top_provider?.max_completion_tokens ?? null;
+        // The endpoint that serves the model may take less than the model does.
+        const window =
+          entry.context_length === undefined
+            ? undefined
+            : Math.min(
+                entry.context_length,
+                entry.top_provider?.context_length ?? entry.context_length,
+              );
         return {
           id: entry.id,
           ...(entry.name && { name: entry.name }),
-          ...(entry.context_length != null && { contextWindow: entry.context_length }),
+          ...(window !== undefined && { contextWindow: window }),
           ...(max != null && { maxOutputTokens: max }),
         };
       }),
