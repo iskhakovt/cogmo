@@ -36,9 +36,7 @@ import {
   type SteeringRuleSourceValue,
   type SteeringRuleStatusValue,
   steeringRules,
-  turnObservations,
 } from "./schema.js";
-import { belongsToTurn } from "./turn-observations.js";
 
 /**
  * The most live instruction rules a user holds, which keeps `# Rules` near 45
@@ -332,27 +330,20 @@ function restatedAt(saidAt: Date): SQL {
 }
 
 /**
- * Whether the turn that contradicted the rule had begun by `at`. `stated_at`
- * can't tell: a reinforcement read since may have moved it on.
+ * Whether the turn that contradicted the rule had begun by `at`: when its first
+ * message was sent. `stated_at` can't tell: a reinforcement read since may have
+ * moved it on.
  */
 function contradictedBy(tx: Transaction, at: Date): SQL {
   return exists(
     tx
-      .select({ id: turnObservations.id })
-      .from(turnObservations)
-      .innerJoin(
-        messages,
-        and(
-          eq(messages.conversationId, turnObservations.conversationId),
-          eq(messages.lastInboundMessageId, turnObservations.turnCursor),
-        ),
-      )
+      .select({ id: messages.id })
+      .from(messages)
       .where(
         and(
-          eq(turnObservations.id, steeringRules.contradictedInTurnId),
+          eq(messages.id, steeringRules.contradictedInTurnId),
           // `at` is the column's microseconds cut to milliseconds.
           lt(messages.createdAt, new Date(at.getTime() + 1)),
-          belongsToTurn(tx),
         ),
       ),
   );
@@ -473,8 +464,8 @@ export interface SteeringRuleStore {
   ): Promise<UpsertCorrectionResult>;
 
   /**
-   * Apply a contradiction from the turn whose `corrections` observation row
-   * is `turnObservationId`, which took place at `saidAt`, to a learned rule
+   * Apply a contradiction from the turn whose first message is
+   * `firstMessageId`, which took place at `saidAt`, to a learned rule
    * still learning. Its recorded contradiction is never newer than its last
    * statement, so the turn falls in one of three places, whatever order turns
    * are read in:
@@ -491,7 +482,7 @@ export interface SteeringRuleStore {
    */
   contradictLearningRule(
     tx: Transaction,
-    params: { id: string; turnObservationId: string; saidAt: Date },
+    params: { id: string; firstMessageId: string; saidAt: Date },
   ): Promise<ContradictionOutcome>;
 
   /**
@@ -704,7 +695,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
 
   async contradictLearningRule(
     tx: Transaction,
-    params: { id: string; turnObservationId: string; saidAt: Date },
+    params: { id: string; firstMessageId: string; saidAt: Date },
   ): Promise<ContradictionOutcome> {
     const learning = and(
       eq(steeringRules.id, params.id),
@@ -712,8 +703,8 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       inArray(steeringRules.source, LEARNED_RULE_SOURCES),
     );
     const isFirst = isNull(steeringRules.contradictedInTurnId);
-    const isAnother = ne(steeringRules.contradictedInTurnId, params.turnObservationId);
-    const record = { contradictedInTurnId: params.turnObservationId };
+    const isAnother = ne(steeringRules.contradictedInTurnId, params.firstMessageId);
+    const record = { contradictedInTurnId: params.firstMessageId };
     const recorded = await tx
       .update(steeringRules)
       .set(record)
@@ -745,7 +736,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       .where(
         and(
           eq(steeringRules.id, params.id),
-          eq(steeringRules.contradictedInTurnId, params.turnObservationId),
+          eq(steeringRules.contradictedInTurnId, params.firstMessageId),
           inArray(steeringRules.source, LEARNED_RULE_SOURCES),
         ),
       );

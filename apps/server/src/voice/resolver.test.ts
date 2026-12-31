@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { AgentStore } from "../agent/store/index.js";
+import type { VoiceConfigStore } from "../agent/store/index.js";
 import type { Transaction, Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { ElevenLabsTtsProvider } from "./elevenlabs.js";
@@ -41,12 +41,12 @@ function voiceRow(overrides: RowOverrides = {}) {
 }
 
 interface ResolverFixture {
-  agentStore: ReturnType<typeof mock<AgentStore>>;
+  agentStore: ReturnType<typeof mock<VoiceConfigStore>>;
   secretsStore: ReturnType<typeof mock<SecretsStore>>;
 }
 
 function setup(): ResolverFixture {
-  const agentStore = mock<AgentStore>();
+  const agentStore = mock<VoiceConfigStore>();
   const secretsStore = mock<SecretsStore>();
   // Default secret values — single-key reuse path (TTS == STT).
   secretsStore.getSecretById.mockImplementation(async (_tx, id) => {
