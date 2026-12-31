@@ -8,7 +8,7 @@ An adapter passes the `platformUserHandle`, and the transport resolves it. A cha
 
 | Mode | Lookup in `user_identities` | On a miss | `user_identities` rows allowed | Used by |
 |-|-|-|-|-|
-| `fixed` | The channel's wildcard row | Can't happen | Exactly one wildcard (`is_wildcard`, no handle) | Direct, web |
+| `fixed` | The channel's wildcard row | Can't happen | Exactly one wildcard (no handle) | Direct, web |
 | `mapped` | The handle's row | Reject | One per handle | Telegram |
 | `create` `[proposed]` | The handle's row | Create the user and identity. **Not built**: it rejects, and setup makes no such channel | One per handle | Open access |
 
@@ -26,12 +26,10 @@ user_identities (
   id               UUID v7 PK,
   user_id          UUID FK → users NOT NULL,
   channel_id       UUID FK → channels NOT NULL,
-  platform_handle  TEXT,                        -- NULL for the wildcard
-  is_wildcard      BOOLEAN NOT NULL,
+  platform_handle  TEXT,                        -- NULL is the wildcard
   auto_created     BOOLEAN NOT NULL,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE NULLS NOT DISTINCT (channel_id, platform_handle), -- one wildcard per channel
-  CHECK (is_wildcard = (platform_handle IS NULL))
+  UNIQUE NULLS NOT DISTINCT (channel_id, platform_handle) -- one wildcard per channel
 );
 ```
 
