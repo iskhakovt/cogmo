@@ -28,7 +28,8 @@ afterEach(async () => {
   await client.close();
 });
 
-it("names the turn by its first message, not a failed attempt's or its answer, and keeps the rest", async () => {
+/** A turn with a failed attempt beside it, and a rule in each state it can have touched. */
+async function seed(): Promise<void> {
   await db.execute(sql`
     WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id),
     p AS (
@@ -43,17 +44,15 @@ it("names the turn by its first message, not a failed attempt's or its answer, a
       INSERT INTO turn_observations
         (conversation_id, turn_cursor, turn_kind, phase, status, attempts, updated_at)
       SELECT c.id, uuidv7(), 'chat', 'corrections', 'applied', 0, now()
-      FROM c, generate_series(1, 2)
+      FROM c
       RETURNING id, conversation_id, turn_cursor
     ),
-    -- The second turn's messages are gone.
-    seen AS (SELECT * FROM o ORDER BY id LIMIT 1),
     m AS (
       INSERT INTO messages
         (id, conversation_id, role, content, profile_id, model, last_inbound_message_id, output_tokens)
-      SELECT r.id::uuid, seen.conversation_id, r.role::message_role, to_jsonb(r.content), p.id, 'm',
-        seen.turn_cursor, -1
-      FROM seen, p, (VALUES
+      SELECT r.id::uuid, o.conversation_id, r.role::message_role, to_jsonb(r.content), p.id, 'm',
+        o.turn_cursor, -1
+      FROM o, p, (VALUES
         ('01900000-0000-7000-8000-000000000001', 'user', 'failed attempt'),
         ('01900000-0000-7000-8000-000000000002', 'user', 'first'),
         ('01900000-0000-7000-8000-000000000003', 'assistant', 'answer')
@@ -73,16 +72,23 @@ it("names the turn by its first message, not a failed attempt's or its answer, a
        contradicted_in_turn_id, retracted_at, retired_reason)
     SELECT r.rule, 'style', r.status::steering_rule_status, 'correction', 100, 1,
       '2026-01-01T00:00:00Z',
-      CASE r.turn WHEN 'seen' THEN (SELECT id FROM seen)
-        WHEN 'gone' THEN (SELECT id FROM o ORDER BY id DESC LIMIT 1) END,
+      CASE WHEN r.contradicted THEN (SELECT id FROM o) END,
       CASE WHEN r.status = 'retired' THEN '2026-03-03T00:00:00Z'::timestamptz END,
       CASE WHEN r.status = 'retired' THEN 'contradicted'::steering_rule_retired_reason END
     FROM (VALUES
-      ('live', 'live', NULL),
-      ('learning', 'learning', 'seen'),
-      ('retired', 'retired', 'seen'),
-      ('turn gone', 'learning', 'gone')
-    ) AS r (rule, status, turn)`);
+      ('live', 'live', false),
+      ('learning', 'learning', true),
+      ('retired', 'retired', true)
+    ) AS r (rule, status, contradicted)`);
+}
+
+async function allRules() {
+  return (await client.query("SELECT to_jsonb(r) AS rule FROM steering_rules r ORDER BY rule"))
+    .rows;
+}
+
+it("names the turn by its first message, not a failed attempt's or its answer, and keeps the rest", async () => {
+  await seed();
   const everythingElse = async () =>
     (
       await client.query(
@@ -101,7 +107,16 @@ it("names the turn by its first message, not a failed attempt's or its answer, a
     live: null,
     learning: first,
     retired: first,
-    "turn gone": null,
   });
   expect(await everythingElse()).toEqual(before);
+}, 30_000);
+
+it("rolls back, keeping every contradiction, when a recorded turn has no message of its own", async () => {
+  await seed();
+  await db.execute(sql`DELETE FROM messages WHERE content <> '"failed attempt"'`);
+  const before = await allRules();
+
+  await expect(applyFirstMigrations(client, BEFORE + 1)).rejects.toThrow();
+
+  expect(await allRules()).toEqual(before);
 }, 30_000);
