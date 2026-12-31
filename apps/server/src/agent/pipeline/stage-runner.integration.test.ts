@@ -282,6 +282,7 @@ function agentic(id: string, output?: Stage["output"]): Stage {
     id,
     kind: "agentic",
     instructions: INSTRUCTIONS,
+    tools: ["memory_retain"],
     ...(output !== undefined && { output }),
   };
 }

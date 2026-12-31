@@ -44,7 +44,8 @@ export function compileToolMatchers(patterns: readonly string[]): (name: string)
 }
 
 /** Where an offered tool comes from: Cogmo itself (sub-agents included), the skill library or a tool server. */
-export type ToolSource = "cogmo" | "skill" | "mcp";
+export const TOOL_SOURCES = ["cogmo", "skill", "mcp"] as const;
+export type ToolSource = (typeof TOOL_SOURCES)[number];
 
 /** What decides a profile's tools: its tool set, and whether the profile is private. */
 export interface ProfileToolSet {

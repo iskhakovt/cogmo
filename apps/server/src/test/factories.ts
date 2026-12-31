@@ -1037,6 +1037,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       resolveGate: vi
         .fn()
         .mockResolvedValue(ok({ runId: "run-1", pipelineName: "issue-to-pr", stageId: "approve" })),
+      activate: vi.fn().mockResolvedValue(ok({ name: "issue-to-pr", version: 1 })),
     },
     scheduling: {
       list: vi.fn().mockResolvedValue(ok([])),

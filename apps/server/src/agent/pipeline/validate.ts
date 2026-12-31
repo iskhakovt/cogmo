@@ -3,14 +3,14 @@
  *
  * Runs after Zod structural validation (`PipelineDefinitionSchema.parse`)
  * and enforces the cross-field rules a schema can't express: kind/field
- * consistency, loop-scope disjointness, tool-glob resolution, trigger
+ * consistency, loop-scope disjointness, tool-list resolution, trigger
  * viability. Issues carry a `path` + `message` so the compiler's feedback
  * retry can hand them back to the LLM verbatim.
  */
 
-import picomatch from "picomatch";
 import { validateCron } from "../scheduling/cron.js";
 import { compileOutputSchema } from "./output-schema.js";
+import { type StageTool, stageToolMatcher } from "./stage-tool-list.js";
 import { MAX_DURATION_MS, type PipelineDefinition, parseDurationMs } from "./types.js";
 
 export interface ValidationIssue {
@@ -20,8 +20,8 @@ export interface ValidationIssue {
 }
 
 export interface ValidationContext {
-  /** The turn's tools a stage may use, by name — stage tool globs must match at least one. */
-  availableTools: ReadonlyArray<string>;
+  /** The turn's tools a stage may use — each entry of a stage's list must cover at least one. */
+  availableTools: ReadonlyArray<StageTool>;
   /**
    * Event names external sources publish on the bus. Empty until slice 4b
    * lands the first source — event triggers and wait stages fail validation
@@ -103,11 +103,14 @@ export function validateDefinition(
     }
 
     if (stage.tools !== undefined) {
-      for (const glob of stage.tools) {
-        if (!ctx.availableTools.some((name) => picomatch.isMatch(name, glob))) {
+      for (const entry of stage.tools) {
+        if (!ctx.availableTools.some(stageToolMatcher([entry]))) {
           issues.push({
             path: at("tools"),
-            message: `tool glob "${glob}" matches no tool a stage may use. Available: ${[...ctx.availableTools].sort().join(", ")}`,
+            message: `"${entry}" covers no tool a stage may use. A pattern covers Cogmo's own tools only; a tool server's tool or a skill is named exactly. Available: ${ctx.availableTools
+              .map(({ name }) => name)
+              .toSorted()
+              .join(", ")}`,
           });
         }
       }
