@@ -145,9 +145,9 @@ export async function skipKeyedFire(
       ? undefined
       : await deps.agentStore.findFire(tx, scheduled.schedule.id, scheduledFor);
   if (scheduled !== undefined && fire !== undefined) {
+    if (fireId !== undefined && fire.id !== fireId) return { kind: "replaced" };
     const held = await deps.store.getRunByIdempotencyKey(tx, tombstone.idempotencyKey);
     if (held === undefined) {
-      if (fireId !== undefined && fire.id !== fireId) return { kind: "replaced" };
       const resolved = await resolveFire(tx, deps, scheduled.schedule, fire);
       if (resolved.kind === "skipped") {
         return { kind: "already_skipped", reason: resolved.reason };

@@ -2,9 +2,9 @@
  * Skill cron ticker. A one-minute Temporal Schedule runs
  * `skillCronTickerWorkflow` (`cron-ticker.workflow.ts`), whose one activity:
  *
- *   1. Locks every due schedule of a skill that is not disabled via
- *      `FOR UPDATE SKIP LOCKED`, so a tick that overlaps another transaction
- *      doesn't double-pick a row.
+ *   1. Locks every due schedule of a skill that is not disabled, and the
+ *      skill, via `FOR NO KEY UPDATE SKIP LOCKED`, so a tick that overlaps
+ *      another transaction doesn't double-pick a row.
  *   2. For each, as the scheduled tasks' ticker does (`planFire`,
  *      `advanceWithFire`): writes the fire of its latest slot at or before
  *      `now`, with the earlier ones it stands for as `missed_slots` and the

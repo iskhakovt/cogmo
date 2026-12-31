@@ -570,7 +570,7 @@ export interface SkillStore {
   /**
    * Up to `limit` skills that are not disabled and whose schedule is enabled
    * with `next_run_at <= now`, passing over the ids in `except`, in
-   * `next_run_at` order. Locks each one's schedule `FOR UPDATE SKIP LOCKED`,
+   * `next_run_at` order. Locks both rows `FOR NO KEY UPDATE SKIP LOCKED`,
    * so concurrent ticker invocations don't double-pick a row.
    *
    * Caller MUST advance the schedule of every skill it fires in the same

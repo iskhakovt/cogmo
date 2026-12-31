@@ -137,7 +137,10 @@ describe("claimSkillFire", () => {
 
     expect(await fires()).toMatchObject([{ id, status: "owed" }]);
     expect(await db.select().from(skillRuns)).toEqual([]);
-    expect(await claim(SLOT, id)).toEqual({ kind: "claimed" });
+    const run = await start();
+    assertKind(run, "execute");
+    expect(await skip(skill.id)).toEqual({ kind: "replaced" });
+    expect(await skip(id)).toMatchObject({ kind: "recovered", row: { id: run.runId } });
   });
 
   it("writes the fire of an event owed before fires had rows", async () => {
