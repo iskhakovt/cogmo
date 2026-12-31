@@ -245,11 +245,11 @@ describe("handleMcp", () => {
   });
 
   it.each([
-    ["report$year", "cogmo mcp approve -- github 'report$year'"],
-    ["'".repeat(800), `cogmo mcp approve -- github '${"'\\''".repeat(800)}'`],
+    ["report$year", "\ncogmo mcp approve -- github 'report$year'"],
+    ["'".repeat(1_018), "on the server, `cogmo mcp approve` takes it."],
   ])(
     "names the server's command for a change too long to show: %.12s",
-    async (toolName, command) => {
+    async (toolName, ending) => {
       const { reply } = await approveTool(
         ok(
           pinned({
@@ -260,7 +260,8 @@ describe("handleMcp", () => {
         ),
       );
       const sent = reply.mock.calls.map(([text]) => String(text));
-      expect(sent.join("\n")).toContain(command);
+      expect(sent).toEqual([expect.stringMatching(/can't be approved here/)]);
+      expect(sent[0]?.endsWith(ending)).toBe(true);
       expect(sent.every((text) => text.length <= 4096)).toBe(true);
       expect(reply.mock.calls.every(([, options]) => options === undefined)).toBe(true);
     },

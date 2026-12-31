@@ -25,6 +25,9 @@ const USAGE =
 /** The most messages a tool's change is shown in. */
 const MAX_CHANGE_MESSAGES = 5;
 
+/** The longest command a reply has room for whole, beside the text around it and the tool's name. */
+const MAX_COMMAND_LENGTH = 1_500;
+
 export async function handleMcp(transport: Transport, ctx: TelegramCommandContext): Promise<void> {
   const handle = String(ctx.from.id);
   const raw = (ctx.match ?? "").trim();
@@ -285,11 +288,12 @@ async function replyToolChange(
     ...changes,
   ]);
   if (messages.length > MAX_CHANGE_MESSAGES) {
-    const lines = [
-      `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:`,
-      reviewToolChangeCommand({ serverName, toolName: tool.toolName }),
-    ];
-    for (const text of splitTelegramMessages(lines)) await ctx.reply(text);
+    const command = reviewToolChangeCommand({ serverName, toolName: tool.toolName });
+    await ctx.reply(
+      command.length > MAX_COMMAND_LENGTH
+        ? `A tool of "${serverName}" changed by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. Its name is too long for a command here too: on the server, \`cogmo mcp approve\` takes it.`
+        : `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${command}`,
+    );
     return;
   }
   for (const text of messages.slice(0, -1)) await ctx.reply(text);
