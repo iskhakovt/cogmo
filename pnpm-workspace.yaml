@@ -50,7 +50,6 @@ overrides:
   "fast-uri@>=3 <3.1.6": ">=3.1.6 <4" # GHSA-5jgf-p345-68v8, -f65p-4m7j-42xc, -fph4-wmhf-6fwf, -jqff-g426-hqxp (high) via ajv
   "hono@>=4 <4.13.26": ">=4.13.26 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx, -46wx-v44x-9hh2, -4m76-xfj5-7975, -h7mg-cq63-vhpq, -4h7h-rv7c-7m2v (moderate), -3gg2-335m-rxc6, -fchq-xxfc-3c5m (low) via @modelcontextprotocol/sdk
   "get-uri>basic-ftp@<6.2.4": ">=6.2.4 <7" # GHSA-c475-qrg2-pj4r (high), -r4jh-29pc-gfqr, -5pm8-86m8-9m6r (moderate) via mockttp
-  "minimatch@>=11 <11.0.25": ">=11.0.25 <12" # GHSA-cf2h-pxjq-68xw (high), -hqmv-qgp3-jx75, -c859-jr93-m5j4, -x3pc-7mcg-p4r2, -69rp-mmxg-f33g, -p9q2-3w37-w9wr (moderate), -3924-r96c-gp9w (low) via glob
   "qs@>=6 <6.16.0": ">=6.16.0 <7" # GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g (moderate) via express, body-parser
   "seroval@>=1 <1.6.11": ">=1.6.11 <2" # GHSA-97r2-qh9m-474h, -wp97-x4hv-qvhp, -7rv5-mrxv-xcr9 (high), -f86p-h4j2-7qgj, -9wx9-5pv9-3349 (moderate) via @tanstack/router-core
   "ws@>=8 <8.23.0": ">=8.23.0 <9" # GHSA-37g9-w4hg-h9qr (high) via openai, @orpc/server, @vitest/browser
@@ -80,8 +79,8 @@ minimumReleaseAgeExclude:
   # hindsight-api image pins in apps/server/dev/containers.ts and
   # cogmo.hindsightCompat.
   - "@vectorize-io/hindsight-client"
-  # The patched releases the minimatch floors ask for. Drop both once they are
-  # 7 days old (2027-01-01).
+  # The patched releases the minimatch floor asks for. Drop both once they are
+  # 7 days old, after 2027-01-01.
   - "@isaacs/nonrecursive-glob-match@1.1.13"
   - "minimatch@11.0.25"
 
