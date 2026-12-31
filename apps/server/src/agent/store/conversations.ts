@@ -388,6 +388,9 @@ export class DrizzleConversationStore implements ConversationStore {
     conversationId: string,
     alias: string | null,
   ): Promise<Result<void, AliasTaken>> {
+    // One rename per user at a time, taken before the conversation's row: the
+    // index check then never waits for another rename while a turn waits for the row.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("no key update");
     return inSavepoint(tx, (sp) =>
       uniqueViolationAs(
         "uq_conversations_user_alias",
