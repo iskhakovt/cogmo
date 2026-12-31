@@ -2,6 +2,7 @@ import { and, asc, count, eq, inArray, isNull, notExists, or, type SQL } from "d
 import { alias } from "drizzle-orm/pg-core";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import { type MemoryOrigin, originOf } from "../memory-tags.js";
 import { pendingMemories, profiles } from "./schema.js";
 
 /** Mirrors the `pending_memory_source` PG enum. */
@@ -24,13 +25,10 @@ export type PendingMemoryOrigin = { source: UnnamedMemorySource } | SkillMemoryO
 
 /**
  * A memory write awaiting Observer classification before retention to
- * Hindsight. `profileClass` is denormalised onto the row at read time via
- * a JOIN on `profiles` so the drain can stamp the correct
- * `profile_class:<class>` tag without having to look up the profile per
- * row (or worse, per-row group). `null` when either the staging profile
- * was unclassed or the lineage isn't available — pre-feature live
- * retains, `migration` rows, or rows whose staging profile was deleted
- * (`profile_id` SET NULL). `profileId` is the staging profile, whose
+ * Hindsight. `origin` is the staging profile's, read with a JOIN on
+ * `profiles`. It is `unknown` where the row names no profile that could say:
+ * a `migration` row, one whose staging profile was deleted (`profile_id` SET
+ * NULL), or one that points at another user's. `profileId` is the staging profile, whose
  * `memory`-category rules the drain applies; null where it has none or it
  * belongs to another user.
  * `skillName` names the staging skill on a `skill` row and is null otherwise.
@@ -41,7 +39,7 @@ export interface PendingMemory {
   context: string | null;
   source: PendingMemorySource;
   profileId: string | null;
-  profileClass: string | null;
+  origin: MemoryOrigin;
   skillName: string | null;
   createdAt: Date;
 }
@@ -87,9 +85,8 @@ export interface PendingMemoryStore {
   /**
    * Insert a single row into the staging table. Returns the new row id.
    *
-   * `profileId` snapshots which profile staged the row so the Observer
-   * drain stamps the correct `profile_class:<class>` tag at retain
-   * time. Pass `null` where there's no staging profile. A `skill` row names
+   * `profileId` is the profile that staged the row, whose class is the fact's
+   * origin. Pass `null` where there is none: the origin is then unknown. A `skill` row names
    * its skill in `skillName`, and no other source carries one
    * (`chk_pending_memories_skill_name`).
    */
@@ -173,8 +170,7 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
     filter?: PendingMemoryFilter,
   ): Promise<ReadonlyArray<PendingMemory>> {
     const stagingProfiles = alias(profiles, "staging_profiles");
-    // Joined for the staging profile's current class. LEFT, so a row whose
-    // profile was deleted, or that never had one, still drains, as unclassed.
+    // LEFT, so a row without a staging profile still drains.
     const base = tx
       .select({
         id: pendingMemories.id,
@@ -182,14 +178,15 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
         context: pendingMemories.context,
         source: pendingMemories.source,
         profileId: stagingProfiles.id,
-        profileClass: profiles.profileClass,
+        profileClass: stagingProfiles.profileClass,
         skillName: pendingMemories.skillName,
         createdAt: pendingMemories.createdAt,
       })
       .from(pendingMemories)
-      // The staging profile whose memory rules the drain applies: the user's
-      // own or an org profile (`user_id` NULL), never another user's. An org
-      // profile has no class, so the class join below keeps to the user's own.
+      // The staging profile, whose memory rules the drain applies and whose
+      // class is the row's origin: the user's own or an org profile (`user_id`
+      // NULL, which has no class). The foreign key doesn't check the owner, so
+      // a row that points at another user's profile joins none.
       .leftJoin(
         stagingProfiles,
         and(
@@ -197,29 +194,16 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
           or(isNull(stagingProfiles.userId), eq(stagingProfiles.userId, pendingMemories.userId)),
         ),
       )
-      // Defence in depth on the join: require the joined profile to
-      // belong to the SAME user as the pending row. The FK on
-      // `pending_memories.profile_id → profiles.id` doesn't enforce
-      // user ownership (profiles.user_id is independent), so if a row
-      // ever drifts (manual SQL, future bug, data corruption) and
-      // points to another user's profile, we'd otherwise surface that
-      // user's `profile_class` here and leak across the speaker
-      // boundary at retain time. With the second predicate, a
-      // mismatched row falls back to NULL on the join and is retained as
-      // unclassed.
-      .leftJoin(
-        profiles,
-        and(
-          eq(profiles.id, pendingMemories.profileId),
-          eq(profiles.userId, pendingMemories.userId),
-        ),
-      )
       .where(pendingRowsOf(tx, userId, filter))
       // Secondary sort by id breaks createdAt ties — bulk inserts share a
       // timestamp, but UUIDv7 ids are time-ordered, so the tiebreak preserves
       // insertion order for callers that care (drain FIFO, tests).
       .orderBy(asc(pendingMemories.createdAt), asc(pendingMemories.id));
-    return limit !== undefined ? await base.limit(limit) : await base;
+    const rows = await (limit !== undefined ? base.limit(limit) : base);
+    return rows.map(({ profileClass, ...row }) => ({
+      ...row,
+      origin: row.profileId === null ? { kind: "unknown" } : originOf(profileClass),
+    }));
   }
 
   async deletePendingMemories(tx: Transaction, ids: ReadonlyArray<string>): Promise<void> {

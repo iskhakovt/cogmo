@@ -29,7 +29,7 @@ import { chatTyped } from "../../llm/typed.js";
 import { logger } from "../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../memory/provider.js";
 import { loggableError } from "../../util/loggable-error.js";
-import { memoryLabels } from "../memory-tags.js";
+import { type MemoryOrigin, memoryLabels } from "../memory-tags.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
@@ -108,17 +108,16 @@ export interface DrainPendingResult {
 }
 
 /**
- * A pending row with its assigned classification. `profileClass` is the
- * staging profile's class (carried through from the pending row), so each row
- * in a batch can be tagged with the right `profile_class:<class>`
- * independently of what conversation triggered the drain.
+ * A pending row with its assigned classification. `origin` is the pending
+ * row's own, so each row of a batch is labelled independently of what
+ * conversation triggered the drain.
  */
 export interface ClassifiedRow {
   id: string;
   content: string;
   context: string | null;
   source: PendingMemorySource;
-  profileClass: string | null;
+  origin: MemoryOrigin;
   skillName: string | null;
   tags: ClassifiedMemory;
 }
@@ -170,13 +169,13 @@ export interface PendingClassification {
 }
 
 /**
- * Subset of `PendingMemory` the classifier reads: `profileClass` and
+ * Subset of `PendingMemory` the classifier reads: `origin` and
  * `skillName`, which the retain stamps on each row, and `profileId`, whose
  * memory rules the classifier applies.
  */
 export type ClassifierInput = Pick<
   PendingMemory,
-  "id" | "content" | "context" | "source" | "profileId" | "profileClass" | "skillName"
+  "id" | "content" | "context" | "source" | "profileId" | "origin" | "skillName"
 >;
 
 /**
@@ -367,7 +366,7 @@ export async function retainClassifiedPending(
             content: p.content,
             context: p.context,
             source: p.source,
-            profileClass: p.profileClass,
+            origin: p.origin,
             skillName: p.skillName,
             tags: { ...labels, compartment },
           },
@@ -383,17 +382,16 @@ export async function retainClassifiedPending(
  * distinguishable from turn extractions; `metadata.skill` names the
  * skill on a `skill` row.
  *
- * Each row's origin tag is taken from `r.profileClass` — the staging
- * profile's current class, whichever profile the drain fires under. A
- * `migration` row, and one whose staging profile was deleted, has none and is
- * marked unclassed.
+ * Each row's origin is its staging profile's, whichever profile the drain
+ * fires under. One of unknown origin is retained without an origin tag, which
+ * hides it from every profile, and `cogmo memory audit` lists it for the owner.
  */
 export function buildRetainItems(rows: ReadonlyArray<ClassifiedRow>): RetainBatchItem[] {
   return rows.map((r) => ({
     content: r.content,
     documentId: r.id,
     ...(r.context !== null && { context: r.context }),
-    ...memoryLabels(r.tags, r.profileClass),
+    ...memoryLabels(r.tags, r.origin),
     metadata: {
       source: r.source,
       ...(r.skillName !== null && { skill: r.skillName }),
@@ -484,7 +482,7 @@ async function classifyOne(
       content: p.content,
       context: p.context,
       source: p.source,
-      profileClass: p.profileClass,
+      origin: p.origin,
       skillName: p.skillName,
       tags,
     };

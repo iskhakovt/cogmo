@@ -123,7 +123,7 @@ Access control uses the same tags. Both writers, the Observer and the drain, giv
 |-|-|-|
 | **Compartment** | Areas of life | `compartment:` `personal`, `work`, `health`, `financial`, `technical`, `misc`, or a [custom one](#custom-compartments) |
 | **Trust tier** | What a third-party profile may see | `trust:first-party`: only profiles the user controls, and the classifier's choice when in doubt. `trust:any`: safe for a third-party profile |
-| **Origin** | Which persona wrote it | `profile_class:<name>`, or `origin:unclassed` for a profile without a class. Stamped from the writing profile, not classified |
+| **Origin** | Which persona wrote it | `profile_class:<name>`, or `origin:unclassed` for a profile without a class. Stamped from the writing profile, not classified. A staged fact whose profile is deleted, or that never named one, gets none: its origin is unknown, which is not unclassed |
 
 A profile declares its scope in `profiles.memory_scope` (`{ compartments, trust, profileClasses? } | null`, `ProfileMemoryScopeSchema`). The `Service` folds it into a `tag_groups` filter on every recall and reflect: AND across dimensions, OR within. Retain isn't scoped, since tags are assigned later.
 
