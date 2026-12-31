@@ -223,7 +223,7 @@ No job deletes closed sessions. Removing a channel, which reconfiguring Telegram
 
 ## Aliases
 
-A user can name a conversation (`work`, `shopping`) to find and resume it. `conversations.setAlias` sets or clears it: `/name <alias>` in Telegram, a rename in the web UI. An alias is unique per user (`alias_taken`), and only a private conversation can carry one (`access_denied` otherwise). It lives in `aliases`, a table of its own, since few conversations have one ([data-model.md](../data-model.md)). A conversation without one is listed by its last message. Suggesting names is in `todo.md`.
+A user can name a conversation (`work`, `shopping`) to find and resume it. `conversations.setAlias` sets or clears it: `/name <alias>` in Telegram, a rename in the web UI. An alias is unique per user (`alias_taken`), and only a private conversation can carry one (`access_denied` otherwise). It is `conversations.alias`, null without one, and a partial index keeps it unique per user, so a rename doesn't hold up a running turn's inserts. A conversation without one is listed by its last message. Suggesting names is in `todo.md`.
 
 ## Schema
 

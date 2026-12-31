@@ -1,5 +1,5 @@
 import { desc, sql } from "drizzle-orm";
-import { boolean, index, pgTable, text, unique, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { jsonbZod, pk, ts } from "../../../db/helpers.js";
 import { profiles, voiceMode } from "./profiles.js";
@@ -65,6 +65,8 @@ export const conversations = pgTable(
      * (`/voice clear`) restores profile-level behaviour.
      */
     voiceMode: voiceMode("voice_mode"),
+    /** The name the user gave a private conversation; NULL = none. */
+    alias: text("alias"),
     createdAt: ts(),
   },
   (t) => [
@@ -74,22 +76,8 @@ export const conversations = pgTable(
     index("idx_conversations_user_profile_private_id")
       .on(t.userId, t.profileId, desc(t.id))
       .where(sql`is_private = true`),
+    // Partial, so a rename locks the row FOR NO KEY UPDATE: under a full unique
+    // index it would block every insert that references the conversation.
+    uniqueIndex("uq_conversations_user_alias").on(t.userId, t.alias).where(sql`alias IS NOT NULL`),
   ],
-);
-
-export const aliases = pgTable(
-  "aliases",
-  {
-    id: pk(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id),
-    conversationId: uuid("conversation_id")
-      .notNull()
-      .references(() => conversations.id)
-      .unique(),
-    alias: text("alias").notNull(),
-    createdAt: ts(),
-  },
-  (t) => [unique("uq_aliases_user_alias").on(t.userId, t.alias)],
 );

@@ -348,7 +348,7 @@ describe("DrizzleConversationStore", () => {
   });
 
   describe("aliases", () => {
-    it("setAlias inserts, then updates on same conversationId", async () => {
+    it("setAlias names a conversation, then renames it", async () => {
       const { userId, conversationId } = await seedConversation(tx);
       await tx((trx) => store.setAlias(trx, userId, conversationId, "work").then(expectOk));
       expect(await tx((trx) => store.findConversationByAlias(trx, userId, "work"))).toEqual({

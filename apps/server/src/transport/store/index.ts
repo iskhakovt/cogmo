@@ -10,7 +10,7 @@ import {
 // Cross-module read: scheduled-task fire routing needs conversations.{user_id, profile_id}
 // joined to channel_sessions. Per AGENTS.md → Store Pattern, store impls may import
 // any schema; the access boundary is the TransportStore interface.
-import { aliases, conversations, messages } from "../../agent/store/schema.js";
+import { conversations, messages } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { NOT_TURN_ROW_JSONPATH } from "../../llm/content.js";
@@ -1509,9 +1509,9 @@ export class DrizzleTransportStore implements TransportStore {
     const lastMessageAt = lastMsgRows[0]?.createdAt ?? null;
 
     const aliasRows = await tx
-      .select({ alias: aliases.alias })
-      .from(aliases)
-      .where(eq(aliases.conversationId, conversationId))
+      .select({ alias: conversations.alias })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
       .limit(1);
     const alias = aliasRows[0]?.alias ?? null;
 

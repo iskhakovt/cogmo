@@ -136,7 +136,7 @@ describe("uniqueViolationAs", () => {
   });
 
   it("propagates a violation on a different constraint unchanged", async () => {
-    const original = wrapped(pgliteError("23505", "uq_aliases_user_alias"));
+    const original = wrapped(pgliteError("23505", "uq_conversations_user_alias"));
     await expect(
       uniqueViolationAs("uq_profiles_user_name", taken, () => {
         throw original;

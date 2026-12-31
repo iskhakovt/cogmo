@@ -90,7 +90,9 @@ conversations (
   profile_id       UUID FK → profiles NOT NULL,
   is_private       BOOLEAN NOT NULL,                 -- identity.md
   voice_mode, cooldown_state,                        -- voice.md; agent-resilience.md → Storage
-  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+  alias            TEXT,                             -- the user's name for it; sessions.md → Aliases
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, alias) WHERE alias IS NOT NULL
 );
 
 messages (

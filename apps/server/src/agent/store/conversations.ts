@@ -1,5 +1,5 @@
 import { and, count, desc, eq, sql } from "drizzle-orm";
-import { ok, type Result } from "neverthrow";
+import type { Result } from "neverthrow";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -8,7 +8,7 @@ import { truncate } from "../../util/string.js";
 import { previewInboundText } from "../conversation/inbound-content.js";
 import { type AliasTaken, inSavepoint, uniqueViolationAs } from "./errors.js";
 import type { VoiceMode } from "./profiles.js";
-import { aliases, type CooldownState, conversations, messages, profiles, users } from "./schema.js";
+import { type CooldownState, conversations, messages, profiles, users } from "./schema.js";
 
 export interface ConversationSummary {
   id: string;
@@ -19,9 +19,8 @@ export interface ConversationSummary {
 }
 
 /**
- * The `conversations` row and its `aliases` row: who a conversation belongs
- * to, the profile it runs, its cooldown and voice override, and the name the
- * user calls it by. The messages it holds are `TranscriptStore`'s.
+ * The `conversations` row: who a conversation belongs to, the profile it runs,
+ * its cooldown and voice override, and the name the user calls it by. The messages it holds are `TranscriptStore`'s.
  */
 export interface ConversationStore {
   /** Create a new conversation. */
@@ -127,7 +126,7 @@ export interface ConversationStore {
   /** Update a conversation's active profile. Takes effect on the next turn (current in-flight turn keeps its snapshot). */
   setConversationProfile(tx: Transaction, conversationId: string, profileId: string): Promise<void>;
 
-  /** Upsert or clear a conversation's alias. `alias: null` removes the alias row. */
+  /** Set the alias of a conversation of the user's, or clear it with null. */
   setAlias(
     tx: Transaction,
     userId: string,
@@ -288,7 +287,7 @@ export class DrizzleConversationStore implements ConversationStore {
       .select({
         id: conversations.id,
         profileName: profiles.name,
-        alias: aliases.alias,
+        alias: conversations.alias,
         content: sql<unknown>`(
           SELECT ${messages.content}
           FROM ${messages}
@@ -306,7 +305,6 @@ export class DrizzleConversationStore implements ConversationStore {
       })
       .from(conversations)
       .innerJoin(profiles, eq(profiles.id, conversations.profileId))
-      .leftJoin(aliases, eq(aliases.conversationId, conversations.id))
       .where(and(eq(conversations.userId, userId), eq(conversations.isPrivate, true)))
       .orderBy(desc(conversations.id));
 
@@ -390,17 +388,17 @@ export class DrizzleConversationStore implements ConversationStore {
     conversationId: string,
     alias: string | null,
   ): Promise<Result<void, AliasTaken>> {
-    if (alias === null) {
-      await tx.delete(aliases).where(eq(aliases.conversationId, conversationId));
-      return ok(undefined);
-    }
     return inSavepoint(tx, (sp) =>
-      uniqueViolationAs("uq_aliases_user_alias", { kind: "alias_taken" } as const, async () => {
-        await sp.insert(aliases).values({ userId, conversationId, alias }).onConflictDoUpdate({
-          target: aliases.conversationId,
-          set: { alias },
-        });
-      }),
+      uniqueViolationAs(
+        "uq_conversations_user_alias",
+        { kind: "alias_taken" } as const,
+        async () => {
+          await sp
+            .update(conversations)
+            .set({ alias })
+            .where(and(eq(conversations.id, conversationId), eq(conversations.userId, userId)));
+        },
+      ),
     );
   }
 
@@ -410,9 +408,9 @@ export class DrizzleConversationStore implements ConversationStore {
     alias: string,
   ): Promise<{ conversationId: string } | undefined> {
     const rows = await tx
-      .select({ conversationId: aliases.conversationId })
-      .from(aliases)
-      .where(and(eq(aliases.userId, userId), eq(aliases.alias, alias)))
+      .select({ conversationId: conversations.id })
+      .from(conversations)
+      .where(and(eq(conversations.userId, userId), eq(conversations.alias, alias)))
       .limit(1);
     return rows[0];
   }
@@ -423,11 +421,11 @@ export class DrizzleConversationStore implements ConversationStore {
     conversationId: string,
   ): Promise<string | undefined> {
     const rows = await tx
-      .select({ alias: aliases.alias })
-      .from(aliases)
-      .where(and(eq(aliases.userId, userId), eq(aliases.conversationId, conversationId)))
+      .select({ alias: conversations.alias })
+      .from(conversations)
+      .where(and(eq(conversations.userId, userId), eq(conversations.id, conversationId)))
       .limit(1);
-    return rows[0]?.alias;
+    return rows[0]?.alias ?? undefined;
   }
 
   async getConversationStats(
