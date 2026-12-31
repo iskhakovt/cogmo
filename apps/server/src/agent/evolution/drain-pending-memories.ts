@@ -384,12 +384,9 @@ export async function retainClassifiedPending(
  * skill on a `skill` row.
  *
  * Each row's origin tag is taken from `r.profileClass` — the staging
- * profile's CURRENT class, captured by `getPendingMemories`'s LEFT JOIN. This
- * is what makes the speaker isolation correct under multi-profile drains: a
- * row staged by profile A retains its class even if the conversation that
- * triggered Observer runs under profile B. A `migration` row, and one whose
- * staging profile was deleted, has `profileClass: null` and is marked
- * unclassed.
+ * profile's current class, whichever profile the drain fires under. A
+ * `migration` row, and one whose staging profile was deleted, has none and is
+ * marked unclassed.
  */
 export function buildRetainItems(rows: ReadonlyArray<ClassifiedRow>): RetainBatchItem[] {
   return rows.map((r) => ({

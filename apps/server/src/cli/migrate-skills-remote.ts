@@ -14,8 +14,7 @@
  *      post-setup (e.g. GitHub → self-hosted Gitea). Same code path.
  *
  * Backup before mutate: dumps the current row to
- * `.dev/skills-backups/<timestamp>.json` (matches the convention in
- * `src/cli/memory-migrations.ts`).
+ * `.dev/skills-backups/<timestamp>.json`.
  *
  * Interactive-only in v1. Future scripted use (CI provisioning) would add
  * `--mode=own --url=...` flags; the underlying `configureSkillsRemote`

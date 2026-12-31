@@ -38,8 +38,8 @@ function embed(text: string): number[] {
 
 async function startEmbeddings(): Promise<{ port: number; close: () => Promise<void> }> {
   const server = createServer((req, res) => {
-    void json(req).then((body) => {
-      const { model, input } = EmbeddingsRequestSchema.parse(body);
+    const reply = async () => {
+      const { model, input } = EmbeddingsRequestSchema.parse(await json(req));
       const data = [input].flat().map((text, index) => ({
         object: "embedding",
         index,
@@ -54,6 +54,10 @@ async function startEmbeddings(): Promise<{ port: number; close: () => Promise<v
           usage: { prompt_tokens: 0, total_tokens: 0 },
         }),
       );
+    };
+    reply().catch((error: unknown) => {
+      res.statusCode = 500;
+      res.end(String(error));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -90,11 +94,13 @@ export async function startMockHindsight(): Promise<MockHindsight> {
   const { sdkClient } = createHindsightClients(url, HINDSIGHT_TEST_API_KEY);
 
   async function rows(bankId: string, offset = 0): Promise<ReadonlyArray<StoredRow>> {
-    const { data, error } = await sdk.listMemories({
+    const { data, error, response } = await sdk.listMemories({
       client: sdkClient,
       path: { bank_id: bankId },
       query: { limit: PAGE, offset },
     });
+    // The first retain creates the bank, some time after it is accepted.
+    if (response?.status === 404) return [];
     if (data === undefined) throw new Error(`list memories: ${describeHindsightError(error)}`);
     if (data.items.length < PAGE) return data.items;
     return [...data.items, ...(await rows(bankId, offset + PAGE))];
@@ -107,7 +113,7 @@ export async function startMockHindsight(): Promise<MockHindsight> {
       const deadline = Date.now() + 80_000;
       let last = "";
       while (Date.now() < deadline) {
-        const found = await rows(bankId).catch(() => []);
+        const found = await rows(bankId);
         const stored = found.filter((r) => r.fact_type !== "observation");
         const state = JSON.stringify(found);
         const done =

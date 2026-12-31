@@ -173,12 +173,8 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
     filter?: PendingMemoryFilter,
   ): Promise<ReadonlyArray<PendingMemory>> {
     const stagingProfiles = alias(profiles, "staging_profiles");
-    // LEFT JOIN onto profiles so we surface the staging profile's CURRENT
-    // class on each row at drain time. LEFT (not INNER) so rows whose
-    // profile was deleted (`profile_id` SET NULL) or never had one
-    // (`migration` rows) still drain, as unclassed. Reading the profile's current class (rather than
-    // a staging-time snapshot) means renaming a class re-flows all of
-    // the user's pending rows under the new name without a backfill.
+    // Joined for the staging profile's current class. LEFT, so a row whose
+    // profile was deleted, or that never had one, still drains, as unclassed.
     const base = tx
       .select({
         id: pendingMemories.id,
@@ -209,8 +205,8 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
       // points to another user's profile, we'd otherwise surface that
       // user's `profile_class` here and leak across the speaker
       // boundary at retain time. With the second predicate, a
-      // mismatched row falls back to NULL on the join and stamps
-      // untagged on the class dimension.
+      // mismatched row falls back to NULL on the join and is retained as
+      // unclassed.
       .leftJoin(
         profiles,
         and(
