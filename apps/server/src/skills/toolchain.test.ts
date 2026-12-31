@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assertKind, expectDefined } from "../test/assertions.js";
 import { repoRoot } from "../test/repo-root.js";
 import {
-  findSkillsImageDir,
+  findSkillsRuntimeDir,
   loadReleaseToolchain,
   SKILLS_INSTALL_COMMAND,
   type ToolchainEntry,
@@ -108,20 +108,20 @@ function filesOf(entries: readonly ToolchainEntry[], prefix: string): Map<string
   );
 }
 
-/** The source tree's `images/skills/`, found as a composition root finds it. */
-const imageDir = () => findSkillsImageDir(import.meta.url);
+/** The source tree's `packages/skills-runtime/`, found as a composition root finds it. */
+const runtimeDir = () => findSkillsRuntimeDir(import.meta.url);
 
-describe("findSkillsImageDir", () => {
-  it("finds the source tree's images/skills/ above a module", () => {
-    expect(imageDir()).toBe(join(repoRoot(), "images", "skills"));
+describe("findSkillsRuntimeDir", () => {
+  it("finds the source tree's packages/skills-runtime/ above a module", () => {
+    expect(runtimeDir()).toBe(join(repoRoot(), "packages", "skills-runtime"));
   });
 
   it("throws, naming the module, when no ancestor holds a toolchain", async () => {
     const lone = await mkdtemp(join(tmpdir(), "toolchain-none-"));
     try {
       const moduleUrl = pathToFileURL(join(lone, "dist", "main.js")).href;
-      expect(() => findSkillsImageDir(moduleUrl)).toThrow(
-        `no images/skills/toolchain/ above ${join(lone, "dist", "main.js")}`,
+      expect(() => findSkillsRuntimeDir(moduleUrl)).toThrow(
+        `no packages/skills-runtime/toolchain/ above ${join(lone, "dist", "main.js")}`,
       );
     } finally {
       await rm(lone, { recursive: true, force: true });
@@ -177,7 +177,7 @@ describe("loadReleaseToolchain", () => {
   });
 
   it("yields the five root entries the release lists, under the version given", async () => {
-    const release = await loadReleaseToolchain(imageDir(), "1.2.3");
+    const release = await loadReleaseToolchain(runtimeDir(), "1.2.3");
 
     expect(release.version).toBe("1.2.3");
     expect(release.entries.map((entry) => [entry.name, entry.kind])).toEqual([
@@ -191,7 +191,7 @@ describe("loadReleaseToolchain", () => {
 
   it("joins cogmo_ctx into .cogmo/ with the files git tracks, verify executable", async () => {
     const root = repoRoot();
-    const release = await loadReleaseToolchain(imageDir(), "dev");
+    const release = await loadReleaseToolchain(runtimeDir(), "dev");
     const files = filesOf(release.entries, "");
     // What git would track: tracked, or untracked and not ignored.
     const tracked = async (dir: string) =>
@@ -211,19 +211,21 @@ describe("loadReleaseToolchain", () => {
         .filter((path) => path.length > 0)
         .map((path) => path.slice(dir.length));
     const expected = [
-      ...(await tracked("images/skills/toolchain/")),
-      ...(await tracked("images/skills/src/cogmo_ctx/")).map((path) => `.cogmo/cogmo_ctx/${path}`),
+      ...(await tracked("packages/skills-runtime/toolchain/")),
+      ...(await tracked("packages/skills-runtime/src/cogmo_ctx/")).map(
+        (path) => `.cogmo/cogmo_ctx/${path}`,
+      ),
     ];
 
     expect([...files.keys()].sort()).toEqual(expected.sort());
     expect(files.get(".cogmo/verify")).toBe("100755");
     expect(files.get(".cogmo/paths")).toBe("100644");
-    const verify = (await stat(join(root, "images/skills/toolchain/.cogmo/verify"))).mode;
+    const verify = (await stat(join(root, "packages/skills-runtime/toolchain/.cogmo/verify"))).mode;
     expect(verify & 0o111).not.toBe(0);
   });
 
   it("carries each file's bytes", async () => {
-    const release = await loadReleaseToolchain(imageDir(), "dev");
+    const release = await loadReleaseToolchain(runtimeDir(), "dev");
     const cogmo = release.entries.find((entry) => entry.name === ".cogmo");
     assertKind(cogmo, "tree");
     const ctx = cogmo.entries.find((entry) => entry.name === "cogmo_ctx");
@@ -235,7 +237,7 @@ describe("loadReleaseToolchain", () => {
     assertKind(init, "file");
 
     expect(Buffer.from(init.content)).toEqual(
-      await readFile(join(repoRoot(), "images/skills/src/cogmo_ctx/__init__.py")),
+      await readFile(join(repoRoot(), "packages/skills-runtime/src/cogmo_ctx/__init__.py")),
     );
   });
 });

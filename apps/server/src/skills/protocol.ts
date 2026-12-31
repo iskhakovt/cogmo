@@ -15,7 +15,7 @@ import { SkillSuppressionSchema } from "./types.js";
  * Container supervisor protocol version. The supervisor announces it in
  * `supervisor_ready`; the worker refuses a supervisor announcing anything
  * else. Bump with `PROTOCOL_VERSION` in
- * `images/skills/src/cogmo_skills_runtime/supervisor.py` on a protocol
+ * `packages/skills-runtime/src/cogmo_skills_runtime/supervisor.py` on a protocol
  * change, and when the host comes to run something new in the image.
  */
 export const SUPERVISOR_PROTOCOL_VERSION = 10;

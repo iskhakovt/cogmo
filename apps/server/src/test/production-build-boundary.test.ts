@@ -4,12 +4,12 @@ import { describe, expect, it } from "vitest";
 
 /**
  * The production image copies `src/` without its test directories or
- * `*.test.ts` (`.dockerignore`), and `pnpm build` typechecks what it copied. A
+ * `*.test.ts` (`images/cogmo/Dockerfile.dockerignore`), and `pnpm build` typechecks what it copied. A
  * source file that imports from a test directory therefore compiles here and
  * fails the image build, which PR CI doesn't run.
  */
 const SRC = resolve(import.meta.dirname, "..");
-/** The directories `.dockerignore` leaves out of the image. */
+/** The directories that ignore file leaves out of the image. */
 const TEST_DIRS = [join(SRC, "test"), join(SRC, "temporal", "test")];
 
 function inTestDir(path: string): boolean {
@@ -43,7 +43,10 @@ describe("production build boundary", () => {
   });
 
   it("leaves out of the image every directory it treats as a test directory", () => {
-    const ignored = readFileSync(join(SRC, "../../../.dockerignore"), "utf8").split("\n");
+    const ignored = readFileSync(
+      join(SRC, "../../../images/cogmo/Dockerfile.dockerignore"),
+      "utf8",
+    ).split("\n");
     const missing = TEST_DIRS.map((dir) => `apps/server/${relative(join(SRC, ".."), dir)}/`).filter(
       (line) => !ignored.includes(line),
     );

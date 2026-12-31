@@ -33,10 +33,10 @@ jobs:
   # runs the full suite — main is the merge gate of last resort, so we
   # don't trust path filters there.
   #
-  # Out of scope intentionally: dotfile-config changes (.gitignore,
-  # .editorconfig, .gitattributes, .dockerignore, etc.) trigger CI. They
+  # Out of scope intentionally: config-file changes (.gitignore, .editorconfig,
+  # .gitattributes, Dockerfile.dockerignore, etc.) trigger CI. They
   # change rarely, can have real runtime/CI consequences when they do
-  # (a wrong .dockerignore breaks image builds), and the cost of running
+  # (a wrong ignore file breaks image builds), and the cost of running
   # CI on them is negligible compared to the cost of silently skipping a
   # build-affecting change.
   #
@@ -258,7 +258,7 @@ jobs:
       fail-fast: false
       matrix:
         dockerfile:
-          - Dockerfile
+          - images/cogmo/Dockerfile
           - images/devbase/Dockerfile
           - images/skills/Dockerfile
     steps:
@@ -278,7 +278,7 @@ jobs:
       checks: write
     defaults:
       run:
-        working-directory: images/skills
+        working-directory: packages/skills-runtime
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -290,9 +290,9 @@ jobs:
           version: "0.14.0"
           enable-cache: true
           cache-dependency-glob: |
-            images/skills/uv.lock
-            images/skills/.python-version
-            images/skills/toolchain/uv.lock
+            packages/skills-runtime/uv.lock
+            packages/skills-runtime/.python-version
+            packages/skills-runtime/toolchain/uv.lock
       - run: uv sync --locked
       # The skills repo toolchain (design/skills-deploy.md → The skills repo
       # toolchain): its lock, and its scripts and its suppression

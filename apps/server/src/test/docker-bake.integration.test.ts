@@ -53,7 +53,7 @@ describe.each(IMAGE_TARGETS)("the %s Dockerfile takes its build args from bake",
 
   it("is supplied a value for every ARG, and declares every arg bake passes", () => {
     // An ARG bake doesn't pass is empty at build time: npm installs `latest`
-    // for an empty version, and an empty pnpm pin breaks the root image's FROM.
+    // for an empty version, and an empty pnpm pin breaks the cogmo image's FROM.
     const dockerfile = readFileSync(target(name).dockerfilePath, "utf8");
     expect(() => withArgDefaults(dockerfile, target(name).args)).not.toThrow();
   });

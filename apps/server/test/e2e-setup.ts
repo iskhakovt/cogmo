@@ -39,7 +39,7 @@ const WEB_PORT = 9090;
  *
  * Bake rather than `GenericContainer.fromDockerfile`: testcontainers builds
  * its tar client-side, and to honour a `.dockerignore` whose allowlist
- * re-includes nested paths — which the repo's is — it has to enumerate every
+ * re-includes nested paths, as `Dockerfile.dockerignore` does, it has to enumerate every
  * file under the context before filtering, `node_modules` and `.git`
  * included. BuildKit does that walk itself, with the ignore rules applied as
  * it goes.

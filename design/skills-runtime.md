@@ -55,7 +55,7 @@ Unbuilt (`todo.md`, S13): each invocation forks a child and boots Pyodide. The d
 
 ## Warm pool `[confirmed]`
 
-The container tier runs on a pool of reusable workers, so an invocation that finds a warm one skips the 1–2 s container start. The TypeScript host is `src/skills/worker-container/`; the Python runtime is the `cogmo_skills_runtime` package in `images/skills/`, baked into `cogmo-skills:<version>`.
+The container tier runs on a pool of reusable workers, so an invocation that finds a warm one skips the 1–2 s container start. The TypeScript host is `src/skills/worker-container/`; the Python runtime is the `cogmo_skills_runtime` package in `packages/skills-runtime/`, baked into `cogmo-skills:<version>`.
 
 | Piece | Responsibility |
 |-|-|

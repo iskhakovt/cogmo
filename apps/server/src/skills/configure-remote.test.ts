@@ -17,7 +17,7 @@ import { configureSkillsRemote } from "./configure-remote.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 import { DrizzleSkillStore, type SkillStore } from "./store/index.js";
-import { findSkillsImageDir, loadReleaseToolchain, type ReleaseToolchain } from "./toolchain.js";
+import { findSkillsRuntimeDir, loadReleaseToolchain, type ReleaseToolchain } from "./toolchain.js";
 import { commitToolchain } from "./toolchain-commit.js";
 
 const execFileP = promisify(execFile);
@@ -51,7 +51,7 @@ function countingLock(): { lock: BootstrapLock; taken: () => number } {
 let toolchain: ReleaseToolchain;
 
 beforeAll(async () => {
-  toolchain = await loadReleaseToolchain(findSkillsImageDir(import.meta.url), "9.9.9");
+  toolchain = await loadReleaseToolchain(findSkillsRuntimeDir(import.meta.url), "9.9.9");
 });
 
 let workDir: string;
