@@ -231,6 +231,21 @@ describe("repairBank", () => {
     expect(error.issues).toContainEqual({ kind: "changed", id: "late-1" });
   });
 
+  it("doesn't call a bank verified that took on work as it was read", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    const read = bank.read.bind(bank);
+    let settledReads = 0;
+    bank.read = async () => {
+      const contents = await read();
+      const settled = contents.facts.every((f) => f.consolidation === "done");
+      // The first settled read ends the wait, the second is what is verified.
+      if (bank.calls.length > 0 && settled && ++settledReads === 2) await bank.consolidate();
+      return contents;
+    };
+
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({ kind: "busy" });
+  });
+
   it("fails when a document it corrected is retained again under its id", async () => {
     const { bank, deps, args } = await legacyRepair();
     bank.beforeCall = (call) => {
