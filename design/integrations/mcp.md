@@ -7,8 +7,9 @@ Cogmo is an MCP client. An operator adds a server, approves it and its tools, an
 | Phase | Scope | Marker |
 |-|-|-|
 | A — core | stdio servers as host subprocesses, schema pins taken at approval, profile globs, tool budget, secrets injection, `/mcp` commands | `[confirmed]` |
-| A — pin enforcement | comparing a server's tools with their pins when it connects and when they change | `[proposed]`, not built |
-| B — security | container runner for untrusted servers, egress allowlist, approval that shows descriptions | `[proposed]`, not built |
+| A — pin enforcement | a call runs only while the server lists the approved definition; a changed tool waits for the owner, who sees what changed | `[confirmed]` |
+| B — security | a stdio server starts only once the owner has trusted it | `[confirmed]` |
+| B — sandbox | container runner for third-party stdio servers, egress allowlist, a first approval that shows descriptions | `[proposed]`, not built |
 | C — remote | Streamable HTTP, manual tokens in headers, `terminateSession` on close | `[confirmed]` |
 | D — auth | OAuth 2.1 + Dynamic Client Registration + stored refresh tokens | `[research]` |
 | E — resources and prompts | Most servers ship tools only. The client declares no capabilities and surfaces neither until a use case appears. | `[research]` |
@@ -27,24 +28,38 @@ Out of scope: a public marketplace or deep-link install, and WASM tools ([integr
 | `config` | JSONB, `McpServerConfigSchema`: `stdio` (`command`, `args`, `env`) or `http` / `sse` (`url`, `headers`). The transport factory refuses `sse`. |
 | `enabled` | `BOOLEAN` |
 | `private` | `BOOLEAN`, default false, which lets an older release still add a server ([Private servers](#private-servers-confirmed)) |
-| `approval_status` | `pending`, `approved`, `needs_reapproval` (never set today) |
+| `trusted` | `BOOLEAN`, default false for the same reason: whether a stdio server may start ([Trust model](#trust-model-confirmed)) |
+| `approval_status` | `pending`, `approved`, `needs_reapproval` (never set) |
 | `last_connected_at`, `last_error` | null until the first connect; the latest failed connect's error, cleared by the next that succeeds |
 
-The transport lives only inside the JSONB, so no column can drift from it. Trust is not a column either ([Trust model](#trust-model-proposed)). The table is global: with a second user it needs `user_id NOT NULL`, added with the rest of multi-tenancy, since a user's own token under a shared server makes no sense.
+The transport lives only inside the JSONB, so no column can drift from it. The table is global: with a second user it needs `user_id NOT NULL`, added with the rest of multi-tenancy, since a user's own token under a shared server makes no sense.
 
 ### mcp_server_tools `[confirmed]`
 
-One row per tool a server listed when it was last approved: `server_id` (cascade), `tool_name` (without the `mcp__` prefix), `schema_hash` (SHA-256 of the description and input schema), `schema_snapshot` (both of them, `ToolSchemaSnapshotSchema`), `approval_status` (`pending`, `approved`, `rejected`). Unique on (`server_id`, `tool_name`).
+One row per tool a server listed when it was last approved, with its definition as of then or of the change a call last found: `server_id` (cascade), `tool_name` (without the `mcp__` prefix), `schema_hash` (SHA-256 of the description and input schema), `schema_snapshot` (both of them, `ToolSchemaSnapshotSchema`), `approval_status` (`pending`, `approved`, `rejected`), `approved_snapshot` (what the owner had approved while a changed definition waits, else null; a CHECK keeps it null on an approved row). Unique on (`server_id`, `tool_name`).
 
 ### Schema pins
 
-`/mcp approve <server>` is the only thing that lists a server's tools. In one transaction it pins each tool's hash and schema and approves the server: an unchanged tool keeps its approval, a new or changed one becomes `pending`, and a vanished one loses its row. `/mcp approve <server> <tool>` then approves each tool. `/mcp reject <server> <tool>` hides one, until its schema changes or it is approved.
+`/mcp approve <server>` lists a server's tools and, in one transaction, pins each tool's hash and schema and approves the server: an unchanged tool keeps its approval, a new or changed one becomes `pending`, and a vanished one loses its row. `/mcp approve <server> <tool>` then approves each tool. `/mcp reject <server> <tool>` hides one, until its schema changes or it is approved.
 
-`[residual]` Approval reads only the first page of `tools/list` and ignores `nextCursor`. A server that pages its tools has the later ones left out, and an approved tool that moves to a later page loses its pin.
+The model is offered the pin: `resolveTools` builds each tool from `schema_snapshot`, not from what the server lists today. So a server that rewrites a description or an input schema (a rug-pull: safe on day 1, exfiltrating on day 7) doesn't get the new text to the model.
 
-**Not built `[proposed]`:** comparing the server's tools with their pins when it connects and when it announces a change, marking it `needs_reapproval`, and failing its calls until it is approved again. `diffPins`, `needs_reapproval` and `onToolsChanged` exist and have no production caller (`todo.md`: "Enforce MCP schema pins at connect and call time").
+Nor does the changed tool run. Before each call, `ToolDefinitions` (`src/mcp/tool-definitions.ts`) compares the pin with the session's listing, taken on the session's first call and again after the server announces a change (`tools/list_changed`):
 
-The model is offered the pin: `resolveTools` builds each tool from `schema_snapshot`, not from what the server lists today. So a server that rewrites a description or an input schema (a rug-pull: safe on day 1, exfiltrating on day 7) doesn't get the new text to the model until someone approves it again. What the server does with a call is outside the pin's reach.
+| The server lists | The call | The pins |
+|-|-|-|
+| the approved definition | runs | unchanged |
+| another definition | is refused, naming the command that approves it | every approved tool listed otherwise becomes `pending` with its new definition, the approved one moving to `approved_snapshot`; the server's other tools keep working |
+| no such tool | is refused | unchanged, so a tool that comes back as it was needs no approval |
+| nothing: the listing fails | is refused | unchanged; the next call lists again |
+
+| Approval | Guard | Does |
+|-|-|-|
+| `/mcp approve <server> <tool>`, never approved | the definition read just before is still the pinned one | approves it |
+| `/mcp approve <server> <tool>`, changed since | none | shows each value that differs, before and after, with characters that don't show written as escapes, and an Approve button. A change too long for five messages gets no button. |
+| the button | the pinned hash starts with the 160 bits it carries, in the same transaction | approves it and clears `approved_snapshot`; on a tool that changed again it is refused |
+
+`[residual]` A server that changes a tool within a session without announcing it is noticed at the next session. What the server does with a call is outside the pin's reach in any case. A tool that `/mcp approve <server>` finds gone loses its row, so one that comes back later is new, with nothing to compare.
 
 ### Profile filtering `[confirmed]`
 
@@ -144,12 +159,12 @@ One entry per server, driven by a pure `transition(entry, event)` in `pool-state
 | `reset` | health | `unhealthy` becomes `ok`, as it does when a connect already in flight succeeds |
 | `evict`, `pool_closed` | server | Ends every session and forgets the health |
 
-A connect that fails looking up its server spends no attempt. A failure counts only while the health is the one its connect started under, so connects that one outage fails together count once and leave the server its retry, and one from before a reset or a success doesn't count.
+A connect that fails looking up its server, or finds a stdio one that isn't trusted, spends no attempt. A failure counts only while the health is the one its connect started under, so connects that one outage fails together count once and leave the server its retry, and one from before a reset or a success doesn't count.
 
-`withSession(serverId, key, use)` runs `use` on the key's connection and releases it when `use` settles. What `use` throws passes through; a call the pool could not run is an `McpPoolError` value: `server_not_found`, `server_unhealthy` (with the last connect's error), `at_capacity`, `evicted`, `pool_closed`, `connect_failed` (with the lookup's or spawn's error), or `session_ended` (with the 404, when the new session's call got one too). The tool handler turns it into the call's error text. Approval maps a missing or evicted server to `server_not_found` and any other failure to connect or list to `connection_failed`; a database failure in its own reads and writes throws.
+`withSession(serverId, key, use)` runs `use` on the key's connection and releases it when `use` settles. What `use` throws passes through; a call the pool could not run is an `McpPoolError` value: `server_not_found`, `untrusted_stdio` ([Trust model](#trust-model-confirmed)), `server_unhealthy` (with the last connect's error), `at_capacity`, `evicted`, `pool_closed`, `connect_failed` (with the lookup's or spawn's error), or `session_ended` (with the 404, when the new session's call got one too). The tool handler turns it into the call's error text. Approval maps a missing or evicted server to `server_not_found`, keeps `untrusted_stdio`, and maps any other failure to connect or list to `connection_failed`; a database failure in its own reads and writes throws.
 
 - **Cap.** A session with a stdio server is a subprocess, and with an HTTP server is state it holds, so a server has at most `MCP_MAX_SESSIONS_PER_SERVER` (default **10**) open or connecting. A new one past that closes the least recently used session no call holds, whose conversation loses its state as it would by idling; when each is held by a call or still connecting, the new call fails with `at_capacity`. `/mcp approve`'s session counts, so it can displace one too. The replacement connects once the old one is closed. A session closing for another reason no longer counts, so for a moment there can be more processes than the cap.
-- **Ended session.** An HTTP server answers a session it has ended, as by restarting, with 404, and the spec has the client initialize again. The SDK only throws, so `SdkMcpConnection.callTool` returns `session_ended` for a 404 to a call that carried a session id.
+- **Ended session.** An HTTP server answers a session it has ended, as by restarting, with 404, and the spec has the client initialize again. The SDK only throws, so `SdkMcpConnection.callTool` and `listTools` return `session_ended` for a 404 to a request that carried a session id.
   - `withSession` then runs `use` once more on a new session. By the spec, 404 is the server refusing the session id, and the server SDKs refuse it before running a tool. A proxy that answered 404 for a call its server had run would break this. A second 404 goes to the model. Nothing else is repeated: after a timeout, a lost connection or a 5xx the tool may have run, and a 404 without a session id is about the address.
   - The old connection stays open, outside the cap, for its other calls. Closing it would fail them without saying whether they ran; each gets its own answer. Another conversation's session is left until its own call finds out.
   - For the first call answered 404, the new session takes the old one's place at the cap in the same step, before any other caller can. If two connects in a row had failed by then, the server is unhealthy and that call gets `server_unhealthy` instead.
@@ -173,15 +188,17 @@ The older split-channel SSE transport is refused with a message pointing at `tra
 
 ## Trust and sandboxing
 
-**Every server runs with full trust today.** A stdio server is a subprocess where Cogmo itself runs: in the shipped image, Cogmo's container, which has `node` and no `npx`. Its environment is what its config names plus `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`, but that is no boundary. It runs as Cogmo's user, so it can read every file Cogmo can, `_FILE` secrets included, and through `/proc` Cogmo's own environment with the master key. There is no trust check and no sandbox. `/mcp approve` is the trust decision: it is the first thing to start the server, with its secrets. For an HTTP server the defense is its auth: no URL is refused.
+A stdio server is a subprocess where Cogmo itself runs: in the shipped image, Cogmo's container, which has `node` and no `npx`. Its environment is what its config names plus `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`, but that is no boundary. It runs as Cogmo's user, so it can read every file Cogmo can, `_FILE` secrets included, and through `/proc` Cogmo's own environment with the master key. There is no sandbox, so only a server the owner has trusted starts. For an HTTP server the defense is its auth: no URL is refused.
 
-### Trust model `[proposed]`
+### Trust model `[confirmed]`
 
-Binary, and declared in code: a server in `SHIPPED_TRUSTED_SERVERS` is trusted, and any other is not. A set in code can be audited in a pull request, and an admin path that has been taken over can't change it at run time.
+`cogmo mcp trust <server>` sets `mcp_servers.trusted`, and prints the command the server runs and the secrets it is given. It is a shell command, so no chat message, the owner's own account included, can start a program. Nothing edits a server's config, so the mark holds for the command it was given for; removing the server ends it, and one added again starts without it.
+
+The pool checks it before every connect, so it covers `/mcp approve` and each call's session alike. Refused, a server starts nothing, keeps its approval and doesn't count as unhealthy, and the reason and the command are in what `/mcp approve` answers and in the tool result the model reads. `/mcp add` and `/mcp list` say it too, and `cogmo serve` logs a warning at start with the approved servers it won't run.
 
 ### Sandboxed execution `[proposed]`
 
-An untrusted stdio server runs in a container ([sandbox.md](../sandbox.md)) with a read-only root, no host bind mounts, default-deny egress with an allowlist per server (such as `api.github.com:443`), and CPU and memory caps. An HTTP server's URL is checked against an allowlist too. A trusted one stays on the host, where it starts in about 100 ms rather than a second. The reason is [Docker's finding](https://www.docker.com/blog/mcp-security-explained/) that 43% of public MCP servers have command-injection flaws.
+A third-party stdio server runs in a container ([sandbox.md](../sandbox.md)) with a read-only root, no host bind mounts, default-deny egress with an allowlist per server (such as `api.github.com:443`), and CPU and memory caps. An HTTP server's URL is checked against an allowlist too. One the owner trusts stays on the host, where it starts in about 100 ms rather than a second. The reason is [Docker's finding](https://www.docker.com/blog/mcp-security-explained/) that 43% of public MCP servers have command-injection flaws.
 
 ### OAuth `[research]`
 
@@ -192,10 +209,11 @@ OAuth 2.1 with PKCE and Dynamic Client Registration, with refresh tokens in `sec
 | Decision | When | How |
 |-|-|-|
 | **Server** (OK to run) | On add, and to take new pins | `/mcp approve <server>`: clears `unhealthy`, connects, pins the tools (a new or changed one as `pending`), approves the server |
-| **Tool** (OK to offer) | Per new or changed tool | `/mcp approve <server> <tool>` |
+| **Program** (OK to run beside Cogmo) | Once per stdio server, before the first approval | `cogmo mcp trust <server>` |
+| **Tool** (OK to offer) | Per new or changed tool | `/mcp approve <server> <tool>`, and for a changed one the button under what changed |
 | **One call** `[proposed]` | If a risk tier ever requires it ([integrations.md](../integrations.md#permission-tiers-proposed)) | An inline button, as for a coding plan |
 
-**Decided and not built:** approval shows each tool's description before it takes effect. `/mcp approve` replies after the server is approved, and `/mcp list` and `/mcp pending` show counts only, so nothing guards against an injection in a description but reading it at the server or in the database. It comes with Phase B (`todo.md`), as may a flag for high-risk wording.
+**Decided and not built:** a tool's first approval shows its description before it takes effect. `/mcp approve` replies after the server is approved, and `/mcp list` and `/mcp pending` show counts and the names of changed tools, so nothing guards against an injection in a new tool's description but reading it at the server or in the database. It comes with the container runner (`todo.md`), as may a flag for high-risk wording.
 
 ## Hindsight: native client, not MCP
 
@@ -224,5 +242,6 @@ No test runs a real third-party server. `[proposed]` One against GitHub's, run b
 | Not one session per server | Conversations would share a server's tabs, cookies and logins. |
 | Not a session per call | A cold start every call, and a browser that forgets its page between a navigation and a click. |
 | No setting to share a session | It would save processes for stateless servers, but Cogmo can't tell which those are. Idling and the cap bound the cost. |
-| A schema hash pinned per tool | Defends against a rug-pull, once enforced ([Schema pins](#schema-pins)). A model rarely refuses a poisoned tool by itself. |
+| A stdio server trusted by a shell command, not a list in code | The owner decides per installation, and a message in chat can't. |
+| A schema hash pinned per tool | Defends against a rug-pull ([Schema pins](#schema-pins)). A model rarely refuses a poisoned tool by itself. |
 | The official `@modelcontextprotocol/sdk` | It brings unused server-side HTTP frameworks (about 17 transitive packages), which cost nothing at run time, and tracks the spec. `mcp-use` lags the spec; a hand-rolled client would not help with OAuth. Re-evaluate if a CVE in the unused server path forces it. |

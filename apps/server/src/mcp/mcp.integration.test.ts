@@ -118,6 +118,7 @@ describe("MCP end-to-end against server-everything", () => {
         enabled: true,
       })
     )._unsafeUnwrap();
+    await tx((trx) => store.trustServer(trx, server.id));
     expect(await registry.approveServer(server.id)).toEqual(ok(undefined));
     await registry.removeServer(server.id);
     expect(await tx((trx) => store.getServerById(trx, server.id))).toBeUndefined();
