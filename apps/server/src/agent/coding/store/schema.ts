@@ -181,7 +181,8 @@ export const codingTasks = pgTable(
     // backfills the rows before it.
     presubmitFixPasses: smallint("presubmit_fix_passes").notNull().default(0),
     // The suite's masked output, at most 8 KiB, written by `runVerify` under
-    // the run's claim for the PR body; the hand-back to a fix pass clears it.
+    // the run's claim for the PR body; the hand-back to a fix pass clears it. Null
+    // past verify when the repo has no check command.
     verifyOutput: text("verify_output"),
     // The commit the task's last verify pushed, written by `publishTree` under
     // the run's claim; null until the first push.

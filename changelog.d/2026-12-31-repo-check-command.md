@@ -1,0 +1,3 @@
+**`/repo add` takes the command that checks a coding task's work.** The dialog asks for it after the URL (`skip` for none), and the one-line form takes it as the rest of the message: `/repo add <name> <path> <url> pnpm install && pnpm test`. Cogmo runs it on every task's work before it opens the pull request.
+
+A repo without a check command, including every repo registered before this release whose command was never changed in the database, now says so: "nothing is checked" shows in the reply to `/repo add`, in `/repo list`, in the progress message once the work is done, in what the coding agent is told, and in the pull request in place of an empty verify output.
