@@ -166,7 +166,7 @@ const NO_WORDS: Record<string, ReadonlyArray<string>> = {
   skill_egress: ["bindings", "method"],
   skill_register_sessions: ["skill_name", "tip_sha"],
   skill_runs: ["git_sha", "idempotency_key", "resource_usage"],
-  skills: ["git_sha", "lockfile_hash", "schedule"],
+  skills: ["git_sha", "lockfile_hash"],
   skills_repo_layout: ["layout_commit_sha"],
   skills_repo_mirror: ["local_sha", "pushed_sha"],
   steering_rules: ["category", "channel_type"],
