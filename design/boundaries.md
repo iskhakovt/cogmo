@@ -52,23 +52,23 @@ Nothing changes for the owner except in F. A step stops when its last column com
 | Step | What it means | Size | Needs | Stops if |
 |-|-|-|-|-|
 | **A. Direction check** | [The check](#the-check-confirmed) runs in CI with its baseline. | small | — | the baseline changes without a code change |
-| **B. One guard for a private conversation** | Reading a conversation's history, naming it and resuming it share one check that the caller owns it and that it is private, tested as owner, stranger and group. | small | — | an error code would have to change |
-| **C. Cheap direction breaks** | Provider key checks leave `setup/`. MCP answers which servers name a secret, so `secrets/` doesn't read MCP's configuration. The model and voice resolvers ask for the few store methods they call. | 2 × small | A | — |
+| **B. One guard for a private conversation** | Reading a conversation's history, naming it and resuming it share one check that the caller owns it and that it is private, tested as owner, stranger and group through real stores. | small | — | an error code would have to change |
+| **C. Cheap direction breaks** | Provider key checks leave `setup/`; the wizard and the CLI get the same one injected and keep their own save rules. MCP answers which servers name a secret, so `secrets/` doesn't read MCP's configuration. The model and voice resolvers ask for the few store methods they call. | 2 × small | A | — |
 | **D. Five doubles** | Five things recorded or decided twice become one each ([below](#the-five-doubles-of-step-d)). | 4 × small, 1 × medium | — | see below |
 | **E. Sessions own "the chat used last"** | Scheduled messages and skill results ask sessions where to go, and each channel answers "can somebody read this now?" for itself. The choice, its locks and the dispatch stay in one transaction. A pipeline's start keeps its own rule. | medium | — | schedules still need a second answer |
-| **F. One schedule** | Scheduled skills move onto the scheduler that fires prompts ([scheduling.md](scheduling.md#skills-on-this-scheduler-proposed)). A late skill then fires its latest slot, as a prompt does. | medium | E | — |
+| **F. One schedule** | Scheduled skills move onto the scheduler that fires prompts ([scheduling.md](scheduling.md#skills-on-this-scheduler-proposed)). A late skill then fires its latest slot, as a prompt does. What that section lists as open is settled first. | medium | E | — |
 | **G. The label travels** | Everything derived from a labelled source carries the source's label, and a missing label stays hidden in memory. Tested after the real writers ([access-labels.md](../.agents/rules/access-labels.md)). No central service. | medium | B | a derivative can't carry a label |
 | **H. Learning runs one way** | The Observer holds its own inbox, and a steering rule names the turn that contradicted it. Today each points at the other. | small | — | — |
 
 ### The five doubles of step D
 
-None depends on another. Those that change a table land one after the other.
+None depends on another. Those that change a table land one after the other, each with a migration tested on rows from the last release. Moving networks and volumes keeps ids and lineage, with the Docker proxy and the reaper stopped.
 
 | Double | After | Stops if |
 |-|-|-|
 | A channel's wildcard identity is a null handle and also an `is_wildcard` flag | The null handle alone | any handle resolves differently |
 | A coding task's worktree, session, container and plan have unconditional setters beside the writer that checks the run owns the task | The checked writer alone | a real writer has no claim |
-| A conversation's name is a row in a one-to-one `aliases` table | A nullable column on `conversations`, unique per user | a rename delays a running turn |
+| A conversation's name is a row in a one-to-one `aliases` table | A nullable column on `conversations`, unique per user | a rename delays a running turn, or the migration finds a name whose owner isn't the owner of its private conversation |
 | What a model call's outcome means for the turn is decided once for a first return and again for a retry that reads the stored row | One set of rules for both | call order, retry class, degradation or an activity's result changes, since open workflow histories replay over it |
 | Task-owned Docker networks and volumes have a table, a status enum and a store path each | One table with a kind. Uniqueness and clean-up rules stay per kind | keys collide, or crash recovery changes |
 
@@ -76,14 +76,14 @@ None depends on another. Those that change a table land one after the other.
 
 | Step | What it means | Size | Needs | Stops if |
 |-|-|-|-|-|
-| **I. Notice** | A text Cogmo itself puts into a chat is one thing. It is claimed before it is sent, and an unknown outcome is recorded as lost and not resent. Coding failures then reach the agent, as skill results do. Replies keep their retries and can still repeat after a crash. | medium | — | — |
-| **J. Decision** | A question to the owner is shown and answered one way in every channel, first with plan approval decided in coding, then in the browser per feature. Questions derive from existing rows, the exact version is rechecked before the effect, and a repeated tap still records the owed event with the first stamp. Trusting a program stays on the command line. | medium, then small each | I | a preview can't be rebuilt exactly |
-| **K. Work tells whoever asked** | Coding tasks and skill approvals report to their asker. Coding loses its skill cases, and a draft no longer operates its task from inside. | large | J | — |
+| **I. Notice** | A text Cogmo itself puts into a chat is one thing. It is claimed before it is sent, and an unknown outcome is recorded as lost and not resent. Only an agent that may see it is told, and coding failures then reach the agent, as skill results do. The warning about an unreadable schedule stays a prompt, because it asks the agent for a correction. Replies keep their retries and can still repeat after a crash. | medium | — | — |
+| **J. Decision** | A question to the owner is shown and answered one way in every channel, first with plan approval decided in coding, then in the browser per feature. Questions derive from existing rows, the exact version is rechecked before the effect, and a repeated tap still records the owed event with the first stamp. No decision is offered where the channel had to cut what is being approved. Trusting a program stays on the command line. | medium, then small each | I | a preview can't be rebuilt exactly |
+| **K. Work tells whoever asked** | Coding tasks and skill approvals report to their asker. Coding loses its skill cases, and a draft no longer operates its task from inside. The asker keeps one check, on the pushed commit before the pull request opens, with refusal and repair. | large | J | — |
 | **L. The network gate's query** | The query that decides whether a skill run may use the network moves to the run's store. It is still asked once per request. | small | — | — |
 | **M. Tool sources** | Every source of tools offers them the same way, and the turn stops building other features' services. | medium | — | — |
-| **N. A turn doesn't know who asked** | The turn offers one hook, called inside its commit, and the pipeline implements it: first for completion, then failure, then preparation. A retry after a lost result reads the committed stage verdict through the same hook and advances nothing. The stored source stays, to limit tools. | 3 × medium | F, M | after completion, a stage change still edits chat code; the rest then stays as it is |
+| **N. A turn doesn't know who asked** | The turn offers one hook, called inside its commit, and the pipeline implements it: first for completion, then failure, then preparation. A retry after a lost result reads the committed stage verdict through the same hook and advances nothing. A cut-off or degraded answer fails the run. The arrival states the stage's prompt and that it has no recall and no voice; the stored source stays, to limit tools. | 3 × medium | F, M | after completion, a stage change still edits chat code; the rest then stays as it is |
 | **O. Waiting and resending** | The turn owns whether an arrival still waits. Then a resend reads the stored reply. | 2 × medium | N | stored messages lose content that a replay rebuilds |
 | **P. Messages have one home** | Sessions, arrivals and delivery records leave the channels' store: first the files, then the behaviour. | medium, large | N, O | — |
-| **Q. The rest** | Each feature re-arms its own open work after a rebuild. Direct clients and connectors share one client registry, and the browser stops hosting Direct and health. A command is defined once, on the plan of [operator-facade.md](operator-facade.md), and so works on more surfaces. | medium, small, large | K, N, P | — |
+| **Q. The rest** | Each feature re-arms its own open work after a rebuild. Direct clients and connectors share one client registry, and the browser stops hosting Direct and health. A command is defined once, on the plan of [operator-facade.md](operator-facade.md), and so works on more surfaces, except the rebuild, which needs the server stopped. | medium, small, large | K, N, P | — |
 
 Registering a provider account once for text, images and speech waits until one credential has to serve several kinds.
