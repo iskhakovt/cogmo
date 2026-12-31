@@ -190,7 +190,8 @@ type StoredLimits = Pick<DiscoveredModel, "contextWindow" | "maxOutputTokens">;
 /**
  * The limits to store for a discovered model, as the catalog would store them:
  * the chat budget is the window less the output limit, so the output limit is
- * capped, and a model that lists none counts as one that may fill its window.
+ * capped. A model that lists none has the catalog's, or, in no catalog, counts
+ * as one that may fill its window.
  * Where the listed window is absent or too small to leave a budget, the
  * resolver's window applies, so a listed output limit is capped against that.
  */
@@ -198,12 +199,18 @@ function limitsOf({ id, contextWindow, maxOutputTokens }: DiscoveredModel): Stor
   const listed =
     contextWindow === undefined
       ? null
-      : cappedLimits(contextWindow, maxOutputTokens ?? contextWindow);
+      : cappedLimits(contextWindow, maxOutputTokens ?? knownOutputLimit(id, contextWindow));
   if (listed !== null) return listed;
   if (maxOutputTokens === undefined) return {};
   const window = resolveLimits(id, { contextWindow: null, maxOutputTokens }).contextWindow;
   const resolved = cappedLimits(window, maxOutputTokens);
   return resolved === null ? {} : { maxOutputTokens: resolved.maxOutputTokens };
+}
+
+/** The catalog's output limit for the model; `contextWindow` for one in no catalog. */
+function knownOutputLimit(id: string, contextWindow: number): number {
+  const known = resolveLimits(id, { contextWindow, maxOutputTokens: null });
+  return known.maxOutputTokensSource === "litellm" ? known.maxOutputTokens : contextWindow;
 }
 
 /** The pair as the catalog caps it; null when it leaves no chat budget. */

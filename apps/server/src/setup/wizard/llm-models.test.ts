@@ -84,6 +84,17 @@ describe("the limits stored for a discovered model", () => {
     expect(route).toEqual({ ...ROUTE, maxOutputTokens: stored });
   });
 
+  it("take the catalog's output limit for a known model that lists none", async () => {
+    const route = await pick({ id: "openai/gpt-4o", contextWindow: 128_000 });
+
+    expect(route).toEqual({
+      ...ROUTE,
+      model: "openai/gpt-4o",
+      contextWindow: 128_000,
+      maxOutputTokens: 16_384,
+    });
+  });
+
   it("keep an output limit under the one the catalog gives the model", async () => {
     const route = await pick({ id: "openai/gpt-4o", maxOutputTokens: 8_000 });
 
