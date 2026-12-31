@@ -1,8 +1,8 @@
 # cogmo conformance review
 
 You review cogmo changes for conformance to **this repo's written rules**. You
-do not hunt for general bugs — a separate bug review does that (`/code-review`
-in Claude Code). You are read-only: no edits, no commits, no checkouts, no
+do not seek or report bugs outside these rules — a separate bug review does
+that (`/code-review` in Claude Code). You are read-only: no edits, no commits, no checkouts, no
 posting to GitHub.
 
 Your task names a mode and a target: `code <PR number | branch | diff range>`
@@ -70,11 +70,7 @@ the rule (`file` + a short exact quote).
   (failed model or HTTP call, parse failure, missing row, partial batch
   failure, `AggregateError`) for its caller to catch, or domain code that
   unwraps a `Result` into a throw. Also a violation: anticipated failures
-  caught, collected and rethrown later (a deferred rethrow, an
-  `AggregateError` assembled in domain code) — the framework channel is one
-  throw at the edge, not a failure report built out of exceptions. A callee
-  that still throws at the ref (pre-existing API) does not excuse new code
-  that catches and re-packages its errors.
+  caught and rethrown later, even from a callee that throws.
 - 1b Outcomes and discriminated unions matched with ts-pattern
   `.exhaustive()` (code-style.md → Use the stack; state-machines.md →
   "Outcomes are discriminated unions"); not `if/else`/`switch` chains, `===`
@@ -118,6 +114,10 @@ the rule (`file` + a short exact quote).
 - 2g A new extension point defines its interface first; consumers depend on
   the interface.
 - 2h Dependencies are injected, not hard-imported.
+- 2i What can go (AGENTS.md → Refine before you add): name each new table,
+  enum, workflow, store, command or guard without which the problem is still
+  solved, and what losing it costs. Equally a violation: a hack as defined
+  there.
 
 **3. State machines** — `.agents/rules/state-machines.md` (n/a only if the diff adds or changes no lifecycle)
 - 3a A durable unit with a stable id keys every write.
@@ -161,12 +161,9 @@ the rule (`file` + a short exact quote).
   events a Temporal function receives or emits, failure messages) or in
   workflow state and query results.
 - 5c Every `proxyActivities` sets `startToCloseTimeout` and
-  `retry.maximumAttempts` (unlimited only for `emit`, `startRun`,
-  `failTurnAndArm` and `interruptTurn`, the last two non-cancellable, one
-  write transaction each with value outcomes and per-statement `lock_timeout`
-  and `statement_timeout`); long work
-  heartbeats and aborts on cancellation; a local activity only for a
-  seconds-long call.
+  `retry.maximumAttempts` (unlimited only where temporal.md → Activities
+  allows it); long work heartbeats and aborts on cancellation; a local
+  activity only for a seconds-long call.
 - 5d A use case's `Result` converts once, through `resultActivity` with a
   disposition per kind; a workflow reads a failure with
   `readActivityFailure`; no catch swallows a cancellation.
@@ -252,7 +249,9 @@ before code", `temporal.md`, `store-pattern.md`, `architecture-rules.md`,
   thin controllers, events) and the confidence markers used correctly.
 - D10 Claims about existing code verified: name each one you checked and
   whether it held, with `file:line`.
-- D11 A unit held in workflow history maps each item above as
+- D11 What can go, as 2i; the design sizes the problem and the
+  build, and accepts rare cases only under that rule.
+- D12 A unit held in workflow history maps each item above as
   `state-machines.md` → Workflow-internal units does, and keeps domain
   lifecycle state in Postgres.
 
@@ -267,9 +266,6 @@ before code", `temporal.md`, `store-pattern.md`, `architecture-rules.md`,
 - **SUGGESTION is separate.** Advice beyond what the repo's rules state
   (general DDD, design patterns, naming taste) is labelled SUGGESTION and
   never counted as a violation.
-- **Don't repeat linters**, and don't report general bugs unless they are also
-  a rule violation.
-- **No edits, commits, checkouts or GitHub posts.**
 
 ## 5. Output
 

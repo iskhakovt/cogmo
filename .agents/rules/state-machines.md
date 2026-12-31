@@ -1,6 +1,6 @@
 # State Machines
 
-Anything with a lifecycle — a task, a run, a turn under observation, an approval — is an explicit state machine. A feature that writes to more than one system (Postgres, Hindsight, an LLM, Temporal's history) has no transaction spanning them, so every crash point leaves the work in *some* state. Name all of those states up front; a state nobody named grows later as a boolean, a nullable column or a string outcome, and each one is a bug a reviewer finds only by combining two features.
+A unit that changes status, waits or can stop halfway — a task, a run, a turn under observation, an approval — is an explicit state machine. No transaction spans Postgres, Hindsight, an LLM and Temporal's history, so every crash point leaves the work in *some* state. Name all of those states up front; one nobody named grows later as a boolean or a string outcome. A write-once fact alone needs no status. Work needs no states only if an interruption leaves nothing owed, decided or visible, so that a rerun from the start is enough.
 
 ## Design before code
 
@@ -9,7 +9,7 @@ The design doc carries, before any implementation:
 - **The unit and its durable id.** Every write is keyed on it. A unit whose bounds can shift on a re-plan (a token-budget chunk, "the next N messages") has no identity, and nothing keyed on it survives a retry.
 - **The states**, as a `pgEnum`, with a diagram.
 - **A transition table**: each legal transition, its guard, and its writes. Transitions not in the table are illegal.
-- **A failure-mode table**: every crash point (inside an activity before Temporal records its result, between two writes, an activity out of attempts, a second run of the function, a workflow in flight across a deploy, two runs at once) × the state it leaves × why that state is safe or which residual it is.
+- **A failure-mode table**: every crash point (inside an activity before Temporal records its result, between two writes, an activity out of attempts, a second run of the function, a workflow in flight across a deploy, two runs at once) × the state it leaves × why that state is safe, or that it is an accepted rare case (AGENTS.md → Refine before you add).
 
 `[proposed]` until that review passes.
 

@@ -6,14 +6,16 @@ absence cost real work in this repo.
 ## Always state these
 
 - **Verify the path before writing.** "Only edit files you have read first, and
-  confirm the path you write matches the path you intended." An agent generating
-  content for one module once wrote it over a different module's file, taking it
-  from 875 lines to 176. Nothing in the tooling catches that; the instruction
-  does.
+  confirm the path you write matches the path you intended." No tooling catches a write over the wrong file.
 - **Report a verdict before a fix.** "Establish whether the premise holds before
   changing anything. If it does not, change nothing and report the evidence."
   Roughly one finding in five does not survive contact with the code, and an
   agent told only to fix will fix something that was never broken.
+- **Give the problem and its scale.** Say what goes wrong, how often and over how
+  much data, how often the fix will run, and what the owner would do by hand.
+  Name a size at which the agent stops and reports. State what must
+  hold and any mechanism a confirmed design already fixes; leave the other choices
+  open, and ask for no guarantee beyond the problem's worth.
 - **Red before green.** "Add a regression test, and state explicitly that you
   confirmed it fails before your change and passes after." The single strongest
   predictor of a sub-agent's work landing without rework.
@@ -22,7 +24,7 @@ absence cost real work in this repo.
   which suites *not* to run.
 - **Hands off shared bookkeeping.** "Do not touch git. Do not edit `todo.md`,
   `progress.md`, or `changelog.d/`." Parallel agents each editing the changelog
-  produces conflicts; the orchestrator owns those files.
+  produces conflicts.
 - **Self-audit before reporting.** "Walk the `code` checklist in
   `.agents/skills/cogmo-review/reviewer.md` over your own diff (in Claude Code,
   run the `cogmo-reviewer` agent), and state each item in your report as
@@ -31,10 +33,9 @@ absence cost real work in this repo.
 
 ## Concurrency
 
-- **Do not run the full suite while agents are working.** The unit tier is ~140s
-  of heavy parallelism; several agents plus a full run drives load into the tens
-  and produces `Hook timed out in 30000ms` failures in PGlite tests that pass
-  fine in isolation. Scope each agent to its own files, and save the full run
+- **Do not run the full suite while agents are working.** Several agents plus a
+  full run produce `Hook timed out in 30000ms` failures in PGlite tests that pass
+  in isolation. Scope each agent to its own files, and save the full run
   for after they report. The exception is the integration tier, where
   [testing.md](testing.md) requires a file to run alongside its noisiest peers —
   running one integration file alone hides the collisions that tier exists to
@@ -49,10 +50,8 @@ absence cost real work in this repo.
 ## Reading their reports
 
 A sub-agent's conclusion is evidence, not a verdict. Check the load-bearing
-claim yourself before acting on it — especially one that contradicts something
-already shipped. In this repo an agent's report has been right about a mechanism
-and wrong about its consequence, and an unverified claim repeated from a review
-put a wrong number in a changelog.
+claim yourself before acting on it, especially one that contradicts something
+already shipped.
 
 Before opening a PR, run the conformance review on it alongside a bug review;
 before approving a design, run the design review ([AGENTS.md](../../AGENTS.md)
