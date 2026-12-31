@@ -9,6 +9,7 @@
     "includes": [
       "**",
       "!apps/server/test/fixtures",
+      "!apps/server/.dependency-cruiser-known-violations.json",
       "!packages/skills-runtime/contract",
       "!packages/skills-runtime/toolchain/.cogmo/skill.schema.json",
       "!packages/connector-proto/src/gen",

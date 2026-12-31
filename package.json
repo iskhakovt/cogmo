@@ -34,7 +34,8 @@
     "test:watch": "pnpm --filter cogmo test:watch",
     "db:generate": "pnpm --filter cogmo db:generate",
     "db:migrate": "pnpm --filter cogmo db:migrate",
-    "knip": "knip"
+    "knip": "knip",
+    "depcruise": "pnpm --filter cogmo depcruise"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
