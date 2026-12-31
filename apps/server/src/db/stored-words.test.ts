@@ -50,12 +50,17 @@ const WORDS = {
   published: ["coding_tasks.goal", "coding_tasks.plan", "coding_tasks.verify_output"],
   /**
    * An MCP server's words. The owner reads both versions to approve a tool; each
-   * profile offered the tool reads the approved schema, no other.
+   * profile offered the tool reads the approved schema, no other. The owner reads
+   * its last error, and so does each call of its tools while it is unhealthy.
    */
-  server: ["mcp_server_tools.approved_snapshot", "mcp_server_tools.schema_snapshot"],
+  server: [
+    "mcp_server_tools.approved_snapshot",
+    "mcp_server_tools.schema_snapshot",
+    "mcp_servers.last_error",
+  ],
   /**
-   * Shown to the owner, and to the task, run or tool call that caused it; a
-   * failed skill draft's, to its next task too. No later turn reads it.
+   * Shown to the owner, and to the task or run that wrote it; a failed skill
+   * draft's, to its next task too. No profile's turn reads it.
    */
   owner: [
     "aliases.alias",
@@ -65,7 +70,6 @@ const WORDS = {
     "coding_tasks.seed",
     "coding_tasks.verify_findings",
     "evolution_events.payload",
-    "mcp_servers.last_error",
     "skill_context_calls.error",
     "skill_context_calls.target",
     "skill_deploys.classifier_log",
