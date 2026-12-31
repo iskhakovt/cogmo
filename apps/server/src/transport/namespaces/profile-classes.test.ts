@@ -281,8 +281,6 @@ describe("profileClasses", () => {
     expect(res._unsafeUnwrapErr()).toEqual({
       code: "profile_class_unrestrict_unconfirmed",
       name: "game",
-      opens: true,
-      deletesIdentity: true,
     });
     expect(setProfileClassRestricted).not.toHaveBeenCalled();
     expect(agentStore.deleteCoreMemoryBlock).not.toHaveBeenCalled();

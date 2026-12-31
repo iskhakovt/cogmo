@@ -135,11 +135,9 @@ export function createProfileClasses(deps: TransportContext): ProfileClassesName
         return set.mapErr((refusal) =>
           match(refusal)
             .returnType<TransportError>()
-            .with({ kind: "unconfirmed" }, ({ opens, deletesIdentity }) => ({
+            .with({ kind: "unconfirmed" }, () => ({
               code: "profile_class_unrestrict_unconfirmed",
               name,
-              opens,
-              deletesIdentity,
             }))
             .with({ kind: "not_found" }, () => ({ code: "profile_class_not_found", name }))
             .exhaustive(),
