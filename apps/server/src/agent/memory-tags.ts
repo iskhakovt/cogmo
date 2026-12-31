@@ -4,6 +4,7 @@
  * take them from here.
  */
 
+import { match } from "ts-pattern";
 import type { RetainBatchItem } from "../memory/provider.js";
 import type { ClassifiedMemory } from "./evolution/memory-extraction-schema.js";
 
@@ -19,21 +20,42 @@ export function originTag(profileClass: string | null): string {
 }
 
 /**
- * A fact's tags and observation scope. `combined` builds an observation only
+ * Who a fact comes from. `unknown` where nothing recorded says: it is never
+ * taken for `unclassed`, which every profile without a list of classes reads.
+ */
+export type MemoryOrigin =
+  { kind: "class"; name: string } | { kind: "unclassed" } | { kind: "unknown" };
+
+/** The origin of what a profile of this class, or of none, says or stages. */
+export function originOf(profileClass: string | null): MemoryOrigin {
+  return profileClass === null ? { kind: "unclassed" } : { kind: "class", name: profileClass };
+}
+
+/**
+ * A fact's tags and observation scope. A fact of unknown origin gets no origin
+ * tag, so no reader is cleared for it until the owner has said whose it is. `combined` builds an observation only
  * from facts with the same whole tag set and gives it that set, so a filter
  * that hides a fact hides every observation built from it.
  */
 export function memoryLabels(
   labels: Pick<ClassifiedMemory, "network" | "compartment" | "trust">,
-  profileClass: string | null,
+  origin: MemoryOrigin,
 ): Required<Pick<RetainBatchItem, "tags" | "observationScopes">> {
   return {
     tags: [
       `network:${labels.network}`,
       `compartment:${labels.compartment}`,
       `trust:${labels.trust}`,
-      originTag(profileClass),
+      ...originTags(origin),
     ],
     observationScopes: "combined",
   };
+}
+
+function originTags(origin: MemoryOrigin): string[] {
+  return match(origin)
+    .with({ kind: "class" }, ({ name }) => [originTag(name)])
+    .with({ kind: "unclassed" }, () => [UNCLASSED_ORIGIN])
+    .with({ kind: "unknown" }, () => [])
+    .exhaustive();
 }

@@ -57,7 +57,7 @@ const PENDING: PendingMemory = {
   context: null,
   source: "live_retain",
   profileId: "profile-1",
-  profileClass: "family",
+  origin: { kind: "class", name: "family" },
   skillName: null,
   createdAt: new Date("2026-05-06T10:00:00Z"),
 };

@@ -155,7 +155,9 @@ describe("resolveSkillRunAs", () => {
       },
     ]);
     const pending = await tx((trx) => agentStore.getPendingMemories(trx, identity.userId));
-    expect(pending.map((p) => [p.profileClass, p.skillName])).toEqual([["work", "ci_watch"]]);
+    expect(pending.map((p) => [p.origin, p.skillName])).toEqual([
+      [{ kind: "class", name: "work" }, "ci_watch"],
+    ]);
   });
 
   it("refuses a profile that no longer exists rather than run unscoped", async () => {

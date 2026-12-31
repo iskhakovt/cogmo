@@ -6,14 +6,20 @@
  */
 
 import * as R from "remeda";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
+import type { Database, Transactor } from "../db/index.js";
 import type { MemoryProvider } from "../memory/provider.js";
+import { expectOk } from "../test/assertions.js";
+import { mockProvider } from "../test/factories.js";
 import { observationTags, passesFilter, type TagFilter } from "../test/hindsight-model.js";
 import { mayRead, type PolicyClass, type Reader } from "../test/memory-policy.js";
+import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { drainItem, observerItem, type WrittenFact } from "../test/written-facts.js";
+import { drainPendingMemories } from "./evolution/drain-pending-memories.js";
 import { MemoryNetworkSchema, MemoryTrustSchema } from "./evolution/memory-extraction-schema.js";
 import { createService, type Service } from "./service.js";
+import { DrizzleAgentStore } from "./store/index.js";
 import { pendingMemorySource } from "./store/schema.js";
 
 const CLASSES: ReadonlyArray<PolicyClass> = [
@@ -230,5 +236,92 @@ describe("facts no writer makes", () => {
   it("reach the restricted class's own profile when they carry its class", async () => {
     const filter = await sentFilter({ scope: null, speakerClass: "sealed" }, "recall", undefined);
     expect(passesFilter(filter, [...tags, "origin:unclassed", "profile_class:sealed"])).toBe(true);
+  });
+});
+
+describe("a staged fact whose origin nothing records any more", () => {
+  const labels = { network: "world", compartment: "personal", trust: "first-party" };
+  const store = new DrizzleAgentStore();
+  let db: Database;
+  let tx: Transactor;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    ({ db, tx, close } = await createTestDatabase());
+  });
+  afterEach(() => truncateAll(db));
+  afterAll(() => close());
+
+  async function persona(userId: string, name: string, profileClass: string | null) {
+    return tx(async (trx) => {
+      const profile = await store
+        .createProfile(trx, { userId, name, basePrompt: "", model: "m", toolSet: [] })
+        .then(expectOk);
+      if (profileClass !== null) {
+        await store
+          .createProfileClass(trx, { userId, name: profileClass, description: "d" })
+          .then(expectOk);
+        await store.setProfileClassRestricted(trx, userId, profileClass, true);
+        await store.setProfileClass(trx, profile.id, profileClass).then(expectOk);
+      }
+      return profile.id;
+    });
+  }
+
+  /** Drain what the user has staged; the tags each fact reached Hindsight with, by its text. */
+  async function drained(userId: string, profileId: string) {
+    const retained = new Map<string, ReadonlyArray<string>>();
+    await drainPendingMemories({
+      provider: mockProvider({
+        chat: async () => ({
+          content: [{ type: "text", text: JSON.stringify(labels) }],
+          stopReason: "end_turn",
+          model: "m",
+          usage: { inputTokens: 1, outputTokens: 1 },
+        }),
+      }),
+      model: "m",
+      customCompartments: [],
+      fire: { conversationId: "conversation", userId, profileId, seesUserRules: true },
+      runInTx: tx,
+      store,
+      memory: {
+        retainBatch: async (_bankId, items) => {
+          for (const item of items) retained.set(item.content, item.tags ?? []);
+        },
+      },
+    });
+    return retained;
+  }
+
+  it("reaches nobody, while a fact known to be unclassed stays readable", async () => {
+    const { id: userId } = await tx((trx) => store.createUser(trx));
+    const { id: otherUser } = await tx((trx) => store.createUser(trx));
+    const plain = await persona(userId, "plain", null);
+    const removed = await persona(userId, "removed", "sealed");
+    const foreign = await persona(otherUser, "foreign", "sealed");
+    const stage = (
+      content: string,
+      profileId: string | null,
+      source: "live_retain" | "migration",
+    ) => tx((trx) => store.stagePendingMemory(trx, { userId, profileId, content, source }));
+    await stage("known", plain, "live_retain");
+    await stage("of a deleted profile", removed, "live_retain");
+    await stage("of another user's profile", foreign, "live_retain");
+    await stage("migrated", null, "migration");
+    await tx((trx) => store.deleteProfile(trx, removed).then(expectOk));
+
+    const retained = await drained(userId, plain);
+
+    expect(retained.size).toBe(4);
+    for (const reader of READERS) {
+      const filter = await sentFilter(reader, "recall", undefined);
+      const seen = [...retained].filter(([, tags]) => passesFilter(filter, tags));
+      const readsUnclassed = mayRead(reader, { ...labels, origins: [null] }, CLASSES);
+      expect(seen.map(([text]) => text)).toEqual(readsUnclassed ? ["known"] : []);
+    }
+    expect(
+      mayRead({ scope: null, speakerClass: null }, { ...labels, origins: [null] }, CLASSES),
+    ).toBe(true);
   });
 });
