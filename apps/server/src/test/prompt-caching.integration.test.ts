@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 import { compactionPolicy } from "../agent/context.js";
 import type { InboundContent } from "../agent/conversation/inbound-content.js";
+import { UNCLASSED_ORIGIN } from "../agent/memory-tags.js";
 import type { Profile } from "../agent/store/index.js";
 import {
   coreMemoryBlocks,
@@ -177,7 +178,10 @@ async function turn(conversation: Conversation, content: InboundContent): Promis
 async function retainFact(fact: string): Promise<void> {
   const hindsightUrl = inject("hindsightUrl");
   const apiKey = inject("hindsightApiKey");
-  await new HindsightMemoryProvider(hindsightUrl, { apiKey }).retain(userId, fact);
+  await new HindsightMemoryProvider(hindsightUrl, { apiKey }).retain(userId, fact, {
+    // Recall admits no fact without an origin.
+    tags: [UNCLASSED_ORIGIN],
+  });
   const hindsightSdk = createClient(
     createConfig({ baseUrl: hindsightUrl, headers: { Authorization: `Bearer ${apiKey}` } }),
   );

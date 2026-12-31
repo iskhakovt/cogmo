@@ -132,6 +132,7 @@ export class DrizzleAgentStore implements AgentStore {
 
   readonly listProfileClasses = this.#profileClasses.listProfileClasses.bind(this.#profileClasses);
   readonly createProfileClass = this.#profileClasses.createProfileClass.bind(this.#profileClasses);
+  readonly holdProfileClasses = this.#profileClasses.holdProfileClasses.bind(this.#profileClasses);
   readonly deleteProfileClass = this.#profileClasses.deleteProfileClass.bind(this.#profileClasses);
   readonly setProfileClassRestricted = this.#profileClasses.setProfileClassRestricted.bind(
     this.#profileClasses,

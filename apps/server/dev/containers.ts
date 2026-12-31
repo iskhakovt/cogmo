@@ -291,12 +291,13 @@ export function hindsightSlim(
 
 /**
  * Hindsight with its own mock model: a fact per sentence retained, and an
- * observation per fact, so nothing it stores depends on a recording. Only the
- * embeddings come from outside, over the OpenAI API at `embeddingsBaseUrl`.
+ * observation per fact, so nothing it stores depends on a recording. The
+ * embeddings and the model behind a reflect come from outside, over the OpenAI
+ * API at `openaiBaseUrl`: the mock model answers a reflect without reading.
  */
 export function hindsightMockModel(opts: {
   /** A host address here must come from `exposeHostPort()`. */
-  embeddingsBaseUrl: string;
+  openaiBaseUrl: string;
 }) {
   return new GenericContainer(HINDSIGHT_SLIM_IMAGE)
     .withExposedPorts(8888)
@@ -306,9 +307,13 @@ export function hindsightMockModel(opts: {
       HINDSIGHT_API_LLM_API_KEY: "unused",
       HINDSIGHT_API_SKIP_LLM_VERIFICATION: "true",
       HINDSIGHT_API_EMBEDDINGS_PROVIDER: "openai",
-      HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL: opts.embeddingsBaseUrl,
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL: opts.openaiBaseUrl,
       HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: "unused",
       HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: "text-embedding-3-small",
+      HINDSIGHT_API_REFLECT_LLM_PROVIDER: "openai",
+      HINDSIGHT_API_REFLECT_LLM_BASE_URL: opts.openaiBaseUrl,
+      HINDSIGHT_API_REFLECT_LLM_API_KEY: "unused",
+      HINDSIGHT_API_REFLECT_LLM_MODEL: "scripted",
       HINDSIGHT_API_RERANKER_PROVIDER: "rrf",
       ...hindsightAuthEnv(HINDSIGHT_TEST_API_KEY),
     })

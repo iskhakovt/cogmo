@@ -31,7 +31,7 @@ function pending(overrides: Partial<PendingMemory> = {}): PendingMemory {
     context: null,
     source: "live_retain",
     profileId: "profile-1",
-    profileClass: null,
+    origin: { kind: "unclassed" },
     skillName: null,
     createdAt: new Date("2026-05-06T10:00:00Z"),
     ...overrides,
@@ -783,7 +783,7 @@ describe("retainClassifiedPending", () => {
 
   it("retains each row read by id under its labels and its id as the document id", async () => {
     const deps = retainDeps([
-      pending({ id: "pm-1", content: "prefers tea", profileClass: "intimate" }),
+      pending({ id: "pm-1", content: "prefers tea", origin: { kind: "class", name: "intimate" } }),
     ]);
 
     const retained = await retainClassifiedPending(deps, {
@@ -853,15 +853,15 @@ describe("buildRetainItems", () => {
       content: "user prefers tea",
       context: null,
       source: "live_retain",
-      profileClass: null,
+      origin: { kind: "unclassed" },
       skillName: null,
       tags: { network: "bank", compartment: "personal", trust: "first-party" },
       ...overrides,
     };
   }
 
-  it("appends profile_class:<class> when row carries a non-null profileClass", () => {
-    const items = buildRetainItems([classified({ profileClass: "intimate" })]);
+  it("stamps the class of a row that has one", () => {
+    const items = buildRetainItems([classified({ origin: { kind: "class", name: "intimate" } })]);
     expect(items[0]?.tags).toEqual([
       "network:bank",
       "compartment:personal",
@@ -870,7 +870,7 @@ describe("buildRetainItems", () => {
     ]);
   });
 
-  it("stamps the unclassed origin when the row's profileClass is null", () => {
+  it("stamps an unclassed row as unclassed", () => {
     const items = buildRetainItems([classified()]);
     expect(items[0]?.tags).toEqual([
       "network:bank",
@@ -878,6 +878,11 @@ describe("buildRetainItems", () => {
       "trust:first-party",
       "origin:unclassed",
     ]);
+  });
+
+  it("stamps no origin on a row of unknown origin", () => {
+    const items = buildRetainItems([classified({ origin: { kind: "unknown" } })]);
+    expect(items[0]?.tags).toEqual(["network:bank", "compartment:personal", "trust:first-party"]);
   });
 
   it("keys each item on its pending row id, so a repeat drain of a row replaces its document", () => {
@@ -889,12 +894,11 @@ describe("buildRetainItems", () => {
     // Regression for the bug where a single drain batch containing rows
     // staged by different profiles got tagged with the firing
     // conversation's class, leaking across the speaker-isolation
-    // boundary. Each row's profileClass is now carried through from the
-    // pending row's snapshot.
+    // boundary. Each row carries its own origin.
     const items = buildRetainItems([
-      classified({ id: "pm-intimate", profileClass: "intimate" }),
-      classified({ id: "pm-general", profileClass: "general" }),
-      classified({ id: "pm-untagged", profileClass: null }),
+      classified({ id: "pm-intimate", origin: { kind: "class", name: "intimate" } }),
+      classified({ id: "pm-general", origin: { kind: "class", name: "general" } }),
+      classified({ id: "pm-untagged", origin: { kind: "unclassed" } }),
     ]);
     expect(items[0]?.tags).toContain("profile_class:intimate");
     expect(items[0]?.tags).not.toContain("profile_class:general");

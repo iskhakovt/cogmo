@@ -54,18 +54,11 @@ export const ToolSetSchema = z.array(z.string());
 export type ToolSet = z.infer<typeof ToolSetSchema>;
 
 /**
- * `profiles.memory_scope` — declares which compartment + trust + profile-class
- * tag combinations a profile is allowed to recall from Hindsight. Null = no
- * restriction (legacy default; all memories visible). When set, `compartments`
- * and `trust` must be non-empty — a profile that allows zero of either can
- * recall nothing, which is almost certainly a configuration mistake.
- * `profileClasses` is independent: if present and non-empty, only memories
- * tagged with one of the listed classes are recallable (speaker-driven
- * isolation); if omitted, recall is unrestricted on the class dimension. The
- * orchestrator folds these into a `tag_groups` filter at recall/reflect time
- * so that only memories matching
- * `compartment ∈ allowed AND trust ∈ allowed [AND profile_class ∈ allowed]`
- * are returned.
+ * `profiles.memory_scope`: the compartments and trust levels a profile recalls
+ * from, and the profile classes, its own aside. Null sets no compartment or
+ * trust limit. Without `profileClasses` a profile reads unclassed facts and
+ * open classes (`originFilter`, `src/agent/memory-access.ts`). Neither
+ * `compartments` nor `trust` may be empty: such a profile recalls nothing.
  */
 export const ProfileMemoryScopeSchema = z.object({
   compartments: z.array(MemoryCompartmentSchema).min(1),
