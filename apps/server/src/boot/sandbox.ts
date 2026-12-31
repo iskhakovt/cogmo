@@ -388,8 +388,8 @@ export async function bootstrapCliSandbox(
 }
 
 /**
- * The CLI's Local-Docker client. Building it checks the daemon as serve's
- * boot does, then inserts the process's own records: its `serve_instances`
+ * The CLI's Local-Docker client. Building it checks that its daemon is
+ * rootless, as serve's boot does, then inserts the process's own records: its `serve_instances`
  * row (design/skills.md → Data model), which a retried build reuses, and its
  * `cogmo_instances` row, which labels every container the client creates.
  */
