@@ -2474,6 +2474,37 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
     expect(session?.state.dockerId).toBe("docker-parent");
   });
 
+  it("tryResumeByTaskId: a container with less life left than the caller needs is not resumed", async () => {
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const taskId = "019d0000-0000-7000-8000-000000000c1c";
+    await tx((trx) =>
+      store.insertContainer(trx, {
+        dockerId: "docker-expiring",
+        parentId: null,
+        rootTaskId: taskId,
+        depth: 0,
+        image: "alpine",
+        runtime: "runc",
+        labels: {},
+        resourceLimits: RESOURCE_LIMITS,
+        ttlExpiresAt: new Date(Date.now() + 10 * 60_000),
+        instanceId: inst.id,
+      }),
+    );
+    const { docker } = mockDockerFacade();
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: inst.id,
+    });
+
+    expect(await sandbox.tryResumeByTaskId(taskId, { minLifeMs: 11 * 60_000 })).toBeNull();
+    const live = await sandbox.tryResumeByTaskId(taskId, { minLifeMs: 9 * 60_000 });
+    expect(live?.state.dockerId).toBe("docker-expiring");
+  });
+
   it("tryResumeByTaskId: a container the crash reconcile failed to remove is not resumed", async () => {
     const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
