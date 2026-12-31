@@ -1006,11 +1006,10 @@ function isAnthropicImageMediaType(
  *
  * `schema_enforcement_failed` has no canonical value and passes through: the
  * reply must be discarded, so both callers throw a
- * {@link SchemaEnforcementError} on it. The installed SDK's union doesn't
- * name it, so the parameter does.
+ * {@link SchemaEnforcementError} on it.
  */
 function fromAnthropicStopReason(
-  reason: Anthropic.Beta.BetaStopReason | "schema_enforcement_failed" | null,
+  reason: Anthropic.Beta.BetaStopReason | null,
 ): StopReason | "schema_enforcement_failed" {
   switch (reason) {
     case "schema_enforcement_failed":
@@ -1036,6 +1035,13 @@ function fromAnthropicStopReason(
     case "tool_use":
       return "tool_use";
     case "max_tokens":
+      return "max_tokens";
+    case "server_timeout":
+      // The API stopped the request at its time limit, so the reply is cut off
+      // as at the output cap: the text is kept and marked, a trailing tool call
+      // doesn't run, structured output is refused. Only a request that enables
+      // `resumption` gets this instead of a `timeout_error`, and the adapter
+      // enables none, so there is no token to continue the turn with.
       return "max_tokens";
     case "model_context_window_exceeded":
       // Input plus output overran the model's context window. Its own
