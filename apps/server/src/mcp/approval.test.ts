@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeToolChange, hashToolSchema } from "./approval.js";
+import { describeToolChange, hashToolSchema, pinnedTool } from "./approval.js";
 
 const baseSnapshot = {
   description: "Create a pull request",
@@ -125,5 +125,24 @@ describe("describeToolChange", () => {
     );
     expect(text).toContain('now: "a\\u{200b}\\u{e0041}\\u{3164}\\u{a0}b"');
     expect(name).toContain('inputSchema."x\\u{202e}\\n  now: y"\n  was: (not there)');
+  });
+});
+
+describe("pinnedTool", () => {
+  const listed = (properties: Record<string, unknown>) =>
+    pinnedTool({ name: "t", description: "d", inputSchema: { properties } });
+
+  it("tells apart names that differ only in what the database can't hold", () => {
+    const before = listed({ "a\ufffd": 1 });
+    const after = listed({ "a\0": 2, "a\ufffd": 1 });
+
+    expect(after.schemaHash).not.toBe(before.schemaHash);
+    expect(describeToolChange(before.schemaSnapshot, after.schemaSnapshot)).not.toEqual([]);
+    expect(JSON.stringify(after.schemaSnapshot)).not.toContain("\\u0000");
+  });
+
+  it("gives another hash to text that is stored the same", () => {
+    const pin = (description: string) => pinnedTool({ name: "t", description, inputSchema: {} });
+    expect(pin("a\0").schemaHash).not.toBe(pin("a\ufffd").schemaHash);
   });
 });

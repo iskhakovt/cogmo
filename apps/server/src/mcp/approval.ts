@@ -38,15 +38,23 @@ function storable(value: unknown): unknown {
   return isRecord(value) ? storableRecord(value) : value;
 }
 
+/** The record with storable keys and values. A key that would take another's name is lengthened. */
 function storableRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const taken = new Set(Object.keys(record));
   return Object.fromEntries(
-    Object.entries(record).map(([key, value]) => [storableText(key), storable(value)]),
+    Object.entries(record).map(([key, value]) => {
+      let name = storableText(key);
+      while (name !== key && taken.has(name)) name += "\ufffd";
+      taken.add(name);
+      return [name, storable(value)];
+    }),
   );
 }
 
 /**
  * A listed tool as a pin holds it. The model is offered the pin, so it reads
- * the same replacements the owner does.
+ * the same replacements the owner does. The hash is of what the server sent,
+ * so a change that the replacements hide still needs an approval.
  */
 export function pinnedTool({
   name,
@@ -57,7 +65,11 @@ export function pinnedTool({
     description: storableText(description),
     inputSchema: storableRecord(inputSchema),
   };
-  return { toolName: name, schemaHash: hashToolSchema(schemaSnapshot), schemaSnapshot };
+  return {
+    toolName: name,
+    schemaHash: hashToolSchema({ description, inputSchema }),
+    schemaSnapshot,
+  };
 }
 
 /**
