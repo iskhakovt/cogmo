@@ -483,8 +483,9 @@ export interface TransportStore
    * on a group's conversation: these callers send private text no member asked
    * for. Nor is an address another profile or user is active at. A `receive:
    * "all"` address is a Web UI tab, which chooses the conversation it shows and
-   * may be closed for good, so tabs are returned only for a user no other
-   * channel reaches.
+   * may be closed for good, so a caller picks its chats through
+   * `findReachableChats` (`transport/sessions/reachable-chats.ts`), which says
+   * when a tab counts.
    */
   findReachableChannelsForUserProfile(
     tx: Transaction,

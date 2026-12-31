@@ -74,7 +74,9 @@ export async function readDestination(
     : undefined;
   // With every tab closed and no other reader, the user next sees their newest
   // conversation, which `/chat` opens, unless that runs another profile.
-  const read = channels.filter(deps.isSomeoneThere);
+  // A tab in `channels` was open when it was asked. Asking again could drop the
+  // one this read rests on, and the check under the locks would not miss it.
+  const read = channels.filter((chat) => isTab(chat) || deps.isSomeoneThere(chat));
   const shown =
     read.length > 0 || newest === undefined
       ? (read.length > 0 ? read : channels)

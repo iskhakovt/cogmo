@@ -5,7 +5,7 @@
  */
 
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedConversation, seedUser, TEST_MODEL } from "../../test/agent-store-fixtures.js";
@@ -54,6 +54,8 @@ async function openUser() {
     first,
     /** `show` opens a tab; this ends its stream and leaves its session. */
     closeTab: (address: string) => openTabs.delete(address),
+    /** Its stream connects again. */
+    reopenTab: (address: string) => openTabs.add(address),
     openConversation: async (isPrivate: boolean, owner: string) =>
       (
         await tx((trx) =>
@@ -263,6 +265,28 @@ describe("a fire, for a user with one chat", () => {
 
     expect(await user.fire(() => user.closeTab("tab-1"))).toBe(newest);
     expect(await user.shownAt("web", "tab-1")).toBe(user.first);
+  });
+
+  it("lands on the tab that opened as the only other one closed, mid-read", async () => {
+    const user = await openUser();
+    const shownLater = await user.openConversation(true, user.userId);
+    await user.openConversation(true, user.userId);
+    await user.say(user.first, 1);
+    await user.show("web", "tab-1", user.first, 5);
+    await user.say(shownLater, 2);
+    await user.show("web", "tab-2", shownLater, 5);
+    user.closeTab("tab-2");
+    const { findNewestPrivateConversation } = agentStore;
+    const read = vi
+      .spyOn(agentStore, "findNewestPrivateConversation")
+      .mockImplementationOnce(async (...args) => {
+        user.closeTab("tab-1");
+        user.reopenTab("tab-2");
+        return findNewestPrivateConversation(...args);
+      });
+
+    expect(await user.fire()).toBe(shownLater);
+    read.mockRestore();
   });
 
   it("moves an idle open tab and leaves a closed one", async () => {
