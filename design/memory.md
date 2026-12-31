@@ -167,7 +167,7 @@ Facts retained before the one-origin rule need the owner:
 - **A fact of several origins** carries tags of more than its writer. If one of them is a deleted class, the registry can't name it, and the fact is as readable as the others allow.
 - **An observation made under `observation_scopes: "per_tag"`** carries one tag of its fact. From a fact of two classes, the observation tagged with the open one reaches that class's readers.
 
-`cogmo memory` (`src/cli/memory.ts`, `src/agent/memory-repair/`) audits a user's bank, records the owner's decisions and repairs the bank to match, with `cogmo serve` stopped (deploy.md → Repairing memories older than 4.0). It works on **documents**, since Hindsight takes tags by document: a document is one turn's fact or one staged row.
+`cogmo memory` (`src/cli/memory.ts`, `src/agent/memory-repair/`) audits a user's bank, records the owner's decisions and repairs the bank to match, with `cogmo serve` stopped (deploy.md → Repairing older memories). It works on **documents**, since Hindsight takes tags by document: a document is one turn's fact or one staged row.
 
 - **No origin is ever inferred.** The audit groups documents that look alike: the problem, the origins they name, how they were written, which profiles spoke in the turn, and whether they are older than every class. The owner decides a group at once or a document alone: `unclassed`, `class:<name>` or `withhold`.
 - **A decision holds for the facts it was made on.** It is stored with a digest of the document's fact ids, so a document with other facts needs a new one.
@@ -185,7 +185,7 @@ The repair is done only when the settled bank verifies: the same documents and f
 
 | Crash or fault | Leaves | Why it is safe |
 |-|-|-|
-| Between two `PATCH`es, or the two of one document | some documents relabelled, one halfway | Halfway, a fact is as readable as it was or as decided, or it carries every restricted class. The next run finishes |
+| Between two `PATCH`es, or the two of one document | some documents relabelled, one halfway | Halfway, a fact is as readable as it was or as decided, or it carries every restricted class. The next run finishes. Exception: in a document whose restricted class one of its facts lacks, that fact can carry another fact's origin until then. No writer makes one, and `cogmo serve` stays stopped until the bank verifies |
 | Hindsight accepts a `PATCH` and loses the consolidation | facts that wait | The wait asks for them again, and gives up with counts after five rounds without progress |
 | A write during the repair (`serve` left running, another client) | a document or fact the audit doesn't have | Planning or verifying refuses it by id. Audit again: decisions on unchanged documents stay |
 | A decision for a class deleted since | an origin nobody could be cleared for | Planning refuses it |
