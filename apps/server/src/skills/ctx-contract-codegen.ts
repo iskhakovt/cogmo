@@ -24,9 +24,9 @@ import { RUNTIME_FLOORS, RUNTIME_PACKAGES } from "./runtime-packages.js";
  * the checked-in copies differ.
  */
 export const GENERATED_CONTRACT_FILES = {
-  schema: "images/skills/contract/worker-protocol.schema.json",
-  python: "images/skills/src/cogmo_ctx/_contract.py",
-  runtimePackages: "images/skills/contract/runtime-packages.json",
+  schema: "packages/skills-runtime/contract/worker-protocol.schema.json",
+  python: "packages/skills-runtime/src/cogmo_ctx/_contract.py",
+  runtimePackages: "packages/skills-runtime/contract/runtime-packages.json",
 } as const;
 
 const GENERATED_BY =

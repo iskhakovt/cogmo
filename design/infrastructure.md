@@ -142,7 +142,7 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 | Local dev | Yes — `pnpm dev`, `console` and `db:migrate` through `tsx --env-file-if-exists`, test setups through Node's `process.loadEnvFile` | `.env` file on disk (gitignored) |
 | CI | No | Workflow `env:` block + `${{ secrets.* }}` |
 
-`.dockerignore` denies everything and allows only what the Dockerfile copies, so no `.env` enters the build context.
+`images/cogmo/Dockerfile.dockerignore` denies everything and allows only what the Dockerfile copies, so no `.env` enters the build context.
 
 ## Boot-Time Blocking Policy `[confirmed]`
 

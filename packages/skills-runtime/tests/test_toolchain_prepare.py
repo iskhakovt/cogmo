@@ -21,7 +21,7 @@ _UNTRACKED = shutil.ignore_patterns("__pycache__", "*.py[co]", ".venv", ".ruff_c
 # The mutation image has neither, and nothing here runs `src/`, which is all it mutates.
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None or not (_IMAGE / "toolchain").is_dir(),
-    reason="needs git and images/skills/toolchain/",
+    reason="needs git and packages/skills-runtime/toolchain/",
 )
 
 _FAKE_UV = """\

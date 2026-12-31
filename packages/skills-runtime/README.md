@@ -43,7 +43,7 @@ Owns the supervisor + runner for container-tier skills — see `design/skills.md
 ## Dev workflow
 
 ```sh
-cd images/skills
+cd packages/skills-runtime
 uv sync
 uv run ruff check
 uv run ruff format --check
