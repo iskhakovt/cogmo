@@ -46,10 +46,9 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
   }
 
   // Log lines carry the trace context either way; sending them over OTLP
-  // too is opt-in, with `OTEL_LOGS_EXPORTER=otlp`. A failed provider request
-  // is logged with its whole payload, its URL and its headers, redacted only
-  // for the names `llm/logging-fetch.ts` knows, so the collector gets logs
-  // only when asked. The list is read as the SDK reads it, which takes a
+  // too is opt-in, with `OTEL_LOGS_EXPORTER=otlp`. A line can hold an error's
+  // text, which only some modules keep out (`util/loggable-error.ts`), so the
+  // collector gets logs only when asked. The list is read as the SDK reads it, which takes a
   // blank one for its default, `otlp`.
   const logsExporters = (process.env.OTEL_LOGS_EXPORTER ?? "")
     .split(",")

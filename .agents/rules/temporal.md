@@ -134,8 +134,8 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   user, a provider or a parser. A result the SDK fails to encode after the
   activity returns is outside the interceptor, so a result holds ids and
   verdicts too.
-- **The flow layer, the chat turn, the Observer, `src/mcp/`, `src/memory/` and
-  `src/voice/` log a thrown error through `loggableError`**
+- **The flow layer, the chat turn, the Observer, `src/llm/`, `src/mcp/`,
+  `src/memory/` and `src/voice/` log a thrown error through `loggableError`**
   (`src/util/loggable-error.ts`): its class, known codes and script frames,
   never its text. In their directories
   `biome-plugins/no-raw-logged-error.grit` fails a raw error under `err`, or
