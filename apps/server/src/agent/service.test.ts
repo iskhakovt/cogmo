@@ -16,7 +16,6 @@ const stubStage: Service["memory"]["stageRetain"] = async () => ok(undefined);
 function mockMemory(): MemoryProvider {
   return {
     name: "mock",
-    retain: vi.fn().mockResolvedValue(undefined),
     retainBatch: vi.fn().mockResolvedValue(undefined),
     recall: vi.fn().mockResolvedValue({ memories: [] }),
     reflect: vi.fn().mockResolvedValue({ answer: "" }),
@@ -127,22 +126,6 @@ describe.each(["recall", "reflect"] as const)("createService: %s", (via) => {
   });
 });
 
-describe("createService: retain", () => {
-  it("passes a write through as given, whatever the profile may read", async () => {
-    const memory = mockMemory();
-
-    await serviceOver(memory, workScope()).memory.retain("a fact", {
-      context: "hi",
-      tags: ["custom"],
-    });
-
-    expect(memory.retain).toHaveBeenCalledWith("user-123", "a fact", {
-      context: "hi",
-      tags: ["custom"],
-    });
-  });
-});
-
 describe("createService — stageRetain", () => {
   it("delegates stageRetain to the injected closure with content and context", async () => {
     const memory = mockMemory();
@@ -195,7 +178,7 @@ describe("createService — stageRetain", () => {
 
     await svc.memory.stageRetain("a fact");
 
-    expect(memory.retain).not.toHaveBeenCalled();
+    expect(memory.retainBatch).not.toHaveBeenCalled();
   });
 
   it("types a skill's staging options as naming the skill", () => {

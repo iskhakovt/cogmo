@@ -101,7 +101,6 @@ class RecallCheckImpl implements RecallCheck {
   observe(memory: MemoryProvider): MemoryProvider {
     return {
       name: memory.name,
-      retain: (...args) => memory.retain(...args),
       retainBatch: (...args) => memory.retainBatch(...args),
       reflect: (...args) => memory.reflect(...args),
       recall: async (bankId, query, options) => {
