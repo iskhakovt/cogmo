@@ -30,7 +30,7 @@ A draft's register takes the draft row's guarded update as its first write, so a
 
 ### Dry run
 
-`checkRegisterDryRun` runs steps 1 to 5 on a sha and writes nothing but what the sessions and caches write. A skills-repo coding task runs it on its pushed tip before its PR opens, and a refusal goes to a fresh execute session while a fix pass is left ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-confirmed)).
+`checkRegisterDryRun` runs steps 1 to 5 on a sha and writes nothing but what the sessions and caches write. A skills-repo coding task runs it on its pushed tip before its PR opens, and a new refusal goes to a fresh execute session while a fix pass is left ([coding-delegation.md → Skills-repo pre-submit](coding-delegation.md#skills-repo-pre-submit-confirmed)).
 
 | Verdict | Meaning |
 |-|-|

@@ -443,7 +443,7 @@ The steps are [temporal-rebuild.md's](temporal-rebuild.md#the-steps), each under
 | A stage run or its trigger | Runs in `running` | `pipeline/stage.due` under the handover's id: the stage runs again |
 | A boundary waiter; a skill run | `boundary_pending`, `skill_runs` | Nothing: `boundary-janitor` and `skill-runs-sweeper` find them |
 
-**Cost.** One listing per row above, and for each item its own short transactions and one dispatch or owed event. No model call.
+**Cost.** One listing per re-arm step, with short transactions and a dispatch or owed event per item re-armed. No model call.
 
 ### Cutover residuals
 

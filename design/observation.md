@@ -196,7 +196,7 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 | 5 | `discoverMemoryTurns` | Releases held turns, then discovers and plans `pending` and `extracted` ones |
 | 6 | `observeMemoryTurn`, per planned turn | Holds, skips or extracts; then retains, outside any transaction, waiting at most two minutes. The wait ends and the request goes on, so Hindsight can still accept a retain the fire reported as `retain_unavailable`; the re-send names the same documents |
 | 7 | `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The [drain](memory.md#live-retains-via-staging-confirmed) of at most 100 staged rows. Classifying and retaining re-read their rows by id |
-| 8 | `recordObserverEvent` | The [audit row](evolution.md#audit-log--manual-trigger-confirmed), unless nothing was planned or staged, no phase failed and no follow-up is due (`nothing_new`). It is keyed on the workflow's execution, `<workflowId>@<runId>`, since a rebuilt Temporal can start a workflow id again |
+| 8 | `recordObserverEvent` | The [audit row](evolution.md#audit-log--manual-trigger-confirmed), unless nothing was planned or staged, no phase failed and the follow-up verdict is `none` (`nothing_new`). It is keyed on the workflow's execution, `<workflowId>@<runId>`, since a rebuilt Temporal can start a workflow id again |
 | 9 | The [follow-up](#follow-ups-confirmed)'s send | After the audit row, so the next fire's daily budget counts this one |
 
 `recordObservationAttempt` runs after a turn's step that failed for good for a [counted](#which-failures-count) reason.
