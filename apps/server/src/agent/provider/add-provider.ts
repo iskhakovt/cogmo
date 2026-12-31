@@ -8,11 +8,12 @@
  * caller can chain a model-routing add against it, or `Err` for a taken name,
  * having written nothing.
  *
- * Validation is best-effort — we save the credentials regardless and let
- * the caller surface a warning when the live check fails. This matches the
- * wizard's existing "save anyway?" semantics: a corporate gateway might
- * legitimately not respond to `/v1/models` while still serving chat
- * completions, and we don't want to lock operators out of those.
+ * Validation is best-effort: the credentials are saved whatever it says, and
+ * the caller surfaces a warning when the live check fails. A corporate gateway
+ * might legitimately not respond to `/v1/models` while still serving chat
+ * completions, and we don't want to lock operators out of those. A caller that
+ * asks before it saves (the wizard) runs `validateProviderKey` itself and
+ * passes the result.
  *
  * An OpenAI-compatible row gets a cache dialect: the caller's, or the one
  * its base URL's host implies (`cacheDialectForBaseUrl`).
@@ -48,9 +49,10 @@ export interface AddProviderArgs {
    */
   cacheDialect?: CacheDialect;
   /**
-   * The key's validation, when the caller has already checked it —
-   * non-interactive setup validates every credential before it writes
-   * anything. Omitted, the key is checked live here.
+   * The key's validation, when the caller has already checked it: the wizard
+   * asks before it saves a key that failed, and non-interactive setup validates
+   * every credential before it writes anything. Omitted, the key is checked
+   * live here.
    */
   validation?: ValidationResult;
 }
@@ -72,7 +74,7 @@ export async function addProvider(
   deps: AddProviderDeps,
   args: AddProviderArgs,
 ): Promise<Result<AddProviderResult, LlmProviderNameTaken>> {
-  const validation = args.validation ?? (await validateKey(args));
+  const validation = args.validation ?? (await validateProviderKey(args));
   const secretName = llmProviderSecretName(args.name);
 
   // The secret upsert is keyed on the provider's name, so a taken name must
@@ -105,7 +107,10 @@ function providerAttrs(args: AddProviderArgs): ProviderAttrs {
   return { cacheDialect: args.baseUrl ? cacheDialectForBaseUrl(args.baseUrl) : "none" };
 }
 
-async function validateKey(args: AddProviderArgs): Promise<ValidationResult> {
+/** Check a provider's key live, storing nothing. */
+export async function validateProviderKey(
+  args: Pick<AddProviderArgs, "type" | "baseUrl" | "apiKey">,
+): Promise<ValidationResult> {
   if (args.type === "anthropic") {
     return validateAnthropicKey(args.apiKey, args.baseUrl);
   }
