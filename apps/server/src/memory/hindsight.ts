@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type Attributes, SpanStatusCode, trace } from "@opentelemetry/api";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import {
   CLIENT_VERSION,
   type Client,
@@ -25,7 +25,6 @@ import type {
   ReflectOptions,
   ReflectResult,
   RetainBatchItem,
-  RetainOptions,
 } from "./provider.js";
 
 /**
@@ -177,24 +176,9 @@ export class HindsightMemoryProvider implements MemoryProvider {
     return res.data.api_version;
   }
 
-  async retain(bankId: string, content: string, options?: RetainOptions): Promise<void> {
-    // async: true returns immediately; Hindsight processes the 3-phase pipeline
-    // (chunk → extract → consolidate) in the background. Memories become
-    // searchable when processing completes — typically 5-15 seconds depending
-    // on LLM latency. Callers must tolerate eventual consistency: there is no
-    // read-after-write guarantee within the same turn.
-    const opts: Parameters<HindsightClient["retain"]>[2] = { async: true };
-    if (options?.context !== undefined) opts.context = options.context;
-    if (options?.metadata !== undefined) opts.metadata = options.metadata;
-    if (options?.tags !== undefined) opts.tags = options.tags;
-    await this.#retainSpan({}, () =>
-      withRetry(() => this.#client.retain(bankId, content, opts), {
-        context: `hindsight.retain[${bankId}]`,
-      }),
-    );
-  }
-
   async retainBatch(bankId: string, items: RetainBatchItem[]): Promise<void> {
+    // `async: true` returns at once: Hindsight extracts and consolidates in the
+    // background, so a fact is searchable only seconds later.
     // Hindsight upserts on `document_id`. Ids are minted once, outside the
     // retry, so a resend after a lost acknowledgement names the same documents.
     const mapped: MemoryItemInput[] = items.map((item) => ({
@@ -202,13 +186,11 @@ export class HindsightMemoryProvider implements MemoryProvider {
       document_id: item.documentId ?? randomUUID(),
       ...(item.context !== undefined && { context: item.context }),
       ...(item.metadata !== undefined && { metadata: item.metadata }),
-      ...(item.tags !== undefined && { tags: item.tags }),
-      ...(item.observationScopes !== undefined && {
-        observation_scopes: item.observationScopes,
-      }),
+      tags: item.tags,
+      observation_scopes: item.observationScopes,
       ...(item.timestamp !== undefined && { timestamp: item.timestamp.toISOString() }),
     }));
-    await this.#retainSpan({ "memory.count": items.length }, () =>
+    await this.#retainSpan(items.length, () =>
       withRetry(() => this.#client.retainBatch(bankId, mapped, { async: true }), {
         context: `hindsight.retainBatch[${bankId}]`,
       }),
@@ -221,10 +203,10 @@ export class HindsightMemoryProvider implements MemoryProvider {
    * the span with its `error.type` alone: Hindsight's error message can quote
    * the content it rejected.
    */
-  #retainSpan(attributes: Attributes, retain: () => Promise<unknown>): Promise<void> {
+  #retainSpan(count: number, retain: () => Promise<unknown>): Promise<void> {
     return tracer.startActiveSpan(
       "memory.retain",
-      { attributes: { "memory.provider": this.name, ...attributes } },
+      { attributes: { "memory.provider": this.name, "memory.count": count } },
       async (span) => {
         try {
           await retain();
