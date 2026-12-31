@@ -210,15 +210,7 @@ How the codecs are patched and confined: [transport/attachments.md](transport/at
 
 A deployment runs one Docker image, `cogmo`: the Node.js process and the built web UI. Each release publishes it with the two images its sandbox starts, `cogmo-devbase` for coding tasks and `cogmo-skills` for container-tier skills, at the same version. Each is a manifest list for `linux/amd64` and `linux/arm64`, so an ARM host runs all three natively. How they are built, tested and tagged: [ci.md → Publishing](ci.md#publishing-confirmed). The deployment needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
 
-Going back past the [cutover](orchestration-temporal.md#cutover-proposed) to Temporal takes a restore of the database and the skills repo together, and only until the cutover reaches `done`: after that, fix forward, since a restore would lose the work admitted since. Going back past migration `0122_drop_conversation_contradiction_marker` takes a database restore too. So does going back to 3.0.0 once `0130_coding_author_runs_code` has run: 3.0.0 starts, but can't add a coding repo ([deploy.md](../deploy.md#upgrading-from-300)). A restored database can still be newer than an older build expects, which the next two sections cover.
-
-### Rolling back the epoch reason
-
-Before starting a build older than migration `0084_transcript_head_epoch_reason` on a database that has it, run `ALTER TABLE system_prompt_snapshots ALTER COLUMN reason DROP NOT NULL;`: the older build opens epochs without a `reason`. Before starting a build that has the migration again, stop the older one, run the migration's own backfill with `AND "s"."reason" IS NULL` added to its outer `WHERE`, so it leaves the recorded reasons alone, and restore NOT NULL.
-
-### Rolling back the Observer's turn cursor
-
-This applies to 2.15.0 alone, on a database that has migration `0081_turn_observations`. An older release reads a column that `0078_steering_rule_status` dropped, so it needs a backup from before that migration. Before starting 2.15.0, run `UPDATE steering_rules SET contradicted_in_turn_id = NULL WHERE status = 'learning';`. That build graduates a rule without clearing the column, so a rule that still carries a turn marker would fail `chk_steering_rules_lifecycle`. The cost: a learning rule loses the record of its earlier contradiction, so the next one resets it again and doesn't retire it.
+From 3.0.0 on there is no way back to a 2.x release on the same database, which has lost a column 2.x reads (migration `0122_drop_conversation_contradiction_marker`): the way is to restore the backup of the database and the skills repo taken before the upgrade. That holds only until the [cutover](orchestration-temporal.md#cutover-proposed) to Temporal reaches `done`: after that, fix forward, since a restore would lose the work admitted since. Going back to 3.0.0 once `0130_coding_author_runs_code` has run takes a database restore too: 3.0.0 starts, but can't add a coding repo ([deploy.md](../deploy.md#upgrading-from-300)).
 
 ## Monitoring `[confirmed]`
 
