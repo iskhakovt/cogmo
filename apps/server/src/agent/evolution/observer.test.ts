@@ -1328,6 +1328,20 @@ describe("runObserver rules", () => {
     expect(recordedPayload(deps)).toMatchObject({ drained: { drained: 0, withheld: 1 } });
   });
 
+  it("counts the rows an outage left unclassified, and keeps them", async () => {
+    const deps = observerDeps({ provider: routedProvider({ classification: UNAVAILABLE }) });
+
+    const result = await fire(exhaustedRetriesStep(), deps, {
+      triggeredBy: "idle",
+      runId: "run-1",
+    });
+
+    const left = { drained: { drained: 0, withheld: 0, unclassified: 1 } };
+    expect(result).toMatchObject(left);
+    expect(recordedPayload(deps)).toMatchObject(left);
+    expect(deps.agentStore.deletePendingMemories).not.toHaveBeenCalled();
+  });
+
   it("classifies on a third-party fire only what its own profile staged", async () => {
     const own = { ...expectDefined(PENDING[0], "row"), id: "pending-own" };
     const other = { ...own, id: "pending-other", profileId: "profile-main" };
