@@ -51,7 +51,7 @@ function serviceOver(memory: MemoryProvider, scope: ProfileMemoryScope | null) {
 /** What the profile without a class may read under `CLASSES`. */
 const ORIGIN_LEAVES = [
   { tags: ["origin:unclassed", "profile_class:open"], match: "any_strict" },
-  { not: { tags: ["origin:under-repair", "profile_class:sealed"], match: "any" } },
+  { not: { tags: ["profile_class:sealed"], match: "any" } },
 ];
 const WORK_LEAVES = [
   { tags: ["compartment:work", "compartment:technical"], match: "any_strict" },

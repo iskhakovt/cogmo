@@ -57,7 +57,7 @@ describe("buildTurnService", () => {
         {
           and: [
             { tags: ["origin:unclassed", "profile_class:general"], match: "any_strict" },
-            { not: { tags: ["origin:under-repair", "profile_class:intimate"], match: "any" } },
+            { not: { tags: ["profile_class:intimate"], match: "any" } },
           ],
         },
       ],

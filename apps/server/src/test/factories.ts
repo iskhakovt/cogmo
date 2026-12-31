@@ -266,7 +266,6 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
   return {
     createUser: vi.fn().mockResolvedValue({ id: "user-1" }),
     getFirstUser: vi.fn().mockResolvedValue({ id: "user-1" }),
-    listUsers: vi.fn().mockResolvedValue([{ id: "user-1" }]),
     createConversation: vi.fn().mockResolvedValue({ id: "conv-1" }),
     getConversation: vi.fn().mockResolvedValue({
       id: "conv-1",
@@ -306,7 +305,6 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getMessage: vi.fn().mockResolvedValue(undefined),
     insertOrRecoverPipelineTurn: vi.fn(),
     insertMessages: vi.fn().mockResolvedValue({ id: "msg-1" }),
-    listTurnSpeakers: vi.fn().mockResolvedValue(new Map()),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listConversationsAnsweredSince: vi.fn().mockResolvedValue([]),
     listMessages: vi
@@ -537,8 +535,6 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getTurnObservation: vi.fn().mockResolvedValue(undefined),
     transitionPendingTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     recordTurnAttempt: vi.fn().mockResolvedValue({ kind: "transitioned" }),
-    listOwedTurns: vi.fn().mockResolvedValue([]),
-    applyRetainedTurns: vi.fn().mockResolvedValue(0),
     transitionExtractedTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     releaseHeldTurns: vi.fn().mockResolvedValue(0),
     listHeldExtractedTurns: vi.fn().mockResolvedValue([]),

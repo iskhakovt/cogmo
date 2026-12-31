@@ -141,7 +141,6 @@ stateDiagram-v2
   extracted --> held_extracted: the extraction's profile is bound, and it holds a fact
   held_extracted --> extracted: released
   extracted --> applied: retain acknowledged, or no fact to retain
-  held_extracted --> applied: a repair found its documents in Hindsight
   extracted --> extracted: counted failure, attempts < 3
   extracted --> failed: attempts = 3 (extraction kept)
   applied --> [*]
@@ -159,7 +158,6 @@ stateDiagram-v2
 | `pending` | `extracted` | `storeTurnExtraction` | The same |
 | `extracted` | `held_extracted` | `retainTurnMemories`, before the retain | `WHERE id = $1 AND status = 'extracted'` |
 | `extracted` | `applied` | `retainTurnMemories`, once Hindsight acknowledges, or at once with no fact to retain | The same |
-| `extracted`, `held_extracted` | `applied` | `settleOwedWrites`, in `cogmo memory repair` with `serve` stopped, for a turn whose document Hindsight holds: the retain was taken, and another would put back the origin the owner corrected ([memory.md](memory.md#repairing-older-memories-confirmed)) | `… AND status IN ('extracted', 'held_extracted')` |
 | `pending`, `extracted` | the same, or `failed` | `recordTurnAttempt` | `… AND status = $from AND attempts = $seen` |
 
 **The stored extraction** (`observation/turn-extraction.ts`) holds the items, the run id, how many items the evidence check dropped, and the profile it ran under, with whether it saw the user's rules. It is written once, by `pending → extracted`, and never rewritten or cleared.

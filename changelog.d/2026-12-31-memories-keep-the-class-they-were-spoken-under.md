@@ -2,4 +2,4 @@
 
 The Observer no longer learns from what a turn read back from memory, and gets the previous turn as context only if both were spoken under the same class.
 
-**Operators:** turns the Observer hadn't read before the upgrade, and memories still waiting to be classified, have no recorded class and stay hidden until `cogmo memory` settles them ([deploy.md](../deploy.md#repairing-older-memories)). Migration: `0147_message_origin`.
+**Operators:** turns the Observer hadn't read before the upgrade, and memories still waiting to be classified, have no recorded class. Their facts are stored without an origin, which no profile is shown. Migration: `0147_message_origin`.

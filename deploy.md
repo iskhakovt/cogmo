@@ -490,7 +490,6 @@ The image entrypoint dispatches based on the first arg:
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `temporal rebuild` | Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work. See [Losing Temporal's databases](#losing-temporals-databases). |
 | `observer backlog` | List the conversations with turns the Observer hasn't read and how many each has. Changes nothing without `--send`, which has a running `serve` read them, oldest conversation first, as far as the Observer's daily budget of about 400 extraction calls allows; run it again the next day for the rest. |
-| `memory audit\|review\|decide\|repair` | Check who the stored memories come from, record where nothing says, and repair the bank to match, with `serve` stopped. See [Repairing older memories](#repairing-older-memories). |
 | `migrate-skills-remote` | One-off data migration; run `cogmo migrate-skills-remote --help`. |
 
 `serve` logs to stdout. Every other command logs to stderr, so its stdout carries only its output.
@@ -882,32 +881,6 @@ A coding task's tests run without credentials from 3.1.0 on ([design](design/cod
 1. Before stopping `serve`, let every coding task finish, or cancel it with `cogmo coding cancel <task-id>` (`cogmo coding list` shows them) and delegate it again after the upgrade. A task stopped while its tests run, or before their result is pushed, fails. So does a task on the skills repo that was planned before the upgrade and has yet to run its tests: approving its plan afterwards runs the author, then fails.
 2. Back up the database and the skills repo (`COGMO_SKILLS_PATH`) together. 3.0.0 starts on an upgraded database, but can't add a coding repo to it, so going back means [restoring the backup](#restoring-cogmos-database).
 3. Check each coding repo's verify command, except the skills repo's, which Cogmo sets. It runs in a container of its own, with no git token, no Claude token and nothing the author's session left in its home directory. Git-ignored files in the worktree, such as `node_modules`, are copied in. A command that needs anything else must fetch it itself.
-
-### Repairing older memories
-
-The release that adds `cogmo memory` shows a profile only memories that say who they come from. Those stored before it that don't say are hidden from every profile until you decide, and an observation built from a memory of several classes can still show with one of them. Do this once, before the new release's first `serve` ([design](design/memory.md#repairing-older-memories-confirmed)). Every command below runs in the new image, as [Replacing a secret](#replacing-a-secret) shows for a stopped container, with one more mount, a directory only the container's user can read ([ownership](#bind-mount-permissions)):
-
-```bash
-sudo install -d -m 700 -o 1000 -g 1000 /srv/memory-audit
-docker run --rm --network cogmo … -v /srv/memory-audit:/audit ghcr.io/iskhakovt/cogmo:<version> memory audit --dir /audit
-```
-
-1. Stop `serve`, and anything else that writes to Hindsight. Restart Hindsight with `HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION=false`, on its workers too if they run separately, and leave it running. It then rebuilds observations only when the repair asks, and the repair refuses to run otherwise. If you gave the bank its own `enable_auto_consolidation`, remove that until you are done.
-2. **Audit:** `memory audit --dir /audit`. It changes nothing. It saves an inventory and lists the documents in groups: what is wrong, the origins they name, who spoke, when they were written, and whether that was before your oldest class. "Before the oldest class" is only a hint, since a class you deleted may be older. If Hindsight still has work, it says so: let it finish and run it again.
-3. **Look:** `memory review --dir /audit --group <id>` writes the group's memories, what was said beside them and the text they came from to a file in the directory, and prints only ids and dates. `--document <id>@<digest>`, as that list names it, does the same for one.
-4. **Decide**, for a group or a document: `memory decide --dir /audit --group <id> --origin unclassed`, `--origin class:<name>`, or `--origin withhold`, which keeps the memory and shows it to no profile. Decide the group first and its exceptions after it, by `--document`: the last decision counts. After another audit, a group or document that changed has another name, so look at it again. `--undecided --origin withhold` withholds the rest, and you can decide those later.
-5. **Check:** `memory repair --dir /audit` says how many documents each origin gets and changes nothing.
-6. Back up Hindsight's database and Cogmo's, together.
-7. **Repair:** `memory repair --dir /audit --apply`. It marks as stored what Hindsight had taken from Cogmo before `serve` stopped, corrects the labels, then has Hindsight delete and rebuild every observation of the bank, which calls its model for all your memories. An observation may have picked up text from a memory its label doesn't admit to, so none is kept. The command waits for it, up to `--timeout-minutes` (60) each time, then checks every row. If it stops or fails, run it again: it does what is left. Use the same directory until it has verified.
-8. Once it prints `Repaired and verified`, restart Hindsight without the setting of step 1, or new memories get no observations. Only then start `serve`. To give up instead, restore both backups of step 6 and undo step 1. To try again after that, start from a new audit.
-
-If it reports `changed since the audit`, something wrote to the bank. Audit again: your decisions on unchanged documents stay. A document listed as `changed_since_decision` holds something you haven't seen under an id you decided on, so decide it anew, whatever its label says. If the repair lists observations as wrong, audit and repair again, which rebuilds them all.
-
-If it says Hindsight took some turns only in part, the facts it lacks are in the file it names, and nothing stores them: tell Cogmo again what you want kept.
-
-Conversations the Observer hadn't read when you upgraded, and memories still waiting to be classified, are stored without an origin and hidden, since nothing recorded which class they were spoken under. Once it has read them, do all of this again for those.
-
-The directory holds memory text. Delete it once you have nothing left to decide.
 
 ### Rolling back with a skill draft open
 

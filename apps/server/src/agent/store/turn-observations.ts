@@ -106,13 +106,6 @@ export interface HeldExtractedTurn {
   extraction: TurnExtraction;
 }
 
-/** A turn whose facts may be in Hindsight already: its retain was never recorded. */
-export interface OwedTurn {
-  id: string;
-  cursor: string;
-  extraction: TurnExtraction;
-}
-
 /** Whether a guarded transition moved the row, or the status it found instead. */
 export type TurnTransition =
   { kind: "transitioned" } | { kind: "stale"; status: ObservationStatusValue };
@@ -194,15 +187,6 @@ export interface TurnObservationStore {
     tx: Transaction,
     params: { id: string; to: "applied" | "held_extracted" },
   ): Promise<TurnTransition>;
-
-  /** The user's memories turns whose facts are extracted and not marked as retained. */
-  listOwedTurns(tx: Transaction, userId: string): Promise<ReadonlyArray<OwedTurn>>;
-
-  /**
-   * Move the rows of `ids` that are `extracted` or `held_extracted` to
-   * `applied`: their documents are in Hindsight already. Returns how many moved.
-   */
-  applyRetainedTurns(tx: Transaction, params: { ids: ReadonlyArray<string> }): Promise<number>;
 
   /** Move the conversation's `held` memories rows to `pending`. Returns how many moved. */
   releaseHeldTurns(tx: Transaction, params: { conversationId: string }): Promise<number>;
@@ -457,47 +441,6 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
       .returning({ id: turnObservations.id });
     if (moved.length > 0) return { kind: "transitioned" };
     return { kind: "stale", status: await this.#statusOf(tx, params.id) };
-  }
-
-  async listOwedTurns(tx: Transaction, userId: string): Promise<ReadonlyArray<OwedTurn>> {
-    const rows = await tx
-      .select({
-        id: turnObservations.id,
-        cursor: turnObservations.turnCursor,
-        extraction: turnObservations.extraction,
-      })
-      .from(turnObservations)
-      .innerJoin(conversations, eq(conversations.id, turnObservations.conversationId))
-      .where(
-        and(
-          eq(conversations.userId, userId),
-          eq(turnObservations.phase, "memories"),
-          inArray(turnObservations.status, ["extracted", "held_extracted"]),
-        ),
-      );
-    return rows.map(({ id, cursor, extraction }) => {
-      // `chk_turn_observations_state` requires it on these rows.
-      if (extraction === null) throw new Error(`turn observation ${id} has no extraction`);
-      return { id, cursor, extraction };
-    });
-  }
-
-  async applyRetainedTurns(
-    tx: Transaction,
-    params: { ids: ReadonlyArray<string> },
-  ): Promise<number> {
-    if (params.ids.length === 0) return 0;
-    const applied = await tx
-      .update(turnObservations)
-      .set({ status: "applied", updatedAt: sql`now()` })
-      .where(
-        and(
-          inArray(turnObservations.id, [...params.ids]),
-          inArray(turnObservations.status, ["extracted", "held_extracted"]),
-        ),
-      )
-      .returning({ id: turnObservations.id });
-    return applied.length;
   }
 
   async releaseHeldTurns(tx: Transaction, params: { conversationId: string }): Promise<number> {

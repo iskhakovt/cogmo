@@ -69,7 +69,7 @@ describe("a turn's origin", () => {
   });
 
   it("is unknown when its user row is older than the record", async () => {
-    const { prep, turnId } = await prepared("sealed");
+    const { prep, turnId } = await prepared(null);
     await db.update(messages).set({ origin: null });
 
     await replyTo(tx, prep, turnId);

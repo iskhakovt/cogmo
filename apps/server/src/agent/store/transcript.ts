@@ -51,9 +51,6 @@ import {
  */
 const UNKNOWN_OUTPUT_TOKENS = -1;
 
-/** Well below the 65,535 parameters one statement can bind. */
-const CURSORS_PER_QUERY = 5_000;
-
 /**
  * A row from `conversation_summaries` — the persisted output of the summarize
  * compaction strategy. Distinct from `ConversationSummary`, which is the
@@ -261,16 +258,6 @@ export interface TranscriptStore {
     tx: Transaction,
     bounds: { after: Date; before: Date },
   ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>>;
-
-  /**
-   * The profiles that spoke in each of a user's turns, by the turn's cursor. A
-   * cursor no message carries is absent.
-   */
-  listTurnSpeakers(
-    tx: Transaction,
-    userId: string,
-    cursors: ReadonlyArray<string>,
-  ): Promise<ReadonlyMap<string, ReadonlyArray<string>>>;
 
   /**
    * A conversation's complete message history with row ids, ordered by id.
@@ -641,29 +628,6 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     const last = R.last(rows);
     if (!last) throw new Error("insertMessages: no rows returned");
     return last;
-  }
-
-  async listTurnSpeakers(
-    tx: Transaction,
-    userId: string,
-    cursors: ReadonlyArray<string>,
-  ): Promise<ReadonlyMap<string, ReadonlyArray<string>>> {
-    const spoke: Array<{ cursor: string; profileId: string }> = [];
-    for (const some of R.chunk(cursors, CURSORS_PER_QUERY)) {
-      const rows = await tx
-        .selectDistinct({ cursor: messages.lastInboundMessageId, profileId: messages.profileId })
-        .from(messages)
-        .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-        .where(and(eq(conversations.userId, userId), inArray(messages.lastInboundMessageId, some)))
-        .orderBy(asc(messages.profileId));
-      spoke.push(...rows);
-    }
-    return new Map(
-      R.entries(R.groupBy(spoke, (s) => s.cursor)).map(([cursor, rows]) => [
-        cursor,
-        rows.map((r) => r.profileId),
-      ]),
-    );
   }
 
   async getLastAssistantMessage(

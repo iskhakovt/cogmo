@@ -4,7 +4,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { HARNESS_ROW_TAGS } from "../../llm/types.js";
 import { skillRunMessages } from "../../skills/store/schema.js";
 import { seedConversation, seedProfile } from "../../test/agent-store-fixtures.js";
-import { expectDefined, expectOk, expectPgError } from "../../test/assertions.js";
+import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import { inboundMessages } from "../../transport/store/schema.js";
@@ -12,10 +12,8 @@ import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
 import { SKILL_RESULTS_SHOWN } from "../turn-context.js";
 import { DrizzleConversationStore } from "./conversations.js";
-import { DrizzleProfileStore } from "./profiles.js";
 import { conversationSummaries, messages, profiles, systemPromptSnapshots } from "./schema.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
-import { DrizzleUserStore } from "./users.js";
 
 let db: Database;
 let tx: Transactor;
@@ -527,56 +525,6 @@ describe("DrizzleTranscriptStore", () => {
 
         expectPgError(error, "23514", "chk_messages_transcript_head_assistant");
       });
-    });
-
-    it("lists the profiles that spoke in a user's turns, and no other user's", async () => {
-      const { conversationId, userId, stamp } = await seedConversation(tx);
-      const other = await tx(async (trx) => {
-        const { id: otherUser } = await new DrizzleUserStore().createUser(trx);
-        const profile = await new DrizzleProfileStore()
-          .createProfile(trx, {
-            userId: otherUser,
-            name: "other",
-            basePrompt: "",
-            model: stamp.model,
-            toolSet: [],
-          })
-          .then(expectOk);
-        const conversation = await conversationStore.createConversation(trx, {
-          userId: otherUser,
-          profileId: profile.id,
-          isPrivate: true,
-        });
-        return { profileId: profile.id, conversationId: conversation.id };
-      });
-      const mine = "019d0000-0000-7000-8000-000000000001";
-      const unknown = "019d0000-0000-7000-8000-000000000002";
-      const theirs = "019d0000-0000-7000-8000-000000000003";
-      const said = (conversation: string, cursor: string, profileId: string) =>
-        tx((trx) =>
-          store.insertMessage(trx, {
-            conversationId: conversation,
-            role: "user",
-            content: "Hello",
-            lastInboundMessageId: cursor,
-            firstInboundMessageId: null,
-            model: stamp.model,
-            profileId,
-          }),
-        );
-      // A profile switched between a turn's rows is a second speaker.
-      await said(conversationId, mine, stamp.profileId);
-      await said(conversationId, mine, stamp.profileId);
-      await said(conversationId, mine, other.profileId);
-      await said(other.conversationId, theirs, other.profileId);
-
-      const speakers = await tx((trx) =>
-        store.listTurnSpeakers(trx, userId, [mine, unknown, theirs]),
-      );
-
-      expect([...speakers.keys()]).toEqual([mine]);
-      expect(new Set(speakers.get(mine))).toEqual(new Set([stamp.profileId, other.profileId]));
-      expect(speakers.get(mine)).toHaveLength(2);
     });
 
     it("getLastAssistantMessage returns most recent", async () => {

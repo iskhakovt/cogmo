@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { command, flag, subcommands } from "cmd-ts";
 import { choice, optionalOption } from "./cli/args.js";
-import type { MemoryCliDeps } from "./cli/memory.js";
 import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js";
 import type { ModelCliDeps } from "./cli/model.js";
 import type { ObserverCliDeps } from "./cli/observer.js";
@@ -87,7 +86,6 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
     (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps, loadEgressCheckDeps),
   secrets: async () => (await import("./cli/secrets.js")).secretsCli(CONSOLE_IO, loadSecretsDeps),
   coding: async () => (await import("./cli/coding.js")).codingCli(CONSOLE_IO, loadCore),
-  memory: async () => (await import("./cli/memory.js")).memoryCli(CONSOLE_IO, loadMemoryDeps),
   observer: async () =>
     (await import("./cli/observer.js")).observerCli(CONSOLE_IO, loadObserverDeps),
   events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
@@ -258,24 +256,6 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
               publisher.send(event),
             );
           },
-  };
-}
-
-/**
- * The database as it is: the repair runs before the first `serve` of a release,
- * whose migrations are its own to apply.
- */
-async function loadMemoryDeps(): Promise<MemoryCliDeps> {
-  const { db, transactor } = await import("./db/index.js");
-  const { env } = await import("./env.js");
-  const { DrizzleAgentStore } = await import("./agent/store/index.js");
-  const { HindsightMemoryBank } = await import("./memory/hindsight-bank.js");
-  return {
-    runInTx: transactor(db),
-    store: new DrizzleAgentStore(),
-    bank: new HindsightMemoryBank(env.HINDSIGHT_URL, env.HINDSIGHT_API_KEY),
-    now: () => new Date(),
-    sleep: (ms) => setTimeout(ms),
   };
 }
 

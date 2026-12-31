@@ -35,13 +35,6 @@ describe("DrizzleUserStore", () => {
       expect(await tx((trx) => store.getFirstUser(trx))).toBeUndefined();
     });
 
-    it("lists every user, oldest first", async () => {
-      const { id: first } = await tx((trx) => store.createUser(trx));
-      const { id: second } = await tx((trx) => store.createUser(trx));
-
-      expect(await tx((trx) => store.listUsers(trx))).toEqual([{ id: first }, { id: second }]);
-    });
-
     it("getFirstUser returns the oldest user when a newer row reuses a freed slot", async () => {
       const { id: gone } = await tx((trx) => store.createUser(trx));
       const { id: oldest } = await tx((trx) => store.createUser(trx));
