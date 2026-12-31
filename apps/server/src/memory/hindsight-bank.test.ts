@@ -26,9 +26,23 @@ async function serve(reply: (url: URL, method: string) => { status?: number; bod
   );
 }
 
-/** Answers both lists from `documents` and `memories` rows, a page at a time. */
-function lists(rows: { documents: ReadonlyArray<object>; memories: ReadonlyArray<object> }) {
+/**
+ * Answers both lists from `documents` and `memories` rows, a page at a time,
+ * and a single memory with the names `namesOf` its id.
+ */
+function lists(rows: {
+  documents: ReadonlyArray<object>;
+  memories: ReadonlyArray<object>;
+  namesOf?: Readonly<Record<string, ReadonlyArray<string>>>;
+}) {
   return (url: URL) => {
+    const [, id] = /\/memories\/([^/]+)$/.exec(url.pathname) ?? [];
+    if (id !== undefined && id !== "list") {
+      const entities = rows.namesOf?.[id];
+      return entities === undefined
+        ? { status: 404, body: { detail: "Memory not found" } }
+        : { body: { id, entities } };
+    }
     const all = url.pathname.endsWith("/documents") ? rows.documents : rows.memories;
     const offset = Number(url.searchParams.get("offset"));
     const limit = Number(url.searchParams.get("limit"));
@@ -45,7 +59,7 @@ describe("HindsightMemoryBank.read", () => {
       fact_type: "world",
       document_id: "d",
       metadata: { source: "skill", skill: "notes" },
-      entities: "Porto, Lisbon",
+      entities: "Porto",
     }));
     const bank = await serve(
       lists({
@@ -74,7 +88,7 @@ describe("HindsightMemoryBank.read", () => {
     expect(contents.facts.map((f) => f.id)).toEqual(facts.map((f) => f.id));
     expect(contents.facts[0]).toMatchObject({
       metadata: { source: "skill", skill: "notes" },
-      entities: "Lisbon, Porto",
+      entities: ["Porto"],
     });
     expect(contents.observations).toEqual([
       { id: "o", text: "", tags: ["t"], sourceIds: ["fact-0"] },
@@ -91,8 +105,34 @@ describe("HindsightMemoryBank.read", () => {
     );
     expect(expectOk(await bank.read("bank")).facts[0]).toMatchObject({
       consolidation: state,
-      entities: null,
+      entities: [],
     });
+  });
+
+  it("reads each of several names whole, a name that holds a comma included", async () => {
+    const named = (names: ReadonlyArray<string>) => ({
+      documents: [],
+      memories: [{ id: "f", fact_type: "world", entities: names.join(", ") }],
+      namesOf: { f: names },
+    });
+    const entitiesOf = async (names: ReadonlyArray<string>) => {
+      const bank = await serve(lists(named(names)));
+      const { facts } = expectOk(await bank.read("bank"));
+      server?.close();
+      return facts.map((f) => f.entities);
+    };
+    expect(await entitiesOf(["Smith, Bob", "Jones, Alice"])).toEqual([
+      ["Jones, Alice", "Smith, Bob"],
+    ]);
+    expect(await entitiesOf(["Smith, Alice", "Jones, Bob"])).toEqual([
+      ["Jones, Bob", "Smith, Alice"],
+    ]);
+  });
+
+  it("refuses a bank whose fact went away before its names were read", async () => {
+    const row = { id: "f", fact_type: "world", entities: "Porto, Lisbon" };
+    const bank = await serve(lists({ documents: [], memories: [row] }));
+    expect((await bank.read("bank"))._unsafeUnwrapErr()).toEqual({ kind: "changing" });
   });
 
   it("refuses pages that a write moved", async () => {
@@ -132,42 +172,65 @@ describe("HindsightMemoryBank.readDocument", () => {
 });
 
 describe("HindsightMemoryBank.readOperations", () => {
-  it("counts what waits and what runs, and names the one accepted last", async () => {
-    const totals: Record<string, number> = { pending: 2, processing: 1, failed: 7 };
-    const bank = await serve((url) => ({
-      body: {
-        operations: [{ id: `newest of ${url.searchParams.get("status") ?? "all"}` }],
-        total: totals[url.searchParams.get("status") ?? ""] ?? 99,
-      },
-    }));
-    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 3, last: "newest of all" });
+  /** A bank whose operations have `statuses`, newest first. */
+  const serveOperations = (
+    statuses: () => ReadonlyArray<{ id: string; status: string }>,
+  ): Promise<HindsightMemoryBank> =>
+    serve((url) => {
+      const asked = url.searchParams.get("status");
+      const matching = statuses().filter((o) => asked === null || o.status === asked);
+      return { body: { operations: matching.slice(0, 1), total: matching.length } };
+    });
+
+  it("counts whatever has not ended, and names the one accepted last", async () => {
+    const bank = await serveOperations(() =>
+      ["completed", "pending", "failed", "processing", "cancelled", "paused"].map((status, i) => ({
+        id: `operation-${i}`,
+        status,
+      })),
+    );
+    expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 3, last: "operation-0" });
   });
 
   it.each([
-    { move: "starts", states: ["pending", "processing"] },
-    { move: "goes back to be retried", states: ["processing", "pending"] },
-  ])("counts one that $move while it counts", async ({ states }) => {
-    // It moves after each request that didn't find it.
-    let [state, next] = states;
-    const bank = await serve((url) => {
-      const asked = url.searchParams.get("status");
-      const isFound = asked === state;
-      if (asked !== null && !isFound) state = next;
-      return { body: { operations: [], total: isFound ? 1 : 0 } };
+    { from: "pending", to: "processing" },
+    { from: "processing", to: "pending" },
+  ])("counts one that goes from $from to $to and back with every request", async ({ from, to }) => {
+    let requests = 0;
+    const bank = await serveOperations(() => {
+      requests += 1;
+      return [
+        { id: "ended", status: "completed" },
+        { id: "retried", status: requests % 2 === 1 ? from : to },
+      ];
     });
-    expect(expectOk(await bank.readOperations("bank")).open).toBeGreaterThan(0);
+    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
   });
 
-  it("counts one that another started as it ended, between two counts", async () => {
-    // The first runs while the waiting are counted, and the second while they are counted again.
+  it("counts one that another started as it ended", async () => {
     let requests = 0;
-    const bank = await serve((url) => {
+    const bank = await serveOperations(() => {
       requests += 1;
-      const isWaitingCount = url.searchParams.get("status") === "pending";
-      const newest = isWaitingCount || requests === 1 ? "first" : "second";
-      return { body: { operations: [{ id: newest }], total: 0 } };
+      return requests === 1
+        ? [{ id: "first", status: "processing" }]
+        : [
+            { id: "second", status: "pending" },
+            { id: "first", status: "completed" },
+          ];
     });
     expect(expectOk(await bank.readOperations("bank"))).toEqual({ open: 1, last: "second" });
+  });
+
+  it("takes a record deleted while it counts for an open operation", async () => {
+    let requests = 0;
+    const bank = await serveOperations(() => {
+      requests += 1;
+      return [
+        { id: "kept", status: "completed" },
+        ...(requests === 1 ? [{ id: "pruned", status: "completed" }] : []),
+      ];
+    });
+    expect(expectOk(await bank.readOperations("bank")).open).toBe(1);
   });
 });
 

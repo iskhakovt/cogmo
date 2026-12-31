@@ -548,7 +548,7 @@ describe("previewRepair", () => {
     {
       change: "a fact linked to another name since",
       by: (bank: FakeMemoryBank) => {
-        bank.facts = bank.facts.map((f) => (f.id === "both-1" ? { ...f, entities: "Porto" } : f));
+        bank.facts = bank.facts.map((f) => (f.id === "both-1" ? { ...f, entities: ["Porto"] } : f));
       },
       ids: ["both-1"],
     },
