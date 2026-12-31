@@ -24,8 +24,9 @@ export interface ReadConversationImageDeps {
 }
 
 /**
- * The bytes at `path`, for an image a user sent in the conversation or one of
- * its own turns generated. Any other path is refused before storage is asked,
+ * The bytes at `path`, for an image a user sent in the conversation or an
+ * object one of its own turns wrote (`writeGeneratedObject`), which may be a
+ * document: the caller checks that the bytes are an image. Any other path is refused before storage is asked,
  * whether or not an object is there. A transient storage failure throws.
  */
 export async function readConversationImage(

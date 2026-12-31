@@ -345,7 +345,7 @@ The unit is the task. No row records progress: each teardown reads where it stan
 
 Resuming means the same state in a fresh shell, never necessarily the same container.
 
-- `sandbox.tryResumeByTaskId(taskId)` returns the task's live root container if this process started it, else null and the run creates one. The home volume and the tree carry the state across.
+- `sandbox.tryResumeByTaskId(taskId)` returns the task's live root container if this process started it and it has the asked life left (a session's cap plus 5 minutes), else null and the run creates one. The home volume and the tree carry the state across.
 - A container handle can't cross an activity boundary, so each activity looks the container up again. Execute's and verify's run only in the container their run recorded; the plan session replaces one it can't attach to.
 
 `[proposed]` **Follow-ups.** A new `delegate_coding` call that is admitted always makes a new task; a retry of one, under its idempotency key, returns the task it made. The design for "also add X" is to resume a task that isn't terminal, to ask where its PR is open or was closed unmerged, and to start a new one otherwise. An ambiguous follow-up is asked about, never guessed. A failed or cancelled task defaults to a new one; resuming it is asked for by name, and would cut the clone again from the task branch or its WIP ref and resume the CLI session from the home volume.

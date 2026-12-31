@@ -112,7 +112,7 @@ the rule (`file` + a short exact quote).
   workflows live in one use-case file per action.
 - 2d Lifecycle invariants live in one place (the store transition / one use
   case per transition), not spread through an orchestrator's branches.
-- 2e Tools reach user-owned data and Cogmo's subsystems only through `Service` or a dependency bound to the calling turn's user or conversation; only a stateless external provider is injected directly.
+- 2e Tools reach user-owned data and Cogmo's subsystems only through `Service` or a dependency that checks every read against the calling turn's user or conversation; only a stateless external provider is injected directly.
 - 2f Components communicate via events, not direct imports across
   domains.
 - 2g A new extension point defines its interface first; consumers depend on
