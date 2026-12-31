@@ -131,44 +131,13 @@ The fire reads its run by key before it looks at the skill: a run in flight is w
 
 ### Fires as rows `[proposed]`
 
-S12 (`todo.md`) gives a fire a row, `skill_cron_fires`, keyed `(skill_id, scheduled_for, attempt)`, so that why a digest didn't run is a query, and so that a run of a pausing kind is fired once more.
+S12 (`todo.md`) moves scheduled skills onto the scheduler that fires prompts ([scheduling.md → Skills on this scheduler](scheduling.md#skills-on-this-scheduler-proposed)), so a skill's fire is a row and why a digest didn't run is a query. For a scheduled skill that changes:
 
-```
-advance ─▶ owed ──dispatch──▶ dispatched ──run finished──▶ completed
-             └──skip, handler failed, or past expires_at──▶ skipped
-run finished pausing at attempt 0 ──▶ attempt 1: retry_owed ──due──▶ owed
-```
-
-| Transition | By | Notes |
-|-|-|-|
-| insert → `owed` | the ticker, in the transaction that advances the schedule | the latest due slot, with earlier ones counted in `missed_slots`; `expires_at` is the later of the next occurrence and five minutes on ([scheduling.md → Lateness](scheduling.md#lateness)) |
-| `owed` → `dispatched` | the dispatch activity, in the transaction that inserts the run | not past `expires_at`. An event with no row, from an older build, inserts it first, with no deadline |
-| `owed` → `skipped` | the same, the workflow's catch, or the tick past the deadline (`expired`) | `skip_reason`, `skip_detail` |
-| `dispatched` → `completed` | the run's finish, the sweeper's included, in its transaction | at attempt 0 with a pausing kind, inserts attempt 1 as `retry_owed` with the backoff's end and attempt 0's deadline |
-| `retry_owed` → `owed`, or `skipped: expired` | the ticker, once due | the event id gains `:retry` |
-
-- The re-fire's run is keyed `…:retry`, while its `ctx.run()["key"]` is the original fire's, so a write the first attempt may have made carries the same `Idempotency-Key`.
-- A `sandbox_unavailable` becomes retryable as `wasm_packages_unavailable` is.
-- `skills/cron.fire` for an `owed` row more than a tick late is owed again under its id.
-
-To settle first:
-
-- recovery of a fire nothing claims: a repeated id is one the engine already accepted and drops, and `handler_failed` ends a fire a later delivery could run, where a scheduled task's stays `owed` and is shown to the operator ([scheduling.md → Unresolved fires](scheduling.md#unresolved-fires));
-- a fire left `dispatched` when its run reaches `executed` and the host stops;
-- the run-as, sha and schedule, read in transactions apart from the claim;
-- supersession after a deploy rewrites `next_run_at` ([scheduling.md → Admission](scheduling.md#admission) guards a task by its highest dispatched slot);
-- a status for a schedule with no later occurrence, and a changed `USER_TIMEZONE` against a stored `next_run_at`.
-
-```sql
-skill_cron_fires (            -- [proposed]; UNIQUE (skill_id, scheduled_for, attempt)
-  skill_id, scheduled_for TIMESTAMPTZ, attempt INT,   -- 0 the fire, 1 its re-fire; retry_owed only at 1
-  status, due_at TIMESTAMPTZ, missed_slots INT,
-  expires_at TIMESTAMPTZ,     -- null only on a row adopted from an event
-  run_id,                     -- set iff dispatched or completed
-  skip_reason, skip_detail,   -- iff skipped; skill_cron_skip_reason gains 'expired'
-  resolved_at                 -- iff skipped or completed
-)
-```
+- **A late fire** is for the latest due slot, with the earlier ones counted, and is skipped once past its deadline.
+- **The fire ends when its run is inserted**, in that transaction. What follows is the run's, under the state machine above.
+- **A run that ends in a [pausing kind](#run-failures-confirmed) is fired once more.** The transaction that finishes it, the sweeper's included, inserts the slot's second fire, `attempt` 1, with the first's deadline. It is `retry_owed` until a backoff ends; the tick then owes its event, whose id gains `:retry`, or skips it as expired. Only a later slot supersedes it, since the first attempt has already dispatched its own.
+- **The second run's key** gains `:retry` too, while its `ctx.run()["key"]` is the first's, so a write the first may have made carries the same `Idempotency-Key`.
+- **A `sandbox_unavailable`** is retried within the fire, as `wasm_packages_unavailable` is.
 
 ## Scheduled results `[confirmed]`
 

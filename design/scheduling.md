@@ -137,7 +137,7 @@ scheduled_task_fires (
 INDEX scheduled_task_fires_owed_idx ON (created_at) WHERE status = 'owed'
 ```
 
-- **Owner:** `agent/store/`. A skipped fire's one datum is its reason, so the fire's per-state data stays single columns under CHECKs, the exception `skill_cron_fires` is designed to take too (S12, not built).
+- **Owner:** `agent/store/`. A skipped fire's one datum is its reason, so the fire's per-state data stays single columns under CHECKs.
 - **Event:** `agent/scheduled-task.fire` carries `taskId` and `scheduledFor` only, id `${taskId}:${scheduledFor}`. The tick owes it only on the fire's insert arm, so one id never meets two payloads. The admission takes user, profile and prompt from the task row.
 - **The inbound** of a dispatched fire is the `inbound_messages` row whose `idempotency_key` is the event id. The fire holds no reference: a foreign key from the agent schema to the transport schema would be an import cycle.
 - **Retention:** the sweep deletes fires resolved more than 30 days ago, at most 1,000 a tick. `last_dispatched_for` outlives them.
@@ -273,9 +273,36 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 2. **Defaults:** a recurring task's cutoff is the next occurrence with a five-minute floor. A one-off has none unless its creator sets `grace`.
 3. **`no_reachable_channel` is terminal**, even if a destination returns. A queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
 4. **Recovery of a fire nothing claims is manual**; revisit with a durable failure signal if such fires recur.
-5. **Skills take the lateness rule only** `[proposed]` ([skills-runs.md → Fires as rows](skills-runs.md#fires-as-rows-proposed)); their fire's recovery is S12's.
+5. **One scheduler for prompts and skills** `[proposed]` ([Skills on this scheduler](#skills-on-this-scheduler-proposed)).
 
 Quartz, Airflow and APScheduler coalesce missed runs by default; Kubernetes, APScheduler and Temporal take a configurable deadline. A cutoff at the next occurrence is cogmo's own default.
+
+### Skills on this scheduler `[proposed]`
+
+A schedule supplies dated slots and says how late one may start. A fire records one attempt to hand a slot to what the schedule starts, a prompt or a skill. Handing over ends the fire; completion belongs to the turn or the skill run. S12 (`todo.md`) extends the scheduler above to skills, which until then have a ticker of their own and no fire rows ([skills-runs.md → Cron fires](skills-runs.md#cron-fires-confirmed)).
+
+**Settled by the rules above:**
+
+- Slot, missed count and deadline: [Lateness](#lateness), with `next_occurrence`.
+- An older fire delivered after a newer one is `superseded`, by a `last_dispatched_for` that a deploy leaves alone.
+- A schedule with no later occurrence fires its final slot and is exhausted. The skill stays enabled and callable.
+
+**The one addition** is a second fire of a slot after a pausing failure ([skills-runs.md → Fires as rows](skills-runs.md#fires-as-rows-proposed)), so a fire's key gains `attempt`, always 0 for a prompt, whose turn pauses and resumes by itself.
+
+**Kept separate:**
+
+- **The two dispatch handlers and their lanes.** A prompt's admission is one short transaction that picks a chat. A skill's dispatch prepares a runtime and waits for the run, minutes at a time, so it holds only its own skill's lane.
+- **The rule for an [unreadable schedule](#unreadable-schedules).** A prompt has no use without its schedule, so it is disabled. A skill can still be called, and its schedule belongs to a registered version, so it stays due and fires at the first tick that can read it.
+
+**Open until S12 starts:**
+
+- **The shape.** Starting point: a target on `scheduled_tasks`, a prompt or a skill, exactly one, which adds no table. The alternative is a common schedule table that both point at. It wins if skills need exceptions throughout what a task row carries today: a required owner (a disabled skill has no run-as), the per-user cap, `list_tasks` and `/schedules`.
+- **A fire nothing claims, or whose dispatch fails for good.** A prompt's stays `owed` for the [operator](#unresolved-fires); a skill's failed dispatch ends as `handler_failed`. One answer for both, or a redelivery for skills, under a new event id, since the engine drops a repeated one.
+- **Where a skill's own skip reasons live**, on the fire or on the run's tombstone. One skip has one record.
+- **The claim's reads:** the run-as, version and schedule are read in transactions apart from the run's insert.
+- **A changed `USER_TIMEZONE`.** A task stores its zone; a skill's schedule follows the setting at each tick.
+- **One tick or two.** Neither kind's failure may hold up the other's slots.
+- **The upgrade:** existing skills' `next_run_at`, and events owed before fires had rows.
 
 ### Idempotency, drift, catch-up
 
