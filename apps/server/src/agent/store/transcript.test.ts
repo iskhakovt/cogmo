@@ -57,7 +57,14 @@ describe("DrizzleTranscriptStore", () => {
 
     it("lists the origins of one conversation's words, each once, and no other's", async () => {
       const held = await seedConversation(tx);
-      const clean = await seedConversation(tx);
+      const { id } = await tx((trx) =>
+        conversationStore.createConversation(trx, {
+          userId: held.userId,
+          profileId: held.profileId,
+          isPrivate: true,
+        }),
+      );
+      const clean = { ...held, conversationId: id };
       const say = ({ conversationId, stamp }: typeof held) =>
         tx((trx) =>
           store.insertMessage(trx, {
