@@ -4,6 +4,7 @@ import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleProfileStore } from "./profiles.js";
 import { DrizzleScheduledTaskStore, type Lateness, type ScheduledTask } from "./scheduled-tasks.js";
+import { schedules } from "./schema.js";
 import { DrizzleUserStore } from "./users.js";
 
 let db: Database;
@@ -119,6 +120,7 @@ describe("DrizzleScheduledTaskStore", () => {
       source: "wizard",
       lastRunAt: null,
     });
+    expect(created.scheduleId).not.toBe(created.id);
     expect(created.id).toBeDefined();
     expect(created.nextRunAt.toISOString()).toBe("2026-06-01T08:00:00.000Z");
 
@@ -156,7 +158,7 @@ describe("DrizzleScheduledTaskStore", () => {
       }),
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
-    expect(flattenErrorChain(err)).toMatch(/chk_scheduled_tasks_cron/);
+    expect(flattenErrorChain(err)).toMatch(/chk_schedules_cron/);
   });
 
   it("rejects one-off rows with a cron at the DB layer", async () => {
@@ -177,7 +179,7 @@ describe("DrizzleScheduledTaskStore", () => {
       }),
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
-    expect(flattenErrorChain(err)).toMatch(/chk_scheduled_tasks_cron/);
+    expect(flattenErrorChain(err)).toMatch(/chk_schedules_cron/);
   });
 
   it("round-trips a grace lateness, and refuses a next_occurrence one on a one-off", async () => {
@@ -199,7 +201,7 @@ describe("DrizzleScheduledTaskStore", () => {
         lateness: { kind: "next_occurrence" },
       }),
     ).catch((e: unknown) => e);
-    expect(flattenErrorChain(err)).toMatch(/chk_scheduled_tasks_lateness/);
+    expect(flattenErrorChain(err)).toMatch(/chk_schedules_lateness/);
   });
 
   it("refuses a grace outside five minutes to a year at the store boundary", async () => {
@@ -304,7 +306,7 @@ describe("DrizzleScheduledTaskStore", () => {
     expect(limited.map((r) => r.id)).toEqual([past1.id]);
   });
 
-  it("advanceScheduledTask updates timestamps and optionally disables", async () => {
+  it("advanceSchedule updates timestamps and optionally disables", async () => {
     const { userId, profileId } = await seed();
     const created = await tx((trx) =>
       store.createScheduledTask(trx, recurringParams(userId, profileId)),
@@ -312,14 +314,14 @@ describe("DrizzleScheduledTaskStore", () => {
     const lastRunAt = new Date("2026-06-01T08:00:00Z");
     const nextRunAt = new Date("2026-06-02T08:00:00Z");
 
-    await tx((trx) => store.advanceScheduledTask(trx, created.id, { lastRunAt, nextRunAt }));
+    await tx((trx) => store.advanceSchedule(trx, created.scheduleId, { lastRunAt, nextRunAt }));
     const advanced = await tx((trx) => store.getScheduledTask(trx, created.id));
     expect(advanced?.lastRunAt?.toISOString()).toBe(lastRunAt.toISOString());
     expect(advanced?.nextRunAt.toISOString()).toBe(nextRunAt.toISOString());
     expect(advanced?.enabled).toBe(true);
 
     await tx((trx) =>
-      store.advanceScheduledTask(trx, created.id, {
+      store.advanceSchedule(trx, created.scheduleId, {
         lastRunAt: nextRunAt,
         nextRunAt,
         disable: true,
@@ -366,7 +368,7 @@ describe("DrizzleScheduledTaskStore", () => {
       store.createScheduledTask(trx, oneOffParams(userId, profileId, slot)),
     );
     await tx((trx) =>
-      store.advanceScheduledTask(trx, fired.id, {
+      store.advanceSchedule(trx, fired.scheduleId, {
         lastRunAt: slot,
         nextRunAt: slot,
         disable: true,
@@ -394,7 +396,7 @@ describe("DrizzleScheduledTaskStore", () => {
     );
     // A fired one-off left enabled: the state the migration disables.
     await tx((trx) =>
-      store.advanceScheduledTask(trx, fired.id, { lastRunAt: slot, nextRunAt: slot }),
+      store.advanceSchedule(trx, fired.scheduleId, { lastRunAt: slot, nextRunAt: slot }),
     );
 
     const due = await tx((trx) =>
@@ -414,10 +416,10 @@ describe("DrizzleScheduledTaskStore", () => {
     );
     // Disabled at its final slot, then enabled outside the enable's refusal.
     await tx((trx) =>
-      store.advanceScheduledTask(trx, exhausted.id, { lastRunAt: slot, nextRunAt: slot }),
+      store.advanceSchedule(trx, exhausted.scheduleId, { lastRunAt: slot, nextRunAt: slot }),
     );
     await tx((trx) =>
-      store.advanceScheduledTask(trx, advanced.id, {
+      store.advanceSchedule(trx, advanced.scheduleId, {
         lastRunAt: new Date("2026-05-31T08:00:00Z"),
         nextRunAt: slot,
       }),
@@ -447,20 +449,20 @@ describe("DrizzleScheduledTaskStore", () => {
     );
     expect(created.lastDispatchedFor).toBeNull();
     const slot = new Date("2026-06-01T09:00:00Z");
-    await tx((trx) => store.setLastDispatchedFor(trx, created.id, slot));
+    await tx((trx) => store.setLastDispatchedFor(trx, created.scheduleId, slot));
     expect((await tx((trx) => store.getScheduledTask(trx, created.id)))?.lastDispatchedFor).toEqual(
       slot,
     );
   });
 
-  it("advanceScheduledTask on an unknown id is a no-op (no throw)", async () => {
+  it("advanceSchedule on an unknown id is a no-op (no throw)", async () => {
     // Contract: the ticker may pick a row, then concurrent psql /
     // admin code deletes it before advance commits. Advance must
     // silently no-op rather than throw, so a row-deletion race
     // doesn't poison the whole ticker batch.
     await expect(
       tx((trx) =>
-        store.advanceScheduledTask(trx, "00000000-0000-7000-8000-000000000000", {
+        store.advanceSchedule(trx, "00000000-0000-7000-8000-000000000000", {
           lastRunAt: new Date(),
           nextRunAt: new Date(),
         }),
@@ -518,6 +520,7 @@ describe("DrizzleScheduledTaskStore", () => {
 
     await tx((trx) => store.deleteScheduledTask(trx, created.id));
     expect(await tx((trx) => store.getScheduledTask(trx, created.id))).toBeUndefined();
+    expect(await db.select().from(schedules)).toEqual([]);
 
     await expect(tx((trx) => store.deleteScheduledTask(trx, created.id))).resolves.toBeUndefined();
   });
@@ -540,6 +543,23 @@ describe("DrizzleScheduledTaskStore", () => {
 
     // Disabled row counted — no graveyard bypass.
     expect(await tx((trx) => store.countScheduledTasks(trx, userId))).toBe(3);
+  });
+
+  it("createOrRecoverScheduledTask recovers the key's task and leaves no second schedule", async () => {
+    const { userId, profileId } = await seed();
+    const create = (cron: string) =>
+      tx((trx) =>
+        store.createOrRecoverScheduledTask(trx, {
+          ...recurringParams(userId, profileId, { cron }),
+          idempotencyKey: "call:1",
+        }),
+      );
+    const first = await create("0 9 * * *");
+
+    expect(await create("0 10 * * *")).toEqual({ kind: "recovered", row: first.row });
+    expect((await db.select().from(schedules)).map((row) => row.id)).toEqual([
+      first.row.scheduleId,
+    ]);
   });
 
   it("countScheduledTasks leaves out the messages about unreadable schedules", async () => {

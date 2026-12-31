@@ -1,7 +1,13 @@
 import { and, asc, eq, exists, inArray, isNotNull, lt } from "drizzle-orm";
 import type { Transaction } from "../../db/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
-import { type CooldownState, conversations, scheduledTaskFires, turns } from "./schema.js";
+import {
+  type CooldownState,
+  conversations,
+  scheduledTasks,
+  scheduleFires,
+  turns,
+} from "./schema.js";
 import type { ReconcileTurnRow } from "./turn-reconcile.js";
 import { HELD } from "./turns.js";
 
@@ -111,11 +117,10 @@ export class DrizzleHandoverWorkStore implements HandoverWorkStore {
     { createdBefore }: CreatedBefore,
   ): Promise<ReadonlyArray<{ taskId: string; scheduledFor: Date }>> {
     return tx
-      .select({ taskId: scheduledTaskFires.taskId, scheduledFor: scheduledTaskFires.scheduledFor })
-      .from(scheduledTaskFires)
-      .where(
-        and(eq(scheduledTaskFires.status, "owed"), lt(scheduledTaskFires.createdAt, createdBefore)),
-      )
-      .orderBy(asc(scheduledTaskFires.createdAt), asc(scheduledTaskFires.id));
+      .select({ taskId: scheduledTasks.id, scheduledFor: scheduleFires.scheduledFor })
+      .from(scheduleFires)
+      .innerJoin(scheduledTasks, eq(scheduledTasks.scheduleId, scheduleFires.scheduleId))
+      .where(and(eq(scheduleFires.status, "owed"), lt(scheduleFires.createdAt, createdBefore)))
+      .orderBy(asc(scheduleFires.createdAt), asc(scheduleFires.id));
   }
 }

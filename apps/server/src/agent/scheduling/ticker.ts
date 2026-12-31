@@ -3,10 +3,10 @@
  * `scheduledTaskTickerWorkflow` (`ticker.workflow.ts`), whose one activity
  * runs two transactions (design/scheduling.md → Fires):
  *
- *   1. The advance. Locks every enabled, due `scheduled_tasks` row via
+ *   1. The advance. Locks every enabled, due task's `schedules` row via
  *      `FOR UPDATE SKIP LOCKED` (a one-off that has fired is never due), and
  *      for each writes the fire of its slot, `next_run_at`, as a keyed
- *      `scheduled_task_fires` insert, advances the row, and owes
+ *      `schedule_fires` insert, advances the row, and owes
  *      `agent/scheduled-task.fire` (id `${taskId}:${scheduledFor}`) on the
  *      insert arm alone (design/owed-events.md). It wakes the relay after
  *      the commit.
@@ -77,7 +77,7 @@ export interface SchedulingTickerDeps {
   store: Pick<
     AgentStore,
     | "lockDueScheduledTasks"
-    | "advanceScheduledTask"
+    | "advanceSchedule"
     | "disableScheduledTask"
     | "getScheduledTaskByIdempotencyKey"
     | "createOrRecoverScheduledTask"
@@ -133,7 +133,7 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
       const plan = planRow(row, now);
       await match(plan)
         .with({ kind: "fire" }, async (fire) => {
-          match(await advanceWithFire(tx, deps, row.id, fire, now))
+          match(await advanceWithFire(tx, deps, row.scheduleId, fire, now))
             .with({ kind: "inserted", fire: { status: "owed" } }, () =>
               owed.push(
                 buildScheduledTaskFireEvent({
@@ -199,19 +199,19 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
 async function advanceWithFire(
   tx: Transaction,
   deps: SchedulingTickerDeps,
-  taskId: string,
+  scheduleId: string,
   fire: Extract<RowPlan, { kind: "fire" }>,
   now: Date,
 ): Promise<InsertedFire> {
   const expired = fire.expiresAt !== null && fire.expiresAt.getTime() <= now.getTime();
   const written = await deps.store.insertOrRecoverFire(tx, {
-    taskId,
+    scheduleId,
     scheduledFor: fire.slot,
     missedSlots: fire.missedSlots,
     expiresAt: fire.expiresAt,
     initial: expired ? { status: "expired", resolvedAt: now } : { status: "owed" },
   });
-  await deps.store.advanceScheduledTask(tx, taskId, {
+  await deps.store.advanceSchedule(tx, scheduleId, {
     lastRunAt: fire.slot,
     nextRunAt: fire.nextRunAt,
     disable: fire.disable,
@@ -233,7 +233,7 @@ function planRow(row: ScheduledTask, now: Date): RowPlan {
     };
   }
   if (row.cron === null) {
-    // Unreachable given chk_scheduled_tasks_cron; throwing beats advancing
+    // Unreachable given chk_schedules_cron; throwing beats advancing
     // `next_run_at` to itself. An empty cron passes the CHECK and is
     // unparseable below.
     throw new Error(

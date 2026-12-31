@@ -499,7 +499,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     listScheduledTasks: vi.fn().mockResolvedValue([]),
     countScheduledTasks: vi.fn().mockResolvedValue(0),
     lockDueScheduledTasks: vi.fn().mockResolvedValue([]),
-    advanceScheduledTask: vi.fn().mockResolvedValue(undefined),
+    advanceSchedule: vi.fn().mockResolvedValue(undefined),
     lockScheduledTask: vi.fn().mockResolvedValue(undefined),
     setLastDispatchedFor: vi.fn().mockResolvedValue(undefined),
     disableScheduledTask: vi.fn().mockResolvedValue(undefined),

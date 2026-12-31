@@ -1,0 +1,1 @@
+**When a scheduled task fires is kept in a `schedules` table of its own**, which the task points at. The migration moves every task's schedule and its fires, waiting ones included, so nothing has to be set up again. SQL that reads or switches off a task's schedule now goes to `schedules` ([deploy.md](../deploy.md#restoring-cogmos-database)).

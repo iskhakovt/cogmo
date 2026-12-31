@@ -3,7 +3,7 @@ import type { Transactor } from "../../db/index.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { RecordOutcome } from "../../temporal/store/index.js";
 import { someoneThere } from "../../test/someone-there.js";
-import type { ScheduledTask, ScheduledTaskFire } from "../store/index.js";
+import type { ScheduledTask, ScheduleFire } from "../store/index.js";
 import {
   type AdmitScheduledFireDeps,
   admitScheduledFire,
@@ -26,7 +26,7 @@ const CHANNEL = {
 /** An in-memory world the fake stores read and write, logging each call in order. */
 interface World {
   task: ScheduledTask | undefined;
-  fires: Map<string, ScheduledTaskFire>;
+  fires: Map<string, ScheduleFire>;
   /** The conversation {@link CHANNEL} is on, by a session opened a day ago. */
   conversation: { id: string; lastMessageAt: Date | undefined } | undefined;
   reachable: Array<typeof CHANNEL>;
@@ -41,6 +41,7 @@ interface World {
 function task(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
     id: "task-1",
+    scheduleId: "schedule-1",
     userId: "user-1",
     profileId: "profile-1",
     kind: "recurring",
@@ -80,7 +81,7 @@ function world(): World {
 function owe(w: World, slot: string, expiresAt: Date | null): void {
   w.fires.set(slot, {
     id: `fire-${slot}`,
-    taskId: "task-1",
+    scheduleId: "schedule-1",
     scheduledFor: new Date(slot),
     missedSlots: 0,
     expiresAt,
@@ -89,7 +90,7 @@ function owe(w: World, slot: string, expiresAt: Date | null): void {
   });
 }
 
-function fireById(w: World, id: string): [string, ScheduledTaskFire] {
+function fireById(w: World, id: string): [string, ScheduleFire] {
   const entry = [...w.fires.entries()].find(([, fire]) => fire.id === id);
   if (entry === undefined) throw new Error(`no fire ${id}`);
   return entry;
@@ -527,7 +528,7 @@ describe("admitScheduledFire", () => {
   });
 });
 
-function expectOwed(w: World): Extract<ScheduledTaskFire, { status: "owed" }> {
+function expectOwed(w: World): Extract<ScheduleFire, { status: "owed" }> {
   const fire = w.fires.get(SLOT);
   if (fire?.status !== "owed") throw new Error("expected the slot's fire owed");
   return fire;

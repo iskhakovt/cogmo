@@ -322,7 +322,7 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     await tickAt(NOW);
     await tickAt(new Date("2026-06-01T09:01:00Z"));
 
-    const notices = await db.select().from(scheduledTasks);
+    const notices = await tx((trx) => agentStore.listScheduledTasks(trx, runAs.userId));
     expect(notices).toEqual([
       expect.objectContaining({
         userId: runAs.userId,

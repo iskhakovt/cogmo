@@ -3,7 +3,7 @@
  * Admission): the one place a fire leaves `owed`, called by the fire
  * function and by `cogmo schedules fires retry`. One transaction:
  *
- *   1. Lock the task `FOR UPDATE`, then read the fire. No task or no fire:
+ *   1. Lock the task's schedule `FOR UPDATE`, then read the fire. No task or no fire:
  *      `not_found`, nothing written.
  *   2. A fire past `owed` returns its committed verdict.
  *   3. Read the destination: every reachable chat, the conversation each is
@@ -14,7 +14,7 @@
  *      `no_reachable_channel`; otherwise `dispatched`. Hold the rows a
  *      dispatch was decided on; if a tab it counted has closed since, end the
  *      transaction, nothing written but the no-op claim, and start again.
- *   5. Write: for a dispatch, the task's `last_dispatched_for`, the fire's
+ *   5. Write: for a dispatch, the schedule's `last_dispatched_for`, the fire's
  *      claim, the rotation, the inbound and its owed `inbound/arrived`, in
  *      that order; for a skip, the fire alone.
  *
@@ -40,8 +40,8 @@ import {
   type FireTransition,
   MAX_MISSED_SLOTS,
   type ScheduledTask,
-  type ScheduledTaskFire,
-  type ScheduledTaskFireSkipReason,
+  type ScheduleFire,
+  type ScheduleFireSkipReason,
 } from "../store/index.js";
 
 export interface AdmitScheduledFireDeps extends DestinationDeps {
@@ -66,7 +66,7 @@ export interface AdmitScheduledFireArgs {
 
 export type AdmissionVerdict =
   | { kind: "dispatched"; conversationId: string; inboundId: string }
-  | { kind: "skipped"; reason: ScheduledTaskFireSkipReason }
+  | { kind: "skipped"; reason: ScheduleFireSkipReason }
   | { kind: "not_found" };
 
 /** A tab a dispatch was decided on closed before its writes. */
@@ -74,7 +74,7 @@ const TAB_CLOSED = { kind: "tab_closed" } as const;
 
 interface OwedFire {
   task: ScheduledTask;
-  fire: Extract<ScheduledTaskFire, { status: "owed" }>;
+  fire: Extract<ScheduleFire, { status: "owed" }>;
   /** The fire's own event id, which keys its inbound. */
   eventId: string;
 }
@@ -110,11 +110,11 @@ async function admitOnce(
   return deps.runInTx(async (tx) => {
     const task = await deps.agentStore.lockScheduledTask(tx, taskId);
     if (task === undefined) return { kind: "not_found" };
-    const fire = await deps.agentStore.findFire(tx, taskId, scheduledFor);
+    const fire = await deps.agentStore.findFire(tx, task.scheduleId, scheduledFor);
     if (fire === undefined) return { kind: "not_found" };
     // The inbound's key is the fire's own, whatever spelling of the slot the event carried.
     const eventId = buildScheduledTaskFireEvent({
-      taskId: fire.taskId,
+      taskId: task.id,
       scheduledFor: fire.scheduledFor.toISOString(),
     }).id;
     if (fire.status !== "owed") return committedVerdict(tx, deps, fire, eventId);
@@ -149,7 +149,7 @@ async function resolveOwed(
 
 /** Step 4, over what steps 1–3 read: the first match wins. */
 function decide(
-  fire: Extract<ScheduledTaskFire, { status: "owed" }>,
+  fire: Extract<ScheduleFire, { status: "owed" }>,
   task: ScheduledTask,
   destination: Destination,
   now: Date,
@@ -179,7 +179,7 @@ async function writeDispatch(
 ): Promise<AdmissionVerdict> {
   const { task, fire } = args;
   // Above every slot dispatched so far: a lower one is superseded in step 4.
-  await deps.agentStore.setLastDispatchedFor(tx, task.id, fire.scheduledFor);
+  await deps.agentStore.setLastDispatchedFor(tx, task.scheduleId, fire.scheduledFor);
   assertTransitioned(await deps.agentStore.claimFire(tx, fire.id, args.now), fire.id);
 
   const conversationId = await landingConversation(tx, deps, task, args.destination);
@@ -211,7 +211,7 @@ async function writeDispatch(
 async function committedVerdict(
   tx: Transaction,
   deps: AdmitScheduledFireDeps,
-  fire: Exclude<ScheduledTaskFire, { status: "owed" }>,
+  fire: Exclude<ScheduleFire, { status: "owed" }>,
   eventId: string,
 ): Promise<AdmissionVerdict> {
   return match(fire)
@@ -233,7 +233,7 @@ async function committedVerdict(
 
 /**
  * A conditional write on a fire this transaction read as `owed`, under the
- * task's lock. A concurrent discard or sweep that commits after the snapshot
+ * schedule's lock. A concurrent discard or sweep that commits after the snapshot
  * raises `40001` on the write, so matching no row is an invariant violation.
  */
 function assertTransitioned(outcome: FireTransition, id: string): void {
