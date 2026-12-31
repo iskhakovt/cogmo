@@ -18,7 +18,7 @@
  * `model_providers` / `llm_providers` / `secrets` require a process restart
  * to take effect.
  */
-import type { AgentStore } from "../agent/store/index.js";
+import type { LlmProviderStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { AnthropicProvider } from "./anthropic.js";
@@ -58,8 +58,8 @@ export class ProviderConfigError extends Error {
 
 export interface DbResolverDeps {
   runInTx: Transactor;
-  agentStore: AgentStore;
-  secretsStore: SecretsStore;
+  agentStore: Pick<LlmProviderStore, "listProvidersForModel">;
+  secretsStore: Pick<SecretsStore, "getSecretById">;
 }
 
 /**
@@ -114,7 +114,7 @@ async function buildResolved(model: string, deps: DbResolverDeps): Promise<Resol
   };
 }
 
-type ProviderRow = Awaited<ReturnType<AgentStore["listProvidersForModel"]>>[number];
+type ProviderRow = Awaited<ReturnType<LlmProviderStore["listProvidersForModel"]>>[number];
 
 async function buildAdapter(row: ProviderRow, deps: DbResolverDeps): Promise<LlmProvider> {
   const apiKey = await deps.runInTx((tx) => deps.secretsStore.getSecretById(tx, row.secretId));

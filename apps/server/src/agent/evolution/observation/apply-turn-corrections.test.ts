@@ -31,6 +31,7 @@ const REINFORCE: CorrectionItem = {
 function args() {
   return {
     observationId: "obs-1",
+    firstMessageId: "message-1",
     saidAt: new Date(),
     corrections: {
       items: [REINFORCE],

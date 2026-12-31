@@ -127,7 +127,21 @@
 - [ ] `p3` Limit what the connector server (`connector/server.ts`) admits, for deployments that aren't private: a global connection cap, explicit HTTP/2 settings (`maxConcurrentStreams`, `maxSessionMemory`), request deadlines for a peer that answers pings but withholds request bytes, and rejecting bad credentials before the request body is parsed (a connect-node request gate).
 - [ ] `p3` Dispatch `CancelJob` when a coding task on a connector is cancelled mid-job, once slice 2 lands: `ConnectorJobs.run` takes no signal, so the hub's own wait can't be aborted (design/connectors.md → Coding on a connector).
 
+### Boundaries (design/boundaries.md)
+
+Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) and Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
+
+- [ ] `p1` B — one guard for a private conversation, shared by history, alias and resume.
+- [ ] `p2` C — provider key checks out of `setup/validate.ts`, so `add-provider.ts` stops importing the wizard, and MCP answering which servers name a secret. (deep review A3)
+- [ ] `p2` D — the five doubles, one PR each: the channel identity's wildcard flag, the coding task setters, the conversation's name, the model call's outcome, networks and volumes.
+- [ ] `p2` E — sessions own "the chat used last", and each channel answers "can somebody read this now?".
+- [ ] `p1` G — the label travels with everything derived from a labelled source, with the list of writers kept as a test. The class of learned rules and the repair of memories without an origin change what a reader sees, so they stay separate follow-ups (Memory & evolution).
+- [ ] `p2` H — learning runs one way: the Observer holds its own inbox, and a steering rule names the turn that contradicted it.
+- [ ] `p2` I to Q `[proposed]`, after the owner's second look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI). Related to M: `createService`'s options object (Code style & refactors).
+
 ### Operator facade (design/operator-facade.md)
+
+Step Q of design/boundaries.md, after K, N and P there. A namespace's rule moves earlier when a step above needs it.
 
 - [ ] `p2` Slice 1 — hoist facade logic into use cases, one PR per namespace (repos, profiles, conversations, coding, pipelines, scheduling, evolution, compartments, skills, mcp; chats and sessions stay transport-side). Namespaces become validate → use case → error map; ownership checks move into the use cases; PGlite tests per use case.
 - [ ] `p2` Slice 2 — `Principal` (branded class, fenced minters), `Transport.identify` by channel mode, `invalid_id` at every id argument, `OperatorFeatures` replacing the optional deps and the `*_disabled`/`*_unavailable` codes, coding/pipelines `identity_rejected` → `*_not_found`; contract, SPA and Telegram renderers in the same PR; factory churn; `identity.md` and `adapters.md` Transport section rewritten. (deep review 2026-10-27, L8)
@@ -231,7 +245,7 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 - [ ] `p2` Draft deadlines and reminders, build step 5 (design/skills-authoring.md → Build steps). A park ends the draft after 7 or 14 days, its deploy settled first (`expireDraftPark`), with `skill_drafts.end_reason`, since until then only the owner ends one. An unanswered card is posted again at a third and two thirds of its park's bound, each slot recorded on the card.
 - [ ] `p2` S12 — Failure events and audit views.
   - Skill activation (design/skills-deploy.md → Skill activation): `skills.activation`, with `disabled` its projection; enable, disable, deregister and the breaker as conditional UPDATEs; register and approve keep a disabled skill disabled unless the deploy is a Repair's, with `enabled: false` in `RegisterResult` for the toast, the CLI and the draft notification.
-  - Cron fires: move scheduled skills onto the scheduler that fires prompts (design/scheduling.md → Skills on this scheduler), first settling what that section lists as open, the shape above all. One re-fire after a pausing failure (design/skills-runs.md → Fires as rows).
+  - Cron fires (step F of design/boundaries.md, after E and ahead of the rest of S12): move scheduled skills onto the scheduler that fires prompts (design/scheduling.md → Skills on this scheduler), first settling what that section lists as open, the shape above all. One re-fire after a pausing failure (design/skills-runs.md → Fires as rows).
   - Run failures (design/skills-runs.md → Run failures): `skills/run.failed` notifications, auto-disable, the `sandbox_unavailable` throw, `ctx_error_kind` with `CHECK ok = (error IS NULL)`, fail-closed secret audit, and the runs, run-log and activity views in the CLI and the web UI.
 - [ ] `p2` S13 — Wasm-tier pool: pre-booted single-use Pyodide children per lockfile hash, within the `max` shared with the container tier (design/skills-runtime.md → Wasm pool). Design its transitions first, extending `pool-state.ts` with each worker's tier, lockfile hash and a `booting` state: whether a booting child counts toward `max`, whether eviction can take one mid-boot, whether a container-tier waiter waits on a wasm-tier boot, and what a failed cold boot leaves.
 - [ ] `p2` Trust only the runner's error kinds from a container task, before S12's auto-disable and re-fire read them. Skill code shares the task process's stdout with the runner, so it can write its own `task_result` naming `runtime_unavailable` or `dependency_unavailable`, dodging auto-disable or earning a re-fire (design/skills-runs.md → Run failures). The relay can tell the two apart only if the runner reports on a channel skill code cannot write.
@@ -368,7 +382,7 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 
 ### Code style & refactors
 
-- [ ] `p2` Depend on the per-aggregate agent stores outside `agent/`: `transport/`, `cli/`, `setup/`, `handle-message`, `llm/resolver.ts`, `voice/resolver.ts` and `boot/locked-bootstrap.ts` still take the composite `AgentStore`. Narrow each to the stores it calls, add per-aggregate mock factories to `src/test/factories.ts`, then decide whether `observer` and `compact-conversation` (4–7 aggregates each) take an intersection.
+- [ ] `p2` Depend on the per-aggregate agent stores outside `agent/`: `transport/`, `cli/`, `setup/`, `handle-message` and `boot/locked-bootstrap.ts` still take the composite `AgentStore`. Narrow each to the stores it calls, add per-aggregate mock factories to `src/test/factories.ts`, then decide whether `observer` and `compact-conversation` (4–7 aggregates each) take an intersection.
 - [ ] `p2` Move the domain rules out of the Transport namespaces. The profile access rule (org profiles read-only; visible if org or the caller's own) is open-coded in five places; the cooldown clear on a profile or model switch (`setProfile`, `repair`, `profiles.update`) and the `/status` context-budget calculation belong in `agent/` use cases; the repo registry's defaults and validation in `namespaces/repos.ts` belong in `agent/coding/`. Replace the open-coded `resolveUser` → `identity_rejected` in every method with one `resolveCaller(tx)`, and delete the unused `TransportDeps.defaultUserId`.
 - [ ] `p2` Split `agent/repair.ts` (~1k lines) along its phases, the way `handle-message` is split. (deep review A8)
 - [ ] `p3` Telegram adapter leftovers: `TelegramAdapter.startPolling` is public but not on `Adapter` (restructure the update-tracking middleware and polling start); the profile and repo dialogs are implicit state machines (`.agents/rules/state-machines.md`); `stream-state.ts` is ~900 lines; `handleRepo`'s `repoDialogs` is optional only so tests can omit it.
@@ -390,7 +404,6 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 - [ ] `p3` Turn `createService`'s 12 positional arguments (`src/agent/service.ts`) into an options object, before the next sub-namespace adds one. Its production caller is `src/agent/turn-service.ts`.
 - [ ] `p3` One name for the `fetch` function shape. `(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>` is written out across `src/`, named only by `FetchLike` in `src/voice/resolver.ts`, while other files say `typeof fetch` (`src/voice/elevenlabs.ts` does both). Export one from `src/util/`.
 - [ ] `p3` Move the git, GitHub identity and SSH-key utilities out of `secrets/` into the coding domain, keeping encryption, blobs, env files and the store there. (deep review A2)
-- [ ] `p3` Move the provider key validators out of `setup/validate.ts` so `add-provider.ts` stops importing the wizard. (deep review A3)
 - [ ] `p3` Move the skills register, approve and rollback use cases out of the skills store, and the provider domain rules (adapter mapping, base-URL rule, cache dialect, extra body) out of the CLI and setup into use cases. (deep review A6)
 - [ ] `p3` Break the value cycle between `skills/worker-container/host.ts` and `worker.ts`. (deep review A7)
 - [ ] `p3` Split `transport/store/index.ts` and `skills/store/index.ts`, each several modules in one file. (deep review A8)
