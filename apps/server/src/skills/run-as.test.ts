@@ -105,6 +105,7 @@ describe("resolveSkillRunAs", () => {
           and: [
             { tags: ["compartment:work"], match: "any_strict" },
             { tags: ["trust:first-party"], match: "any_strict" },
+            { tags: ["origin:unclassed"], match: "any_strict" },
           ],
         },
       ],
@@ -119,7 +120,14 @@ describe("resolveSkillRunAs", () => {
     await runAs.service.memory.recall("anything");
 
     expect(d.memory.recall).toHaveBeenCalledWith(identity.userId, "anything", {
-      tagGroups: [{ and: [{ not: { tags: ["profile_class:intimate"], match: "any" } }] }],
+      tagGroups: [
+        {
+          and: [
+            { tags: ["origin:unclassed"], match: "any_strict" },
+            { not: { tags: ["profile_class:intimate"], match: "any" } },
+          ],
+        },
+      ],
     });
   });
 
@@ -147,7 +155,9 @@ describe("resolveSkillRunAs", () => {
       },
     ]);
     const pending = await tx((trx) => agentStore.getPendingMemories(trx, identity.userId));
-    expect(pending.map((p) => [p.profileClass, p.skillName])).toEqual([["work", "ci_watch"]]);
+    expect(pending.map((p) => [p.origin, p.skillName])).toEqual([
+      [{ kind: "class", name: "work" }, "ci_watch"],
+    ]);
   });
 
   it("refuses a profile that no longer exists rather than run unscoped", async () => {

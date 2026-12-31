@@ -1,12 +1,13 @@
 /**
  * Assemble the scoped `Service` one agent turn's tools run against. Shared by
- * `handle-message` and the pipeline stage turn so the memory scoping, the
- * restricted profile-class set, the core-memory scope and pending-memory
- * staging have one definition; each caller decides which optional namespaces
- * (coding, skills, scheduling, pipelines) its turn exposes.
+ * `handle-message` and the pipeline stage turn so the memory filter, the
+ * core-memory scope and pending-memory staging have one definition; each
+ * caller decides which optional namespaces (coding, skills, scheduling,
+ * pipelines) its turn exposes.
  */
 
 import { ok } from "neverthrow";
+import * as R from "remeda";
 import type { Transaction, Transactor } from "../db/index.js";
 import type { MemoryProvider } from "../memory/provider.js";
 import type { SkillsService } from "../skills/skills-service.js";
@@ -14,6 +15,7 @@ import type { CodingService } from "./coding/service.js";
 import { createCoreMemoryNamespace } from "./core-memory/core-memory-namespace.js";
 import type { CoreMemoryScope } from "./core-memory/scope.js";
 import type { FileWorkspace } from "./files.js";
+import type { ClassPolicy, MemoryReader } from "./memory-access.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import { withoutSharedWrites } from "./profile/without-shared-writes.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
@@ -24,6 +26,7 @@ export interface TurnServiceDeps {
   runInTx: Transactor;
   agentStore: Pick<
     AgentStore,
+    | "getProfile"
     | "listProfileClasses"
     | "getCoreMemoryBlocks"
     | "upsertCoreMemoryBlock"
@@ -66,29 +69,13 @@ export async function buildTurnService(
 ): Promise<Service> {
   const { userId, profile } = args;
 
-  // The user's restricted profile-class set, so the scoped service can fold in
-  // the fail-closed NOT leaf. Keyed on the conversation user (the bank owner),
-  // not `profile.userId` — an org profile (`profile.userId === null`) speaks
-  // for the conversation user, and restricted-class semantics follow the
-  // user's own registry. One extra round-trip per turn on a small table
-  // indexed on user_id.
-  //
-  // FUTURE: deployments that have never used class restriction pay for this
-  // round-trip every turn for nothing. A per-user cache (invalidated by
-  // `setProfileClassRestricted` / `createProfileClass` / `deleteProfileClass`)
-  // would close that gap, but it's strictly more code than the round-trip
-  // costs at single-user scale — revisit when telemetry shows the read taking
-  // a meaningful slice of turn latency.
-  const restrictedClassNames = await deps
-    .runInTx((tx) => deps.agentStore.listProfileClasses(tx, userId))
-    .then((classes) => classes.filter((c) => c.restricted).map((c) => c.name));
+  const { readers, classes } = await loadReaders(deps, userId, profile);
 
   const service = createService(
     deps.memory,
     userId,
-    profile?.memoryScope ?? null,
-    profile?.profileClass ?? null,
-    restrictedClassNames,
+    readers,
+    classes,
     args.conversationId !== null
       ? deps.fileWorkspace.forConversation(args.conversationId)
       : deps.fileWorkspace.forRun(),
@@ -116,6 +103,32 @@ export async function buildTurnService(
     args.pipelines,
   );
   return profile?.private === true ? withoutSharedWrites(service) : service;
+}
+
+/**
+ * Whom the turn reads for: the profile as its caller loaded it, and as it is in
+ * the registry's snapshot. Its tools and skills came with the first, so a grant
+ * made since isn't theirs; and the first alone could grant a class removed
+ * since and made again. The registry is the conversation user's, not the
+ * profile's, since an org profile speaks for that user.
+ */
+async function loadReaders(
+  deps: Pick<TurnServiceDeps, "runInTx" | "agentStore">,
+  userId: string,
+  loaded: Profile | undefined,
+): Promise<{ readers: ReadonlyArray<MemoryReader>; classes: ReadonlyArray<ClassPolicy> }> {
+  return deps.runInTx(async (tx) => {
+    const classes = await deps.agentStore.listProfileClasses(tx, userId);
+    if (loaded === undefined) return { readers: [{ scope: null, speakerClass: null }], classes };
+    const current = await deps.agentStore.getProfile(tx, loaded.id);
+    // Its conversation or run refers to it, so it can't be deleted.
+    if (current === undefined) throw new Error(`profile ${loaded.id} not found`);
+    return { readers: R.uniqueWith([loaded, current].map(readerOf), R.isDeepEqual), classes };
+  });
+}
+
+function readerOf(profile: Profile): MemoryReader {
+  return { scope: profile.memoryScope, speakerClass: profile.profileClass };
 }
 
 /** A skill's write stages as `skill`, naming it; every other write as `live_retain`. */

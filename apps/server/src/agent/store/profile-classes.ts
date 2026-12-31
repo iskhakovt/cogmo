@@ -1,4 +1,4 @@
-import { and, asc, count, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { err, type Result } from "neverthrow";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -19,10 +19,9 @@ export interface ProfileClass {
   name: string;
   description: string;
   /**
-   * When true, memories tagged `profile_class:<name>` are hidden from any
-   * profile that doesn't explicitly opt the class into its
-   * `memory_scope.profileClasses` (and that doesn't speak as the class
-   * itself). Recall fail-closed for sensitive classes.
+   * When true, only the class's own profiles and those whose
+   * `memory_scope.profileClasses` names it read its memories
+   * (`originFilter` in `memory-access.ts`).
    */
   restricted: boolean;
   createdAt: Date;
@@ -53,6 +52,17 @@ export interface ProfileClassStore {
     userId: string,
     name: string,
   ): Promise<Result<{ deleted: boolean }, ProfileClassInUse>>;
+
+  /**
+   * Find the first of `names` the user has no class for, or null. The classes
+   * found are held until the transaction ends: a delete of one that runs
+   * meanwhile raises `40001` in whichever commits second.
+   */
+  holdProfileClasses(
+    tx: Transaction,
+    userId: string,
+    names: ReadonlyArray<string>,
+  ): Promise<string | null>;
 
   /**
    * Flip the `restricted` flag on a profile class. Returns
@@ -126,27 +136,40 @@ export class DrizzleProfileClassStore implements ProfileClassStore {
     return { updated: updated.length > 0 };
   }
 
+  async holdProfileClasses(
+    tx: Transaction,
+    userId: string,
+    names: ReadonlyArray<string>,
+  ): Promise<string | null> {
+    if (names.length === 0) return null;
+    // An UPDATE that changes nothing, not a row lock: a delete that waited for a
+    // lock alone would go on with the snapshot it took before this commit.
+    const held = await tx
+      .update(profileClasses)
+      .set({ restricted: sql`${profileClasses.restricted}` })
+      .where(and(eq(profileClasses.userId, userId), inArray(profileClasses.name, [...names])))
+      .returning({ name: profileClasses.name });
+    return names.find((name) => !held.some((h) => h.name === name)) ?? null;
+  }
+
   async deleteProfileClass(
     tx: Transaction,
     userId: string,
     name: string,
   ): Promise<Result<{ deleted: boolean }, ProfileClassInUse>> {
-    // Atomicity comes from the composite FK on `profiles(user_id, profile_class)`
-    // with ON DELETE RESTRICT — the DELETE fails at the DB level if any
-    // profile still references this class, even when a concurrent
-    // setProfileClass slipped its UPDATE in after our count. The count
-    // below is informational only; a stale value is harmless because the
-    // FK is the authoritative check.
-    const refRows = await tx
-      .select({ value: count() })
+    // The composite FK on `profiles(user_id, profile_class)` with ON DELETE
+    // RESTRICT is the authority; the names are for the refusal. Under
+    // REPEATABLE READ a reference committed since the snapshot fails the DELETE
+    // with 40001, so when the FK fires the read saw the reference.
+    const referencing = await tx
+      .select({ name: profiles.name })
       .from(profiles)
-      .where(and(eq(profiles.userId, userId), eq(profiles.profileClass, name)));
-    const refCount = refRows[0]?.value ?? 0;
-    // Defensive: under REPEATABLE READ a reference committed after this
-    // snapshot fails the DELETE with 40001 rather than the FK, so when the FK
-    // fires the count already saw the reference. The clamp keeps the report
-    // consistent with the FK if that ever stops holding.
-    const inUse = { kind: "profile_class_in_use", profileRefs: Math.max(refCount, 1) } as const;
+      .where(and(eq(profiles.userId, userId), eq(profiles.profileClass, name)))
+      .orderBy(asc(profiles.name));
+    const inUse = {
+      kind: "profile_class_in_use",
+      profiles: referencing.map((r) => r.name),
+    } as const;
     return inSavepoint(tx, (sp) =>
       referentialViolationAs("fk_profiles_profile_class", inUse, async () => {
         const deleted = await sp

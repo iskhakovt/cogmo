@@ -285,7 +285,7 @@ describe("HindsightMemoryProvider", () => {
       expect.objectContaining({ signal, body: expect.not.objectContaining({ signal }) }),
     );
     expect(mockReflect).toHaveBeenCalledWith(
-      expect.objectContaining({ signal, body: { query: "query" } }),
+      expect.objectContaining({ signal, body: { query: "query", exclude_mental_models: true } }),
     );
   });
 
@@ -331,6 +331,7 @@ describe("HindsightMemoryProvider", () => {
       path: { bank_id: "bank-1" },
       body: {
         query: "query",
+        exclude_mental_models: true,
         tags: ["preference"],
         tags_match: "any",
         budget: "high",
@@ -349,7 +350,7 @@ describe("HindsightMemoryProvider", () => {
     expect(mockReflect).toHaveBeenCalledWith({
       client: fakeSdkClient,
       path: { bank_id: "bank-1" },
-      body: { query: "query", budget: "low" },
+      body: { query: "query", exclude_mental_models: true, budget: "low" },
     });
   });
 

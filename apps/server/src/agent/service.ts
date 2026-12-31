@@ -7,7 +7,6 @@ import type {
   ReflectResult,
   RetainOptions,
   TagGroup,
-  TagsMatch,
 } from "../memory/provider.js";
 import type { SkillsService } from "../skills/skills-service.js";
 import type { CodingService } from "./coding/service.js";
@@ -16,10 +15,10 @@ import type {
   CoreMemoryWrite,
   CoreMemoryWriteError,
 } from "./core-memory/write-core-memory-block.js";
+import { type ClassPolicy, type MemoryReader, originFilter } from "./memory-access.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import type { SkillMemoryOrigin } from "./store/index.js";
-import type { ProfileMemoryScope } from "./store/schema.js";
 
 /**
  * Service interface — the ACL boundary between tools and external systems.
@@ -168,29 +167,19 @@ export interface Service {
 /**
  * Create a scoped Service for a conversation turn.
  *
- * Wraps a MemoryProvider, scoping all operations to the given bank
- * and folding the profile's `memoryScope` (if any) into every recall
- * and reflect as a `tag_groups` ACL filter. Tools that use this
- * service cannot access other users' data or bypass the scope.
+ * Every recall and reflect goes to `bankId` with the reader's filter: its
+ * compartments, its trust levels and the origins it may read. With several
+ * `readers`, only what each of them may read is returned. `classes` is the
+ * user's whole registry, so a class missing from it is read by nobody. Tools
+ * that use this service can't reach another user's data or widen the filter.
  *
- * `speakerClass` and `restrictedClassNames` together drive fail-closed
- * recall on the speaker dimension: any class flagged `restricted` in
- * `profile_classes` is hidden unless the profile either opts in via
- * `memory_scope.profileClasses` or speaks as the class itself
- * (auto-include — a restricted-speaker profile reads its own writes by
- * default). The NOT leaf is built even when `memoryScope` is null, so
- * a profile without an explicit scope still benefits from fail-closed
- * defaults on marked classes.
- *
- * Retain is intentionally not scoped — writes go to Hindsight as-is,
- * and tagging happens at extraction time via the Observer drain.
+ * Retain is not scoped: labels are given when the Observer retains the fact.
  */
 export function createService(
   memory: MemoryProvider,
   bankId: string,
-  memoryScope: ProfileMemoryScope | null,
-  speakerClass: string | null,
-  restrictedClassNames: ReadonlyArray<string>,
+  readers: ReadonlyArray<MemoryReader>,
+  classes: ReadonlyArray<ClassPolicy>,
   files: Service["files"],
   coreMemory: Service["coreMemory"],
   stageRetain: StageRetainFn,
@@ -199,21 +188,13 @@ export function createService(
   scheduling?: SchedulingService,
   pipelines?: PipelinesService,
 ): Service {
+  if (readers.length === 0) throw new Error("a service reads memory for at least one reader");
+  const leaves = readers.flatMap((reader) => buildIsolationLeaves(reader, classes));
   return {
     memory: {
-      recall: (query, opts) =>
-        memory.recall(
-          bankId,
-          query,
-          applyScopeToRecall(memoryScope, speakerClass, restrictedClassNames, opts),
-        ),
+      recall: (query, opts) => memory.recall(bankId, query, withinScope(leaves, opts ?? {})),
       retain: async (content, opts) => ok(await memory.retain(bankId, content, opts)),
-      reflect: (query, opts) =>
-        memory.reflect(
-          bankId,
-          query,
-          applyScopeToReflect(memoryScope, speakerClass, restrictedClassNames, opts),
-        ),
+      reflect: (query, opts) => memory.reflect(bankId, query, withinScope(leaves, opts ?? {})),
       stageRetain,
     },
     files,
@@ -225,129 +206,41 @@ export function createService(
   };
 }
 
+/** The options that filter by tag, which recall and reflect share. */
+type TagOptions = Pick<RecallOptions, "tags" | "tagsMatch" | "tagGroups">;
+
 /**
- * Fold scope + isolation leaves into a `tag_groups` filter combining
- * any caller-supplied tag filter (tags, tagsMatch, tagGroups). Caller
- * passing `tagsMatch` without `tags` has no leaf to attach the match
- * mode to, so it's silently dropped — meaningless on its own.
+ * A caller's options with its filter ANDed onto the reader's leaves, so a tool,
+ * a skill or the model can only narrow what the reader sees.
  *
- * Caller leaves use `caller.tagsMatch ?? "any"` (the API default), not
- * `any_strict` like the scope leaves. The asymmetry is deliberate: the
- * scope leaves must exclude untagged memories on the compartment/trust
- * dimensions (legacy rows with no tags would otherwise leak across
- * compartments). The caller's leaf is an additional filter on a third
- * dimension — within the same AND group, the scope leaves already
- * exclude untagged on their dimensions, so the caller leaf only widens
- * on the caller's tag dimension.
+ * A caller's leaf defaults to `any` (Hindsight's default), not `any_strict`:
+ * the reader's leaves already exclude untagged facts.
  */
-function buildScopedTagGroups(
-  leaves: TagGroup[],
-  caller: { tags?: string[]; tagsMatch?: TagsMatch; tagGroups?: TagGroup[] } | undefined,
-): TagGroup[] {
-  const andChildren: TagGroup[] = [...leaves];
-  if (caller?.tags !== undefined && caller.tags.length > 0) {
-    andChildren.push({ tags: caller.tags, match: caller.tagsMatch ?? "any" });
-  }
-  if (caller?.tagGroups !== undefined) {
-    andChildren.push(...caller.tagGroups);
-  }
-  return [{ and: andChildren }];
-}
-
-// Strip the simple-tag-filter fields the scope path folds into tagGroups.
-// Spreading `rest` carries forward any future RecallOptions/ReflectOptions
-// fields automatically — adding a new option won't silently drop on the
-// scoped path while passing through unchanged on the no-isolation path.
-function applyScopeToRecall(
-  memoryScope: ProfileMemoryScope | null,
-  speakerClass: string | null,
-  restrictedClassNames: ReadonlyArray<string>,
-  opts: RecallOptions | undefined,
-): RecallOptions {
-  const leaves = buildIsolationLeaves(memoryScope, speakerClass, restrictedClassNames);
-  if (leaves.length === 0) return opts ?? {};
-  const { tags: _tags, tagsMatch: _tagsMatch, tagGroups: _tagGroups, ...rest } = opts ?? {};
-  return { ...rest, tagGroups: buildScopedTagGroups(leaves, opts) };
-}
-
-function applyScopeToReflect(
-  memoryScope: ProfileMemoryScope | null,
-  speakerClass: string | null,
-  restrictedClassNames: ReadonlyArray<string>,
-  opts: ReflectOptions | undefined,
-): ReflectOptions {
-  const leaves = buildIsolationLeaves(memoryScope, speakerClass, restrictedClassNames);
-  if (leaves.length === 0) return opts ?? {};
-  const { tags: _tags, tagsMatch: _tagsMatch, tagGroups: _tagGroups, ...rest } = opts ?? {};
-  return { ...rest, tagGroups: buildScopedTagGroups(leaves, opts) };
+function withinScope<O extends TagOptions>(
+  leaves: ReadonlyArray<TagGroup>,
+  opts: O,
+): Omit<O, keyof TagOptions> & { tagGroups: TagGroup[] } {
+  const { tags = [], tagsMatch, tagGroups = [], ...rest } = opts;
+  const caller: TagGroup[] = tags.length > 0 ? [{ tags, match: tagsMatch ?? "any" }] : [];
+  return { ...rest, tagGroups: [{ and: [...leaves, ...caller, ...tagGroups] }] };
 }
 
 /**
- * Build the leaves of the isolation filter — one leaf per dimension.
- *
- * Scope leaves (compartments / trust / profileClasses) are `any_strict`:
- * they exclude untagged memories so legacy un-tagged rows aren't
- * accidentally exposed.
- *
- * The class leaf is identity-aware: when `scope.profileClasses` is set,
- * the leaf's tag set is `scope.profileClasses ∪ {speakerClass}`. Speaker
- * auto-include is structural, not an opt-in — a profile's recall always
- * sees its own writes regardless of how the operator wrote `classes=…`.
- * This matches the convention in personal-data systems (email's "Sent"
- * folder, Drive owner-implicit-read, PostgreSQL RLS's `owner =
- * current_user` idiom): self-recall is a primitive of the actor, not a
- * configuration parameter. If a future use case needs write-only-no-self-
- * recall (auditor / one-way channels), express it via a separate identity
- * (e.g. `profile.profileClass = null`), not by misconfiguring the scope.
- *
- * The restricted-class NOT leaf is independent of `memoryScope` — it
- * applies even when scope is null, so a deployment that opts a class
- * into `restricted` gets fail-closed defaults without each profile
- * having to enumerate its allow-list. A class is excluded when it's
- * restricted AND not in the same effective opt-in set
- * (`scope.profileClasses ∪ {speakerClass}`), so the speaker auto-include
- * applies symmetrically across both leaves.
- *
- * The NOT leaf uses `match: "any"` (not `any_strict`): it only
- * excludes memories that carry one of the restricted tags. Untagged
- * memories pass — pre-feature rows from any speaker are unaffected
- * because they carry no `profile_class:*` tag at all.
+ * The leaves of a reader's filter: compartment and trust where the profile has
+ * a scope, and always the origin (`originFilter`). Every leaf
+ * that admits is strict, so a fact that lacks a dimension's tag is not returned.
  */
 function buildIsolationLeaves(
-  scope: ProfileMemoryScope | null,
-  speakerClass: string | null,
-  restrictedClassNames: ReadonlyArray<string>,
+  reader: MemoryReader,
+  classes: ReadonlyArray<ClassPolicy>,
 ): TagGroup[] {
-  const leaves: TagGroup[] = [];
-  if (scope !== null) {
-    leaves.push(
-      {
-        tags: scope.compartments.map((c) => `compartment:${c}`),
-        match: "any_strict",
-      },
-      {
-        tags: scope.trust.map((t) => `trust:${t}`),
-        match: "any_strict",
-      },
-    );
-    if (scope.profileClasses !== undefined && scope.profileClasses.length > 0) {
-      const classes =
-        speakerClass !== null && !scope.profileClasses.includes(speakerClass)
-          ? [...scope.profileClasses, speakerClass]
-          : scope.profileClasses;
-      leaves.push({
-        tags: classes.map((c) => `profile_class:${c}`),
-        match: "any_strict",
-      });
-    }
-  }
-  const optedIn = new Set<string>(scope?.profileClasses ?? []);
-  if (speakerClass !== null) optedIn.add(speakerClass);
-  const excluded = restrictedClassNames.filter((c) => !optedIn.has(c));
-  if (excluded.length > 0) {
-    leaves.push({
-      not: { tags: excluded.map((c) => `profile_class:${c}`), match: "any" },
-    });
-  }
-  return leaves;
+  const { scope } = reader;
+  const scoped: TagGroup[] =
+    scope === null
+      ? []
+      : [
+          { tags: scope.compartments.map((c) => `compartment:${c}`), match: "any_strict" },
+          { tags: scope.trust.map((t) => `trust:${t}`), match: "any_strict" },
+        ];
+  return [...scoped, ...originFilter(reader, classes)];
 }

@@ -204,3 +204,7 @@ Workflow determinism and sandbox imports, activities as idempotent use cases wit
 ## Protobuf
 
 The connector contract's `.proto` files: presence through `optional`, alternatives as a `oneof`, unknown values handled, no deletions in v1, additive evolution, keys over canonical JSON, bounded messages. See [.agents/rules/protobuf.md](.agents/rules/protobuf.md).
+
+## Access Labels
+
+Labels that decide who may read something: sources and their derivatives, missing labels hidden by default, allowed and denied reads tested after the real writers. See [.agents/rules/access-labels.md](.agents/rules/access-labels.md).

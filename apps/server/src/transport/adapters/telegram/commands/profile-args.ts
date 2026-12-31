@@ -49,7 +49,7 @@ export function splitScopeArgs(rest: ReadonlyArray<string>): {
  *
  * Forms:
  *   []                                        → show current scope
- *   ["clear"]                                 → set null (unrestricted)
+ *   ["clear"]                                 → set null (unscoped)
  *   ["compartments=…", "trust=…"]             → set (both keys required, any order)
  */
 export type ScopeSpec =

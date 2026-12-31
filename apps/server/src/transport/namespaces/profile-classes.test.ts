@@ -7,6 +7,13 @@ import { createProfileClasses } from "./profile-classes.js";
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
+/** The user's classes, both open. */
+const listProfileClasses = () =>
+  vi.fn().mockResolvedValue([
+    { name: "game", restricted: false },
+    { name: "intimate", restricted: false },
+  ]);
+
 function setup(overrides?: {
   transportStore?: ReturnType<typeof mockTransportStore>;
   agentStore?: ReturnType<typeof mockAgentStore>;
@@ -123,20 +130,28 @@ describe("profileClasses", () => {
     });
   });
 
-  it("delete maps profile_class_in_use through with refCount", async () => {
+  it("delete maps profile_class_in_use through with the profiles", async () => {
     const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
       deleteProfileClass: vi
         .fn()
-        .mockResolvedValue(err({ kind: "profile_class_in_use", profileRefs: 2 })),
+        .mockResolvedValue(err({ kind: "profile_class_in_use", profiles: ["notes"] })),
     });
     const { profileClasses } = setup({ agentStore });
     const res = await profileClasses.delete("handle", "intimate", { confirm: false });
-    expect(res._unsafeUnwrapErr()).toEqual({ code: "profile_class_in_use", profileRefs: 2 });
+    expect(res._unsafeUnwrapErr()).toEqual({
+      code: "profile_class_in_use",
+      assigned: ["notes"],
+      scoped: [],
+    });
   });
 
   it("delete happy path returns ok with deleted:true", async () => {
     const deleteProfileClass = vi.fn().mockResolvedValue(ok({ deleted: true }));
-    const agentStore = mockAgentStore({ deleteProfileClass });
+    const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
+      deleteProfileClass,
+    });
     const { profileClasses } = setup({ agentStore });
     const res = await profileClasses.delete("handle", "intimate", { confirm: false });
     expect(res.isOk()).toBe(true);
@@ -146,6 +161,7 @@ describe("profileClasses", () => {
   it("delete lists the core-memory blocks it would delete and changes nothing unconfirmed", async () => {
     const deleteProfileClass = vi.fn().mockResolvedValue(ok({ deleted: true }));
     const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
       deleteProfileClass,
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["identity", "preferences"]),
     });
@@ -164,24 +180,30 @@ describe("profileClasses", () => {
   it("delete reports a class in use before its blocks, since that call deletes nothing", async () => {
     const deleteProfileClass = vi.fn();
     const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
       deleteProfileClass,
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["preferences"]),
       listProfiles: vi.fn().mockResolvedValue([
-        { id: "p-org", userId: null, profileClass: null },
-        { id: "p-1", userId: "user-1", profileClass: "game" },
+        { name: "shared", userId: null, profileClass: null, memoryScope: null },
+        { name: "play", userId: "user-1", profileClass: "game", memoryScope: null },
       ]),
     });
     const { profileClasses } = setup({ agentStore });
 
     const res = await profileClasses.delete("handle", "game", { confirm: false });
 
-    expect(res._unsafeUnwrapErr()).toEqual({ code: "profile_class_in_use", profileRefs: 1 });
+    expect(res._unsafeUnwrapErr()).toEqual({
+      code: "profile_class_in_use",
+      assigned: ["play"],
+      scoped: [],
+    });
     expect(deleteProfileClass).not.toHaveBeenCalled();
   });
 
   it("delete with confirm deletes a class that has blocks", async () => {
     const deleteProfileClass = vi.fn().mockResolvedValue(ok({ deleted: true }));
     const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
       deleteProfileClass,
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["preferences"]),
     });
@@ -195,7 +217,10 @@ describe("profileClasses", () => {
 
   it("setRestricted forwards (userId, name, restricted) and returns ok on success", async () => {
     const setProfileClassRestricted = vi.fn().mockResolvedValue({ updated: true });
-    const agentStore = mockAgentStore({ setProfileClassRestricted });
+    const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
+      setProfileClassRestricted,
+    });
     const { profileClasses } = setup({ agentStore });
     const res = await profileClasses.setRestricted("handle", "intimate", true, {
       confirm: false,
@@ -240,9 +265,10 @@ describe("profileClasses", () => {
     expect(setProfileClassRestricted).not.toHaveBeenCalled();
   });
 
-  it("unrestricting a class with an identity override names it and changes nothing unconfirmed", async () => {
+  it("unrestricting a restricted class with an identity override names it and changes nothing unconfirmed", async () => {
     const setProfileClassRestricted = vi.fn().mockResolvedValue({ updated: true });
     const agentStore = mockAgentStore({
+      listProfileClasses: vi.fn().mockResolvedValue([{ name: "game", restricted: true }]),
       setProfileClassRestricted,
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["identity", "preferences"]),
     });
@@ -253,8 +279,8 @@ describe("profileClasses", () => {
     });
 
     expect(res._unsafeUnwrapErr()).toEqual({
-      code: "profile_class_has_blocks",
-      keys: ["identity"],
+      code: "profile_class_unrestrict_unconfirmed",
+      name: "game",
     });
     expect(setProfileClassRestricted).not.toHaveBeenCalled();
     expect(agentStore.deleteCoreMemoryBlock).not.toHaveBeenCalled();
@@ -263,6 +289,7 @@ describe("profileClasses", () => {
   it("unrestricting with confirm clears the flag and deletes only the identity override", async () => {
     const setProfileClassRestricted = vi.fn().mockResolvedValue({ updated: true });
     const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
       setProfileClassRestricted,
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["identity", "preferences"]),
     });
@@ -287,8 +314,9 @@ describe("profileClasses", () => {
     });
   });
 
-  it("unrestricting a class without an override needs no confirmation", async () => {
+  it("unrestricting an open class without an override needs no confirmation", async () => {
     const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["preferences"]),
     });
     const { profileClasses } = setup({ agentStore });
@@ -303,6 +331,7 @@ describe("profileClasses", () => {
 
   it("restricting a class never deletes a block", async () => {
     const agentStore = mockAgentStore({
+      listProfileClasses: listProfileClasses(),
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["identity"]),
     });
     const { profileClasses } = setup({ agentStore });
@@ -313,5 +342,32 @@ describe("profileClasses", () => {
 
     expect(res.isOk()).toBe(true);
     expect(agentStore.deleteCoreMemoryBlock).not.toHaveBeenCalled();
+  });
+
+  it("create maps named_in_scope through with the class and the profiles", async () => {
+    const agentStore = mockAgentStore({
+      listProfiles: vi.fn().mockResolvedValue([
+        {
+          name: "notes",
+          memoryScope: { compartments: [], trust: ["any"], profileClasses: ["game"] },
+        },
+      ]),
+    });
+    const { profileClasses } = setup({ agentStore });
+    const res = await profileClasses.create("handle", { name: "game", description: "games" });
+    expect(res._unsafeUnwrapErr()).toEqual({
+      code: "profile_class_named_in_scope",
+      name: "game",
+      profiles: ["notes"],
+    });
+  });
+
+  it("delete refuses a restricted class by name", async () => {
+    const agentStore = mockAgentStore({
+      listProfileClasses: vi.fn().mockResolvedValue([{ name: "game", restricted: true }]),
+    });
+    const { profileClasses } = setup({ agentStore });
+    const res = await profileClasses.delete("handle", "game", { confirm: true });
+    expect(res._unsafeUnwrapErr()).toEqual({ code: "profile_class_restricted", name: "game" });
   });
 });

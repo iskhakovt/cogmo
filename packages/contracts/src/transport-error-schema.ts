@@ -17,7 +17,21 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("profile_not_found") }),
   z.object({ code: z.literal("profile_in_use") }),
   z.object({ code: z.literal("profile_name_taken") }),
-  z.object({ code: z.literal("profile_class_in_use"), profileRefs: z.number() }),
+  z.object({
+    code: z.literal("profile_class_in_use"),
+    assigned: z.array(z.string()),
+    scoped: z.array(z.string()),
+  }),
+  z.object({ code: z.literal("profile_class_restricted"), name: z.string() }),
+  z.object({
+    code: z.literal("profile_class_unrestrict_unconfirmed"),
+    name: z.string(),
+  }),
+  z.object({
+    code: z.literal("profile_class_named_in_scope"),
+    name: z.string(),
+    profiles: z.array(z.string()),
+  }),
   z.object({ code: z.literal("profile_class_has_blocks"), keys: z.array(z.string()) }),
   z.object({ code: z.literal("profile_class_not_found"), name: z.string() }),
   z.object({ code: z.literal("profile_class_name_taken"), name: z.string() }),

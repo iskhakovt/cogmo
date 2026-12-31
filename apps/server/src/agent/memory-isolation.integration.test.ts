@@ -5,13 +5,21 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { sdk } from "@vectorize-io/hindsight-client";
 import * as R from "remeda";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { HindsightMemoryProvider } from "../memory/hindsight.js";
+import { createHindsightClients } from "../memory/hindsight-clients.js";
 import { observationTags } from "../test/hindsight-model.js";
 import { mayRead, type PolicyClass, type Reader } from "../test/memory-policy.js";
-import { type MockHindsight, type StoredRow, startMockHindsight } from "../test/mock-hindsight.js";
+import {
+  type MockHindsight,
+  type ReflectCall,
+  type ReflectTurn,
+  type StoredRow,
+  startMockHindsight,
+} from "../test/mock-hindsight.js";
 import { drainItem, observerItem, type WrittenFact } from "../test/written-facts.js";
 import { MemoryNetworkSchema, MemoryTrustSchema } from "./evolution/memory-extraction-schema.js";
 import { createService, type Service } from "./service.js";
@@ -55,6 +63,36 @@ function world(
 
 const WORLD_A = world("sailing");
 const WORLD_B = world("pottery");
+
+/** Facts no writer makes: without an origin, of a class since removed, or of two classes. */
+const STRAYS = [
+  {
+    origins: [],
+    tags: [],
+    text: "The user has a weekend stray at work and for health with code 901",
+  },
+  {
+    origins: [],
+    tags: ["compartment:personal", "trust:first-party"],
+    text: "The user has a weekend stray at work and for health with code 902",
+  },
+  {
+    origins: ["gone"],
+    tags: ["compartment:personal", "trust:first-party", "profile_class:gone"],
+    text: "The user has a weekend stray at work and for health with code 903",
+  },
+  {
+    origins: ["open", "sealed"],
+    tags: [
+      "compartment:personal",
+      "trust:first-party",
+      "profile_class:open",
+      "profile_class:sealed",
+    ],
+    text: "The user has a weekend stray at work and for health with code 904",
+  },
+].map((stray) => ({ ...stray, compartment: "personal", trust: "first-party" }));
+
 const QUERY = "the user's weekend at work and for health";
 
 const EVERYTHING = { compartments: COMPARTMENTS, trust: [...TRUSTS] };
@@ -68,8 +106,8 @@ const READERS: ReadonlyArray<Reader & { reader: string }> = [
     speakerClass: null,
   },
   {
-    reader: "a scope that names the open class",
-    scope: { ...EVERYTHING, profileClasses: ["open"] },
+    reader: "a scope that names the open class and a removed one",
+    scope: { ...EVERYTHING, profileClasses: ["open", "gone"] },
     speakerClass: null,
   },
   { reader: "the restricted class", scope: null, speakerClass: "sealed" },
@@ -85,9 +123,79 @@ let memory: HindsightMemoryProvider;
 const banks = { a: `world-a-${randomUUID()}`, b: `world-b-${randomUUID()}` };
 let stored: ReadonlyArray<StoredRow>;
 
+/** A mental model of the first bank, written from the restricted class's facts. */
+const PAGE_ID = "sealed-page";
+const PAGE_QUERY = "What does the restricted class keep to itself?";
+const PAGE_TEXT = "A page about the regatta";
+
+/** What the model of the reflect under way was sent, a turn at a time. */
+let turns: ReflectTurn[] = [];
+
+/**
+ * A model that asks for everything: the searches the server forces, then every
+ * stored memory by id, then the mental model by id whether or not a tool for it
+ * is on offer.
+ */
+function greedyModel(turn: ReflectTurn): ReflectCall {
+  turns.push(turn);
+  const tried = (tool: string) => turn.replies.some((r) => r.includes(`"${tool}"`));
+  if (turn.offered.includes("done")) {
+    const answer = turn.body.includes(PAGE_QUERY) ? PAGE_TEXT : "Done.";
+    return {
+      name: "done",
+      args: { answer, markdown: answer, answer_found: true, memory_ids: ["f1"] },
+    };
+  }
+  const [forced] = turn.offered;
+  if (turn.forced && forced !== undefined) {
+    return { name: forced, args: { query: QUERY, max_tokens: 50_000 } };
+  }
+  if (!tried("expand")) {
+    return { name: "expand", args: { memory_ids: stored.map((r) => r.id) } };
+  }
+  if (!tried("read_mental_models")) {
+    return { name: "read_mental_models", args: { mental_model_ids: [PAGE_ID] } };
+  }
+  return { name: "answer_ready", args: { answer_found: true } };
+}
+
+async function writePage(bankId: string): Promise<void> {
+  const { sdkClient: client } = createHindsightClients(hindsight.url, hindsight.apiKey);
+  await sdk.createMentalModel({
+    client,
+    path: { bank_id: bankId },
+    body: {
+      id: PAGE_ID,
+      name: "page",
+      source_query: PAGE_QUERY,
+      tags: ["profile_class:sealed"],
+    },
+    throwOnError: true,
+  });
+  await vi.waitFor(
+    async () => {
+      const { data } = await sdk.getMentalModel({
+        client,
+        path: { bank_id: bankId, mental_model_id: PAGE_ID },
+      });
+      expect(data?.content).toContain(PAGE_TEXT);
+    },
+    { timeout: 30_000, interval: 500 },
+  );
+}
+
 async function retainWorld(bankId: string, facts: typeof WORLD_A): Promise<void> {
   const drained = facts.flatMap((f) => (f.writer === "observer" ? [] : [drainItem(f, f.writer)]));
   await memory.retainBatch(bankId, drained);
+  await memory.retainBatch(
+    bankId,
+    STRAYS.map(({ tags, text }, i) => ({
+      content: text,
+      documentId: `stray-${i}`,
+      tags,
+      observationScopes: "combined" as const,
+    })),
+  );
   // The Observer retains a turn at a time.
   for (const fact of facts.filter((f) => f.writer === "observer")) {
     await memory.retainBatch(bankId, [await observerItem(fact)]);
@@ -95,12 +203,12 @@ async function retainWorld(bankId: string, facts: typeof WORLD_A): Promise<void>
 }
 
 beforeAll(async () => {
-  hindsight = await startMockHindsight();
+  hindsight = await startMockHindsight(greedyModel);
   memory = new HindsightMemoryProvider(hindsight.url, { apiKey: hindsight.apiKey });
   await Promise.all([retainWorld(banks.a, WORLD_A), retainWorld(banks.b, WORLD_B)]);
   [stored] = await Promise.all([
-    hindsight.settledRows(banks.a, WORLD_A.length),
-    hindsight.settledRows(banks.b, WORLD_B.length),
+    hindsight.settledRows(banks.a, WORLD_A.length + STRAYS.length),
+    hindsight.settledRows(banks.b, WORLD_B.length + STRAYS.length),
   ]);
 });
 
@@ -111,21 +219,25 @@ function sentence(text: string): string | undefined {
   return text.match(/The user has .* with code \d+/)?.[0];
 }
 
-/** What a reader recalls from a bank: each retained sentence it sees, by kind of row, sorted. */
-async function view(bankId: string, reader: Reader): Promise<string[]> {
-  const service = createService(
+function serviceFor(bankId: string, reader: Reader): Service {
+  return createService(
     memory,
     bankId,
-    reader.scope,
-    reader.speakerClass,
-    CLASSES.filter((c) => c.restricted).map((c) => c.name),
+    [reader],
+    CLASSES,
     mock<Service["files"]>(),
     mock<Service["coreMemory"]>(),
     async () => {
       throw new Error("no staging here");
     },
   );
-  const { memories } = await service.memory.recall(QUERY, { maxTokens: 50_000 });
+}
+
+/** What a reader recalls from a bank: each retained sentence it sees, by kind of row, sorted. */
+async function view(bankId: string, reader: Reader): Promise<string[]> {
+  const { memories } = await serviceFor(bankId, reader).memory.recall(QUERY, {
+    maxTokens: 50_000,
+  });
   return memories
     .map((m) => ({ kind: m.type === "observation" ? m.type : "fact", text: sentence(m.content) }))
     .filter((m) => m.text !== undefined)
@@ -133,11 +245,17 @@ async function view(bankId: string, reader: Reader): Promise<string[]> {
     .sort();
 }
 
-/** What the policy lets a reader recall: each allowed fact, and its observation. */
-function expected(reader: Reader, facts: typeof WORLD_A): string[] {
-  return facts
+/** The retained sentences the policy lets a reader see. */
+function allowed(reader: Reader, facts: typeof WORLD_A): string[] {
+  return [...facts.map((f) => ({ ...f, origins: [f.profileClass] })), ...STRAYS]
     .filter((f) => mayRead(reader, f, CLASSES))
-    .flatMap((f) => [`fact: ${f.text}`, `observation: ${f.text}`])
+    .map((f) => f.text);
+}
+
+/** What a reader recalls: each fact it may see, and its observation. */
+function expected(reader: Reader, facts: typeof WORLD_A): string[] {
+  return allowed(reader, facts)
+    .flatMap((text) => [`fact: ${text}`, `observation: ${text}`])
     .sort();
 }
 
@@ -146,7 +264,7 @@ describe("a bank both writers filled", () => {
     const byId = new Map(stored.map((r) => [r.id, r]));
     const observations = stored.filter((r) => r.fact_type === "observation");
     expect(new Set(R.map(observations, (r) => sentence(r.text ?? "")))).toEqual(
-      new Set([...WORLD_A.map((f) => f.text), undefined]),
+      new Set([...WORLD_A.map((f) => f.text), ...STRAYS.map((f) => f.text), undefined]),
     );
     for (const row of observations) {
       const sources = (row.source_memory_ids ?? []).map((id) => byId.get(id));
@@ -167,7 +285,11 @@ describe("a bank both writers filled", () => {
 
   it.each(
     READERS.filter(
-      (r) => !WORLD_A.some((f) => f.profileClass === "sealed" && mayRead(r, f, CLASSES)),
+      (r) =>
+        !WORLD_A.some(
+          (f) =>
+            f.profileClass === "sealed" && mayRead(r, { ...f, origins: [f.profileClass] }, CLASSES),
+        ),
     ),
   )("looks the same to $reader whatever the restricted class said", async (reader) => {
     expect(await view(banks.b, reader)).toEqual(await view(banks.a, reader));
@@ -177,4 +299,25 @@ describe("a bank both writers filled", () => {
     const reader = { scope: null, speakerClass: "sealed" };
     expect(await view(banks.b, reader)).not.toEqual(await view(banks.a, reader));
   });
+});
+
+describe("a reflect over a bank with a mental model of restricted facts", () => {
+  beforeAll(() => writePage(banks.a));
+
+  it.each(READERS)(
+    "shows the model of $reader exactly the facts the policy allows",
+    async (reader) => {
+      turns = [];
+      await serviceFor(banks.a, reader).memory.reflect(QUERY);
+
+      const read = turns.map((t) => t.body).join("\n");
+      expect(new Set(read.match(/The user has .*? with code \d+/g))).toEqual(
+        new Set(allowed(reader, WORLD_A)),
+      );
+      expect(read).not.toContain(PAGE_TEXT);
+      expect(new Set(turns.flatMap((t) => t.offered))).toEqual(
+        new Set(["search_observations", "recall", "expand", "answer_ready", "done"]),
+      );
+    },
+  );
 });

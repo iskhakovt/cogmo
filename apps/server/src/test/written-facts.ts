@@ -4,6 +4,7 @@ import { vi } from "vitest";
 import { buildRetainItems } from "../agent/evolution/drain-pending-memories.js";
 import type { ClassifiedMemory } from "../agent/evolution/memory-extraction-schema.js";
 import { retainTurnMemories } from "../agent/evolution/observation/retain-turn-memories.js";
+import { originOf } from "../agent/memory-tags.js";
 import type { TurnObservation } from "../agent/store/index.js";
 import type { PendingMemorySource } from "../agent/store/pending-memories.js";
 import type { RetainBatchItem } from "../memory/provider.js";
@@ -27,7 +28,7 @@ export function drainItem(fact: WrittenFact, source: PendingMemorySource): Retai
       content: text,
       context: null,
       source,
-      profileClass,
+      origin: originOf(profileClass),
       skillName: source === "skill" ? "notes" : null,
       tags: { network, compartment, trust },
     },
