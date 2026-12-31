@@ -52,7 +52,6 @@ async function seedUserIdentity(): Promise<string> {
       userId: owner.userId,
       channelId: expectDefined(channel, "channel").id,
       platformHandle: "tg-approver",
-      isWildcard: false,
       autoCreated: false,
     })
     .returning({ id: userIdentities.id });

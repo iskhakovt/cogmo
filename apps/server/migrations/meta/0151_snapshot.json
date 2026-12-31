@@ -1,5 +1,5 @@
 {
-  "id": "ed3d0fa7-8ef2-4f46-8694-e9f311f8725f",
+  "id": "bfdf86f8-7d30-40b1-bc08-748b26b3c55d",
   "prevId": "be6bd161-d093-404c-81fa-6a552c3ff96e",
   "version": "7",
   "dialect": "postgresql",
@@ -1927,8 +1927,8 @@
       },
       "isRLSEnabled": false
     },
-    "public.schedule_fires": {
-      "name": "schedule_fires",
+    "public.scheduled_task_fires": {
+      "name": "scheduled_task_fires",
       "schema": "",
       "columns": {
         "id": {
@@ -1938,8 +1938,8 @@
           "notNull": true,
           "default": "uuidv7()"
         },
-        "schedule_id": {
-          "name": "schedule_id",
+        "task_id": {
+          "name": "task_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
@@ -1958,7 +1958,7 @@
         },
         "status": {
           "name": "status",
-          "type": "schedule_fire_status",
+          "type": "scheduled_task_fire_status",
           "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
@@ -1971,7 +1971,7 @@
         },
         "skip_reason": {
           "name": "skip_reason",
-          "type": "schedule_fire_skip_reason",
+          "type": "scheduled_task_fire_skip_reason",
           "typeSchema": "public",
           "primaryKey": false,
           "notNull": false
@@ -1991,8 +1991,8 @@
         }
       },
       "indexes": {
-        "schedule_fires_owed_idx": {
-          "name": "schedule_fires_owed_idx",
+        "scheduled_task_fires_owed_idx": {
+          "name": "scheduled_task_fires_owed_idx",
           "columns": [
             {
               "expression": "created_at",
@@ -2009,11 +2009,11 @@
         }
       },
       "foreignKeys": {
-        "schedule_fires_schedule_id_schedules_id_fk": {
-          "name": "schedule_fires_schedule_id_schedules_id_fk",
-          "tableFrom": "schedule_fires",
-          "tableTo": "schedules",
-          "columnsFrom": ["schedule_id"],
+        "scheduled_task_fires_task_id_scheduled_tasks_id_fk": {
+          "name": "scheduled_task_fires_task_id_scheduled_tasks_id_fk",
+          "tableFrom": "scheduled_task_fires",
+          "tableTo": "scheduled_tasks",
+          "columnsFrom": ["task_id"],
           "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -2021,25 +2021,25 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "uq_schedule_fires_slot": {
-          "name": "uq_schedule_fires_slot",
+        "uq_scheduled_task_fires_slot": {
+          "name": "uq_scheduled_task_fires_slot",
           "nullsNotDistinct": false,
-          "columns": ["schedule_id", "scheduled_for"]
+          "columns": ["task_id", "scheduled_for"]
         }
       },
       "policies": {},
       "checkConstraints": {
-        "chk_schedule_fires_skip_reason": {
-          "name": "chk_schedule_fires_skip_reason",
-          "value": "(\"schedule_fires\".\"status\" = 'skipped') = (\"schedule_fires\".\"skip_reason\" IS NOT NULL)"
+        "chk_scheduled_task_fires_skip_reason": {
+          "name": "chk_scheduled_task_fires_skip_reason",
+          "value": "(\"scheduled_task_fires\".\"status\" = 'skipped') = (\"scheduled_task_fires\".\"skip_reason\" IS NOT NULL)"
         },
-        "chk_schedule_fires_resolved": {
-          "name": "chk_schedule_fires_resolved",
-          "value": "(\"schedule_fires\".\"status\" <> 'owed') = (\"schedule_fires\".\"resolved_at\" IS NOT NULL)"
+        "chk_scheduled_task_fires_resolved": {
+          "name": "chk_scheduled_task_fires_resolved",
+          "value": "(\"scheduled_task_fires\".\"status\" <> 'owed') = (\"scheduled_task_fires\".\"resolved_at\" IS NOT NULL)"
         },
-        "chk_schedule_fires_missed_slots": {
-          "name": "chk_schedule_fires_missed_slots",
-          "value": "\"schedule_fires\".\"missed_slots\" >= 0 AND \"schedule_fires\".\"missed_slots\" <= 1000"
+        "chk_scheduled_task_fires_missed_slots": {
+          "name": "chk_scheduled_task_fires_missed_slots",
+          "value": "\"scheduled_task_fires\".\"missed_slots\" >= 0 AND \"scheduled_task_fires\".\"missed_slots\" <= 1000"
         }
       },
       "isRLSEnabled": false
@@ -2054,12 +2054,6 @@
           "primaryKey": true,
           "notNull": true,
           "default": "uuidv7()"
-        },
-        "schedule_id": {
-          "name": "schedule_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
         },
         "user_id": {
           "name": "user_id",
@@ -2079,113 +2073,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "prompt": {
-          "name": "prompt",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source": {
-          "name": "source",
-          "type": "schedule_source",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "idempotency_key": {
-          "name": "idempotency_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "idx_scheduled_tasks_user": {
-          "name": "idx_scheduled_tasks_user",
-          "columns": [
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "scheduled_tasks_schedule_id_schedules_id_fk": {
-          "name": "scheduled_tasks_schedule_id_schedules_id_fk",
-          "tableFrom": "scheduled_tasks",
-          "tableTo": "schedules",
-          "columnsFrom": ["schedule_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "scheduled_tasks_user_id_users_id_fk": {
-          "name": "scheduled_tasks_user_id_users_id_fk",
-          "tableFrom": "scheduled_tasks",
-          "tableTo": "users",
-          "columnsFrom": ["user_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "scheduled_tasks_profile_id_profiles_id_fk": {
-          "name": "scheduled_tasks_profile_id_profiles_id_fk",
-          "tableFrom": "scheduled_tasks",
-          "tableTo": "profiles",
-          "columnsFrom": ["profile_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "uniq_scheduled_tasks_schedule": {
-          "name": "uniq_scheduled_tasks_schedule",
-          "nullsNotDistinct": false,
-          "columns": ["schedule_id"]
-        },
-        "uniq_scheduled_tasks_idempotency_key": {
-          "name": "uniq_scheduled_tasks_idempotency_key",
-          "nullsNotDistinct": false,
-          "columns": ["idempotency_key"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.schedules": {
-      "name": "schedules",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
         "kind": {
           "name": "kind",
           "type": "schedule_kind",
@@ -2201,6 +2088,12 @@
         },
         "timezone": {
           "name": "timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prompt": {
+          "name": "prompt",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -2235,6 +2128,19 @@
           "primaryKey": false,
           "notNull": true
         },
+        "source": {
+          "name": "source",
+          "type": "schedule_source",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2244,8 +2150,8 @@
         }
       },
       "indexes": {
-        "idx_schedules_due": {
-          "name": "idx_schedules_due",
+        "idx_scheduled_tasks_due": {
+          "name": "idx_scheduled_tasks_due",
           "columns": [
             {
               "expression": "enabled",
@@ -2264,20 +2170,66 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "idx_scheduled_tasks_user": {
+          "name": "idx_scheduled_tasks_user",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "scheduled_tasks_user_id_users_id_fk": {
+          "name": "scheduled_tasks_user_id_users_id_fk",
+          "tableFrom": "scheduled_tasks",
+          "tableTo": "users",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "scheduled_tasks_profile_id_profiles_id_fk": {
+          "name": "scheduled_tasks_profile_id_profiles_id_fk",
+          "tableFrom": "scheduled_tasks",
+          "tableTo": "profiles",
+          "columnsFrom": ["profile_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "uniq_scheduled_tasks_idempotency_key": {
+          "name": "uniq_scheduled_tasks_idempotency_key",
+          "nullsNotDistinct": false,
+          "columns": ["idempotency_key"]
+        }
+      },
       "policies": {},
       "checkConstraints": {
-        "chk_schedules_cron": {
-          "name": "chk_schedules_cron",
-          "value": "(\"schedules\".\"kind\" <> 'recurring' OR \"schedules\".\"cron\" IS NOT NULL) AND (\"schedules\".\"kind\" <> 'one_off' OR \"schedules\".\"cron\" IS NULL)"
+        "chk_scheduled_tasks_cron": {
+          "name": "chk_scheduled_tasks_cron",
+          "value": "(\"scheduled_tasks\".\"kind\" <> 'recurring' OR \"scheduled_tasks\".\"cron\" IS NOT NULL) AND (\"scheduled_tasks\".\"kind\" <> 'one_off' OR \"scheduled_tasks\".\"cron\" IS NULL)"
         },
-        "chk_schedules_lateness": {
-          "name": "chk_schedules_lateness",
-          "value": "\"schedules\".\"kind\" = 'recurring' OR \"schedules\".\"lateness\"->>'kind' <> 'next_occurrence'"
+        "chk_scheduled_tasks_lateness": {
+          "name": "chk_scheduled_tasks_lateness",
+          "value": "\"scheduled_tasks\".\"kind\" = 'recurring' OR \"scheduled_tasks\".\"lateness\"->>'kind' <> 'next_occurrence'"
         }
       },
       "isRLSEnabled": false
@@ -7318,12 +7270,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "is_wildcard": {
-          "name": "is_wildcard",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
         "auto_created": {
           "name": "auto_created",
           "type": "boolean",
@@ -7368,12 +7314,7 @@
         }
       },
       "policies": {},
-      "checkConstraints": {
-        "chk_wildcard_handle": {
-          "name": "chk_wildcard_handle",
-          "value": "is_wildcard = (platform_handle IS NULL)"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.web_sessions": {
@@ -7624,25 +7565,25 @@
       "schema": "public",
       "values": ["auto", "always", "never"]
     },
-    "public.schedule_fire_skip_reason": {
-      "name": "schedule_fire_skip_reason",
+    "public.scheduled_task_fire_skip_reason": {
+      "name": "scheduled_task_fire_skip_reason",
       "schema": "public",
       "values": ["expired", "superseded", "no_reachable_channel", "discarded"]
     },
-    "public.schedule_fire_status": {
-      "name": "schedule_fire_status",
+    "public.scheduled_task_fire_status": {
+      "name": "scheduled_task_fire_status",
       "schema": "public",
       "values": ["owed", "dispatched", "skipped"]
-    },
-    "public.schedule_source": {
-      "name": "schedule_source",
-      "schema": "public",
-      "values": ["agent", "wizard", "manual"]
     },
     "public.schedule_kind": {
       "name": "schedule_kind",
       "schema": "public",
       "values": ["recurring", "one_off"]
+    },
+    "public.schedule_source": {
+      "name": "schedule_source",
+      "schema": "public",
+      "values": ["agent", "wizard", "manual"]
     },
     "public.steering_rule_retired_reason": {
       "name": "steering_rule_retired_reason",
