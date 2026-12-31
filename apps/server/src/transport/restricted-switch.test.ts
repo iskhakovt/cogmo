@@ -20,7 +20,6 @@ import {
   admitScheduledTurn,
   completeWithReply,
   moveToClass,
-  pendingUserRow,
   type TurnPreparation,
   turnPreparation,
 } from "../test/turn-preparation.js";
@@ -108,6 +107,20 @@ it("gives an outsider a conversation held under a class that isn't restricted", 
   expect(await holder()).toBe(target);
 });
 
+/** A message from the user, as a channel stores it; it waits for a turn. */
+async function sendTo(prep: TurnPreparation) {
+  const channelSessionId = await seedSession(tx, prep.conversationId);
+  await tx((trx) =>
+    prep.deps.transportStore.persistInbound(trx, {
+      source: "user",
+      channelSessionId,
+      conversationId: prep.conversationId,
+      content: "waits",
+      platformTs: new Date(),
+    }),
+  );
+}
+
 /** The turn a wake admits over what waits, answered with the reply it writes. */
 async function answerWaiting(prep: TurnPreparation) {
   const admission = expectOk(
@@ -137,8 +150,7 @@ it("counts a message that waits by the present profile's class, until it is answ
     tx(async (trx) => expectOk(await store.setProfileClass(trx, prep.stamp.profileId, name)));
   await moveToClass(tx, prep, "sealed");
   await tx((trx) => store.setProfileClassRestricted(trx, userId, "sealed", true));
-  const sessionId = await seedSession(tx, prep.conversationId);
-  await pendingUserRow(db, prep.conversationId, sessionId, "waits");
+  await sendTo(prep);
 
   expect((await take())._unsafeUnwrapErr()).toEqual({ code: "restricted_conversation" });
   expect(await holder()).toBe(prep.stamp.profileId);
@@ -156,8 +168,7 @@ it("gives an insider a conversation whose message waits", async () => {
   const { userId, target, take, holder } = await takeable(prep);
   await tx((trx) => store.setProfileClassRestricted(trx, userId, "sealed", true));
   expectOk(await tx((trx) => store.setProfileClass(trx, target, "sealed")));
-  const sessionId = await seedSession(tx, prep.conversationId);
-  await pendingUserRow(db, prep.conversationId, sessionId, "waits");
+  await sendTo(prep);
 
   expect(await take()).toEqual(ok(undefined));
   expect(await holder()).toBe(target);
