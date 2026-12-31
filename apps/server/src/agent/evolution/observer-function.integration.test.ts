@@ -103,10 +103,6 @@ const store: AgentStore = mockAgentStore({
     if (phase === "corrections") return [TURN];
     return scenario.memories === "none" ? [] : [MEMORY_TURN];
   }),
-  getProfile: vi.fn(async (tx, id) => {
-    const profile = await mockAgentStore().getProfile(tx, id);
-    return profile && { ...profile, profileClass: "family" };
-  }),
   listCustomCompartments: vi.fn().mockResolvedValue([COMPARTMENT]),
   getPendingMemories: vi.fn(async () => (scenario.memories === "none" ? [] : [PENDING])),
   getTurnObservation: vi.fn().mockResolvedValue({ status: "pending", attempts: 0 }),

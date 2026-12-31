@@ -8,7 +8,6 @@ import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { RetainBatchItem } from "../memory/provider.js";
 import type { ClassifiedMemory } from "./evolution/memory-extraction-schema.js";
-import type { Profile } from "./store/index.js";
 
 /**
  * The origin of a fact a profile without a class wrote. Outside the
@@ -40,7 +39,7 @@ export function originOf(profileClass: string | null): MemoryOrigin {
  * classes of another registry, which say nothing about this user's bank.
  */
 export function speakerOrigin(
-  profile: Pick<Profile, "userId" | "profileClass"> | undefined,
+  profile: { userId: string | null; profileClass: string | null } | undefined,
   userId: string,
 ): MemoryOrigin {
   if (profile === undefined) return { kind: "unknown" };

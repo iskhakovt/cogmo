@@ -6,8 +6,7 @@
  * makes the right DB writes/reads and asks the memory layer to retain the
  * right shape" — Hindsight's async extraction pipeline is orthogonal and
  * skipping it removes a fixture-record dependency. The real-PG part is
- * load-bearing: composite-FK enforcement on `profiles.profile_class`, the
- * pending_memories LEFT JOIN that derives `profileClass`, and real
+ * load-bearing: composite-FK enforcement on `profiles.profile_class` and real
  * transactions are exactly what unit-level mocks gloss over.
  *
  * Why a stub provider over llmock fixtures: the test verifies Observer's

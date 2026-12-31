@@ -133,20 +133,12 @@ describe("DrizzlePendingMemoryStore", () => {
       expect(await staged(userId)).toEqual([{ origin, profileId: null }]);
     });
 
-    it("getPendingMemories scopes the profile JOIN by user_id — no cross-user class contamination", async () => {
-      // Defence in depth: if a `pending_memories.profile_id` ever
-      // points at a profile owned by a different user (manual SQL,
-      // future bug, restored backup), the JOIN must NOT surface that
-      // user's `profile_class`, nor take the row for an unclassed one: its
-      // origin is unknown.
+    it("getPendingMemories scopes the profile JOIN by user_id — another user's profile is never named", async () => {
+      // Defence in depth: `pending_memories.profile_id` could point at a
+      // profile owned by a different user (manual SQL, future bug, restored
+      // backup), whose memory rules the drain would apply.
       const userA = await seedUser(tx);
       const userB = await seedUser(tx);
-      // Create a class + profile under userB.
-      await tx((trx) =>
-        profileClassStore
-          .createProfileClass(trx, { userId: userB, name: "intimate", description: "x" })
-          .then(expectOk),
-      );
       const profileB = await tx((trx) =>
         profileStore
           .createProfile(trx, {
@@ -158,7 +150,6 @@ describe("DrizzlePendingMemoryStore", () => {
           })
           .then(expectOk),
       );
-      await tx((trx) => profileStore.setProfileClass(trx, profileB.id, "intimate").then(expectOk));
       // Stage a pending row for userA but maliciously pointing at userB's profile.
       // This shape can't arise via the supported store API, but we simulate
       // it via a raw insert to test the JOIN's defence.
@@ -169,10 +160,6 @@ describe("DrizzlePendingMemoryStore", () => {
 
       const rows = await tx((trx) => store.getPendingMemories(trx, userA));
       expect(rows).toHaveLength(1);
-      // Class MUST NOT leak across the user boundary even though the
-      // profile_id points at a real (other-user) profile with a class.
-      expect(rows[0]?.origin).toEqual({ kind: "unknown" });
-      // Nor does the profile, whose memory rules the drain would apply.
       expect(rows[0]?.profileId).toBeNull();
     });
 
@@ -225,7 +212,7 @@ describe("DrizzlePendingMemoryStore", () => {
       expect(byId).toHaveLength(1);
     });
 
-    it("getPendingMemories surfaces an org staging profile, which has no class", async () => {
+    it("getPendingMemories surfaces an org staging profile", async () => {
       const userId = await seedUser(tx);
       const org = await tx((trx) =>
         profileStore
@@ -250,7 +237,6 @@ describe("DrizzlePendingMemoryStore", () => {
 
       const [row] = await tx((trx) => store.getPendingMemories(trx, userId));
       expect(row?.profileId).toBe(org.id);
-      expect(row?.origin).toEqual({ kind: "unclassed" });
     });
 
     it("preserves optional context", async () => {

@@ -50,7 +50,7 @@ Residual: a conversation with turns from before the `turns` table may hold two a
 
 ### Rendering a turn
 
-`renderTurn` (`observation/turns.ts`) includes the turn row, the tool rounds (`[Tool: name(input)] → result`) and the replies, with the truncation notice. Images and documents render as `[Image: name]` and `[Document: name]`. Forwarded text stays inside its `<forwarded_message>` element. Left out: harness prompts, thinking, and the turn context, since extracting recalled memories would feed them back into themselves.
+`renderTurn` (`observation/turns.ts`) includes the turn row, the tool rounds (`[Tool: name(input)] → result`) and the replies, with the truncation notice. Images and documents render as `[Image: name]` and `[Document: name]`. Forwarded text stays inside its `<forwarded_message>` element. Left out: harness prompts, thinking, the turn context, and the results of `memory_recall` and `memory_reflect`, since extracting recalled memories would feed them back into themselves.
 
 **Context.** The prompt holds the turn in `<turn>`, after an `<earlier_conversation>` holding the one answered turn before it: that turn's user text and final reply, each cut to 1,500 characters, head and tail. The memories prompt gets it only when both turns hold [the words of one known origin](memory.md#whose-words-a-turn-holds-confirmed). A correction in turn N reacts to turn N−1's reply.
 
@@ -59,7 +59,7 @@ Residual: a conversation with turns from before the `turns` table may hold two a
 | Phase | The quote must appear in |
 |-|-|
 | Corrections | The turn's user text, typed or transcribed. Forwarded text and documents don't count |
-| Memories | Any rendered text of the turn, tool results and forwarded text included. The results of `memory_recall` and `memory_reflect` aren't rendered |
+| Memories | Any rendered text of the turn, tool results and forwarded text included. |
 
 An item that fails is dropped and counted. So an item the model read in the context isn't counted again. The quote filters; it is never a key.
 
