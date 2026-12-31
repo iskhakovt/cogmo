@@ -531,7 +531,7 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
     expect(createdBodies).toHaveLength(created);
     expect(await owedNames(taskId)).toEqual(["coding/task/failed"]);
 
-    // The salvage pushed the staged commit under the WIP ref and removed it.
+    // The salvage pushed the staged commit under the WIP ref; the tree stays.
     const wipRef = `refs/cogmo-wip/${taskId}`;
     const { stdout: remote } = await execFileP("git", ["ls-remote", authedUrl(), wipRef]);
     expect(remote.trim()).toMatch(new RegExp(`^[0-9a-f]{40}\\t${wipRef}$`));
@@ -563,7 +563,7 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
       wipRef,
     ]);
     expect(files).toContain("IN-PROGRESS.md");
-    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(worktreePath)).toBe(true);
   }, 120_000);
 
   it("a draft's seeded task publishes the earlier attempt's skill on a main the remote lacks", async () => {

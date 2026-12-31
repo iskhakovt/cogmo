@@ -261,7 +261,7 @@ The runs' crash points are under [Failure modes](#failure-modes). Outside a run:
 | Race | State left | Why safe, or the residual |
 |-|-|-|
 | Cancel at `queued` | `cancelled` | the plan run's claim skips it; nothing was allocated |
-| Cancel at `awaiting_approval`, `pending_verify` or `pending_fix` | `cancelled` | the next claim skips it. `[residual]` `cancelCodingTask` cleans nothing up: the clone stays on disk (`todo.md`), and at `awaiting_approval` the plan's container runs on, with the Claude token, until the reaper takes it |
+| Cancel at `awaiting_approval`, `pending_verify` or `pending_fix` | `cancelled` | the next claim skips it. `[residual]` `cancelCodingTask` pushes nothing and removes no container: at `awaiting_approval` the plan's container runs on, with the Claude token, until the reaper takes it |
 | `delegate`'s admission fails | no task | the task and its owed `coding/task/start` commit together, so a `queued` row always has its start ([owed-events.md](owed-events.md)) |
 
 ## Container Lifecycle `[confirmed]`
@@ -290,36 +290,33 @@ A task has at most one depth-0 container at a time, with the tree mounted at `/w
 
 ### Worktree persistence
 
-The remote is the archive and the tree a disposable checkout, so nothing is compressed or copied to object storage.
+Every task's clone stays on disk after the task ends: a push carries only HEAD, not ignored files, stashes or other branches. Nothing is compressed or copied to object storage. `[residual]` Nothing removes the clones yet, nor `refs/cogmo-wip/*`; `todo.md` has the removal, 30 days after the task ended.
 
 | Tree at the teardown of a failed or cancelled run | What happens |
 |-|-|
-| clean, or holding only what was published | removed, as far as the host can (step 5) |
-| dirty, or with commits no local remote-tracking ref holds, and its tree isn't the one published | what is uncommitted is committed as `wip: <task-id>`, HEAD is pushed to `refs/cogmo-wip/<task-id>`, then removed; a push that can't run or fails keeps the tree |
-| dirty, on a repo with no remote yet | kept. `[proposed]` A tar under `~/.cogmo/archives/` for 14 days (`todo.md`) |
+| clean, or holding only what was published | nothing is pushed |
+| dirty, or with commits no local remote-tracking ref holds, and its tree isn't the one published | what is uncommitted is committed as `wip: <task-id>`, HEAD is pushed to `refs/cogmo-wip/<task-id>` |
 
-- `[residual]` A task that reaches `pr_open` is never torn down, so its clone stays on disk.
-- `[residual]` Nothing prunes `refs/cogmo-wip/*`, and nothing resumes from one. A weekly pruner for terminal tasks older than 30 days is in `todo.md`.
+- Nothing resumes from a WIP ref.
 - Cogmo never deletes a task's branch: it stays on the remote until GitHub's `delete_branch_on_merge` setting, or a person, removes it.
 
 ### Worktree teardown `[confirmed]`
 
-**The host runs no git in the tree.** The sandbox wrote all of it, `.git/config` and `.git/hooks` included, and git run there as the Cogmo user would run its hooks, `core.fsmonitor`, filters and `core.sshCommand`, and hand the PAT to its `credential.helper` or to wherever `insteadOf` points. No set of `-c` flags closes all of these. So the salvage runs in containers, and the host only deletes the tree and reads `.git/HEAD` as a file.
+**The host runs no git in the tree.** The sandbox wrote all of it, `.git/config` and `.git/hooks` included, and git run there as the Cogmo user would run its hooks, `core.fsmonitor`, filters and `core.sshCommand`, and hand the PAT to its `credential.helper` or to wherever `insteadOf` points. No set of `-c` flags closes all of these. So the salvage runs in containers, and the host only reads `.git/HEAD` as a file.
 
-The unit is the task. No row records progress: each teardown reads where it stands from the tree, the published tree's hash and the local remote-tracking refs, without asking the remote. Its outcome is logged and returned as a kind; storing it, and sweeping kept trees, is in `todo.md`. `teardownWorktree` (`src/agent/coding/teardown.ts`) runs in a run's exit, once the task's containers are confirmed gone:
+The unit is the task. No row records progress: each teardown reads where it stands from the tree, the published tree's hash and the local remote-tracking refs, without asking the remote. Its outcome is logged and returned as a kind, and the tree always stays. `teardownWorktree` (`src/agent/coding/teardown.ts`) runs in a run's exit, once the task's containers are confirmed gone:
 
 1. Tree absent: `no_worktree`.
 2. Remove the task's containers and the verify scratch directory, so nothing shares the tree with the salvage.
-3. **The commit container**, with no credential, no home volume and a 15-minute TTL (`runWipCommit`): commit a dirty tree, unsigned and with a fixed author. Its `git status` passes `--untracked-files=normal`, so the tree's config can't hide an untracked file. An ignored file is not salvaged. A clean tree that is `published_commit`'s, or whose every commit a remote-tracking ref in the clone holds, is `clean`; the remote itself isn't asked. Anything else needs a push.
+3. **The commit container**, with no credential, no home volume and a 15-minute TTL (`runWipCommit`): commit a dirty tree, unsigned and with a fixed author. A version staged and then edited again gets a commit of its own first; beside an unresolved merge git refuses that commit, and nothing is pushed. Its `git status` passes `--untracked-files=normal`, so the tree's config can't hide an untracked file. An ignored file is not salvaged. A clean tree that is `published_commit`'s, or whose every commit a remote-tracking ref in the clone holds, is `clean`; the remote itself isn't asked. Anything else needs a push.
 4. **The push container**, created only then, with the PAT and no signing key (`runWipPush`): fetch the tree's HEAD into a scratch bare repo, refuse a sha other than step 3's, and push it with `--force` to the task's WIP ref at `coding_repos.remote_url`. The ref is the task's own, so a repeat is harmless.
-5. `clean` or pushed: the host removes the tree with `fs.rm`, which unlinks symlinks. It retries, then logs a failure and still reports the tree as removed, so part of one can stay. Anything else keeps it.
 
-| `TeardownResult.kind` | When | Tree |
-|-|-|-|
-| `no_worktree`, `removed_clean`, `wip_pushed_and_removed` | as above | gone, unless the removal failed and was logged (step 5) |
-| `wip_push_failed_kept` | no identity, a git command failed, or HEAD moved between the steps | kept |
-| `salvage_unavailable_kept` | the first removal, the image, the askpass directory, a create or an exec failed | kept |
-| `salvage_reap_failed_kept` | a salvage container couldn't be removed | kept |
+| `TeardownResult.kind` | When |
+|-|-|
+| `no_worktree`, `clean_kept`, `wip_pushed_kept` | as above |
+| `wip_push_failed_kept` | no identity, a git command failed, or HEAD moved between the steps |
+| `salvage_unavailable_kept` | the first removal, the image, the askpass directory, a create or an exec failed |
+| `salvage_reap_failed_kept` | a salvage container couldn't be removed |
 
 **What the tree's config can reach.**
 
@@ -333,13 +330,13 @@ The unit is the task. No row records progress: each teardown reads where it stan
 
 | Crash point | State left | Why safe, or the residual |
 |-|-|-|
-| No container can be created, or an exec fails | the tree, perhaps with an unpushed WIP commit | the host never falls back to git in the tree. `[residual]` it stays until an operator removes it |
-| A salvage container can't be removed | the tree, and the container perhaps running | the host doesn't delete a tree a live process may write: a recursive delete can be steered out of it through a swapped-in symlink. The reaper takes the container. `[residual]` as above |
-| The WIP push fails | the tree, with its commit | not retried. `[residual]` as above; the work can be recovered by hand |
-| Crash between the push and the delete | the ref, and the tree | the next attempt pushes the same sha, committing nothing again, and removes the tree. `[residual]` with no next attempt the tree stays |
-| Killed while committing | `.git/index.lock` in the tree | a later salvage fails at `add` and keeps the tree. Teardown can't tell a stale lock from a live one |
+| No container can be created, or an exec fails | the tree, perhaps with an unpushed WIP commit | the host never falls back to git in the tree |
+| A salvage container can't be removed | the tree, and the container perhaps running | the reaper takes the container |
+| The WIP push fails | the tree, with its commit | not retried; the work can be recovered by hand |
+| The push lands and its result is lost | the ref, and the tree | the next attempt pushes the same sha, committing nothing again |
+| Killed while committing | `.git/index.lock` in the tree | a later salvage fails at `add` and pushes nothing. Teardown can't tell a stale lock from a live one |
 | The process dies while the askpass directory exists | the PAT and the signing key (a salvage unlinks the key before its mount) in plaintext in a 0700 directory of the Cogmo user | the next `deleteByTaskId` for the task removes it; a removal that fails is only logged. `[residual]` with none it stays, since the reaper removes containers only |
-| Two teardowns at once | both converge, or the tree is kept | only a duplicate run could cause it; one's removal can kill the other's salvage |
+| Two teardowns at once | both converge, or one pushes nothing | only a duplicate run could cause it; one's removal can kill the other's containers |
 
 ### Resume procedure `[confirmed]`
 
@@ -534,7 +531,7 @@ The forward path is one `try`, whose `catch` maps a failure to a cause; the exit
 
 `recordRunFailure` and the exit run in one `CancellationScope.nonCancellable`. The exit sends nothing: the announcement was owed with the failure, so an unreachable server can't hold cleanup.
 
-**Quiescence before destruction.** A timed-out activity may still run in a stalled process. So the exit first removes the task's containers through their rows, which ends every exec in them, and tears the tree down only once none is left. `unconfirmed` keeps the tree. So does a lost `allocateTaskWorktree`, host work the exit can't stop.
+**Quiescence before destruction.** A timed-out activity may still run in a stalled process. So the exit first removes the task's containers through their rows, which ends every exec in them, and salvages the tree only once none is left. `unconfirmed` leaves the tree as it is. So does a lost `allocateTaskWorktree`, host work the exit can't stop.
 
 **GitHub.** A push of one sha is idempotent; a PR create is not. So `openPullRequest` adopts only a PR from the configured repository's task branch into the default branch at the sha verify passed. `reconcileTaskPr`, on a failed or cancelled row, attaches an open PR from the branch whatever its sha, but for [a draft's](#closing-a-pr-confirmed), and advances nothing. `attachTaskPr` needs no run token: it fills an empty `pr_metadata`, and returns `attached`, `already`, `conflict` (another PR: logged, never overwritten) or `not_attachable`.
 
@@ -611,15 +608,15 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 
 **The fence** ([temporal-rebuild.md → The steps](temporal-rebuild.md#the-steps)). Each transaction, dispatch, kill and removal first checks that its handover row is still `rearming`, so a boot another has overtaken stops at its next effect. `[residual]` The one effect already past its check runs, and can take an object of a run the other boot started.
 
-`[residual]` An abandoned task's tree stays on disk, and one abandoned at `planning` or `executing` keeps its container until the reaper takes it (`todo.md`). If GitHub can't be reached for the `pushed` lookup, the task is abandoned with its PR untracked, for the operator to close. Failing every parked task instead was rejected: the user would delegate intact work again.
+`[residual]` An abandoned task's tree isn't salvaged, and one abandoned at `planning` or `executing` keeps its container until the reaper takes it (`todo.md`). If GitHub can't be reached for the `pushed` lookup, the task is abandoned with its PR untracked, for the operator to close. Failing every parked task instead was rejected: the user would delegate intact work again.
 
 ### Failure modes
 
 | Crash point or race | State left | Why safe, or the residual |
 |-|-|-|
 | An activity commits and its result is lost | the write stands | a hand-on write's next attempt finds it. After the last, `readHandOff` or `readVerifyHandOff` does. Otherwise `recordRunFailure` fails the task, or reads `ours`. `[residual]` a task failed for a forward write that landed; the user delegates again |
-| The process dies during a session, the suite or a push | `failed: run_terminated` | the exit removes the containers, which stops their execs, then tears the tree down |
-| `allocateTaskWorktree` lost | `failed: run_terminated` | `[residual]` the clone stays, or a `<path>.partial` one that nothing sweeps (`todo.md`) |
+| The process dies during a session, the suite or a push | `failed: run_terminated` | the exit removes the containers, which stops their execs, then salvages the tree |
+| `allocateTaskWorktree` lost | `failed: run_terminated` | the clone stays, or a `<path>.partial` one (`todo.md`) |
 | A PR create whose response is lost | owned | adopted at once, or attached by the exit. `[residual]` a create GitHub applies after both reads leaves an untracked PR for the operator to close |
 | Another PR is on the row, or the PR's head isn't the published sha | `failed: pr_open_failed` | nothing advances and no `pr-opened` is sent. On another head the exit attaches the PR to the failed row, but not a draft's |
 | `recordPrOpened` times out, or its worker is killed | `pushed`, or what it committed | no attempt follows. `[residual]` from `pushed` the task fails with its PR open; the exit attaches it if it finds it |
@@ -632,8 +629,8 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 | A claim or `checkExecutable` fails before the `try`, or an operator terminates the workflow | `failed: run_terminated`, by the report | `[residual]` no exit runs, as above |
 | An operator terminates a lane | owned, or parked with its trigger spent | a terminated lane reports nothing. `[residual]` the slot is held until `cogmo coding cancel` |
 | A restart between a create and its session, or during verify | `failed: sandbox_not_released`; the plan session replaces the container instead | no exec ever runs in a container boot's reconcile is killing |
-| No coding sandbox is configured | nothing new is admitted | the activities that need only the database stay registered, so a run that starts fails its task at its first sandbox activity and still sends its notice. `[residual]` The exit keeps the tree, since the salvage needs a container |
-| The exit's release is `unconfirmed`, or an exit activity runs out of attempts | `failed`, announced | `[residual]` the tree stays, and the container goes to the reaper |
+| No coding sandbox is configured | nothing new is admitted | the activities that need only the database stay registered, so a run that starts fails its task at its first sandbox activity and still sends its notice. `[residual]` The exit pushes no work, since the salvage needs a container |
+| The exit's release is `unconfirmed`, or an exit activity runs out of attempts | `failed`, announced | `[residual]` the tree isn't salvaged, and the container goes to the reaper |
 | `parkPlan`'s last result lost after its commit | `awaiting_approval` | the exit sends the plan's notice. `[residual]` if a successor took the task and it has already ended, the exit reads that end as its own and removes the successor's containers |
 | The relay or Temporal is down after a hand-off | parked, the event `pending` | sent once Temporal is back |
 | The dispatcher refuses an owed trigger | parked, the event `refused` | `[residual]` the slot is held until `cogmo events owed retry` or `cogmo coding cancel`; the `events:owed` check warns |

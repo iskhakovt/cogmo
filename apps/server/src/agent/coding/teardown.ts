@@ -7,17 +7,12 @@
  * therefore runs no git in it. The WIP salvage runs in two salvage
  * containers: the commit in one with no credential, the push in a second
  * with only the PAT mounted, created only when there is something to push.
- * The host deletes the tree once the salvage reports it safe to, and every
- * salvage container is gone.
+ * The tree stays, with what no push carries: ignored files, stashes, other branches.
  *
- * Resume reverses: re-materialize the clone, `git fetch origin
+ * Resume from the ref reverses: re-materialize the clone, `git fetch origin
  * refs/cogmo-wip/<id>:wip-<id>` → `git checkout wip-<id>` →
  * `git reset --soft HEAD~1` to unstage the WIP commit and continue
  * editing.
- *
- * The bootstrap "no remote yet" case (the tar fallback in Worktree
- * persistence) never arises for repos registered via `/repo add`, which
- * always have a remote URL.
  */
 
 import { existsSync, rmSync } from "node:fs";
@@ -42,7 +37,6 @@ import type { CodingRepoRow, CodingStore } from "./store/index.js";
 import { taskImage, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
 import { removeVerifyScratch } from "./verify-scratch.js";
-import { removeWorktree } from "./worktree.js";
 
 const log = logger.child({ component: "coding.teardown" });
 
@@ -59,8 +53,6 @@ const SCRATCH_GIT_DIR = "/tmp/cogmo-wip.git";
 type SalvageSandbox = Pick<SandboxClient, "ensureImagePresent" | "create" | "deleteByTaskId">;
 
 export interface TeardownWorktreeOpts {
-  /** Path to the parent git clone (`coding_repos.local_path`). */
-  repoPath: string;
   /** `coding_repos.remote_url`, the WIP push's target. */
   remoteUrl: string;
   /** Host filesystem path of the worktree to tear down. */
@@ -87,8 +79,8 @@ export interface TeardownWorktreeOpts {
 /** A `reason` is for the log, so it holds no database error's text. */
 export type TeardownResult =
   | { kind: "no_worktree" }
-  | { kind: "removed_clean" }
-  | { kind: "wip_pushed_and_removed"; wipRef: string; sha: string }
+  | { kind: "clean_kept" }
+  | { kind: "wip_pushed_kept"; wipRef: string; sha: string }
   | { kind: "wip_push_failed_kept"; reason: string }
   /** No container to salvage in, or it died mid-salvage; the host never falls back to git. */
   | { kind: "salvage_unavailable_kept"; reason: string }
@@ -96,19 +88,13 @@ export type TeardownResult =
   | { kind: "salvage_reap_failed_kept"; reason: string };
 
 /**
- * Tear down a worktree on a failure / cancel path. Never throws. Idempotent:
- * re-running after a removal returns `no_worktree`, and a re-run after a
- * push lands the same commit on the same per-task ref.
+ * Release a worktree on a failure / cancel path: its containers go, and its
+ * unpushed work is pushed. Never throws. Idempotent: a re-run after a push
+ * lands the same commit on the same per-task ref.
  */
 export async function teardownWorktree(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
-  const { repoPath, worktreePath, taskId } = opts;
-  if (!existsSync(worktreePath)) {
-    // The parent repo can still hold a stale linked-worktree registration for
-    // the path; `removeWorktree` prunes it so a later allocation isn't
-    // blocked by "already registered".
-    await removeWorktree(repoPath, worktreePath);
-    return { kind: "no_worktree" };
-  }
+  const { worktreePath, taskId } = opts;
+  if (!existsSync(worktreePath)) return { kind: "no_worktree" };
   const result = await salvage(opts);
   log.info({ taskId, worktreePath, result }, "teardown: done");
   return result;
@@ -146,10 +132,7 @@ async function afterCommit(
   commit: WipCommitResult,
 ): Promise<TeardownResult> {
   return match(commit)
-    .with({ kind: "clean" }, async (): Promise<TeardownResult> => {
-      await removeWorktree(opts.repoPath, opts.worktreePath);
-      return { kind: "removed_clean" };
-    })
+    .with({ kind: "clean" }, async (): Promise<TeardownResult> => ({ kind: "clean_kept" }))
     .with(
       { kind: "failed" },
       async ({ stage, output }): Promise<TeardownResult> => ({
@@ -194,10 +177,11 @@ async function push(opts: TeardownWorktreeOpts, sha: string): Promise<TeardownRe
         kind: "wip_push_failed_kept" as const,
         reason: `git ${value.stage} failed: ${value.output}`,
       }))
-      .with({ kind: "ran", value: { kind: "pushed" } }, async ({ value }) => {
-        await removeWorktree(opts.repoPath, opts.worktreePath);
-        return { kind: "wip_pushed_and_removed" as const, wipRef: value.wipRef, sha: value.sha };
-      })
+      .with({ kind: "ran", value: { kind: "pushed" } }, async ({ value }) => ({
+        kind: "wip_pushed_kept" as const,
+        wipRef: value.wipRef,
+        sha: value.sha,
+      }))
       .exhaustive();
   } finally {
     cleanupAskpass({ baseDir: askpassBaseDir, rootTaskId: taskId });
@@ -309,7 +293,7 @@ export type SafeTeardownResult =
 /**
  * Best-effort wrapper around {@link teardownWorktree} for failure / cancel
  * cascades. Loads the GitHub identity for the WIP push; on resolve failure,
- * proceeds without one, so a tree with work in it stays on disk. Resolves to
+ * proceeds without one, so nothing is pushed. Resolves to
  * the outcome, which a teardown step returns as its result.
  *
  * Never throws — teardown is cleanup, not the operation that failed.
@@ -346,7 +330,6 @@ export async function safeTeardownWorktree(
       );
     }
     return await teardownWorktree({
-      repoPath: repo.localPath,
       remoteUrl: repo.remoteUrl,
       worktreePath: assignment.worktreePath,
       publishedTreeSha: args.publishedTreeSha,
