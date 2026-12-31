@@ -57,13 +57,16 @@ function withoutReferences(context) {
  */
 function withTidyNotes(context) {
   const tidy = ({ text, commit }) => {
-    const body = text.replace(/\n+(?:🤖 |[A-Z][\w-]*-by: |Claude-Session: )[\s\S]*$/i, "").trim();
-    // Only prose is unwrapped: a line of a list, a table or a code block stays.
-    const entry = body.includes("```") ? body : body.replace(/(?<!\n)\n(?=[\p{L}`(])/gu, " ");
+    const body = text
+      .replace(/\n+(?:🤖 Generated with |Co-authored-by: |Claude-Session: )[\s\S]*$/i, "")
+      .trim();
+    // GitHub shows a line break as one. Joined only when every line is prose, so
+    // a list, a table or a code block stays as written.
+    const isProse = body.split("\n").every((line) => /^(?:$|[\p{L}(]|`(?!``))/u.test(line));
+    const entry = isProse ? body.replace(/(?<!\n)\n(?!\n)/g, " ") : body;
     const link = /\(\[#\d+\]\([^)]*\)\)$/.exec(commit.subject ?? "")?.[0];
-    // On a closing fence's line, the link would keep the code block open.
-    const gap = entry.endsWith("```") ? "\n\n" : " ";
-    return link && !entry.includes(link) ? entry + gap + link : entry;
+    if (!link || entry.includes(link)) return entry;
+    return entry + (entry.includes("\n") ? "\n\n" : " ") + link;
   };
   return {
     ...context,
