@@ -41,13 +41,17 @@ import {
 } from "../llm/image-providers.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
+import {
+  type ReadConversationImageDeps,
+  readConversationImage,
+} from "./attachments/read-conversation-image.js";
 import { createImageTools } from "./image-tools.js";
 import type { ImageProviderRow, ImageProviderStore } from "./store/index.js";
 import type { ToolSpec } from "./tools.js";
 
 export interface ImageToolsLoaderDeps {
   runInTx: Transactor;
-  agentStore: ImageProviderStore;
+  agentStore: ImageProviderStore & ReadConversationImageDeps["store"];
   secretsStore: SecretsStore;
   attachments: AttachmentStore;
   fetchOverrides?: ImageProviderFetchOverrides;
@@ -127,6 +131,16 @@ export class ImageToolsLoader {
       models: modelRows,
       providers: providerMap,
       attachments: this.#deps.attachments,
+      readImage: (args, opts) =>
+        readConversationImage(
+          {
+            runInTx: this.#deps.runInTx,
+            store: this.#deps.agentStore,
+            attachments: this.#deps.attachments,
+          },
+          args,
+          opts,
+        ),
     });
   }
 

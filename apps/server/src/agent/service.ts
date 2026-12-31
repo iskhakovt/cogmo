@@ -21,9 +21,11 @@ import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import type { SkillMemoryOrigin } from "./store/index.js";
 
 /**
- * Service interface — the ACL boundary between tools and external systems.
+ * Service interface — the ACL boundary between tools and the user's data.
  *
- * Tools interact with the outside world exclusively through this interface.
+ * Tools reach that data and Cogmo's own subsystems through this interface;
+ * what a tool is given beside it is a stateless external provider or checks
+ * each read against the calling conversation (design/agents.md → Service).
  * The orchestrator constructs a scoped Service per conversation turn,
  * baking in userId, profile access rules, and tag filters. Tools never
  * see raw service references (MemoryProvider, Database, etc.).

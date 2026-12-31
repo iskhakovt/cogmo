@@ -94,7 +94,7 @@ The message is held in `boundary_pending`, not in `inbound_messages`, until the 
 | Env var | Default | Meaning |
 |-|-|-|
 | `BOUNDARY_PROMPT_TIMEOUT_SECONDS` | `30` | How long to wait before starting fresh |
-| `BOUNDARY_PROMPT_MIN_USER_TURNS` | `3` | The prior conversation's `user`-role rows needed to ask at all. Tool results are stored as `user` rows, so they count |
+| `BOUNDARY_PROMPT_MIN_USER_TURNS` | `3` | The prior conversation's `user`-role rows needed to ask at all. Tool results are stored as `user` rows too, and don't count |
 
 ### Lifecycle
 

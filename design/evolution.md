@@ -97,9 +97,9 @@ The rules any stage must meet. *Now* says what enforces each today.
 | Lineage tracing | DGM fabricated test results, caught only through full change tracking | Partly: `evolution_events` records counts per fire, and rules keep their source and retirement |
 | Sandbox always, for generated code | Generated code is untrusted | Built ([sandbox.md](sandbox.md), [skills.md](skills.md)) |
 | Separate evaluation from execution | An evaluator must not run the code it evaluates | No stage evaluates generated code yet |
-| Max 5 evolutions per cycle | Wang & Dorchen: unbounded self-improvement breaks learnability | **No code** |
+| Bounded changes per cycle | Wang & Dorchen: unbounded self-improvement breaks learnability | Required before any automatic prompt tuning (Stage 4), not built. Learning from corrections is bounded by its input: turns per fire and a daily budget of model calls ([observation.md](observation.md#follow-ups-confirmed)) |
 | Allowlist, not denylist | For tool and capability access | Built where a profile sets one (`tool_set`) |
-| Test before trust, on a held-out set | A change can fit its examples | **No code** |
+| Test before trust, on a held-out set | A change can fit its examples | Required before any automatic prompt tuning (Stage 4), not built. A correction isn't tuned against examples: it counts only when its evidence quotes the user, and renders once two turns showed it ([Stage 1](#stage-1-instruction-evolution-confirmed)) |
 | Human review for code changes | A bad change ships itself otherwise | Built: the PR merge gate for coding tasks, the human's approval of a skill's spec. Agent reviewers of a skill's code are not built |
 | Overfitting guard | Don't cite specific examples in optimized prompts (Dropbox) | In the extraction prompt's wording only |
 

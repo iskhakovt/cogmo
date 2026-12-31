@@ -268,6 +268,6 @@ Build incrementally from real conversations (Phase 4 prerequisite):
 
 1. After ~20 conversations: extract passing traces as few-shot examples
 2. After ~50 conversations: label a held-out set for automated evaluation
-3. Score new prompt variants against held-out set before promoting
+3. Score new prompt variants against the held-out set before promoting. Automatic prompt tuning needs this first ([evolution.md → Safety Patterns](evolution.md#safety-patterns-non-negotiable-confirmed)); learning from corrections doesn't use it
 
 Store in `evaluation/` directory: `evaluation/traces/`, `evaluation/rubrics/`, `evaluation/held-out/`.

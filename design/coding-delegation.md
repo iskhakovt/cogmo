@@ -285,7 +285,7 @@ A task has at most one depth-0 container at a time, with the tree mounted at `/w
 | Trigger | What goes |
 |-|-|
 | A run hands off or ends | its containers, but the plan's, which execute takes over |
-| `CODING_TASK_IDLE_TTL_MINUTES` (20) after a container's create | the reaper kills it. The next run creates another and resumes the session. **The limit is not an idle one:** nothing extends it, so it also kills a session still running then, though a session may last 30 minutes |
+| A container's life: the longest its work may take, plus 5 minutes for it to start, plus `CODING_TASK_IDLE_TTL_MINUTES` (20), from its create | the reaper kills it. The next run creates another and resumes the session. Nothing extends the limit, and work that keeps to its own timeout ends before it |
 | Cogmo restarts | the previous process's containers ([sandbox.md](sandbox.md#crash-recovery-confirmed)) |
 
 ### Worktree persistence
@@ -345,7 +345,7 @@ The unit is the task. No row records progress: each teardown reads where it stan
 
 Resuming means the same state in a fresh shell, never necessarily the same container.
 
-- `sandbox.tryResumeByTaskId(taskId)` returns the task's live root container if this process started it, else null and the run creates one. The home volume and the tree carry the state across.
+- `sandbox.tryResumeByTaskId(taskId)` returns the task's live root container if this process started it and it has the asked life left (a session's cap plus 5 minutes), else null and the run creates one. The home volume and the tree carry the state across.
 - A container handle can't cross an activity boundary, so each activity looks the container up again. Execute's and verify's run only in the container their run recorded; the plan session replaces one it can't attach to.
 
 `[proposed]` **Follow-ups.** A new `delegate_coding` call that is admitted always makes a new task; a retry of one, under its idempotency key, returns the task it made. The design for "also add X" is to resume a task that isn't terminal, to ask where its PR is open or was closed unmerged, and to start a new one otherwise. An ambiguous follow-up is asked about, never guessed. A failed or cancelled task defaults to a new one; resuming it is asked for by name, and would cut the clone again from the task branch or its WIP ref and resume the CLI session from the home volume.
