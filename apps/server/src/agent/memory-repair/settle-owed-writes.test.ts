@@ -27,7 +27,6 @@ async function turn(conversationId: string, profileId: string, status: Status): 
     phase: "memories",
     runId: "run",
     profileId,
-    profileClass: null,
     seesUserRules: true,
     items: [],
     dropped: { noEvidence: 0 },
@@ -67,6 +66,7 @@ describe("settleOwedWrites", () => {
         store.stagePendingMemory(trx, {
           userId: mine.userId,
           profileId: null,
+          origin: { kind: "unclassed" },
           content,
           source: "live_retain",
         }),

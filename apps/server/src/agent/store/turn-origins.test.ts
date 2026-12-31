@@ -23,9 +23,10 @@ beforeAll(async () => {
 afterEach(() => truncateAll(db));
 afterAll(() => close());
 
-/** A user row on a fresh cursor of a new conversation. */
-async function turn() {
-  const { conversationId, stamp } = await seedConversation(tx);
+type Seeded = Awaited<ReturnType<typeof seedConversation>>;
+
+/** A user row on a fresh cursor. */
+async function turn({ conversationId, stamp }: Seeded) {
   const cursor = randomUUID();
   const [row] = await db
     .insert(messages)
@@ -56,8 +57,9 @@ describe("DrizzleTurnOriginStore", () => {
       read: UNKNOWN,
     },
   ])("reads a turn that recorded $recorded as $read.kind", async ({ origins, read }) => {
-    const { conversationId, cursor, userMessageId } = await turn();
-    const other = await turn();
+    const conversation = await seedConversation(tx);
+    const { conversationId, cursor, userMessageId } = await turn(conversation);
+    const other = await turn(conversation);
     await tx((trx) =>
       store.recordTurnOrigin(trx, other.userMessageId, { kind: "class", name: "other" }),
     );
@@ -78,7 +80,7 @@ describe("DrizzleTurnOriginStore", () => {
   });
 
   it("refuses a class without its name, and a name on anything else", async () => {
-    const { conversationId, cursor } = await turn();
+    const { conversationId, cursor } = await turn(await seedConversation(tx));
     const row = { conversationId, turnCursor: cursor };
     const violation = { cause: { message: expect.stringMatching(/chk_turn_origins_class/) } };
     await expect(db.insert(turnOrigins).values({ ...row, origin: "class" })).rejects.toMatchObject(

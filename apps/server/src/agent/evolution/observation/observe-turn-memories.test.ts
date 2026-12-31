@@ -338,6 +338,12 @@ describe("observeTurnMemories", () => {
       provider: answering([HOMELAB, TRIP]),
       store: {
         findAnsweredCursorBefore: vi.fn().mockResolvedValue("cursor-0"),
+        getTurnOrigins: vi.fn().mockResolvedValue(
+          new Map([
+            [CURSOR, ORIGIN],
+            ["cursor-0", ORIGIN],
+          ]),
+        ),
         listTurnMessages: vi.fn().mockResolvedValue(turnRows(EARLIER)),
       },
     });
