@@ -299,7 +299,8 @@ A schedule supplies dated slots and says how late one may start. A fire records 
 - **The shape.** Starting point: a target on `scheduled_tasks`, a prompt or a skill, exactly one, which adds no table. The alternative is a common schedule table that both point at. It wins if skills need exceptions throughout what a task row carries today: a required owner (a disabled skill has no run-as), the per-user cap, `list_tasks` and `/schedules`.
 - **A fire nothing claims, or whose dispatch fails for good.** A prompt's stays `owed` for the [operator](#unresolved-fires); the workflow of a skill's failed dispatch tries to close it, as `handler_failed` when no run holds its key. One answer for both, or a redelivery for skills, under a new event id, since the engine drops a repeated one within its retention.
 - **Where a skill's own skip reasons live**, on the fire or on the run's tombstone. One skip has one record.
-- **The claim's reads:** the run-as, version and schedule are read in transactions apart from the run's insert.
+- **The claim's reads.** Decide how the transaction claiming a fire and inserting a new run will verify that the schedule is still live and that the prepared version and run-as identity still match the same deployment. Record the verified SHA, user and profile on `skill_runs`.
+- **A slot due at a deploy.** A deploy, approval or rollback moves `next_run_at` past a slot that is due but not yet ticked, which drops it. Whether S12 keeps that is open.
 - **A changed `USER_TIMEZONE`.** A task stores its zone; a skill keeps its `next_run_at` and takes every later slot from the setting.
 - **One tick or two.** Neither kind's failure may hold up the other's slots.
 - **The upgrade:** existing skills' `next_run_at`, and events owed before fires had rows.
