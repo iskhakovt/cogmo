@@ -193,6 +193,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm knip
+      - run: pnpm depcruise
 
   # The connector contract (design/connectors.md → Decisions → Contract CI):
   # buf's lint, file-level compatibility against the base branch (buf.yaml's

@@ -24,6 +24,8 @@ export async function applyTurnCorrections(
   deps: ApplyTurnCorrectionsDeps,
   args: {
     observationId: string;
+    /** The turn's first message, which names the turn on a rule it contradicts. */
+    firstMessageId: string;
     saidAt: Date;
     corrections: TurnCorrections;
     droppedNoEvidence: number;
@@ -46,6 +48,7 @@ export async function applyTurnCorrections(
         kind: "applied",
         result: await applyCorrections(tx, args.corrections, {
           turnObservationId: args.observationId,
+          firstMessageId: args.firstMessageId,
           saidAt: args.saidAt,
           scope: args.scope,
           activeChannelTypes: args.activeChannelTypes,

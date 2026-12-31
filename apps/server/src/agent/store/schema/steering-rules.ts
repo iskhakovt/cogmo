@@ -12,7 +12,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { pk, ts } from "../../../db/helpers.js";
 import { profiles } from "./profiles.js";
-import { turnObservations } from "./turn-observations.js";
+import { messages } from "./transcript.js";
 import { users } from "./users.js";
 
 /**
@@ -115,12 +115,11 @@ export const steeringRules = pgTable(
     // instructions stay out of another's prompt.
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     quote: text("quote"), // the user's words `rule_set` quoted; set on every instruction row
-    // NULL = never contradicted while learning. The latest turn, by its
-    // `corrections` observation row, to contradict the rule while it was
-    // learning, whether that reset the count, retired the rule or, for a turn
+    // NULL = never contradicted while learning. The latest turn, by its first
+    // message, to contradict the rule while it was learning, whether that reset the count, retired the rule or, for a turn
     // older than the last statement, neither. Graduation and any other retirement
     // clear it.
-    contradictedInTurnId: uuid("contradicted_in_turn_id").references(() => turnObservations.id, {
+    contradictedInTurnId: uuid("contradicted_in_turn_id").references(() => messages.id, {
       onDelete: "set null",
     }),
     // When the user last said what the row's state rests on, so that a turn

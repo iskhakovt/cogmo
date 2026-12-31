@@ -131,9 +131,7 @@
 
 Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) and Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
 
-- [ ] `p1` A — the direction check in CI: dependency-cruiser with four rules and a generated baseline.
 - [ ] `p2` C — provider key checks out of `setup/validate.ts`, so `add-provider.ts` stops importing the wizard, and MCP answering which servers name a secret. (deep review A3)
-- [ ] `p2` C — `llm/resolver.ts` and `voice/resolver.ts` take the store methods they call, not the composite `AgentStore`.
 - [ ] `p2` D — the five doubles, one PR each: the channel identity's wildcard flag, the coding task setters, the conversation's name, the model call's outcome, networks and volumes.
 - [ ] `p2` E — sessions own "the chat used last", and each channel answers "can somebody read this now?".
 - [ ] `p2` I to Q `[proposed]`, after the owner's second look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI). Related to M: `createService`'s options object (Code style & refactors).

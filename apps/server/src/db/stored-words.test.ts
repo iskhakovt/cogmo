@@ -10,7 +10,7 @@ import * as R from "remeda";
 import { describe, expect, it } from "vitest";
 import * as schemas from "./schemas.js";
 
-/** What users, agents, skills and tasks said or wrote, by what decides who reads it. */
+/** What users, agents, skills, tasks and tool servers said or wrote, by what decides who reads it. */
 const WORDS = {
   /** The row's own label, the column named, says whose words they are. */
   label: {
@@ -26,9 +26,6 @@ const WORDS = {
   conversation: [
     "boundary_pending.buffered_inbounds",
     "conversation_summaries.summary",
-    "direct_replies.images",
-    "direct_replies.text",
-    "direct_replies.voice",
     "inbound_messages.content",
     "pipeline_runs.failure_detail",
     "pipeline_runs.gate_resolution",
@@ -47,17 +44,23 @@ const WORDS = {
     "turn_observations.extraction",
     "turn_tool_results.outcome",
   ],
-  /** Shown to the owner, and to the task or run that wrote it. No profile's turn reads it. */
+  /** Read by the Direct client it was sent to, at any of the client's addresses. */
+  client: ["direct_replies.images", "direct_replies.text", "direct_replies.voice"],
+  /** As `owner`, and published in the task's commit or pull request, to whoever reads the repository. */
+  published: ["coding_tasks.goal", "coding_tasks.plan", "coding_tasks.verify_output"],
+  /** An MCP server's words: the owner reads them to approve the tool, and then each profile offered it. */
+  server: ["mcp_server_tools.approved_snapshot", "mcp_server_tools.schema_snapshot"],
+  /**
+   * Shown to the owner, and to the task or run that wrote it; a failed skill
+   * draft's, to its next task too. No profile's turn reads it.
+   */
   owner: [
     "aliases.alias",
     "coding_tasks.failure_detail",
-    "coding_tasks.goal",
-    "coding_tasks.plan",
     "coding_tasks.pr_metadata",
     "coding_tasks.presubmit_verdict",
     "coding_tasks.seed",
     "coding_tasks.verify_findings",
-    "coding_tasks.verify_output",
     "evolution_events.payload",
     "skill_context_calls.error",
     "skill_context_calls.target",
@@ -124,7 +127,7 @@ const NO_WORDS: Record<string, ReadonlyArray<string>> = {
   image_providers: ["attrs", "base_url", "name"],
   inbound_messages: ["idempotency_key"],
   llm_providers: ["attrs", "base_url", "name"],
-  mcp_server_tools: ["approved_snapshot", "schema_hash", "schema_snapshot", "tool_name"],
+  mcp_server_tools: ["schema_hash", "tool_name"],
   mcp_servers: ["config", "last_error", "name"],
   messages: ["model", "transcript_head"],
   model_catalogs: ["entries"],

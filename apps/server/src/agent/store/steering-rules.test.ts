@@ -19,8 +19,6 @@ import {
   type SteeringRuleSourceValue,
   type SteeringRuleStatusValue,
   steeringRules,
-  turnObservations,
-  turns,
   users,
 } from "./schema.js";
 import {
@@ -1100,39 +1098,29 @@ describe("the Observer's rule reads", () => {
       return expectDefined(state, id).observationCount;
     }
 
-    /** A turn's `corrections` observation row, in `conversationId` or a conversation of its own. */
+    /** A turn's first message, in `conversationId` or a conversation of its own. */
     async function turn(inConversation?: string, saidAt = new Date()): Promise<string> {
       const conversationId = inConversation ?? (await conversation());
-      const turnCursor = randomUUID();
       const conv = await tx((trx) => conversationStore.getConversation(trx, conversationId));
-      await db.insert(messages).values({
-        conversationId,
-        role: "user",
-        content: "said",
-        profileId: expectDefined(conv, "conversation").profileId,
-        model: "m",
-        lastInboundMessageId: turnCursor,
-        firstInboundMessageId: null,
-        outputTokens: -1,
-        createdAt: saidAt,
-      });
-      const [observation] = await db
-        .insert(turnObservations)
+      const [message] = await db
+        .insert(messages)
         .values({
           conversationId,
-          turnCursor,
-          turnKind: "chat",
-          phase: "corrections",
-          status: "applied",
-          attempts: 0,
-          updatedAt: sql`now()`,
+          role: "user",
+          content: "said",
+          profileId: expectDefined(conv, "conversation").profileId,
+          model: "m",
+          lastInboundMessageId: randomUUID(),
+          firstInboundMessageId: null,
+          outputTokens: -1,
+          createdAt: saidAt,
         })
-        .returning({ id: turnObservations.id });
-      return expectDefined(observation, "turn observation").id;
+        .returning({ id: messages.id });
+      return expectDefined(message, "message").id;
     }
 
-    const contradict = (id: string, turnObservationId: string, saidAt = new Date()) =>
-      tx((trx) => store.contradictLearningRule(trx, { id, turnObservationId, saidAt }));
+    const contradict = (id: string, firstMessageId: string, saidAt = new Date()) =>
+      tx((trx) => store.contradictLearningRule(trx, { id, firstMessageId, saidAt }));
 
     it("retires it on a contradiction from another turn of the same conversation", async () => {
       const conv = await conversation();
@@ -1213,42 +1201,6 @@ describe("the Observer's rule reads", () => {
       expect(await said(monday, id)).toEqual({ kind: "stale" });
       expect(await stateOf(id)).toBe("learning");
       expect((await said(new Date(), id)).kind).toBe("promoted");
-    });
-
-    it("dates the contradicting turn by its answered attempt, not a failed one", async () => {
-      const id = await row({ rule: "Learning", source: "correction", status: "learning" });
-      const [failedAt, between, answeredAt] = [1, 2, 3].map(
-        (m) => new Date(Date.now() + m * 60_000),
-      );
-      const contradicting = await turn(undefined, failedAt);
-      const [attempt] = await db.select().from(messages);
-      const { id: userMessageId, createdAt: _, ...copy } = expectDefined(attempt, "attempt");
-      await db.insert(turns).values({
-        executionKey: `turn-${randomUUID()}`,
-        conversationId: copy.conversationId,
-        status: "failed",
-        failureKind: "internal",
-        batchSource: "user",
-        inboundIds: [expectDefined(copy.lastInboundMessageId, "cursor")],
-        deferredIds: [],
-        settlementWake: "none",
-        probedCooldownEpoch: null,
-        userMessageId,
-        pauses: 0,
-      });
-      await db.insert(messages).values({ ...copy, createdAt: expectDefined(answeredAt, "retry") });
-      await contradict(id, contradicting, answeredAt);
-
-      const reinforced = await tx((trx) =>
-        store.upsertCorrection(trx, {
-          saidAt: expectDefined(between, "between"),
-          rule: "Learning",
-          category: "style",
-          profileId: null,
-          existingRuleId: id,
-        }),
-      );
-      expect(reinforced).toEqual({ kind: "stale" });
     });
 
     it("doesn't outdate a reinforcement later in the same millisecond", async () => {

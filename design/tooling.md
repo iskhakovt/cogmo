@@ -21,6 +21,7 @@ TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/s
 | Logging | Pino | Structured JSON, 5x faster than Winston |
 | Linter/formatter | Biome | Replaces ESLint + Prettier, 20x faster, one tool; the repo's own rules are Grit plugins in `biome-plugins/` |
 | Dead code | knip | Unused files, exports, types and dependencies; CI runs it |
+| Import direction | dependency-cruiser | Import loops, Drizzle and vendor libraries outside their place, features importing entry points, schema files read outside stores; CI runs it (`pnpm depcruise`, rules in `apps/server/.dependency-cruiser.mjs`) |
 | Collections | Remeda + ES2025 | Kotlin-feel pipe chains, groupBy, lazy eval |
 | Error handling | neverthrow | Result\<T, E\> without exceptions |
 | CLI parsing | cmd-ts | Typed argument decoders, nested subcommands, generated help — see [decisions.md](decisions.md) |
@@ -121,6 +122,7 @@ pnpm test                 # backend unit tier (Vitest); apps/web: pnpm --filter 
 pnpm test:mutation        # mutation testing, run by hand (design/testing.md)
 pnpm test:mutation:skills # the same for the skills runtime, in Docker
 pnpm lint                 # biome check, whole workspace
+pnpm depcruise            # import direction, against its baseline (backend)
 ```
 
 ## Python sub-projects

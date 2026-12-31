@@ -223,7 +223,7 @@ Class labels govern Hindsight's facts and observations and, for a restricted cla
 
 ### Live Retains via Staging `[confirmed]`
 
-`memory_retain` and a skill's `ctx.memory.remember` insert into `pending_memories`. The Observer's drain classifies each row, retains it and deletes it, so a live write can't bypass classification.
+`memory_retain` and a skill's `ctx.memory.remember` insert into `pending_memories`, the Observer's inbox: others only stage rows there. Its drain classifies each row, retains it and deletes it, so a live write can't bypass classification.
 
 ```
 pending_memories (
