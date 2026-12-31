@@ -4,8 +4,8 @@
  * when the turn caused it, so that only a turn-caused failure is counted on
  * the turn's row (design/observation.md → Which failures count). Anything else
  * thrown by the extraction (the rules read, the prompt build or the provider
- * call: an outage, a rate limit, an expired key, an unknown model, a 4xx no
- * rule places, bugs included) is returned as `extraction_unavailable`, and a
+ * call: an outage, a rate limit, an expired key, billing, an unknown model,
+ * bugs included) is returned as `extraction_unavailable`, and a
  * throw from the memories retain returns `retain_unavailable`: the step
  * retries it, the fire gives up on the phase, and the row stays as it was.
  * Which of a turn step's failures count against the turn is
@@ -20,6 +20,7 @@ import {
   ToolArgsCutOffError,
 } from "../../../llm/errors.js";
 import { extractStatus, RefusalError } from "../../../llm/fallback.js";
+import { providerErrorCode } from "../../../llm/provider-error-code.js";
 import type { TurnFailure } from "../../store/index.js";
 
 /**
@@ -29,6 +30,29 @@ import type { TurnFailure } from "../../store/index.js";
  */
 const CONTEXT_OVERFLOW_MESSAGE =
   /prompt is too long|maximum context length|context_length_exceeded|exceeds? (?:the )?context (?:limit|window)/i;
+
+/** The 4xx statuses that can concern the account, the model or the moment rather than the request. */
+const NOT_THE_REQUEST: ReadonlySet<number> = new Set([401, 402, 403, 404, 408, 425, 429]);
+
+/** A 400 about billing: Anthropic gives both the plain `invalid_request_error`. */
+const BILLING_MESSAGE = /credit balance is too low|reached your specified API usage limits/i;
+/** Codes that say the same of the account or the model, whatever the status. */
+const NOT_THE_REQUEST_CODES: ReadonlySet<string | undefined> = new Set([
+  "authentication_error",
+  "billing_error",
+  "billing_hard_limit_reached",
+  "insufficient_quota",
+  "invalid_api_key",
+  "model_not_found",
+]);
+
+/** Whether the provider refused the request itself, for a reason no other rule places. */
+function isRejectedRequest(err: Error): boolean {
+  const status = extractStatus(err);
+  if (status === undefined || status < 400 || status >= 500) return false;
+  if (NOT_THE_REQUEST.has(status)) return false;
+  return !NOT_THE_REQUEST_CODES.has(providerErrorCode(err)) && !BILLING_MESSAGE.test(err.message);
+}
 
 /**
  * The turn-caused failure `err` is, or null when it isn't one and the
@@ -48,19 +72,20 @@ export function classifyTurnFailure(err: unknown): TurnFailure | null {
   if (extractStatus(err) === 400 && CONTEXT_OVERFLOW_MESSAGE.test(err.message)) {
     return { kind: "context_overflow", message: err.message };
   }
+  if (isRejectedRequest(err)) return { kind: "rejected", message: err.message };
   return null;
 }
 
 /**
  * Whether a failure ends the turn at once. A turn too large for the model, a
- * refusal and a cut-off reply recur on every attempt; a parse failure or a
- * step that failed for no placed reason may not, so those count toward
- * `MAX_TURN_ATTEMPTS`.
+ * refusal and a cut-off reply recur on every attempt; a parse failure, a
+ * request rejected for no placed reason or a step that failed for none may
+ * not, so those count toward `MAX_TURN_ATTEMPTS`.
  */
 export function isTerminalTurnFailure(failure: TurnFailure): boolean {
   return match(failure.kind)
     .with("context_overflow", "refusal", "output_cut_off", () => true)
-    .with("parse", "exhausted", () => false)
+    .with("parse", "rejected", "exhausted", () => false)
     .exhaustive();
 }
 

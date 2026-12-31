@@ -387,6 +387,51 @@ describe("a fire's corrections steps, run again or failed", () => {
   });
 });
 
+describe("a turn the provider always refuses", () => {
+  it("fails after three fires, and the next fire reads the turns after it", async () => {
+    const { conversationId, ruleId } = await seed();
+    const inner = reinforcingProvider();
+    const refusing = mockProvider({
+      chat: vi.fn(async (params: ChatParams) => {
+        if (observedTurn(params).includes(LISBON_FACT.evidence)) {
+          throw Object.assign(new Error("Your prompt violates the content policy"), {
+            status: 422,
+          });
+        }
+        return inner.chat(params);
+      }),
+    });
+    const fireOnce = (n: number) =>
+      fire(conversationId, sdkFailingStep, deps(refusing), {
+        triggeredBy: "idle",
+        runId: `run-${n}`,
+      });
+
+    for (const n of [1, 2, 3]) await fireOnce(n);
+    expect(await countOf(ruleId)).toBe(0);
+    await fireOnce(4);
+
+    const rows = await db
+      .select({
+        phase: turnObservations.phase,
+        status: turnObservations.status,
+        attempts: turnObservations.attempts,
+        failureKind: turnObservations.failureKind,
+      })
+      .from(turnObservations);
+    expect(rows).toHaveLength(4);
+    expect(rows).toEqual(
+      expect.arrayContaining(
+        (["corrections", "memories"] as const).flatMap((phase) => [
+          { phase, status: "failed", attempts: 3, failureKind: "rejected" },
+          { phase, status: "applied", attempts: 0, failureKind: null },
+        ]),
+      ),
+    );
+    expect(await countOf(ruleId)).toBe(1);
+  });
+});
+
 describe("two fires at once", () => {
   it("writes a turn's corrections once when another fire applies it during this one's model call", async () => {
     const { conversationId, ruleId } = await seed();

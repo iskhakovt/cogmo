@@ -1,0 +1,1 @@
+ALTER TYPE "public"."observation_failure_kind" ADD VALUE 'rejected' BEFORE 'exhausted';

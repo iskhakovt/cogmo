@@ -48,6 +48,13 @@ describe("classifyTurnFailure", () => {
       httpError(400, "context_length_exceeded: reduce the length"),
       "context_overflow",
     ],
+    ["a 400 no rule places", httpError(400, "messages.0: invalid content"), "rejected"],
+    ["a request too large", httpError(413, "request too large"), "rejected"],
+    [
+      "a refusal without a code",
+      httpError(422, '{"error":"Your prompt violates the content policy"}'),
+      "rejected",
+    ],
   ])("counts %s against the turn", (_label, err, kind) => {
     expect(classifyTurnFailure(err)).toMatchObject({ kind });
   });
@@ -55,16 +62,26 @@ describe("classifyTurnFailure", () => {
   it.each([
     ["an outage", httpError(503, "unavailable")],
     ["a rate limit", httpError(429, "slow down")],
+    ["a request timeout", httpError(408, "request timeout")],
+    ["a request sent too early", httpError(425, "too early")],
     ["an expired key", httpError(401, "unauthorized")],
     ["a forbidden key", httpError(403, "forbidden")],
     ["a payment failure", httpError(402, "payment required")],
     ["a missing model", httpError(404, "model not found")],
     ["a 400 naming billing", httpError(400, "Your credit balance is too low")],
     [
-      "a 400 about a context_management parameter",
-      httpError(400, "context_management.edits.0: unknown field"),
+      "a 400 naming a spend limit",
+      httpError(400, "You have reached your specified API usage limits."),
     ],
-    ["another 4xx", httpError(422, "unprocessable")],
+    [
+      "a 400 with a billing code",
+      Object.assign(httpError(400, "refused"), { code: "billing_hard_limit_reached" }),
+    ],
+    [
+      "a 400 with a key's code",
+      Object.assign(httpError(400, "bad key"), { code: "invalid_api_key" }),
+    ],
+    ["a redirect", httpError(304, "not modified")],
     ["a network failure", new Error("ECONNRESET")],
     ["every provider down", new AllProvidersFailedError([])],
     ["a non-error throw", "boom"],
@@ -79,6 +96,7 @@ describe("isTerminalTurnFailure", () => {
     expect(isTerminalTurnFailure({ kind: "refusal", message: "" })).toBe(true);
     expect(isTerminalTurnFailure({ kind: "output_cut_off", message: "" })).toBe(true);
     expect(isTerminalTurnFailure({ kind: "parse", message: "" })).toBe(false);
+    expect(isTerminalTurnFailure({ kind: "rejected", message: "" })).toBe(false);
     expect(isTerminalTurnFailure({ kind: "exhausted", message: "" })).toBe(false);
   });
 });
