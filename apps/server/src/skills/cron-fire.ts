@@ -97,7 +97,7 @@ interface SkillCronSkip {
 
 /** What the closing fence found under the fire's key. */
 export type SkillCronFenceResult =
-  /** The tombstone holds the key, written now or by an earlier attempt of the fence. */
+  /** The tombstone holds the key, written now or by an earlier attempt of the fence, or none is due. */
   | { kind: "fenced" }
   /** A run still at `started`, which no runtime had dispatched: closed as `host_lost`. */
   | { kind: "closed"; runId: string }
@@ -216,7 +216,7 @@ export async function fenceSkillCronFire(
   });
   return match(fenced)
     .returnType<Promise<SkillCronFenceResult>>()
-    .with({ kind: P.union("inserted", "no_skill", "already_skipped") }, async () => ({
+    .with({ kind: P.union("inserted", "no_skill", "already_skipped", "replaced") }, async () => ({
       kind: "fenced",
     }))
     .with({ kind: "recovered", row: { errorKind: "fire_skipped" } }, async () => ({

@@ -205,7 +205,7 @@ A handover step whose ids may already be recorded goes through `oweAgain` (`agen
 | Re-record of an id already relayed | A new `pending` row | Republished; the guards decide. |
 | Record of an id that is `refused` | `refused`, unchanged | The owing transaction commits; the caller sees `refused`; the warning stands. |
 | Record under an existing id with a different payload | Rolled back | Invariant violation, thrown: a builder minted one id for two events. |
-| A skill redeployed onto a slot whose fire is still pending, after the clock stepped back past it | The tick's advance rolled back, every due skill with it | The same throw: the fire's payload carries the deployed `gitSha`, so the slot's id meets a different payload. Each tick fails until the pending row publishes. Residual: it needs a backwards clock step and a deploy inside one publisher outage. |
+| A skill redeployed onto a slot whose fire is still pending, after the clock stepped back past it | The tick's advance rolled back, every due skill with it | The same throw: the fire's payload carries the deployed `gitSha` and the `fireId` of its row, so the slot's id meets a different payload. Each tick fails until the pending row publishes. Residual: it needs a backwards clock step and a deploy inside one publisher outage. |
 | Two transactions record one id | One row | The loser's conflict arm raises `40001`, and its retry compares against the winner's row. |
 | A deploy with rows pending | `pending` | The new build relays them. Schemas change additively, and an event type stays in `OWED_EVENT_TYPES` while a row can hold it ([Versioning](orchestration-temporal.md#versioning)). |
 

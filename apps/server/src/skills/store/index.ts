@@ -1109,7 +1109,8 @@ export class DrizzleSkillStore implements SkillStore {
       )
       .orderBy(asc(schedules.nextRunAt))
       .limit(params.limit)
-      .for("update", { of: schedules, skipLocked: true });
+      // The skill's row too, so one being disabled keeps its slot; not against a run's foreign key.
+      .for("no key update", { of: [schedules, skills], skipLocked: true });
     return rows.map(rowToScheduledSkill);
   }
 

@@ -302,7 +302,7 @@ A scheduled skill points at a `schedules` row (`skills.schedule_id`), and its fi
 **The claim** locks the skill's schedule, then its row, and decides in this order:
 
 1. The skill's `git_sha` or run-as identity is not what the run was prepared from, or it has no schedule left: nothing is written, and the dispatch starts over on the skill as it is now.
-2. The fire's row is gone, with its schedule or by pruning: no run starts, and the fire ends in a `not_scheduled` tombstone. The event names its row (`fireId`), so this is told apart from an event an earlier release owed, whose fire gets its row here, with no deadline.
+2. The fire's row is gone, with its schedule or by pruning: no run starts, and the fire ends in a `not_scheduled` tombstone, unless another fire has the slot, whose key and row it leaves alone. The event names its row (`fireId`), so this is told apart from an event an earlier release owed, whose fire gets its row here, with no deadline.
 3. The fire is skipped already: no run starts.
 4. It is expired, or `superseded` at or below `last_dispatched_for`: it is skipped.
 5. Otherwise it is `dispatched`, `last_dispatched_for` is raised, and the run's row is inserted.
@@ -319,6 +319,7 @@ A fire whose key holds a run never meets the claim: the run gives its result.
 | The claim commits and its result is lost | `dispatched`, the run in flight | One transaction holds both, so the retry finds the run under the key |
 | Two attempts claim one fire | One run | The second waits for the schedule's lock and fails with `40001` on the raised `last_dispatched_for`; its retry finds the run |
 | A deploy or a disable commits before the claim | `owed` | One the claim's snapshot missed fails its lock with `40001`; step 1 then starts the dispatch over |
+| A disable is open while the tick picks | The schedule still due | The tick locks both rows and passes over a locked one, so the slot is there if the skill is enabled again |
 | A closing skip races a claim | A run or a tombstone | Both take the schedule's lock first. The later one fails with `40001` and finds the other's row under the key |
 | A schedule is dropped and declared again, and the clock is set back over a slot that ran | A second fire of the slot, `owed` | **Residual:** the key gives the first one's result, so nothing runs twice. `fires:unresolved` warns until the sweep expires the fire or `fires discard` does |
 | A discard or the sweep races the claim | One of the two | Each writes `WHERE status = 'owed'`; the later one fails with `40001` and reads the other |

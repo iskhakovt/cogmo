@@ -188,4 +188,25 @@ describe("a skill fire's claim against concurrent writers (real Postgres)", () =
       status: "owed",
     });
   });
+
+  it("a tick passes over a skill being disabled, which keeps its slot", async () => {
+    const pick = (runInTx: Transactor) =>
+      runInTx((tx) =>
+        store.lockDueScheduledSkills(tx, {
+          now: new Date("2027-01-01T00:00:00Z"),
+          limit: 10,
+          except: [],
+        }),
+      );
+    expect(await pick(observer)).toHaveLength(1);
+
+    const { lost } = await race(
+      (runInTx) => runInTx((tx) => store.disableSkill(tx, skill.id)),
+      pick,
+    );
+    await observer((tx) => store.enableSkill(tx, { id: skill.id, runAs }));
+
+    expect(lost).toEqual({ kind: "fulfilled", value: [] });
+    expect(await pick(observer)).toHaveLength(1);
+  });
 });

@@ -63,12 +63,12 @@ const start = (runInTx: Transactor = tx) =>
     },
   );
 
-const skip = () =>
+const skip = (fireId?: string) =>
   tx((trx) =>
     skipKeyedFire(
       trx,
       deps,
-      { skillId: skill.id, scheduledFor: SLOT },
+      { skillId: skill.id, scheduledFor: SLOT, fireId },
       {
         skillId: skill.id,
         trigger: "cron",
@@ -127,6 +127,17 @@ describe("claimSkillFire", () => {
 
     expect(await claim(SLOT, fireId)).toEqual({ kind: "fire_gone" });
     expect(await fires()).toEqual([]);
+  });
+
+  it("leaves another fire of the slot to its own event", async () => {
+    const { id } = await seedSkillFire(tx, skill, SLOT, null);
+
+    expect(await claim(SLOT, skill.id)).toEqual({ kind: "fire_gone" });
+    expect(await skip(skill.id)).toEqual({ kind: "replaced" });
+
+    expect(await fires()).toMatchObject([{ id, status: "owed" }]);
+    expect(await db.select().from(skillRuns)).toEqual([]);
+    expect(await claim(SLOT, id)).toEqual({ kind: "claimed" });
   });
 
   it("writes the fire of an event owed before fires had rows", async () => {
