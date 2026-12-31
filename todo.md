@@ -367,7 +367,7 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 
 ### Tools & web
 
-- [ ] `p2` Enforce MCP schema pins at connect and call time (`diffPins`, `needs_reapproval` and `onToolsChanged` have no production consumer), and map server tool names to names every provider accepts, since a name with a dot fails every turn of a profile that approved it. (deep review M16)
+- [ ] `p2` Map MCP server tool names to names every provider accepts, since a name with a dot fails every turn of a profile that approved it. (deep review M16)
 - [ ] `p3` Find out which model called `generate_image`'s `aspectRatio` parameter as a tool (one `tool_use` in production history); it needs that row's model, provider and request. The loop answers an unknown tool with an `is_error` result the model recovers from. If the model came through an OpenAI-compatible provider, check that provider's tool-call parsing.
 - [ ] `p3` Keep the author's parameter order in MCP and skill tool schemas. Both come from `jsonb` columns (`schemaSnapshot`, `skills.inputs`), so the model sees `properties` ordered by key length. The order is stable, so prompt caching is unaffected. Store the schemas as `json` or text, or keep the order beside them.
 - [ ] `p3` Check Perplexity Sonar's citations in a real OpenRouter response against `OpenRouterAnswerSchema` (`src/agent/web-tools.ts`), which expects `citations: string[]`.
@@ -483,7 +483,7 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 
 ### MCP client phases B–D
 
-- [ ] `p2` MCP client Phase B — a container runner for `untrusted` servers (read-only rootfs, no host mounts, per-server egress allowlist), a trust allowlist in code (`SHIPPED_TRUSTED_SERVERS`) and the full approval UX. Gate: every third-party server runs sandboxed (design/integrations/mcp.md).
+- [ ] `p2` MCP client Phase B, when the first third-party stdio server is wanted: a container runner (read-only rootfs, no host mounts, per-server egress allowlist), so that it needn't be trusted with Cogmo's own rights (`cogmo mcp trust`), and a first approval that shows each tool's description (design/integrations/mcp.md → Sandboxed execution).
 - [ ] `p3` MCP client Phase D — OAuth 2.1 with PKCE and Dynamic Client Registration, refresh tokens stored encrypted, and a proactive refresh before tool dispatch, since a refresh that fails mid-call loses the call. Unblocks the Gmail and Calendar entries above.
 - [ ] `p3` Let a tool call's cancel or timeout reach the MCP connect it waits for. `McpConnectionPool.withSession` takes no signal, so a call waits for the connect to end, up to the SDK's own `initialize` timeout, and one cancelled meanwhile returns a failed connect as a connection failure instead of the cancel. `Runner.spawn` takes a signal, but only the pool's teardown aborts it, and several calls can wait on one connect, so drop the waiter rather than the connect. Defer until a real incident or before Phase D.
 - [ ] `p3` End the HTTP session of a failed MCP handshake. When `initialize` fails after the server assigned an `Mcp-Session-Id` (an unsupported protocol version), the SDK closes the transport first, so `SdkMcpConnection.close()` returns without sending the `DELETE` and the server keeps the session until it expires.

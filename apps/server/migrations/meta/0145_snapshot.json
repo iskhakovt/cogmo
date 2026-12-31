@@ -1,5 +1,5 @@
 {
-  "id": "11d2cfa8-633b-4295-8110-011bb987e524",
+  "id": "41e7970a-d590-4307-9721-a07a510bc827",
   "prevId": "5e896733-a26a-49d2-b15f-61e67d8129bb",
   "version": "7",
   "dialect": "postgresql",
@@ -1603,19 +1603,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "origin": {
-          "name": "origin",
-          "type": "memory_origin",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "profile_class": {
-          "name": "profile_class",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "content": {
           "name": "content",
           "type": "text",
@@ -1696,10 +1683,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "chk_pending_memories_origin": {
-          "name": "chk_pending_memories_origin",
-          "value": "(\"pending_memories\".\"origin\" = 'class') = (\"pending_memories\".\"profile_class\" IS NOT NULL)"
-        },
         "chk_pending_memories_skill_name": {
           "name": "chk_pending_memories_skill_name",
           "value": "(\"pending_memories\".\"source\" = 'skill') = (\"pending_memories\".\"skill_name\" IS NOT NULL)"
@@ -3058,79 +3041,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.turn_origins": {
-      "name": "turn_origins",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "conversation_id": {
-          "name": "conversation_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "turn_cursor": {
-          "name": "turn_cursor",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "origin": {
-          "name": "origin",
-          "type": "memory_origin",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "profile_class": {
-          "name": "profile_class",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "turn_origins_conversation_id_conversations_id_fk": {
-          "name": "turn_origins_conversation_id_conversations_id_fk",
-          "tableFrom": "turn_origins",
-          "tableTo": "conversations",
-          "columnsFrom": ["conversation_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "turn_origins_turn_unique": {
-          "name": "turn_origins_turn_unique",
-          "nullsNotDistinct": true,
-          "columns": ["conversation_id", "turn_cursor", "origin", "profile_class"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "chk_turn_origins_class": {
-          "name": "chk_turn_origins_class",
-          "value": "(\"turn_origins\".\"origin\" = 'class') = (\"turn_origins\".\"profile_class\" IS NOT NULL)"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.turn_inputs": {
       "name": "turn_inputs",
       "schema": "",
@@ -3940,6 +3850,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "approved_snapshot": {
+          "name": "approved_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -3969,7 +3885,12 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_mcp_server_tool_approved_snapshot": {
+          "name": "chk_mcp_server_tool_approved_snapshot",
+          "value": "\"mcp_server_tools\".\"approval_status\" <> 'approved' OR \"mcp_server_tools\".\"approved_snapshot\" IS NULL"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.mcp_servers": {
@@ -4010,6 +3931,13 @@
         },
         "private": {
           "name": "private",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "trusted": {
+          "name": "trusted",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
@@ -7699,11 +7627,6 @@
       "name": "turn_kind",
       "schema": "public",
       "values": ["chat", "scheduled", "pipeline"]
-    },
-    "public.memory_origin": {
-      "name": "memory_origin",
-      "schema": "public",
-      "values": ["class", "unclassed", "unknown"]
     },
     "public.turn_batch_source": {
       "name": "turn_batch_source",

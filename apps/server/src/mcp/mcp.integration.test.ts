@@ -3,6 +3,7 @@ import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { approvePinnedTool } from "../test/mcp.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { HostRunner } from "./client/runner.js";
 import { McpRegistryImpl } from "./registry.js";
@@ -50,6 +51,7 @@ beforeAll(async () => {
     idleEvictionMs: 60_000,
     maxSessionsPerServer: 10,
     toolBudget: 50,
+    onApprovalsWithdrawn: () => {},
   });
   await registry.start();
 });
@@ -74,6 +76,7 @@ describe("MCP end-to-end against server-everything", () => {
       })
     )._unsafeUnwrap();
 
+    await tx((trx) => store.trustServer(trx, server.id));
     // approveServer handshakes, lists tools, and pins them as `pending`.
     expect(await registry.approveServer(server.id)).toEqual(ok(undefined));
     const refreshed = await tx((trx) => store.getServerById(trx, server.id));
@@ -89,7 +92,7 @@ describe("MCP end-to-end against server-everything", () => {
     expect(pins.every((p) => p.schemaHash.length === 64)).toBe(true);
 
     // Approve `echo` only, then resolve.
-    await registry.approveTool(server.id, "echo");
+    await approvePinnedTool(registry, server.id, "echo");
     const tools = await registry.resolveTools({
       profile: { toolSet: ["mcp__everything__*"], private: false },
     });
@@ -116,6 +119,7 @@ describe("MCP end-to-end against server-everything", () => {
         enabled: true,
       })
     )._unsafeUnwrap();
+    await tx((trx) => store.trustServer(trx, server.id));
     expect(await registry.approveServer(server.id)).toEqual(ok(undefined));
     await registry.removeServer(server.id);
     expect(await tx((trx) => store.getServerById(trx, server.id))).toBeUndefined();

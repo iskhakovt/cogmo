@@ -313,19 +313,31 @@ describe("SdkMcpConnection", () => {
     await conn.close();
   });
 
-  /** What a call resolves to when its request fails with `error`, in a session or in none. */
-  async function failingCall(error: Error, sessionId: string | undefined) {
-    const callTool = vi.fn().mockRejectedValue(error);
-    const client = Object.assign(fakeClient(), { callTool }) as unknown as Client;
+  /** A connection whose requests fail with `error`, in a session or in none. */
+  async function failing(error: Error, sessionId: string | undefined) {
+    const request = vi.fn().mockRejectedValue(error);
+    const client = Object.assign(fakeClient(), {
+      callTool: request,
+      listTools: request,
+    }) as unknown as Client;
     const transport = Object.assign(fakeTransport(), sessionId !== undefined && { sessionId });
     const conn = new SdkMcpConnection(client, transport, SERVER_ID);
     await conn.connect();
-    return conn.callTool("x", {}, { timeoutMs: 1000 });
+    return conn;
+  }
+
+  /** What a call resolves to on such a connection. */
+  async function failingCall(error: Error, sessionId: string | undefined) {
+    return (await failing(error, sessionId)).callTool("x", {}, { timeoutMs: 1000 });
   }
 
   it("reads a 404 to a session's request as the session ended", async () => {
     const error = new StreamableHTTPError(404, "gone");
     expect(await failingCall(error, "s-1")).toEqual(err({ code: "session_ended", error }));
+    const conn = await failing(error, "s-1");
+    expect(await conn.listTools({ timeoutMs: 1000 })).toEqual(
+      err({ code: "session_ended", error }),
+    );
   });
 
   it.each([
@@ -346,7 +358,7 @@ describe("SdkMcpConnection", () => {
     ]);
     const conn = await listingConnection((cursor) => expectDefined(pages.get(cursor), "page"));
 
-    const tools = await conn.listTools();
+    const tools = (await conn.listTools({ timeoutMs: 1000 }))._unsafeUnwrap();
     expect(tools.map((t) => t.name)).toEqual(["a", "b", "c", "d"]);
   });
 
@@ -354,8 +366,22 @@ describe("SdkMcpConnection", () => {
     const page = vi.fn(() => ({ names: ["a"], nextCursor: "again" }));
     const conn = await listingConnection(page);
 
-    await expect(conn.listTools()).rejects.toThrow(/100 pages/);
+    await expect(conn.listTools({ timeoutMs: 1000 })).rejects.toThrow(/100 pages/);
     expect(page).toHaveBeenCalledTimes(100);
+  });
+
+  it("asks for no further page once the caller aborts", async () => {
+    const caller = new AbortController();
+    const page = vi.fn(() => {
+      caller.abort(new Error("cancelled"));
+      return { names: ["a"], nextCursor: "again" };
+    });
+    const conn = await listingConnection(page);
+
+    await expect(conn.listTools({ timeoutMs: 1000, signal: caller.signal })).rejects.toThrow(
+      /cancelled/,
+    );
+    expect(page).toHaveBeenCalledOnce();
   });
 
   it("rejects callTool / listTools after close", async () => {
@@ -365,7 +391,7 @@ describe("SdkMcpConnection", () => {
     await conn.connect();
     await conn.close();
     await expect(conn.callTool("x", {}, { timeoutMs: 1000 })).rejects.toThrow(/closed/);
-    await expect(conn.listTools()).rejects.toThrow(/closed/);
+    await expect(conn.listTools({ timeoutMs: 1000 })).rejects.toThrow(/closed/);
   });
 
   it("calls terminateSession() before close for streamable-http transports", async () => {

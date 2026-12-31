@@ -1,16 +1,32 @@
 /** `/mcp`: MCP server registration and tool approval. */
 
-import { type McpServerStatus, SERVER_NAME_RE } from "../../../../mcp/config.js";
+import { describeToolChange } from "../../../../mcp/approval.js";
+import {
+  isUntrustedStdio,
+  type McpServerStatus,
+  type McpToolPin,
+  SERVER_NAME_RE,
+} from "../../../../mcp/config.js";
+import { describeUntrustedStdio } from "../../../../mcp/errors.js";
+import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
+import { buildMcpToolKeyboard } from "../../../../mcp/tool-keyboard.js";
 import { truncate } from "../../../../util/string.js";
 import type { Transport } from "../../../transport.js";
+import { splitTelegramMessages } from "../message-limit.js";
 import { errorMessage, type TelegramCommandContext } from "./reply.js";
 
 const USAGE =
   "Usage: /mcp [list|add <name> <config-json>|remove <name>|approve <name> [<tool>]|reject <name> <tool>|pending]\n" +
-  '  /mcp add github {"transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":{"kind":"secret","name":"mcp:github:token"}}}\n' +
+  '  /mcp add github {"transport":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":{"kind":"secret","name":"mcp:github:authorization"}}}\n' +
   "  /mcp approve <name>            → connect, snapshot tools (pending), mark server approved\n" +
-  "  /mcp approve <name> <tool>     → flip a single tool to approved (visible to the agent)\n" +
+  "  /mcp approve <name> <tool>     → flip a single tool to approved (visible to the agent); one that changed first shows what did\n" +
   "  /mcp reject <name> <tool>      → mark tool rejected (hidden from the agent)";
+
+/** The most messages a tool's change is shown in. */
+const MAX_CHANGE_MESSAGES = 5;
+
+/** The longest command a reply has room for whole, beside the text around it and the tool's name. */
+const MAX_COMMAND_LENGTH = 1_500;
 
 export async function handleMcp(transport: Transport, ctx: TelegramCommandContext): Promise<void> {
   const handle = String(ctx.from.id);
@@ -53,7 +69,7 @@ async function replyList(
 ): Promise<void> {
   const res = await transport.mcp.listServers(handle);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
   if (res.value.length === 0) {
@@ -64,9 +80,12 @@ async function replyList(
     const transportKind = s.config.transport;
     const enabledMark = s.enabled ? "" : " (disabled)";
     const privateMark = s.private ? " (private)" : "";
+    const trustMark = isUntrustedStdio(s)
+      ? ` (not trusted, so it won't start: \`cogmo mcp trust ${s.name}\`)`
+      : "";
     const counts = `${s.approvedToolCount}/${s.toolCount} tool${s.toolCount === 1 ? "" : "s"} approved`;
     const tail = s.lastError ? ` — last error: ${truncate(s.lastError, 80)}` : "";
-    return `${s.name} [${transportKind}] — ${s.approvalStatus}, ${counts}${privateMark}${enabledMark}${tail}`;
+    return `${s.name} [${transportKind}] — ${s.approvalStatus}, ${counts}${privateMark}${enabledMark}${trustMark}${tail}`;
   });
   // Budget warning: when the total approved-tool count across all enabled
   // servers exceeds the configured cap, `resolveTools` drops the tail
@@ -78,9 +97,14 @@ async function replyList(
   const budget = transport.mcp.toolBudget();
   const budgetNote =
     budget > 0 && approvedTotal > budget
-      ? `\n\n⚠ ${approvedTotal} approved tools exceed budget ${budget} — ${approvedTotal - budget} will be dropped per turn alphabetically. Tighten profile.toolSet globs to pick which tools the agent sees.`
+      ? `\n⚠ ${approvedTotal} approved tools exceed budget ${budget} — ${approvedTotal - budget} will be dropped per turn alphabetically. Tighten profile.toolSet globs to pick which tools the agent sees.`
       : "";
-  await ctx.reply(`MCP servers:\n${lines.join("\n")}${budgetNote}`);
+  await replyLines(ctx, ["MCP servers:", ...lines, budgetNote]);
+}
+
+/** `lines` in as many messages as they take. */
+async function replyLines(ctx: TelegramCommandContext, lines: string[]): Promise<void> {
+  for (const text of splitTelegramMessages(lines)) await ctx.reply(text);
 }
 
 async function replyPending(
@@ -90,7 +114,7 @@ async function replyPending(
 ): Promise<void> {
   const res = await transport.mcp.listServers(handle);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
   const pending = res.value.filter(
@@ -105,9 +129,13 @@ async function replyPending(
       s.toolCount > s.approvedToolCount
         ? ` (${s.toolCount - s.approvedToolCount} tool${s.toolCount - s.approvedToolCount === 1 ? "" : "s"} pending)`
         : "";
-    return `${s.name} — server status: ${s.approvalStatus}${tail}`;
+    const changed =
+      s.changedTools.length === 0
+        ? ""
+        : `\n  changed since you approved: ${s.changedTools.join(", ")} (/mcp approve ${s.name} <tool> shows how)`;
+    return `${s.name} — server status: ${s.approvalStatus}${tail}${changed}`;
   });
-  await ctx.reply(`Pending approvals:\n${lines.join("\n")}`);
+  await replyLines(ctx, ["Pending approvals:", ...lines]);
 }
 
 async function replyAdd(
@@ -127,16 +155,18 @@ async function replyAdd(
   const name = nameMatch[1];
   const json = nameMatch[2];
   if (!SERVER_NAME_RE.test(name)) {
-    await ctx.reply(
+    await replyLines(ctx, [
       `Invalid MCP server name: ${JSON.stringify(name)} — must match ${SERVER_NAME_RE.source} (lowercase, alphanumerics, single underscores between segments).`,
-    );
+    ]);
     return;
   }
   let config: unknown;
   try {
     config = JSON.parse(json);
   } catch (e) {
-    await ctx.reply(`Invalid JSON: ${e instanceof Error ? e.message : String(e)}\n\n${USAGE}`);
+    await replyLines(ctx, [
+      `Invalid JSON: ${e instanceof Error ? e.message : String(e)}\n\n${USAGE}`,
+    ]);
     return;
   }
   const res = await transport.mcp.addServer(handle, {
@@ -145,12 +175,18 @@ async function replyAdd(
     enabled: true,
   });
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
-  await ctx.reply(
+  if (isUntrustedStdio(res.value)) {
+    await replyLines(ctx, [
+      `MCP server "${res.value.name}" added. ${describeUntrustedStdio(res.value.name)}\nThen run /mcp approve ${res.value.name}.`,
+    ]);
+    return;
+  }
+  await replyLines(ctx, [
     `MCP server "${res.value.name}" added (status: ${res.value.approvalStatus}).\nRun /mcp approve ${res.value.name} to connect, snapshot tools, and enable approval.`,
-  );
+  ]);
 }
 
 /** The caller's server named `name`, or `undefined` once the reply says why there is none. */
@@ -162,12 +198,12 @@ async function findServer(
 ): Promise<McpServerStatus | undefined> {
   const lookup = await transport.mcp.listServers(handle);
   if (lookup.isErr()) {
-    await ctx.reply(errorMessage(lookup.error));
+    await replyLines(ctx, [errorMessage(lookup.error)]);
     return undefined;
   }
   const server = lookup.value.find((s) => s.name === name);
   if (!server) {
-    await ctx.reply(`No MCP server named "${name}".`);
+    await replyLines(ctx, [`No MCP server named "${name}".`]);
     return undefined;
   }
   return server;
@@ -187,10 +223,10 @@ async function replyRemove(
   if (!server) return;
   const res = await transport.mcp.removeServer(handle, server.id);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
-  await ctx.reply(`MCP server "${name}" removed.`);
+  await replyLines(ctx, [`MCP server "${name}" removed.`]);
 }
 
 async function replyApprove(
@@ -208,23 +244,64 @@ async function replyApprove(
   if (!server) return;
 
   if (toolName) {
-    const res = await transport.mcp.approveTool(handle, server.id, toolName);
-    if (res.isErr()) {
-      await ctx.reply(errorMessage(res.error));
+    const tool = await transport.mcp.getTool(handle, server.id, toolName);
+    if (tool.isErr()) {
+      await replyLines(ctx, [errorMessage(tool.error)]);
       return;
     }
-    await ctx.reply(`Tool "${name}.${toolName}" approved.`);
+    const { id, schemaHash, approvedSnapshot } = tool.value;
+    const changes =
+      approvedSnapshot === null
+        ? []
+        : describeToolChange(approvedSnapshot, tool.value.schemaSnapshot);
+    if (changes.length > 0) {
+      await replyToolChange(ctx, name, tool.value, changes);
+      return;
+    }
+    const res = await transport.mcp.approveTool(handle, { pinId: id, revision: schemaHash });
+    if (res.isErr()) {
+      await replyLines(ctx, [errorMessage(res.error)]);
+      return;
+    }
+    await replyLines(ctx, [`Tool "${name}.${toolName}" approved.`]);
     return;
   }
 
   const res = await transport.mcp.approveServer(handle, server.id);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
-  await ctx.reply(
+  await replyLines(ctx, [
     `MCP server "${name}" approved.\nTools snapshotted as pending — run /mcp approve ${name} <tool> per tool to surface them to the agent.`,
-  );
+  ]);
+}
+
+/** All that changed in a tool since it was approved, with the button that approves it. */
+async function replyToolChange(
+  ctx: TelegramCommandContext,
+  serverName: string,
+  tool: McpToolPin,
+  changes: ReadonlyArray<string>,
+): Promise<void> {
+  const label = `"${serverName}.${tool.toolName}"`;
+  const messages = splitTelegramMessages([
+    `Tool ${label} changed since you approved it. What follows is the server's own text, which the agent would read:`,
+    ...changes,
+  ]);
+  if (messages.length > MAX_CHANGE_MESSAGES) {
+    const command = reviewToolChangeCommand({ serverName, toolName: tool.toolName });
+    await ctx.reply(
+      command.length > MAX_COMMAND_LENGTH
+        ? `This tool changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. Its name is too long to show here too: on the server, \`cogmo mcp approve\` takes it.`
+        : `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${command}`,
+    );
+    return;
+  }
+  for (const text of messages.slice(0, -1)) await ctx.reply(text);
+  await ctx.reply(messages.at(-1) ?? label, {
+    reply_markup: buildMcpToolKeyboard({ pinId: tool.id, schemaHash: tool.schemaHash }),
+  });
 }
 
 async function replyReject(
@@ -242,8 +319,8 @@ async function replyReject(
   if (!server) return;
   const res = await transport.mcp.rejectTool(handle, server.id, toolName);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
-  await ctx.reply(`Tool "${name}.${toolName}" rejected.`);
+  await replyLines(ctx, [`Tool "${name}.${toolName}" rejected.`]);
 }

@@ -92,6 +92,9 @@ export type TransportError =
   | { code: "mcp_server_name_taken"; name: string }
   | { code: "mcp_invalid_config"; reason: string }
   | { code: "mcp_tool_not_found"; serverId: string; toolName: string }
+  | { code: "mcp_tool_changed"; toolName: string }
+  | { code: "mcp_tool_removed" }
+  | { code: "mcp_untrusted_stdio"; name: string }
   | { code: "mcp_connection_failed"; serverId: string; reason: string }
   | { code: "schedule_not_found"; id: string }
   | { code: "schedule_id_malformed"; id: string }

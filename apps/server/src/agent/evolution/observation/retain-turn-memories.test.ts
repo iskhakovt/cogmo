@@ -165,12 +165,14 @@ describe("retainTurnMemories", () => {
     });
   });
 
-  it.each<{ origin: MemoryOrigin; tags: string[] }>([
+  it.each<{ origin: MemoryOrigin | undefined; tags: string[] }>([
     { origin: { kind: "unclassed" }, tags: ["origin:unclassed"] },
     { origin: { kind: "unknown" }, tags: [] },
+    { origin: undefined, tags: [] },
   ])("tags the origin recorded for the turn: $origin.kind", async ({ origin, tags }) => {
+    const origins = new Map(origin === undefined ? [] : [["cursor-1", origin]]);
     const { store, memory, run } = setup({
-      store: { getTurnOrigins: vi.fn().mockResolvedValue(new Map([["cursor-1", origin]])) },
+      store: { getTurnOrigins: vi.fn().mockResolvedValue(origins) },
     });
 
     await run();

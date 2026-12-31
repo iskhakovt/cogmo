@@ -22,6 +22,7 @@ const MAIL_SERVER: McpServer = {
   enabled: true,
   approvalStatus: "pending",
   private: false,
+  trusted: false,
   lastConnectedAt: null,
   lastError: null,
   createdAt: new Date(0),

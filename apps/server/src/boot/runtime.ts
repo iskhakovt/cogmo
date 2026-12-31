@@ -92,6 +92,8 @@ import {
   createSkillRunReturnedActivities,
   skillRunReturnedFunction,
 } from "../transport/skill-run-returned.js";
+import { tellWithdrawnApprovals } from "../transport/tell-withdrawn-approvals.js";
+import { loggableError } from "../util/loggable-error.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { BootCheckError } from "./checks.js";
 import { codingLeafActivities, createCodingRuntime } from "./coding.js";
@@ -231,7 +233,19 @@ export async function bootstrapRuntime(
   );
   const agentTools = createAgentTools(core, webTools, opts);
   const timing = sessionTiming();
-  const mcpRegistry = await startMcpRegistry(core);
+  // Called from a turn's tool call, so only once the transport below has started.
+  const mcpRegistry = await startMcpRegistry(core, (withdrawn) => {
+    tellWithdrawnApprovals(
+      {
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+        channelActions: transport.channelActions,
+      },
+      withdrawn,
+    ).catch((err: unknown) => {
+      logger.error({ err: loggableError(err) }, "telling of changed MCP tools failed");
+    });
+  });
   const triggers = createConversationTriggers(core, publisher, agentTools);
 
   // The cutover's re-arm, under the bootstrap lock, before the relay and the

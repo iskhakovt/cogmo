@@ -31,6 +31,31 @@ export function packTelegramMessages(lines: readonly string[]): string[] {
 }
 
 /**
+ * `lines` as {@link packTelegramMessages} packs them, but with a line over the
+ * cap broken across messages, so that nothing is left out.
+ */
+export function splitTelegramMessages(lines: readonly string[]): string[] {
+  return packTelegramMessages(
+    lines.flatMap((line) =>
+      line.length <= TELEGRAM_MAX_MESSAGE_LENGTH ? [line] : breakLine(line),
+    ),
+  );
+}
+
+/** `line` in pieces as long as the cap allows, none of which ends inside a character. */
+function breakLine(line: string): string[] {
+  const pieces: string[] = [];
+  for (let start = 0; start < line.length; ) {
+    const cap = start + TELEGRAM_MAX_MESSAGE_LENGTH;
+    const splitsPair = cap < line.length && (line.codePointAt(cap - 1) ?? 0) > 0xffff;
+    const end = splitsPair ? cap - 1 : cap;
+    pieces.push(line.slice(start, end));
+    start = end;
+  }
+  return pieces;
+}
+
+/**
  * `text` as Telegram accepts it in one message: unchanged when it fits, else
  * cut to the cap with an ellipsis. For a message whose facts also live in the
  * database (a deploy outcome), a shortened message beats a refused send.

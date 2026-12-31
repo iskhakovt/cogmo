@@ -1,5 +1,5 @@
 /**
- * The `0145_turn_origins` migration marks the memories waiting to be classified
+ * The `0146_turn_origins` migration marks the memories waiting to be classified
  * as of unknown origin: the class their profile has now may not be the one they
  * were staged under. Runs the committed file over rows in the shape before it.
  */
@@ -13,7 +13,7 @@ import { applyFirstMigrations, migrationIndex } from "../test/pending-migration.
 import type { Database } from "./index.js";
 import * as schema from "./schemas.js";
 
-const BEFORE = migrationIndex("0145_turn_origins");
+const BEFORE = migrationIndex("0146_turn_origins");
 
 let client: PGlite;
 let db: Database;
@@ -28,7 +28,7 @@ afterEach(async () => {
   await client.close();
 });
 
-describe("migration 0145", { timeout: 30_000 }, () => {
+describe("migration 0146", { timeout: 30_000 }, () => {
   it("takes no waiting memory's origin from the class its profile has now", async () => {
     await db.execute(sql`
       WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id),
