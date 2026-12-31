@@ -159,7 +159,7 @@ Constraints every sub-agent brief must carry, and how to run several without the
 
 ## Working with Tools
 
-- **IMPORTANT: Research the documented approach first.** Before implementing anything that involves infrastructure, library integration, testing patterns, or deployment — search for the official docs and best practices. If you catch yourself iterating through trial and error, stop and look up how the tool was designed to be used.
+- **IMPORTANT: Research the documented approach first.** Before implementing anything that involves infrastructure, library integration, testing patterns, or deployment — search for the official docs and best practices. If you catch yourself iterating through trial and error, stop and look up the tool's intended use.
 - **Check versions** — before adding a dependency, check the latest version on the registry and read the official setup/migration guide. Don't assume versions or config from memory — they go stale and may not exist. Verify the version you pin exists upstream. Check both the latest release and the latest LTS; if they differ, ask the user which to use.
 - **Verify runtime compatibility** — when a pinned tool has runtime requirements (engine fields, etc.), check that the execution environment provides what it needs. Don't assume CI runners, dev machines, or base images have a compatible runtime by default.
 - **Review existing tools** — before committing to a bespoke implementation, check if a maintained library or built-in feature covers the use case. Prefer battle-tested solutions.
@@ -169,13 +169,13 @@ Constraints every sub-agent brief must carry, and how to run several without the
 - Adding/updating dev dependencies, editing existing files, running tests — go ahead.
 - Adding a new **runtime dependency** — discuss first (affects deployment size and RAM).
 - Changing architecture patterns or data model — discuss first.
-- **Scope the domain before implementing.** Walk through real use cases: what are the entities, how do they relate, what changes independently? Two things with different lifecycles and different consumers are separate concerns, even when they arrive together: what the user said is conversation history, how it was delivered is transport.
+- **Scope the domain before implementing.** Walk through real use cases: what are the entities, how do they relate, what changes independently? Two things that change at different rates or serve different consumers are separate concerns, even when they arrive together: what the user said is conversation history, how it was delivered is transport.
 
 ## Verification
 
 After making changes, run: `pnpm typecheck && pnpm lint && pnpm test`
 
-**Conformance review:** the `cogmo-review` skill checks a change against these rules (idioms, architecture, state machines, Temporal, data, tests, bookkeeping) with `cogmo-review code <PR | branch | range>`, and a design doc against [state-machines.md](.agents/rules/state-machines.md) with `cogmo-review design <path>`. Its checklist is [reviewer.md](.agents/skills/cogmo-review/reviewer.md); Claude Code runs it in the read-only `cogmo-reviewer` agent. Run it before opening a PR and before approving a design, alongside a bug review (`/code-review` in Claude Code). A reviewer always finds something. When a round finds only rarer cases in the mechanism the last one fixed, don't add another guard: simplify the mechanism so the case can't arise, or accept it under Design Philosophy → Refine before you add.
+**Conformance review:** the `cogmo-review` skill checks a change against these rules (idioms, architecture, state machines, Temporal, data, tests, bookkeeping) with `cogmo-review code <PR | branch | range>`, and a design doc against [state-machines.md](.agents/rules/state-machines.md) with `cogmo-review design <path>`. Its checklist is [reviewer.md](.agents/skills/cogmo-review/reviewer.md); Claude Code runs it in the read-only `cogmo-reviewer` agent. Run it before opening a PR and before approving a design, alongside a bug review (`/code-review` in Claude Code). When a round finds only rarer cases in the mechanism the last one fixed, simplify the mechanism so they can't arise, or accept them under Design Philosophy → Refine before you add. Add another guard only for a case that rule never accepts.
 
 **Bug fixes: verify-then-act.** Prove the symptom (failing test or repro steps), identify root cause, propose fix, write a regression test. No shotgun debugging.
 
@@ -184,8 +184,8 @@ After making changes, run: `pnpm typecheck && pnpm lint && pnpm test`
 - **Refine before you add.** The default change extends a row, column, rule or function that exists.
   - **Size it before building.** How often does the problem occur, over how much data, and what would the owner do by hand instead? The design answers in orders of magnitude (the repo is public) and estimates the lines of code. When the build passes twice the estimate, or wording such as "never" or "provably" forces a large build for a small benefit, stop and show the size beside a small alternative.
   - **Try what exists.** Derive the value from rows already written, or put a column on the row whose life it shares. For each new table, enum, workflow, store or command, the design says in one sentence what breaks without it; if nothing does, leave it out.
-  - **Accept a rare case** and document it when it is visible once it happens and repairable by a rerun, by hand or from a backup. Never accept one that exposes data, loses it silently or repeats an effect outside Cogmo.
-  - **Refining is not hacking.** A refinement removes the cause and leaves every field one meaning. Hiding the symptom, giving a field a second meaning or leaving a state nobody can query is a hack; there the new concept is the smaller answer.
+  - **Accept a rare case** and document it when it is visible once it happens and repairable by a rerun, by hand or from a backup. Never accept one that exposes data, loses it silently or adds a repeated outside effect no design already accepts.
+  - **Refining is not hacking.** A refinement removes the cause and leaves every field one meaning. Hiding the symptom, giving a field a second meaning or leaving a state nobody can query is a hack; there a new concept can be right.
 - **Event decoupling** — components communicate via events sent through the publisher, not direct imports. The turn emits `response/ready`; the idle timer, whose firing starts the Observer, listens independently. A channel is an adapter behind the delivery router, so adding one never touches the turn.
 - **Domain owns logic, infra owns wiring** — workflows are controllers: receive an event, call domain use cases as activities, emit events. Use cases are plain functions over injected deps, testable without Temporal, and emit through the `EventPublisher` port (design/architecture.md → Orchestration Coupling).
 - **Design for pluggability** — prompts, tools, LLM providers, and channels each have an explicit interface (`LlmProvider`, `Service`, `Adapter`, `Transport`, etc.) that defines the plugin contract. All code depends on these interfaces, never on concrete implementations. Today they're in-process; in the future they become the boundary for external plugins (WASM, MCP, containers). Every new extension point must define its interface first. See `design/integrations.md`.
@@ -197,7 +197,7 @@ Transactions, UUIDv7 PKs, NOT NULL by default, JSONB+Zod, migrations from `pnpm 
 
 ## State Machines
 
-Anything with a lifecycle is an explicit state machine: a durable unit, a `pgEnum` status, a transition table and a failure-mode table in the design before code; conditional-UPDATE transitions, exhaustive matching and `Result` errors in the code. See [.agents/rules/state-machines.md](.agents/rules/state-machines.md).
+A unit that waits for someone or can stop halfway is an explicit state machine: a durable unit, a `pgEnum` status, a transition table and a failure-mode table in the design before code; conditional-UPDATE transitions, exhaustive matching and `Result` errors in the code. See [.agents/rules/state-machines.md](.agents/rules/state-machines.md).
 
 ## Temporal
 

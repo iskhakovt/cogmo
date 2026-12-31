@@ -1,6 +1,6 @@
 # State Machines
 
-A unit that waits for someone or can stop halfway — a task, a run, a turn under observation, an approval — is an explicit state machine. No transaction spans Postgres, Hindsight, an LLM and Temporal's history, so every crash point leaves the work in *some* state. Name all of those states up front; one nobody named grows later as a boolean or a string outcome. A fact written once is a column, and work that is safe to rerun from the start needs no states of its own.
+A unit that waits for someone or can stop halfway — a task, a run, a turn under observation, an approval — is an explicit state machine. No transaction spans Postgres, Hindsight, an LLM and Temporal's history, so every crash point leaves the work in *some* state. Name all of those states up front; one nobody named grows later as a boolean or a string outcome. A fact written once is a column. Work needs no states only if an interruption leaves nothing owed, decided or visible, so that a rerun from the start is enough.
 
 ## Design before code
 
@@ -9,7 +9,7 @@ The design doc carries, before any implementation:
 - **The unit and its durable id.** Every write is keyed on it. A unit whose bounds can shift on a re-plan (a token-budget chunk, "the next N messages") has no identity, and nothing keyed on it survives a retry.
 - **The states**, as a `pgEnum`, with a diagram.
 - **A transition table**: each legal transition, its guard, and its writes. Transitions not in the table are illegal.
-- **A failure-mode table**: every crash point (inside an activity before Temporal records its result, between two writes, an activity out of attempts, a second run of the function, a workflow in flight across a deploy, two runs at once) × the state it leaves × why that state is safe, or that it is an accepted rare case (AGENTS.md → Refine before you add). A row needn't end in code.
+- **A failure-mode table**: every crash point (inside an activity before Temporal records its result, between two writes, an activity out of attempts, a second run of the function, a workflow in flight across a deploy, two runs at once) × the state it leaves × why that state is safe, or that it is an accepted rare case (AGENTS.md → Refine before you add).
 
 `[proposed]` until that review passes.
 

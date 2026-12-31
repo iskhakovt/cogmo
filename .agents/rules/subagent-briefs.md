@@ -11,10 +11,10 @@ absence cost real work in this repo.
   changing anything. If it does not, change nothing and report the evidence."
   Roughly one finding in five does not survive contact with the code, and an
   agent told only to fix will fix something that was never broken.
-- **Give the problem and its scale, not the guarantee.** Say what goes wrong, how
-  often and over how much data, how often the fix will run, and what the owner
-  would do by hand. Name a size at which the agent stops and reports. "Provably",
-  "nothing may be lost" or a prescribed mechanism buys a large build.
+- **Give the problem and its scale.** Say what goes wrong, how often and over how
+  much data, how often the fix will run, and what the owner would do by hand.
+  Name a size at which the agent stops and reports. State what must hold, such as
+  who may read what, but no mechanism and no guarantee beyond the problem's worth.
 - **Red before green.** "Add a regression test, and state explicitly that you
   confirmed it fails before your change and passes after." The single strongest
   predictor of a sub-agent's work landing without rework.
@@ -50,8 +50,7 @@ absence cost real work in this repo.
 
 A sub-agent's conclusion is evidence, not a verdict. Check the load-bearing
 claim yourself before acting on it, especially one that contradicts something
-already shipped: a report can be right about a mechanism and wrong about its
-consequence.
+already shipped.
 
 Before opening a PR, run the conformance review on it alongside a bug review;
 before approving a design, run the design review ([AGENTS.md](../../AGENTS.md)
