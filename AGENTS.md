@@ -26,6 +26,7 @@ Read `design/` for the full picture. Key docs:
 |-|-|
 | [overview.md](design/overview.md) | Vision, constraints, glossary |
 | [architecture.md](design/architecture.md) | Topology, data flow, component map |
+| [boundaries.md](design/boundaries.md) | Which code may import which, who owns a rule, the direction check, and the steps that get there |
 | [memory.md](design/memory.md) | Hindsight, 4 networks, Observer extraction, retrieval |
 | [evolution.md](design/evolution.md) | 6-stage self-evolution ladder, safety patterns |
 | [observation.md](design/observation.md) | Observer by turn — turn unit, per-turn state machine, failure modes, backfill, rollout |

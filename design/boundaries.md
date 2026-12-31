@@ -1,0 +1,89 @@
+# Boundaries
+
+Which code may import which, which feature owns a rule, and the steps that get there. Steps A to H are `[confirmed]`. Steps I to Q are `[proposed]`: the owner looks again after H. `todo.md` lists what isn't built. Paths are relative to `apps/server/src/`.
+
+## The answer `[confirmed]`
+
+Cogmo has the outer half of an onion architecture. Its use cases receive storage, models and channels as interfaces, and each outside library stays in its adapter. The inner half, domain objects with a repository and a mapping per table, is not built: every repository would have one implementation, and it would hide the shared database transaction that crash recovery and "a notice is never sent twice" rest on.
+
+Three things are missing, and the steps below add them. Every feature stays.
+
+- **A checked direction.** CI refuses an import that points outwards.
+- **Rules with their feature.** Some rules sit in the code that receives a command, so a second caller has to copy them. Each moves to the feature that owns it when a second caller exists.
+- **Borders between features.** Most tangles are between two features, where direction doesn't help. Two rules do:
+  - Whoever does a piece of work doesn't know who asked for it. It tells the asker when it ends, and is steered only through what it offers.
+  - Each fact and each rule has one owner. Others ask the owner; they don't read its tables or keep a copy.
+
+## Rings `[confirmed]`
+
+| Ring | What | Rule |
+|-|-|-|
+| Features | `agent/`, `skills/`, `mcp/`, `secrets/`, `voice/`, `liveness/`, `serve/`, and the sessions, arrivals and delivery records under `transport/` | A use case owns its transaction and states what it needs as narrow interfaces. Decisions inside it work on values. It imports no entry point and no adapter code, only their types. |
+| Adapters and entry points | Stores (`*/store/`), the SDK files in `llm/`, `memory/`, `sandbox/`, `db/`, `temporal/`, `transport/adapters/`, `connector/`, `web/`, `cli/`, `setup/` | They import inwards. An entry point resolves who is calling, calls a use case and maps the error. It holds no rule. |
+| Wiring | `boot/`, `main.ts`, `db/schemas.ts`, `temporal/workflows.ts` | Exempt. |
+
+Some couplings are kept on purpose:
+
+| Exception | Why |
+|-|-|
+| Workflows sit beside their use cases; the use cases don't know the engine | Replay, signals and retries are the behaviour, and a neutral layer would not make the engine cheap to replace ([architecture.md](architecture.md) → Orchestration Coupling). |
+| Use cases pass the transaction `tx` on and never call it | One snapshot, one lock order, and one commit for a reply, its deliveries, its owed event and its stage. |
+| Drizzle rows are the domain's shapes, and stores join across modules | No mapper per table. Keyed inserts and their retry are Postgres contracts. |
+| `llm/`'s message blocks, Zod, ts-pattern, Remeda, neverthrow, logging and metrics are used everywhere | They are shared vocabulary; a second format would be translated at every border. |
+| `sandbox/` is one adapter module | Its rules are Docker's API. Limits and approvals stay with the features. |
+
+## The check `[confirmed]`
+
+dependency-cruiser runs in CI beside the other linters, with four rules:
+
+1. No import loops at runtime.
+2. `drizzle-orm` only in stores and `db/`, and each vendor library only in its adapter.
+3. No feature imports `cli/`, `setup/`, `web/`, `boot/` or `transport/adapters/`.
+4. Only stores, of any module, and the migration barrel import a schema file's values.
+
+A generated baseline records the violations that exist, so only new ones fail. It keeps the Drizzle uses outside stores that have a reason, such as checks that run before migration.
+
+The check doesn't cover type-only imports, one feature importing another, `agent/` importing `transport/` (until step P), adapters importing features (until step J), or whether a caller applies a rule, which only tests show. The workflow bundle and replay tests cover Temporal.
+
+## Steps A to H `[confirmed]`
+
+Nothing changes for the owner except in F. A step stops when its last column comes true.
+
+| Step | What it means | Size | Needs | Stops if |
+|-|-|-|-|-|
+| **A. Direction check** | [The check](#the-check-confirmed) runs in CI with its baseline. | small | — | the baseline changes without a code change |
+| **B. One guard for a private conversation** | Reading a conversation's history, naming it and resuming it share one check that the caller owns it and that it is private, tested as owner, stranger and group. | small | — | an error code would have to change |
+| **C. Cheap direction breaks** | Provider key checks leave `setup/`. MCP answers which servers name a secret, so `secrets/` doesn't read MCP's configuration. The model and voice resolvers ask for the few store methods they call. | 2 × small | A | — |
+| **D. Five doubles** | Five things recorded or decided twice become one each ([below](#the-five-doubles-of-step-d)). | 4 × small, 1 × medium | — | see below |
+| **E. Sessions own "the chat used last"** | Scheduled messages and skill results ask sessions where to go, and each channel answers "can somebody read this now?" for itself. The choice, its locks and the dispatch stay in one transaction. A pipeline's start keeps its own rule. | medium | — | schedules still need a second answer |
+| **F. One schedule** | Scheduled skills move onto the scheduler that fires prompts ([scheduling.md](scheduling.md#skills-on-this-scheduler-proposed)). A late skill then fires its latest slot, as a prompt does. | medium | E | — |
+| **G. The label travels** | Everything derived from a labelled source carries the source's label, and a missing label stays hidden in memory. Tested after the real writers ([access-labels.md](../.agents/rules/access-labels.md)). No central service. | medium | B | a derivative can't carry a label |
+| **H. Learning runs one way** | The Observer holds its own inbox, and a steering rule names the turn that contradicted it. Today each points at the other. | small | — | — |
+
+### The five doubles of step D
+
+None depends on another. Those that change a table land one after the other.
+
+| Double | After | Stops if |
+|-|-|-|
+| A channel's wildcard identity is a null handle and also an `is_wildcard` flag | The null handle alone | any handle resolves differently |
+| A coding task's worktree, session, container and plan have unconditional setters beside the writer that checks the run owns the task | The checked writer alone | a real writer has no claim |
+| A conversation's name is a row in a one-to-one `aliases` table | A nullable column on `conversations`, unique per user | a rename delays a running turn |
+| What a model call's outcome means for the turn is decided once for a first return and again for a retry that reads the stored row | One set of rules for both | call order, retry class, degradation or an activity's result changes, since open workflow histories replay over it |
+| Task-owned Docker networks and volumes have a table, a status enum and a store path each | One table with a kind. Uniqueness and clean-up rules stay per kind | keys collide, or crash recovery changes |
+
+## Steps I to Q `[proposed]`
+
+| Step | What it means | Size | Needs | Stops if |
+|-|-|-|-|-|
+| **I. Notice** | A text Cogmo itself puts into a chat is one thing. It is claimed before it is sent, and an unknown outcome is recorded as lost and not resent. Coding failures then reach the agent, as skill results do. Replies keep their retries and can still repeat after a crash. | medium | — | — |
+| **J. Decision** | A question to the owner is shown and answered one way in every channel, first with plan approval decided in coding, then in the browser per feature. Questions derive from existing rows, the exact version is rechecked before the effect, and a repeated tap still records the owed event with the first stamp. Trusting a program stays on the command line. | medium, then small each | I | a preview can't be rebuilt exactly |
+| **K. Work tells whoever asked** | Coding tasks and skill approvals report to their asker. Coding loses its skill cases, and a draft no longer operates its task from inside. | large | J | — |
+| **L. The network gate's query** | The query that decides whether a skill run may use the network moves to the run's store. It is still asked once per request. | small | — | — |
+| **M. Tool sources** | Every source of tools offers them the same way, and the turn stops building other features' services. | medium | — | — |
+| **N. A turn doesn't know who asked** | The turn offers one hook, called inside its commit, and the pipeline implements it: first for completion, then failure, then preparation. A retry after a lost result reads the committed stage verdict through the same hook and advances nothing. The stored source stays, to limit tools. | 3 × medium | F, M | after completion, a stage change still edits chat code; the rest then stays as it is |
+| **O. Waiting and resending** | The turn owns whether an arrival still waits. Then a resend reads the stored reply. | 2 × medium | N | stored messages lose content that a replay rebuilds |
+| **P. Messages have one home** | Sessions, arrivals and delivery records leave the channels' store: first the files, then the behaviour. | medium, large | N, O | — |
+| **Q. The rest** | Each feature re-arms its own open work after a rebuild. Direct clients and connectors share one client registry, and the browser stops hosting Direct and health. A command is defined once, on the plan of [operator-facade.md](operator-facade.md), and so works on more surfaces. | medium, small, large | K, N, P | — |
+
+Registering a provider account once for text, images and speech waits until one credential has to serve several kinds.
