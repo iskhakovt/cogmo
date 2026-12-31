@@ -13,7 +13,7 @@ import { bootstrapSkillsRepo, SKILLS_CODING_REPO_NAME } from "../../skills/repo.
 import type { SkillRunner } from "../../skills/runner.js";
 import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { expectOk } from "../../test/assertions.js";
-import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
+import { parkCodingTaskAt, writeAsPlanRun } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { FIXTURE_DEPLOY_ID, liveRegisterResult } from "../../test/skills-fixtures.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -118,13 +118,13 @@ async function seedRepoAndTask(
   const branch = `${draftId === undefined ? "cogmo" : "draft"}/${task.id}`;
   if (opts.withWorktreeAssignment !== false) {
     await parkCodingTaskAt(tx, store, task.id, "planning");
-    await tx((trx) =>
-      store.setTaskWorktreeAssignment(trx, task.id, {
+    await writeAsPlanRun(tx, store, task.id, {
+      worktreeAssignment: {
         type: "host-path",
         branch,
         worktreePath: `/worktrees/skills/${task.id}`,
-      }),
-    );
+      },
+    });
   }
   return { taskId: task.id, branch };
 }
@@ -517,13 +517,13 @@ describe("autoRegisterSkill", () => {
       const { taskId } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME);
       // Names a user's task never gets: `main` would clobber the bare repo's,
       // and a draft's stays off whatever source its row reads.
-      await tx((trx) =>
-        store.setTaskWorktreeAssignment(trx, taskId, {
+      await writeAsPlanRun(tx, store, taskId, {
+        worktreeAssignment: {
           type: "host-path",
           branch,
           worktreePath: `/worktrees/skills/${taskId}`,
-        }),
-      );
+        },
+      });
       const skillRunner = mock<SkillRunner>();
       const result = await autoRegisterSkill(
         {

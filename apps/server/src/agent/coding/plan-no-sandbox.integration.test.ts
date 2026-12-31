@@ -20,7 +20,7 @@ import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { type FlowHarness, startFlowHarness, until } from "../../temporal/test/harness.js";
 import { expectOk } from "../../test/assertions.js";
-import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
+import { parkCodingTaskAt, writeAsPlanRun } from "../../test/coding-fixtures.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import { DrizzleCodingStore } from "./store/index.js";
@@ -124,15 +124,15 @@ describe("codingPlanWorkflow with no coding sandbox", () => {
 describe("codingExecuteWorkflow with no coding sandbox", () => {
   it("fails an approved task at its first sandbox activity, and the exit still sends the notice", async () => {
     const taskId = await queuedTask();
-    await parkCodingTaskAt(runInTx, store, taskId, "awaiting_approval");
-    await runInTx(async (tx) => {
-      await store.setTaskSessionId(tx, taskId, "sess-1");
-      await store.setTaskWorktreeAssignment(tx, taskId, {
+    await writeAsPlanRun(runInTx, store, taskId, {
+      sessionId: "sess-1",
+      worktreeAssignment: {
         type: "host-path",
         branch: `cogmo/${taskId}`,
         worktreePath: `/wt/${taskId}`,
-      });
+      },
     });
+    await parkCodingTaskAt(runInTx, store, taskId, "awaiting_approval");
     const approved = await runInTx((tx) => store.approvePlanIfPending(tx, taskId, new Date()));
     expect(approved.kind).toBe("approved");
     const event = buildCodingTaskPlanApprovedEvent({
