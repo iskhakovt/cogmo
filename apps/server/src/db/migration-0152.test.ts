@@ -1,121 +1,104 @@
 /**
- * The `0152_sandbox_objects` migration moves the `networks` and `volumes` rows
- * into one table. Runs the committed file over rows in the shape before it.
+ * The `0152_schedules` migration moves when a scheduled task fires to a
+ * `schedules` row of its own. Runs the committed files over the tables release
+ * 4.0.1 leaves, with a row in each state they hold.
  */
 
 import { PGlite } from "@electric-sql/pglite";
-import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { z } from "zod";
-import { DrizzleSandboxStore } from "../sandbox/store/index.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { DrizzleAgentStore } from "../agent/store/index.js";
 import { applyFirstMigrations, migrationIndex } from "../test/pending-migration.js";
-import { executeRowsSchema } from "./helpers.js";
-import type { Database } from "./index.js";
+import { transactor } from "./index.js";
 import * as schema from "./schemas.js";
-import { transactor } from "./transactor.js";
 
-const BEFORE = migrationIndex("0152_sandbox_objects");
-const TASK_ID = "019d0000-0000-7000-8000-000000000001";
-const IdRows = executeRowsSchema(z.object({ id: z.string() }));
+const RELEASED = migrationIndex("0149_observation_rejected") + 1;
+const AFTER = migrationIndex("0152_schedules") + 1;
+
+const DAILY = "01900000-0000-7000-8000-000000000001";
+const SENT = "01900000-0000-7000-8000-000000000002";
+const SLOT = new Date("2026-06-02T08:00:00Z");
 
 let client: PGlite;
-let db: Database;
 
 beforeEach(async () => {
   client = new PGlite();
-  await applyFirstMigrations(client, BEFORE);
-  db = drizzle({ client, schema });
+  await applyFirstMigrations(client, RELEASED);
+  await client.exec(`
+    WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id),
+    p AS (
+      INSERT INTO profiles (name, base_prompt, model, tool_set)
+      VALUES ('main', '', 'm', '{}') RETURNING id
+    )
+    INSERT INTO scheduled_tasks
+      (id, user_id, profile_id, origin, kind, cron, timezone, prompt, next_run_at, last_run_at,
+       last_dispatched_for, enabled, lateness, source, idempotency_key, created_at)
+    SELECT r.id::uuid, u.id, p.id, r.origin, r.kind::schedule_kind, r.cron, r.timezone, r.prompt,
+      r.next_run_at::timestamptz, r.last_run_at::timestamptz, r.last_dispatched_for::timestamptz,
+      r.enabled, r.lateness::jsonb, 'agent', r.key, '2026-05-01T00:00:00Z'
+    FROM u, p, (VALUES
+      ('${DAILY}', 'origin:unclassed', 'recurring', '0 9 * * *', 'Europe/London', 'stretch',
+       '2026-06-03T08:00:00Z', '2026-06-02T08:00:00Z', '2026-06-01T08:00:00Z', true,
+       '{"kind":"grace","seconds":600}', NULL),
+      ('${SENT}', NULL, 'one_off', NULL, 'UTC', 'call',
+       '2026-05-20T08:00:00Z', '2026-05-20T08:00:00Z', '2026-05-20T08:00:00Z', false,
+       '{"kind":"none"}', 'call:1')
+    ) AS r (id, origin, kind, cron, timezone, prompt, next_run_at, last_run_at,
+      last_dispatched_for, enabled, lateness, key);
+    INSERT INTO scheduled_task_fires
+      (task_id, scheduled_for, missed_slots, status, expires_at, skip_reason, resolved_at)
+    VALUES
+      ('${DAILY}', '2026-06-02T08:00:00Z', 3, 'owed', '2026-06-02T08:10:00Z', NULL, NULL),
+      ('${DAILY}', '2026-06-01T08:00:00Z', 0, 'dispatched', NULL, NULL, '2026-06-01T08:01:00Z'),
+      ('${DAILY}', '2026-05-31T08:00:00Z', 0, 'skipped', NULL, 'superseded', '2026-06-01T08:02:00Z'),
+      ('${SENT}', '2026-05-20T08:00:00Z', 0, 'dispatched', NULL, NULL, '2026-05-20T08:01:00Z');
+  `);
 }, 60_000);
 
 afterEach(async () => {
   await client.close();
 });
 
-async function insertedId(query: ReturnType<typeof sql>): Promise<string> {
-  const [row] = IdRows.parse(await db.execute(query));
-  if (row === undefined) throw new Error("nothing inserted");
-  return row.id;
-}
+const rows = async (query: string) => (await client.query(query)).rows;
 
-/** A task's container, and in each table a live row, a reaped one, and a name both hold. */
-async function seed() {
-  const serve = await insertedId(sql`INSERT INTO serve_instances DEFAULT VALUES RETURNING id`);
-  const instance = await insertedId(sql`
-    INSERT INTO cogmo_instances (host, pid, serve_instance_id)
-    VALUES ('h', 1, ${serve}) RETURNING id
-  `);
-  const container = await insertedId(sql`
-    INSERT INTO containers
-      (docker_id, root_task_id, depth, image, runtime, labels, resource_limits, status,
-       ttl_expires_at, instance_id)
-    VALUES ('c', ${TASK_ID}, 0, 'devbase', 'runc', '{}',
-      '{"cpus":1,"memory_bytes":1073741824,"pids":64}', 'running', now(), ${instance})
-    RETURNING id
-  `);
-  for (const table of [sql`networks`, sql`volumes`]) {
-    await db.execute(sql`
-      INSERT INTO ${table}
-        (docker_id, parent_id, root_task_id, depth, labels, status, reaped_reason,
-         ttl_expires_at, instance_id, created_at)
-      VALUES
-        ('live', ${container}, ${TASK_ID}, 1, '{"cogmo.managed":"true"}', 'created', NULL,
-         '2026-12-01T00:00:00Z', ${instance}, '2026-11-01T00:00:00Z'),
-        ('gone', ${container}, ${TASK_ID}, 1, '{}', 'reaped', 'cascade',
-         '2026-12-02T00:00:00Z', ${instance}, '2026-11-02T00:00:00Z')
-    `);
-  }
-  // A volume's name, used again after its first volume went.
-  await db.execute(sql`
-    INSERT INTO volumes
-      (docker_id, root_task_id, depth, labels, status, reaped_reason, ttl_expires_at, instance_id)
-    VALUES ('live', ${TASK_ID}, 1, '{}', 'reaped', 'superseded', now(), ${instance})
-  `);
-  return { instance };
-}
+it("keeps every task, its schedule and its fires", async () => {
+  const tasks = await rows("SELECT * FROM scheduled_tasks ORDER BY id");
+  const fires = await rows("SELECT * FROM scheduled_task_fires ORDER BY id");
+  expect(tasks).toHaveLength(2);
 
-async function rows(from: string): Promise<unknown[]> {
-  return (await client.query(`SELECT to_jsonb(r) AS row FROM ${from} r ORDER BY id`)).rows;
-}
+  await applyFirstMigrations(client, AFTER);
 
-describe("the sandbox_objects migration", { timeout: 30_000 }, () => {
-  it("keeps every row with its id, lineage, status and reason", async () => {
-    const { instance } = await seed();
-    const networks = await rows("networks");
-    const volumes = await rows("volumes");
+  expect(
+    await rows(`
+      SELECT t.id, t.user_id, t.profile_id, t.origin, t.prompt, t.source, t.idempotency_key,
+        t.created_at, s.kind, s.cron, s.timezone, s.next_run_at, s.last_run_at,
+        s.last_dispatched_for, s.enabled, s.lateness
+      FROM scheduled_tasks t JOIN schedules s ON s.id = t.schedule_id ORDER BY t.id`),
+  ).toEqual(tasks);
+  expect(
+    await rows(`
+      SELECT f.id, t.id AS task_id, f.scheduled_for, f.missed_slots, f.status, f.expires_at,
+        f.skip_reason, f.resolved_at, f.created_at
+      FROM schedule_fires f JOIN scheduled_tasks t ON t.schedule_id = f.schedule_id ORDER BY f.id`),
+  ).toEqual(fires);
+}, 30_000);
 
-    await applyFirstMigrations(client, BEFORE + 1);
+it("leaves the owed fire to its task's admission, and the task to the tick", async () => {
+  await applyFirstMigrations(client, AFTER);
+  const runInTx = transactor(drizzle({ client, schema }));
+  const store = new DrizzleAgentStore();
 
-    const moved = (kind: string) =>
-      rows(
-        `(SELECT id, docker_id, parent_id, root_task_id, depth, labels, status, reaped_reason,
-           ttl_expires_at, instance_id, created_at FROM sandbox_objects WHERE kind = '${kind}')`,
-      );
-    expect(await moved("network")).toEqual(networks);
-    expect(await moved("volume")).toEqual(volumes);
-
-    const store = new DrizzleSandboxStore();
-    await transactor(db)(async (tx) => {
-      expect((await store.listNetworksForInstance(tx, instance)).length).toBe(2);
-      expect((await store.listVolumesForInstance(tx, instance)).length).toBe(3);
-      const live = await store.getVolumeByDockerId(tx, "live");
-      expect(live).toMatchObject({ status: "created", reapedReason: null });
-    });
+  const { fire, due } = await runInTx(async (tx) => {
+    const task = await store.lockScheduledTask(tx, DAILY);
+    return {
+      fire: await store.findFire(tx, task?.scheduleId ?? "", SLOT),
+      due: await store.lockDueScheduledTasks(tx, {
+        now: new Date("2026-06-03T08:00:00Z"),
+        limit: 10,
+      }),
+    };
   });
 
-  it("still refuses a network id ever used, and a volume name in use", async () => {
-    const { instance } = await seed();
-
-    await applyFirstMigrations(client, BEFORE + 1);
-
-    const insert = (kind: string, dockerId: string) =>
-      db.execute(sql`
-        INSERT INTO sandbox_objects
-          (kind, docker_id, root_task_id, depth, labels, status, ttl_expires_at, instance_id)
-        VALUES (${kind}, ${dockerId}, ${TASK_ID}, 1, '{}', 'created', now(), ${instance})
-      `);
-    await expect(insert("network", "gone")).rejects.toMatchObject({ cause: { code: "23505" } });
-    await expect(insert("volume", "live")).rejects.toMatchObject({ cause: { code: "23505" } });
-    await insert("volume", "gone");
-  });
-});
+  expect(fire).toMatchObject({ status: "owed", missedSlots: 3 });
+  expect(due.map((task) => task.id)).toEqual([DAILY]);
+}, 30_000);

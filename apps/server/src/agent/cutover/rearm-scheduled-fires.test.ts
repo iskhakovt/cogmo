@@ -35,7 +35,8 @@ describe("rearmScheduledFires", () => {
     const owed = await work.owedFire(conv, SLOT);
     const dispatched = await work.owedFire(conv, SLOT);
     await tx(async (trx) => {
-      const fire = await work.agentStore.findFire(trx, dispatched, SLOT);
+      const task = expectDefined(await work.agentStore.getScheduledTask(trx, dispatched), "task");
+      const fire = await work.agentStore.findFire(trx, task.scheduleId, SLOT);
       await work.agentStore.claimFire(trx, expectDefined(fire, "fire").id, new Date());
     });
 

@@ -7,7 +7,7 @@
 
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { AgentStore, ScheduledTaskFireSkipReason } from "../store/index.js";
+import type { AgentStore, ScheduleFireSkipReason } from "../store/index.js";
 
 export interface DiscardScheduledFireDeps {
   runInTx: Transactor;
@@ -19,7 +19,7 @@ export type DiscardOutcome =
   | { kind: "discarded" }
   /** Resolved before the discard: nothing written, nothing cancelled. */
   | { kind: "dispatched" }
-  | { kind: "skipped"; reason: ScheduledTaskFireSkipReason }
+  | { kind: "skipped"; reason: ScheduleFireSkipReason }
   | { kind: "not_found" };
 
 export async function discardScheduledFire(

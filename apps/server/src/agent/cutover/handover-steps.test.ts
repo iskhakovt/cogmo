@@ -9,7 +9,7 @@ import { handoverAfter } from "../../test/handovers.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { codingTasks } from "../coding/store/schema.js";
-import { conversations, orchestrationCutovers, scheduledTaskFires } from "../store/schema.js";
+import { conversations, orchestrationCutovers, scheduleFires } from "../store/schema.js";
 import type { Handover } from "./handover.js";
 import { behindHandoverFence } from "./handover-fence.js";
 import { handoverSteps } from "./handover-steps.js";
@@ -46,7 +46,7 @@ const snapshot = async () => ({
   conversations: await db.select().from(conversations).orderBy(conversations.id),
   inbound: await db.select().from(inboundMessages).orderBy(inboundMessages.id),
   owed: await db.select().from(owedEvents).orderBy(owedEvents.id),
-  fires: await db.select().from(scheduledTaskFires).orderBy(scheduledTaskFires.id),
+  fires: await db.select().from(scheduleFires).orderBy(scheduleFires.id),
   tasks: await db.select().from(codingTasks).orderBy(codingTasks.id),
 });
 

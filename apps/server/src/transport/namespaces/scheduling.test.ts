@@ -33,6 +33,7 @@ function makeTransportStore(): TransportStore {
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
     id: TASK_ID,
+    scheduleId: "019e2900-0000-7000-8000-000000000055",
     userId: USER_ID,
     profileId: "019e2900-0000-7000-8000-000000000099",
     kind: "recurring",

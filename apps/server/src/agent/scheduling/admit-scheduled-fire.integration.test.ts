@@ -102,7 +102,7 @@ async function seedClosedTab() {
       receive: "all",
     });
     const owedTask = async (prompt: string) => {
-      const { id: taskId } = await agentStore.createScheduledTask(tx, {
+      const { id: taskId, scheduleId } = await agentStore.createScheduledTask(tx, {
         userId,
         profileId,
         kind: "recurring",
@@ -116,7 +116,7 @@ async function seedClosedTab() {
         source: "wizard",
       });
       await agentStore.insertOrRecoverFire(tx, {
-        taskId,
+        scheduleId,
         scheduledFor: SLOT,
         missedSlots: 0,
         expiresAt: null,
@@ -180,7 +180,7 @@ async function seed(slots: ReadonlyArray<Date>) {
     const fireIds: string[] = [];
     for (const scheduledFor of slots) {
       const { fire } = await agentStore.insertOrRecoverFire(tx, {
-        taskId: task.id,
+        scheduleId: task.scheduleId,
         scheduledFor,
         missedSlots: 0,
         expiresAt: null,

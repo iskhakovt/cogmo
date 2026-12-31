@@ -83,7 +83,7 @@ async function seedFire(): Promise<{ taskId: string; fireId: string }> {
   );
   const { fire } = await tx((trx) =>
     store.insertOrRecoverFire(trx, {
-      taskId: task.id,
+      scheduleId: task.scheduleId,
       scheduledFor: SLOT,
       missedSlots: 0,
       expiresAt: null,

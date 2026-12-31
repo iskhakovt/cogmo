@@ -15,7 +15,7 @@ import {
   type DiscardOutcome,
   discardScheduledFire,
 } from "../agent/scheduling/discard-scheduled-fire.js";
-import type { AgentStore, ScheduledTaskFire } from "../agent/store/index.js";
+import type { AgentStore, ScheduleFire } from "../agent/store/index.js";
 import { findPgErrorByCode } from "../db/pg-errors.js";
 import { uuid } from "./args.js";
 import { formatAge } from "./format.js";
@@ -124,7 +124,7 @@ async function retry(args: { fireId: string }, deps: SchedulesCliDeps, io: CliIo
   });
 }
 
-function reportAdmission(fire: ScheduledTaskFire, verdict: AdmissionVerdict, io: CliIo): number {
+function reportAdmission(fire: ScheduleFire, verdict: AdmissionVerdict, io: CliIo): number {
   return match(verdict)
     .with({ kind: "dispatched" }, ({ conversationId, inboundId }) => {
       io.out(
