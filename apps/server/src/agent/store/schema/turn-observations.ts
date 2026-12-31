@@ -27,7 +27,7 @@ export const observationPhase = pgEnum("observation_phase", ["corrections", "mem
 export type ObservationPhaseValue = (typeof observationPhase.enumValues)[number];
 
 /**
- * Where a turn's phase is (design/observation.md → Slices 1a and 2a).
+ * Where a turn's phase is (design/observation.md → State Machine).
  * `pending` waits for an extraction, `extracted` for its retain; `held` and
  * `held_extracted` wait for a memory rule the fire's profile can't see to
  * stop binding it; `applied`, `failed` and `skipped` are terminal.
@@ -79,7 +79,7 @@ export type ObservationFailureKindValue = (typeof observationFailureKind.enumVal
  * `messages.last_inbound_message_id`; discovery inserts the row once the turn
  * is answered. A turn's corrections commit with the row's move out of
  * `pending`; its memories are stored on the row before they are retained. See
- * design/observation.md → Slices 1a and 2a.
+ * design/observation.md → State Machine.
  */
 export const turnObservations = pgTable(
   "turn_observations",

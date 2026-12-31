@@ -1,7 +1,7 @@
 /**
  * `pending → extracted`: store a turn's facts on its row before any of them is
  * retained, so a re-run re-sends the same items under the same positions and
- * calls no model (design/observation.md → Slice 2a → Keys).
+ * calls no model (design/observation.md → Memories by Turn).
  */
 
 import { match } from "ts-pattern";

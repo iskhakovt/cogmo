@@ -1,7 +1,7 @@
 /**
  * One turn as the Observer reads it: the rows sharing a cursor, rendered for
  * the extraction prompt, the user's own text in it, and the exchange before
- * it as context (design/observation.md → Rendering a turn, Slice 1a).
+ * it as context (design/observation.md → Rendering a turn).
  */
 
 import * as R from "remeda";
