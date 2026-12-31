@@ -69,7 +69,7 @@ async function replyList(
 ): Promise<void> {
   const res = await transport.mcp.listServers(handle);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
   if (res.value.length === 0) {
@@ -114,7 +114,7 @@ async function replyPending(
 ): Promise<void> {
   const res = await transport.mcp.listServers(handle);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
   const pending = res.value.filter(
@@ -155,16 +155,18 @@ async function replyAdd(
   const name = nameMatch[1];
   const json = nameMatch[2];
   if (!SERVER_NAME_RE.test(name)) {
-    await ctx.reply(
+    await replyLines(ctx, [
       `Invalid MCP server name: ${JSON.stringify(name)} — must match ${SERVER_NAME_RE.source} (lowercase, alphanumerics, single underscores between segments).`,
-    );
+    ]);
     return;
   }
   let config: unknown;
   try {
     config = JSON.parse(json);
   } catch (e) {
-    await ctx.reply(`Invalid JSON: ${e instanceof Error ? e.message : String(e)}\n\n${USAGE}`);
+    await replyLines(ctx, [
+      `Invalid JSON: ${e instanceof Error ? e.message : String(e)}\n\n${USAGE}`,
+    ]);
     return;
   }
   const res = await transport.mcp.addServer(handle, {
@@ -173,18 +175,18 @@ async function replyAdd(
     enabled: true,
   });
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
   if (isUntrustedStdio(res.value)) {
-    await ctx.reply(
+    await replyLines(ctx, [
       `MCP server "${res.value.name}" added. ${describeUntrustedStdio(res.value.name)}\nThen run /mcp approve ${res.value.name}.`,
-    );
+    ]);
     return;
   }
-  await ctx.reply(
+  await replyLines(ctx, [
     `MCP server "${res.value.name}" added (status: ${res.value.approvalStatus}).\nRun /mcp approve ${res.value.name} to connect, snapshot tools, and enable approval.`,
-  );
+  ]);
 }
 
 /** The caller's server named `name`, or `undefined` once the reply says why there is none. */
@@ -196,12 +198,12 @@ async function findServer(
 ): Promise<McpServerStatus | undefined> {
   const lookup = await transport.mcp.listServers(handle);
   if (lookup.isErr()) {
-    await ctx.reply(errorMessage(lookup.error));
+    await replyLines(ctx, [errorMessage(lookup.error)]);
     return undefined;
   }
   const server = lookup.value.find((s) => s.name === name);
   if (!server) {
-    await ctx.reply(`No MCP server named "${name}".`);
+    await replyLines(ctx, [`No MCP server named "${name}".`]);
     return undefined;
   }
   return server;
@@ -221,10 +223,10 @@ async function replyRemove(
   if (!server) return;
   const res = await transport.mcp.removeServer(handle, server.id);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
-  await ctx.reply(`MCP server "${name}" removed.`);
+  await replyLines(ctx, [`MCP server "${name}" removed.`]);
 }
 
 async function replyApprove(
@@ -244,7 +246,7 @@ async function replyApprove(
   if (toolName) {
     const tool = await transport.mcp.getTool(handle, server.id, toolName);
     if (tool.isErr()) {
-      await ctx.reply(errorMessage(tool.error));
+      await replyLines(ctx, [errorMessage(tool.error)]);
       return;
     }
     const { id, schemaHash, approvedSnapshot } = tool.value;
@@ -258,21 +260,21 @@ async function replyApprove(
     }
     const res = await transport.mcp.approveTool(handle, { pinId: id, revision: schemaHash });
     if (res.isErr()) {
-      await ctx.reply(errorMessage(res.error));
+      await replyLines(ctx, [errorMessage(res.error)]);
       return;
     }
-    await ctx.reply(`Tool "${name}.${toolName}" approved.`);
+    await replyLines(ctx, [`Tool "${name}.${toolName}" approved.`]);
     return;
   }
 
   const res = await transport.mcp.approveServer(handle, server.id);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
-  await ctx.reply(
+  await replyLines(ctx, [
     `MCP server "${name}" approved.\nTools snapshotted as pending — run /mcp approve ${name} <tool> per tool to surface them to the agent.`,
-  );
+  ]);
 }
 
 /** All that changed in a tool since it was approved, with the button that approves it. */
@@ -317,8 +319,8 @@ async function replyReject(
   if (!server) return;
   const res = await transport.mcp.rejectTool(handle, server.id, toolName);
   if (res.isErr()) {
-    await ctx.reply(errorMessage(res.error));
+    await replyLines(ctx, [errorMessage(res.error)]);
     return;
   }
-  await ctx.reply(`Tool "${name}.${toolName}" rejected.`);
+  await replyLines(ctx, [`Tool "${name}.${toolName}" rejected.`]);
 }

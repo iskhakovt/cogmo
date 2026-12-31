@@ -279,6 +279,16 @@ describe("handleMcp", () => {
     );
   });
 
+  it("confirms a server whose name repeats past one message", async () => {
+    const name = "a".repeat(1_100);
+    const ctx = mkCtx(`add ${name} {"transport":"stdio","command":"x"}`);
+    const addServer = vi.fn().mockResolvedValue(ok(mcpServerStatus({ name })));
+    await handleMcp(transportWith({ mcp: { addServer } }), ctx);
+    const sent = ctx.reply.mock.calls.map(([text]) => String(text));
+    expect(sent.every((text) => text.length <= 4096)).toBe(true);
+    expect(sent.join("")).toContain(`Then run /mcp approve ${name}.`);
+  });
+
   it("list and add say that a stdio server must be trusted first", async () => {
     const servers = [
       mcpServerStatus({ name: "local" }),
