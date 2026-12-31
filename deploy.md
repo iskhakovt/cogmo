@@ -782,11 +782,12 @@ docker stop cogmo && docker rm cogmo
 
 Cogmo accepts Hindsight 1.3.3 to 1.4. Before 1.3.3 Hindsight merges facts whose labels only overlap, so a restricted class's fact could end up in another's observation. Cogmo 3.0 accepts 1.3.0 to 1.4 and 2.20 to 2.23 only 1.3, and older releases only what came before it, so the order matters:
 
-1. Upgrade Hindsight to the last 1.3 patch, then Cogmo to its current release, and confirm it runs. From a Cogmo release that refuses 1.3, go through 2.23 first.
-2. Back up Hindsight's database.
-3. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: the default model for some providers changed in 1.3.2.
-4. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)). It runs five migrations, all first shipped in 1.3.3. They add tables and columns and change none that hold memories.
-5. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
+1. Back up Hindsight's database.
+2. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: the default model for some providers changed in 1.3.2.
+3. On a Hindsight before 1.3.3, start the last 1.3 patch. It runs five migrations, which add tables and columns and change none that hold memories. From 1.3.3 on they have run already.
+4. Upgrade Cogmo to its current release and confirm it runs. From a release that refuses 1.3, go through 2.23 first.
+5. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)).
+6. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
 
 **Going back to 1.3.** Start a 1.3 image, 1.3.3 or later, on the same database. An older 1.3 logs that the database is at a newer revision, skips its migrations and starts. Retain and recall were tested across 1.3.1 → 1.4.1 → 1.3.1; consolidation was not. Cogmo itself stays on 3.x: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
 
