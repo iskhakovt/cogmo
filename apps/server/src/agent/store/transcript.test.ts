@@ -55,6 +55,30 @@ describe("DrizzleTranscriptStore", () => {
       expect(await tx((trx) => store.getMessage(trx, missing))).toBeUndefined();
     });
 
+    it("lists the origins of one conversation's words, each once, and no other's", async () => {
+      const held = await seedConversation(tx);
+      const clean = await seedConversation(tx);
+      const say = ({ conversationId, stamp }: typeof held) =>
+        tx((trx) =>
+          store.insertMessage(trx, {
+            conversationId,
+            role: "user",
+            content: "Hello",
+            lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
+            firstInboundMessageId: null,
+            ...stamp,
+          }),
+        );
+      await say(held);
+      await db.update(messages).set({ origin: "profile_class:sealed" });
+      await say(clean);
+      await say(clean);
+
+      const listed = (id: string) => tx((trx) => store.listSpokenOrigins(trx, id));
+      expect(await listed(held.conversationId)).toEqual([{ kind: "class", name: "sealed" }]);
+      expect(await listed(clean.conversationId)).toEqual([{ kind: "unclassed" }]);
+    });
+
     it("inserts and retrieves messages in order", async () => {
       const { conversationId, stamp } = await seedConversation(tx);
       const inboundId = "019d0000-0000-7000-8000-000000000001";
