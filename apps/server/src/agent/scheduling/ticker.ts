@@ -233,7 +233,7 @@ function planRow(row: ScheduledTask, now: Date): RowPlan {
     };
   }
   if (row.cron === null) {
-    // Unreachable given chk_scheduled_tasks_cron; throwing beats advancing
+    // Unreachable given chk_schedules_cron; throwing beats advancing
     // `next_run_at` to itself. An empty cron passes the CHECK and is
     // unparseable below.
     throw new Error(
