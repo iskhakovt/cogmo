@@ -34,7 +34,7 @@ beforeEach(async () => {
           id: "turn-fact",
           text: "the secret text",
           context: "the secret aside",
-          entities: "the secret name",
+          entities: ["the secret name"],
         },
       ],
     },

@@ -89,7 +89,7 @@ export function factContent(f: BankFact): ReadonlyArray<string | null> {
     f.text,
     f.context,
     JSON.stringify(f.metadata),
-    f.entities,
+    JSON.stringify(f.entities),
     f.mentionedAt,
     f.occurredStart,
     f.occurredEnd,

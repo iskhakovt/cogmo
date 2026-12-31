@@ -30,7 +30,7 @@ export interface BankFact {
   /** What the writer stored with it, which a reflection reads: `source`, and a skill's name. */
   metadata: Readonly<Record<string, unknown>>;
   /** The names Hindsight linked it to, which a reflection reads and the text may only hint at. */
-  entities: string | null;
+  entities: ReadonlyArray<string>;
   mentionedAt: string | null;
   occurredStart: string | null;
   occurredEnd: string | null;

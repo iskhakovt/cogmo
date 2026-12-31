@@ -19,6 +19,12 @@ import type {
 
 const PAGE = 500;
 
+/** How many facts are read singly at once. */
+const FACTS_AT_ONCE = 8;
+
+/** The statuses an operation keeps once it has one, short of an operator's retry. */
+const ENDED = ["completed", "failed", "cancelled"] as const;
+
 type MemoryRow = ListMemoryUnitsResponse["items"][number];
 
 /** The scoping a retain or the last PATCH asked for, kept in the document's retain params. */
@@ -30,6 +36,11 @@ interface SdkReply<T> {
   data?: T | undefined;
   error?: unknown;
   response?: Response | undefined;
+}
+
+interface OperationPage {
+  total: number;
+  newest: string | null;
 }
 
 /** `MemoryBank` over Hindsight's HTTP API. Each call is one request, or one per page. */
@@ -57,7 +68,19 @@ export class HindsightMemoryBank implements MemoryBank {
     );
     if (documents.isErr()) return err(documents.error);
     if (rows.isErr()) return err(rows.error);
-    const [observations, facts] = R.partition(rows.value, (r) => r.fact_type === "observation");
+    const [observations, factRows] = R.partition(rows.value, (r) => r.fact_type === "observation");
+    const facts: BankFact[] = [];
+    for (const some of R.chunk(factRows, FACTS_AT_ONCE)) {
+      const read = Result.combine(
+        await Promise.all(
+          some.map(async (row) =>
+            (await this.#readEntities(bankId, row)).map((entities) => toFact(row, entities)),
+          ),
+        ),
+      );
+      if (read.isErr()) return err(read.error);
+      facts.push(...read.value);
+    }
     return ok({
       documents: documents.value.map(
         (d): BankDocument => ({
@@ -69,7 +92,7 @@ export class HindsightMemoryBank implements MemoryBank {
           createdAt: d.created_at ?? null,
         }),
       ),
-      facts: facts.map(toFact),
+      facts,
       observations: observations.map(
         (o): BankObservation => ({
           id: o.id,
@@ -95,37 +118,55 @@ export class HindsightMemoryBank implements MemoryBank {
   }
 
   async readOperations(bankId: string): Promise<Result<BankOperations, BankUnavailable>> {
-    const newest = await this.#listOperations(bankId, null);
-    // One after the other, and what waits twice: an operation goes from waiting
-    // to running, or back to be retried, between two counts.
-    const waiting = await this.#listOperations(bankId, "pending");
-    const running = await this.#listOperations(bankId, "processing");
-    const waitingAgain = await this.#listOperations(bankId, "pending");
-    // One that runs can end by starting another, which each count may just miss.
-    const newestAfter = await this.#listOperations(bankId, null);
-    return Result.combine([newest, waiting, running, waitingAgain, newestAfter]).map(
-      ([before, waited, ran, waitedAgain, after]) => {
-        const last = after?.operations[0]?.id ?? null;
-        const counted = Math.max(waited?.total ?? 0, waitedAgain?.total ?? 0) + (ran?.total ?? 0);
-        const isNew = last !== (before?.operations[0]?.id ?? null);
-        return { open: Math.max(counted, isNew ? 1 : 0), last };
+    const before = await this.#listOperations(bankId, null);
+    // What has ended stays ended, while an open one goes back and forth between
+    // waiting and running. So count those: whatever else there was is open.
+    const ended: Array<Result<OperationPage, BankUnavailable>> = [];
+    for (const status of ENDED) ended.push(await this.#listOperations(bankId, status));
+    const after = await this.#listOperations(bankId, null);
+    return Result.combine([before, after, Result.combine(ended)]).map(
+      ([first, last, endedPages]) => {
+        const open = first.total - R.sumBy(endedPages, (page) => page.total);
+        const isNew = last.newest !== first.newest;
+        return { open: Math.max(open, isNew ? 1 : 0), last: last.newest };
       },
     );
   }
 
   async #listOperations(
     bankId: string,
-    status: "pending" | "processing" | null,
-  ): Promise<Result<{ total: number; operations: Array<{ id: string }> }, BankUnavailable>> {
+    status: (typeof ENDED)[number] | null,
+  ): Promise<Result<OperationPage, BankUnavailable>> {
     const res = await sdk.listOperations({
       client: this.#client,
       path: { bank_id: bankId },
       query: { limit: 1, ...(status !== null && { status }) },
     });
     if (isMissingBank(res.response?.status, res.error, bankId)) {
-      return ok({ total: 0, operations: [] });
+      return ok({ total: 0, newest: null });
     }
-    return dataOf("list operations", res);
+    return dataOf("list operations", res).map(({ total, operations }) => ({
+      total,
+      newest: operations[0]?.id ?? null,
+    }));
+  }
+
+  /**
+   * The names linked to a fact, sorted. The list joins them with commas, which
+   * a name may hold itself, so several are read from the fact.
+   */
+  async #readEntities(
+    bankId: string,
+    row: MemoryRow,
+  ): Promise<Result<ReadonlyArray<string>, BankError>> {
+    const joined = row.entities ?? "";
+    if (!joined.includes(",")) return ok(joined === "" ? [] : [joined]);
+    const res = await sdk.getMemory({
+      client: this.#client,
+      path: { bank_id: bankId, memory_id: row.id },
+    });
+    if (res.response?.status === 404) return err({ kind: "changing" });
+    return dataOf("read memory", res).map((memory) => (memory.entities ?? []).toSorted());
   }
 
   async relabelDocument(
@@ -160,7 +201,7 @@ export class HindsightMemoryBank implements MemoryBank {
   }
 }
 
-function toFact(row: MemoryRow): BankFact {
+function toFact(row: MemoryRow, entities: ReadonlyArray<string>): BankFact {
   return {
     id: row.id,
     documentId: row.document_id ?? null,
@@ -169,8 +210,7 @@ function toFact(row: MemoryRow): BankFact {
     context: row.context ? row.context : null,
     tags: row.tags ?? [],
     metadata: row.metadata ?? {},
-    // In no set order.
-    entities: (row.entities ?? "").split(", ").sort().join(", ") || null,
+    entities,
     mentionedAt: row.mentioned_at ?? null,
     occurredStart: row.occurred_start ?? null,
     occurredEnd: row.occurred_end ?? null,
