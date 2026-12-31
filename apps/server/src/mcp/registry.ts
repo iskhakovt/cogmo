@@ -28,7 +28,7 @@ import {
   type McpSessionEnded,
 } from "./errors.js";
 import { MCP_SERVER_NAME_CONSTRAINT, type McpStore, type ToolApproval } from "./store/index.js";
-import { ToolDefinitions } from "./tool-definitions.js";
+import { checkToolDefinition } from "./tool-definitions.js";
 
 export interface ResolveToolsParams {
   /** The turn's profile. An empty tool set surfaces no MCP tool. */
@@ -101,7 +101,6 @@ export class McpRegistryImpl implements McpRegistry {
   #store: McpStore;
   #runInTx: Transactor;
   #pool: McpConnectionPool;
-  #definitions: ToolDefinitions;
   #callTimeoutMs: number;
   #toolBudget: number;
 
@@ -110,11 +109,6 @@ export class McpRegistryImpl implements McpRegistry {
     this.#runInTx = opts.runInTx;
     this.#callTimeoutMs = opts.callTimeoutMs;
     this.#toolBudget = opts.toolBudget;
-    this.#definitions = new ToolDefinitions({
-      store: opts.store,
-      runInTx: opts.runInTx,
-      timeoutMs: opts.callTimeoutMs,
-    });
     this.#pool = new McpConnectionPool({
       store: opts.store,
       secrets: opts.secrets,
@@ -160,7 +154,12 @@ export class McpRegistryImpl implements McpRegistry {
         mcpDescriptorToToolSpec({
           server,
           pin,
-          definitions: this.#definitions,
+          checkDefinition: (connection) =>
+            checkToolDefinition(
+              { store: this.#store, runInTx: this.#runInTx, timeoutMs: this.#callTimeoutMs },
+              connection,
+              { serverId: server.id, toolName: pin.toolName },
+            ),
           pool: this.#pool,
           timeoutMs: this.#callTimeoutMs,
         }),

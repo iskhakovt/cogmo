@@ -16,12 +16,13 @@ export function hashToolSchema(snapshot: ToolSchemaSnapshot): string {
 
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize);
-  if (value !== null && typeof value === "object") {
-    const sorted: Record<string, unknown> = {};
-    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[k] = canonicalize((value as Record<string, unknown>)[k]);
-    }
-    return sorted;
+  if (isRecord(value)) {
+    // `fromEntries` keeps a key named `__proto__`, which an assignment would drop.
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonicalize(value[key])]),
+    );
   }
   return value;
 }
@@ -52,10 +53,15 @@ function changedLines(path: string, before: unknown, after: unknown): string[] {
   if (JSON.stringify(before) === JSON.stringify(after)) return [];
   if (isRecord(before) && isRecord(after)) {
     return R.unique([...Object.keys(before), ...Object.keys(after)]).flatMap((key) =>
-      changedLines(path === "" ? key : `${path}.${key}`, before[key], after[key]),
+      changedLines(path === "" ? key : `${path}.${key}`, own(before, key), own(after, key)),
     );
   }
   return [`${visible(path)}\n  was: ${shown(before)}\n  now: ${shown(after)}`];
+}
+
+/** The key's value, or undefined when it is only inherited, as `constructor` is. */
+function own(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function shown(value: unknown): string {

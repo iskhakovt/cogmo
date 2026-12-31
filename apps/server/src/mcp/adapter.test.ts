@@ -10,7 +10,6 @@ import { pinnedTool } from "./approval.js";
 import type { McpConnectionPool } from "./client/pool.js";
 import type { McpServer, McpToolDescriptor } from "./config.js";
 import type { McpPoolError } from "./errors.js";
-import type { ToolDefinitions } from "./tool-definitions.js";
 
 function makeServer(name = "github"): McpServer {
   return {
@@ -42,13 +41,6 @@ function makeDescriptor(name = "create_pr"): McpToolDescriptor {
       required: ["repo"],
     },
   };
-}
-
-/** Every tool is still as it was approved. */
-function unchanged(): ToolDefinitions {
-  const definitions = mock<ToolDefinitions>();
-  definitions.check.mockResolvedValue(ok("current"));
-  return definitions;
 }
 
 function makePool(callTool: (...args: unknown[]) => Promise<unknown>, repeated?: boolean) {
@@ -93,7 +85,7 @@ describe("mcpDescriptorToToolSpec", () => {
       const spec = mcpDescriptorToToolSpec({
         server: makeServer(),
         pin: pinnedTool(makeDescriptor()),
-        definitions: unchanged(),
+        checkDefinition: async () => ok("approved"),
         pool,
         timeoutMs: 30_000,
       });
@@ -107,7 +99,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer("github"),
       pin: pinnedTool(makeDescriptor("create_pr")),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(async () => ({ content: [] })),
       timeoutMs: 30_000,
     });
@@ -118,7 +110,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(async () => ({ content: [] })),
       timeoutMs: 30_000,
     });
@@ -132,7 +124,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(async () => ({ content: [] })),
       timeoutMs: 30_000,
     });
@@ -147,7 +139,7 @@ describe("mcpDescriptorToToolSpec", () => {
         const spec = mcpDescriptorToToolSpec({
           server: makeServer(),
           pin: pinnedTool(makeDescriptor()),
-          definitions: unchanged(),
+          checkDefinition: async () => ok("approved"),
           pool: makePool(
             async () => ({ content: [{ type: "text", text: "x" }], isError }),
             repeated,
@@ -175,7 +167,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool,
       timeoutMs: 12_345,
     });
@@ -194,7 +186,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool,
       timeoutMs: 30_000,
     });
@@ -207,7 +199,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool,
       timeoutMs: 30_000,
     });
@@ -224,7 +216,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(callTool),
       timeoutMs: 12_345,
     });
@@ -249,7 +241,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool,
       timeoutMs: 30_000,
     });
@@ -266,7 +258,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool,
       timeoutMs: 30_000,
     });
@@ -292,7 +284,7 @@ describe("mcpDescriptorToToolSpec", () => {
       const spec = mcpDescriptorToToolSpec({
         server: makeServer(),
         pin: pinnedTool(makeDescriptor()),
-        definitions: unchanged(),
+        checkDefinition: async () => ok("approved"),
         pool: makePool(async () => result),
         timeoutMs: 30_000,
       });
@@ -505,7 +497,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool,
       timeoutMs: 30_000,
     });
@@ -519,7 +511,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool,
       timeoutMs: 30_000,
     });
@@ -536,7 +528,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(async () => {
         throw new McpError(code, message);
       }),
@@ -553,7 +545,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(async () => {
         controller.abort(reason);
         throw new McpError(ErrorCode.RequestTimeout, String(reason));
@@ -570,7 +562,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(async () => {
         throw new McpError(ErrorCode.ConnectionClosed, "Connection closed");
       }),
@@ -583,7 +575,7 @@ describe("mcpDescriptorToToolSpec", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       pin: pinnedTool(makeDescriptor()),
-      definitions: unchanged(),
+      checkDefinition: async () => ok("approved"),
       pool: makePool(async () => {
         throw new McpError(ErrorCode.InternalError, "boom");
       }),

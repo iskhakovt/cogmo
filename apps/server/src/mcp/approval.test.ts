@@ -89,6 +89,19 @@ describe("describeToolChange", () => {
     ).toEqual([]);
   });
 
+  it("compares keys every object inherits as any other", () => {
+    const now = JSON.parse('{"constructor":{"type":"string"},"__proto__":{"type":"string"}}');
+    expect(
+      describeToolChange(
+        { description: "a", inputSchema: { properties: {} } },
+        { description: "a", inputSchema: { properties: now } },
+      ),
+    ).toEqual([
+      'inputSchema.properties.__proto__\n  was: (not there)\n  now: {"type":"string"}',
+      'inputSchema.properties.constructor\n  was: (not there)\n  now: {"type":"string"}',
+    ]);
+  });
+
   it("shows characters that would be invisible, in names and in text", () => {
     const [text, name] = describeToolChange(
       { description: "a", inputSchema: {} },

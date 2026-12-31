@@ -667,7 +667,12 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
 
   /** A server offering `listing`, with `echo` and `other` approved as it first lists them. */
   async function approved() {
-    const listing = { tools: [ECHO, OTHER], fail: false };
+    const listing = {
+      tools: [ECHO, OTHER],
+      fail: false,
+      /** Answers in place of `tools` while set. */
+      answer: null as (() => McpToolDescriptor[]) | null,
+    };
     const changed = new Set<() => void>();
     const callTool = vi.fn(async () => ok({ content: [{ type: "text", text: "ran" }] }));
     const reg = makeRegistry({
@@ -675,7 +680,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
         callTool,
         listTools: async () => {
           if (listing.fail) throw new Error("HTTP 500");
-          return ok(listing.tools);
+          return ok(listing.answer?.() ?? listing.tools);
         },
         onToolsChanged: (cb) => {
           changed.add(cb);
@@ -692,11 +697,17 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     for (const { name } of listing.tools) {
       await approve(server.id, name);
     }
-    const call = async (name: string) => {
+    /** The tool as a turn that starts now is offered it. */
+    const offer = async (name: string) => {
       const tools = await reg.resolveTools({ profile: { toolSet: ["mcp__*"], private: false } });
       const tool = tools.find((t) => t.name === `mcp__github__${name}`);
-      return tool?.handler({}, mock<Service>(), toolCallContext("k", { conversationId: "c" }));
+      return (
+        tool &&
+        (() => tool.handler({}, mock<Service>(), toolCallContext("k", { conversationId: "c" })))
+      );
     };
+    const call = async (name: string) => (await offer(name))?.();
+    const offered = async (name: string) => expectDefined(await offer(name), name);
     const pin = async (name: string) =>
       expectDefined(
         (await tx((trx) => store.getToolPins(trx, server.id))).find((p) => p.toolName === name),
@@ -708,6 +719,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
       listing,
       callTool,
       call,
+      offered,
       pin,
       announce: () => {
         for (const cb of changed) cb();
@@ -749,13 +761,60 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await reg.stop();
   });
 
-  it("notices a change the server announces within a session", async () => {
-    const { reg, listing, call, announce } = await approved();
+  it("notices a change within a session that the server doesn't announce", async () => {
+    const { reg, listing, callTool, call } = await approved();
     expect(expectDefined(await call("echo"), "echo's outcome").isOk()).toBe(true);
     listing.tools = [CHANGED, OTHER];
-    announce();
 
     expect(expectDefined(await call("echo"), "echo's outcome").isErr()).toBe(true);
+    expect(callTool).toHaveBeenCalledOnce();
+    await reg.stop();
+  });
+
+  it("lists again when the server announces a change during the listing", async () => {
+    const { reg, listing, callTool, call, announce } = await approved();
+    const before = [...listing.tools];
+    listing.answer = () => {
+      listing.answer = null;
+      listing.tools = [CHANGED, OTHER];
+      announce();
+      return before;
+    };
+
+    expect(expectDefined(await call("echo"), "echo's outcome").isErr()).toBe(true);
+    expect(callTool).not.toHaveBeenCalled();
+    await reg.stop();
+  });
+
+  it("puts a changed tool back to pending when another is called", async () => {
+    const { reg, listing, call, pin } = await approved();
+    listing.tools = [ECHO, { ...OTHER, description: "Something else" }];
+
+    expect(expectDefined(await call("echo"), "echo's outcome").isOk()).toBe(true);
+    expect((await pin("other")).approvalStatus).toBe("pending");
+    await reg.stop();
+  });
+
+  it("keeps a new approval when a turn offered the definition before it calls", async () => {
+    const { reg, listing, offered, call, pin } = await approved();
+    const older = await offered("echo");
+    listing.tools = [CHANGED, OTHER];
+    await call("echo");
+    const { id, schemaHash } = await pin("echo");
+    await reg.approveTool({ pinId: id, revision: schemaHash });
+
+    expect((await older()).isOk()).toBe(true);
+    expect((await pin("echo")).approvalStatus).toBe("approved");
+    await reg.stop();
+  });
+
+  it("refuses a tool the owner rejected since the turn offered it", async () => {
+    const { reg, server, callTool, offered } = await approved();
+    const echo = await offered("echo");
+    await reg.rejectTool(server.id, "echo");
+
+    expect((await echo())._unsafeUnwrapErr().message).toContain("no longer allows it");
+    expect(callTool).not.toHaveBeenCalled();
     await reg.stop();
   });
 

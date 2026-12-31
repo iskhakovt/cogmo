@@ -150,7 +150,7 @@ export interface McpToolPin {
   schemaHash: string;
   schemaSnapshot: ToolSchemaSnapshot;
   approvalStatus: McpToolApprovalStatus;
-  /** What was approved before the definition changed; null once this one is approved. */
+  /** What was approved before the definition changed or the tool was rejected; null once this one is approved. */
   approvedSnapshot: ToolSchemaSnapshot | null;
   createdAt: Date;
 }

@@ -332,6 +332,11 @@ describe("DrizzleMcpStore", () => {
       const { server } = await seedPin("approved");
       expect(await tx((trx) => store.rejectTool(trx, server.id, "create_pr"))).toBe(true);
       expect(await tx((trx) => store.rejectTool(trx, server.id, "no_such_tool"))).toBe(false);
+      // What was approved is kept, for when a later definition is.
+      expect(
+        (await tx((trx) => store.getToolPin(trx, server.id, "create_pr")))?.approvedSnapshot,
+      ).toEqual(OLD);
+      expect((await tx((trx) => store.listServerStatuses(trx)))[0]?.changedTools).toEqual([]);
       expect(
         (await tx((trx) => store.getToolPin(trx, server.id, "create_pr")))?.approvalStatus,
       ).toBe("rejected");

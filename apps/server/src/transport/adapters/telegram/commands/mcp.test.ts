@@ -205,6 +205,27 @@ describe("handleMcp", () => {
     expect(parseMcpToolTap(data)).toEqual({ pinId: pinned({}).id, revision: "ab".repeat(20) });
   });
 
+  it("approve <name> <tool> approves at once what is as it was approved before", async () => {
+    const { approve } = await approveTool(
+      ok(pinned({ approvalStatus: "rejected", approvedSnapshot: pinned({}).schemaSnapshot })),
+    );
+    expect(approve).toHaveBeenCalledOnce();
+  });
+
+  it("pending lists more changed tools than one message holds", async () => {
+    const changedTools = Array.from({ length: 120 }, (_, i) => `${"x".repeat(50)}_${i}`);
+    const server = mcpServerStatus({ name: "github", toolCount: 120, changedTools });
+    const ctx = mkCtx("pending");
+    await handleMcp(
+      transportWith({ mcp: { listServers: vi.fn().mockResolvedValue(ok([server])) } }),
+      ctx,
+    );
+    const sent = ctx.reply.mock.calls.map(([text]) => String(text));
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent.every((text) => text.length <= 4096)).toBe(true);
+    expect(sent.join("")).toContain("_119");
+  });
+
   it("shows a long change whole, with the button under its last part", async () => {
     const description = `${"x".repeat(9_000)}END`;
     const { reply } = await approveTool(

@@ -1,4 +1,4 @@
-import type { Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { pinnedTool } from "./approval.js";
@@ -7,93 +7,75 @@ import type { PinnedToolSnapshot } from "./config.js";
 import type { McpSessionEnded } from "./errors.js";
 import type { McpStore } from "./store/index.js";
 
-/** How the definition a server lists now compares with the approved one. */
+/** Whether the owner approved the definition a server lists now. */
 export type DefinitionVerdict =
-  | "current"
-  /** Another definition, which waits for the owner's approval. */
+  | "approved"
+  /** Another definition than the approved one, or one that waits for approval. */
   | "changed"
+  /** The owner rejected the tool, or its server is gone. */
+  | "withdrawn"
   /** The server no longer lists the tool. */
   | "gone";
 
-type Listing = Result<ReadonlyMap<string, PinnedToolSnapshot>, McpSessionEnded>;
-
-/**
- * Compares a tool's definition with its approved pin before each call
- * (design/integrations/mcp.md → Schema pins). A session's tools are listed on
- * its first call and again after the server announces a change.
- */
-export class ToolDefinitions {
-  #store: Pick<McpStore, "recordToolChanges">;
-  #runInTx: Transactor;
-  #timeoutMs: number;
-  #sessions = new WeakMap<McpConnection, { listing: Promise<Listing> | null }>();
-
-  constructor(opts: {
-    store: Pick<McpStore, "recordToolChanges">;
-    runInTx: Transactor;
-    timeoutMs: number;
-  }) {
-    this.#store = opts.store;
-    this.#runInTx = opts.runInTx;
-    this.#timeoutMs = opts.timeoutMs;
-  }
-
-  /**
-   * Compare one tool. When it changed, every approved tool that differs from
-   * the listing goes back to `pending`. Throws what a failed listing throws.
-   */
-  async check(
-    connection: McpConnection,
-    pin: { serverId: string; toolName: string; schemaHash: string },
-  ): Promise<Result<DefinitionVerdict, McpSessionEnded>> {
-    const listed = await this.#list(connection);
-    return listed.asyncMap(async (tools) => {
-      const current = tools.get(pin.toolName);
-      if (current === undefined) return "gone";
-      if (current.schemaHash === pin.schemaHash) return "current";
-      const changed = await this.#runInTx((tx) =>
-        this.#store.recordToolChanges(tx, pin.serverId, [...tools.values()]),
-      );
-      if (changed.length > 0) {
-        logger.warn(
-          { serverId: pin.serverId, tools: changed },
-          "MCP tools changed since they were approved; each waits for approval again",
-        );
-      }
-      return "changed";
-    });
-  }
-
-  async #list(connection: McpConnection): Promise<Listing> {
-    const session = this.#sessionOf(connection);
-    const listing = session.listing ?? listPinnable(connection, this.#timeoutMs);
-    session.listing = listing;
-    const forget = () => {
-      if (session.listing === listing) session.listing = null;
-    };
-    try {
-      const listed = await listing;
-      if (listed.isErr()) forget();
-      return listed;
-    } catch (e) {
-      forget();
-      throw e;
-    }
-  }
-
-  #sessionOf(connection: McpConnection): { listing: Promise<Listing> | null } {
-    const known = this.#sessions.get(connection);
-    if (known !== undefined) return known;
-    const session = { listing: null };
-    this.#sessions.set(connection, session);
-    connection.onToolsChanged(() => {
-      session.listing = null;
-    });
-    return session;
-  }
+export interface DefinitionCheckDeps {
+  store: Pick<McpStore, "recordToolChanges" | "getToolPin">;
+  runInTx: Transactor;
+  /** For each page of the listing. */
+  timeoutMs: number;
 }
 
-async function listPinnable(connection: McpConnection, timeoutMs: number): Promise<Listing> {
-  const listed = await connection.listTools({ timeoutMs });
-  return listed.map((tools) => new Map(tools.map((tool) => [tool.name, pinnedTool(tool)])));
+/** How often a listing starts over because the server announced a change during it. */
+const MAX_LISTINGS = 3;
+
+/**
+ * List the server's tools and hold them against their pins, before a call of
+ * `toolName` (design/integrations/mcp.md → Schema pins). Every approved tool
+ * listed under another definition goes back to `pending`, called or not.
+ * Throws what a failed listing throws.
+ */
+export async function checkToolDefinition(
+  deps: DefinitionCheckDeps,
+  connection: McpConnection,
+  { serverId, toolName }: { serverId: string; toolName: string },
+): Promise<Result<DefinitionVerdict, McpSessionEnded>> {
+  const listed = await listSettled(connection, deps.timeoutMs);
+  if (listed.isErr()) return err(listed.error);
+  const { changed, pin } = await deps.runInTx(async (tx) => ({
+    changed: await deps.store.recordToolChanges(tx, serverId, listed.value),
+    pin: await deps.store.getToolPin(tx, serverId, toolName),
+  }));
+  if (changed.length > 0) {
+    logger.warn(
+      { serverId, tools: changed },
+      "MCP tools changed since they were approved; each waits for approval again",
+    );
+  }
+  const current = listed.value.find((tool) => tool.toolName === toolName);
+  if (current === undefined) return ok("gone");
+  if (pin === undefined || pin.approvalStatus === "rejected") return ok("withdrawn");
+  const approved = pin.approvalStatus === "approved" && pin.schemaHash === current.schemaHash;
+  return ok(approved ? "approved" : "changed");
+}
+
+/** The server's tools as a listing gives them that no announced change fell into. */
+async function listSettled(
+  connection: McpConnection,
+  timeoutMs: number,
+): Promise<Result<ReadonlyArray<PinnedToolSnapshot>, McpSessionEnded>> {
+  let announced = 0;
+  const unsubscribe = connection.onToolsChanged(() => {
+    announced += 1;
+  });
+  try {
+    for (let listing = 0; listing < MAX_LISTINGS; listing += 1) {
+      const before = announced;
+      const listed = await connection.listTools({ timeoutMs });
+      if (listed.isErr() || announced === before) {
+        return listed.map((tools) => tools.map(pinnedTool));
+      }
+    }
+  } finally {
+    unsubscribe();
+  }
+  throw new Error(`the server changed its tools during each of ${MAX_LISTINGS} listings`);
 }

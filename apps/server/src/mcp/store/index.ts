@@ -201,7 +201,12 @@ export class DrizzleMcpStore implements McpStore {
     const changed = await tx
       .select({ serverId: mcpServerTools.serverId, toolName: mcpServerTools.toolName })
       .from(mcpServerTools)
-      .where(isNotNull(mcpServerTools.approvedSnapshot))
+      .where(
+        and(
+          eq(mcpServerTools.approvalStatus, "pending"),
+          isNotNull(mcpServerTools.approvedSnapshot),
+        ),
+      )
       .orderBy(mcpServerTools.toolName);
     const changedByServer = R.groupBy(changed, (c) => c.serverId);
     return rows.map((r) => ({
@@ -342,12 +347,17 @@ export class DrizzleMcpStore implements McpStore {
   }
 
   async rejectTool(tx: Transaction, serverId: string, toolName: string): Promise<boolean> {
-    const updated = await tx
+    const pin = await this.getToolPin(tx, serverId, toolName);
+    if (pin === undefined) return false;
+    await tx
       .update(mcpServerTools)
-      .set({ approvalStatus: "rejected" })
-      .where(and(eq(mcpServerTools.serverId, serverId), eq(mcpServerTools.toolName, toolName)))
-      .returning({ id: mcpServerTools.id });
-    return updated.length > 0;
+      .set({
+        approvalStatus: "rejected",
+        // So that approving a later definition still shows what changed.
+        ...(pin.approvalStatus === "approved" && { approvedSnapshot: pin.schemaSnapshot }),
+      })
+      .where(eq(mcpServerTools.id, pin.id));
+    return true;
   }
 
   async recordToolChanges(

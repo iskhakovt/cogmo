@@ -22,13 +22,14 @@ import {
   type ToolSchemaSnapshot,
 } from "./config.js";
 import { describeMcpPoolError, type McpPoolError, type McpSessionEnded } from "./errors.js";
-import type { DefinitionVerdict, ToolDefinitions } from "./tool-definitions.js";
+import type { DefinitionVerdict } from "./tool-definitions.js";
 
 export interface McpToolAdapterOptions {
   server: McpServer;
   /** The approved definition, which the model is offered. */
   pin: PinnedToolSnapshot;
-  definitions: ToolDefinitions;
+  /** Whether the server still lists the definition the owner approved. */
+  checkDefinition(connection: McpConnection): Promise<Result<DefinitionVerdict, McpSessionEnded>>;
   pool: McpConnectionPool;
   /** Per-call timeout in ms, passed straight through to the SDK. */
   timeoutMs: number;
@@ -96,12 +97,12 @@ async function callTool(
 
 /** Why the tool can't be called under its current definition; null when it can. */
 async function refusedDefinition(
-  { definitions, server, pin }: McpToolAdapterOptions,
+  { checkDefinition, server, pin }: McpToolAdapterOptions,
   connection: McpConnection,
 ): Promise<Result<string | null, McpSessionEnded>> {
   let verdict: Result<DefinitionVerdict, McpSessionEnded>;
   try {
-    verdict = await definitions.check(connection, { serverId: server.id, ...pin });
+    verdict = await checkDefinition(connection);
   } catch (e) {
     logger.warn({ err: loggableError(e), serverId: server.id }, "listing MCP tools failed");
     return ok(
@@ -110,12 +111,13 @@ async function refusedDefinition(
   }
   return verdict.map((v) =>
     match(v)
-      .with("current", () => null)
+      .with("approved", () => null)
       .with(
         "changed",
         () =>
-          `the tool did not run: the MCP server changed its definition since your user approved it. Tell your user, who can see what changed and approve it with /mcp approve ${server.name} ${pin.toolName}. The server's other tools still work.`,
+          `the tool did not run: this is no longer the definition your user approved. Tell your user, who can see what changed and approve it with /mcp approve ${server.name} ${pin.toolName}. The server's other tools still work.`,
       )
+      .with("withdrawn", () => "the tool did not run: your user no longer allows it")
       .with("gone", () => "the tool did not run: the MCP server no longer lists it")
       .exhaustive(),
   );

@@ -36,7 +36,7 @@ The transport lives only inside the JSONB, so no column can drift from it. The t
 
 ### mcp_server_tools `[confirmed]`
 
-One row per tool a server listed when it was last approved, with its definition as of then or of the change a call last found: `server_id` (cascade), `tool_name` (without the `mcp__` prefix), `schema_hash` (SHA-256 of the description and input schema), `schema_snapshot` (both of them, `ToolSchemaSnapshotSchema`), `approval_status` (`pending`, `approved`, `rejected`), `approved_snapshot` (what the owner had approved while a changed definition waits, else null; a CHECK keeps it null on an approved row). Unique on (`server_id`, `tool_name`).
+One row per tool a server listed when it was last approved, with its definition as of then or of the change a call last found: `server_id` (cascade), `tool_name` (without the `mcp__` prefix), `schema_hash` (SHA-256 of the description and input schema), `schema_snapshot` (both of them, `ToolSchemaSnapshotSchema`), `approval_status` (`pending`, `approved`, `rejected`), `approved_snapshot` (what the owner last approved, on a row that holds a changed or rejected definition; a CHECK keeps it null on an approved row). Unique on (`server_id`, `tool_name`).
 
 ### Schema pins
 
@@ -44,22 +44,25 @@ One row per tool a server listed when it was last approved, with its definition 
 
 The model is offered the pin: `resolveTools` builds each tool from `schema_snapshot`, not from what the server lists today. So a server that rewrites a description or an input schema (a rug-pull: safe on day 1, exfiltrating on day 7) doesn't get the new text to the model.
 
-Nor does the changed tool run. Before each call, `ToolDefinitions` (`src/mcp/tool-definitions.ts`) compares the pin with the session's listing, taken on the session's first call and again after the server announces a change (`tools/list_changed`):
+Nor does the changed tool run. Before each call, `checkToolDefinition` (`src/mcp/tool-definitions.ts`) lists the server's tools in the call's session and holds them against the pins, so a call costs one request more. Any approved tool listed under another definition becomes `pending` with that definition, the approved one moving to `approved_snapshot`; the server's other tools keep working. Then:
 
-| The server lists | The call | The pins |
-|-|-|-|
-| the approved definition | runs | unchanged |
-| another definition | is refused, naming the command that approves it | every approved tool listed otherwise becomes `pending` with its new definition, the approved one moving to `approved_snapshot`; the server's other tools keep working |
-| no such tool | is refused | unchanged, so a tool that comes back as it was needs no approval |
-| nothing: the listing fails | is refused | unchanged; the next call lists again |
+| The tool called | The call |
+|-|-|
+| is listed as the owner approved it | runs |
+| is listed under another definition | is refused, naming the command that approves it |
+| isn't listed | is refused; its pin stays, so a tool that comes back as it was needs no approval |
+| was rejected since the turn began | is refused |
+| can't be checked: the listing failed | is refused |
+
+A change the server announces (`tools/list_changed`) during the listing starts it over, twice at most.
 
 | Approval | Guard | Does |
 |-|-|-|
-| `/mcp approve <server> <tool>`, never approved | the definition read just before is still the pinned one | approves it |
-| `/mcp approve <server> <tool>`, changed since | none | shows each value that differs, before and after, with characters that don't show written as escapes, and an Approve button. A change too long for five messages gets no button. |
+| `/mcp approve <server> <tool>`, never approved, or as it was approved | the definition read just before is still the pinned one | approves it |
+| `/mcp approve <server> <tool>`, changed since it was approved | none | shows each value that differs, before and after, with characters that don't show written as escapes, and an Approve button. A change too long for five messages gets no button. |
 | the button | the pinned hash starts with the 160 bits it carries, in the same transaction | approves it and clears `approved_snapshot`; on a tool that changed again it is refused |
 
-`[residual]` A server that changes a tool within a session without announcing it is noticed at the next session. What the server does with a call is outside the pin's reach in any case. A tool that `/mcp approve <server>` finds gone loses its row, so one that comes back later is new, with nothing to compare.
+`[residual]` A server can change a tool between the listing and the call, and what it does with a call is outside the pin's reach in any case. While two of a server's sessions list different definitions, as when a stdio server was upgraded and one conversation still holds the old process, each call undoes the other's approval until the old session idles out. A tool that `/mcp approve <server>` finds gone loses its row, so one that comes back later is new, with nothing to compare.
 
 ### Profile filtering `[confirmed]`
 
@@ -110,7 +113,7 @@ A server can be added, approved, marked private and removed. Removal closes its 
 ### Tool dispatch
 
 - A call has `MCP_CALL_TIMEOUT_MS` (default **30s**). On a timeout the SDK sends `notifications/cancelled` and stops waiting; the connection stays open, and the model gets an `is_error` result.
-- The limit covers `tools/call` alone. The `initialize` request before it, and the `tools/list` of `/mcp approve`, have the SDK's default of 60s each. Starting the transport has no limit of its own. A cancelled call still waits for its connect to end (`todo.md`).
+- The limit covers `tools/call`, and each page of the `tools/list` before it on its own. The `initialize` request before it, and the `tools/list` of `/mcp approve`, have the SDK's default of 60s each. Starting the transport has no limit of its own. A cancelled call still waits for its connect to end (`todo.md`).
 - An `InvalidParams` or `MethodNotFound` error is the server refusing the call, and becomes a tool error the same way. Any other `McpError` (a closed connection, a server-internal error) throws, which the model also sees as a failed call. It is not repeated, since the tool may have run.
 - A call in an HTTP session that is answered 404 runs once more, in a new session ([Connection pool](#connection-pool-confirmed) → Ended session).
 - An MCP tool is `retry: "once"`: its effect is unknown and the protocol has no idempotency key. A settled call is read back and never run again; one whose result was lost follows that class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)).

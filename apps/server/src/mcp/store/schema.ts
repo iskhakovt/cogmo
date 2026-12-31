@@ -78,7 +78,7 @@ export const mcpServerTools = pgTable(
     schemaHash: text("schema_hash").notNull(),
     schemaSnapshot: jsonbZod("schema_snapshot", ToolSchemaSnapshotSchema).notNull(),
     approvalStatus: mcpToolApprovalStatus("approval_status").notNull(),
-    /** Null unless a changed definition waits for the owner. */
+    /** What the owner last approved, while the row holds a changed or rejected definition; else null. */
     approvedSnapshot: jsonbZod("approved_snapshot", ToolSchemaSnapshotSchema),
     createdAt: ts(),
   },

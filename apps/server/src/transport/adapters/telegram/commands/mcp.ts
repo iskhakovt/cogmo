@@ -6,7 +6,6 @@ import {
   type McpServerStatus,
   type McpToolPin,
   SERVER_NAME_RE,
-  type ToolSchemaSnapshot,
 } from "../../../../mcp/config.js";
 import { describeUntrustedStdio } from "../../../../mcp/errors.js";
 import { buildMcpToolKeyboard } from "../../../../mcp/tool-keyboard.js";
@@ -94,9 +93,14 @@ async function replyList(
   const budget = transport.mcp.toolBudget();
   const budgetNote =
     budget > 0 && approvedTotal > budget
-      ? `\n\n⚠ ${approvedTotal} approved tools exceed budget ${budget} — ${approvedTotal - budget} will be dropped per turn alphabetically. Tighten profile.toolSet globs to pick which tools the agent sees.`
+      ? `\n⚠ ${approvedTotal} approved tools exceed budget ${budget} — ${approvedTotal - budget} will be dropped per turn alphabetically. Tighten profile.toolSet globs to pick which tools the agent sees.`
       : "";
-  await ctx.reply(`MCP servers:\n${lines.join("\n")}${budgetNote}`);
+  await replyLines(ctx, ["MCP servers:", ...lines, budgetNote]);
+}
+
+/** `lines` in as many messages as they take. */
+async function replyLines(ctx: TelegramCommandContext, lines: string[]): Promise<void> {
+  for (const text of splitTelegramMessages(lines)) await ctx.reply(text);
 }
 
 async function replyPending(
@@ -127,7 +131,7 @@ async function replyPending(
         : `\n  changed since you approved: ${s.changedTools.join(", ")} (/mcp approve ${s.name} <tool> shows how)`;
     return `${s.name} — server status: ${s.approvalStatus}${tail}${changed}`;
   });
-  await ctx.reply(`Pending approvals:\n${lines.join("\n")}`);
+  await replyLines(ctx, ["Pending approvals:", ...lines]);
 }
 
 async function replyAdd(
@@ -240,8 +244,12 @@ async function replyApprove(
       return;
     }
     const { id, schemaHash, approvedSnapshot } = tool.value;
-    if (approvedSnapshot !== null) {
-      await replyToolChange(ctx, name, tool.value, approvedSnapshot);
+    const changes =
+      approvedSnapshot === null
+        ? []
+        : describeToolChange(approvedSnapshot, tool.value.schemaSnapshot);
+    if (changes.length > 0) {
+      await replyToolChange(ctx, name, tool.value, changes);
       return;
     }
     const res = await transport.mcp.approveTool(handle, { pinId: id, revision: schemaHash });
@@ -268,14 +276,11 @@ async function replyToolChange(
   ctx: TelegramCommandContext,
   serverName: string,
   tool: McpToolPin,
-  approved: ToolSchemaSnapshot,
+  changes: ReadonlyArray<string>,
 ): Promise<void> {
   const label = `"${serverName}.${tool.toolName}"`;
-  const changes = describeToolChange(approved, tool.schemaSnapshot);
   const messages = splitTelegramMessages([
-    changes.length === 0
-      ? `Tool ${label} is again as you approved it, after a change.`
-      : `Tool ${label} changed since you approved it. What follows is the server's own text, which the agent would read:`,
+    `Tool ${label} changed since you approved it. What follows is the server's own text, which the agent would read:`,
     ...changes,
   ]);
   if (messages.length > MAX_CHANGE_MESSAGES) {
