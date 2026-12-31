@@ -6,7 +6,6 @@ import { ProviderProtocolError } from "../../llm/errors.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type {
   ChatStreamFrame,
-  ContentBlock,
   ContentFrame,
   LlmResponse,
   Message,
@@ -35,6 +34,7 @@ import type {
   IterationDecision,
   LoopClose,
   LoopControl,
+  ReplayedToolResult,
 } from "./control.js";
 import { replayLoopControl } from "./control.js";
 
@@ -46,7 +46,7 @@ interface SeenDecision {
 }
 
 interface SeenClose {
-  results: ContentBlock[];
+  results: ReplayedToolResult[];
   kind: LoopClose["kind"];
   subtype: Extract<LoopClose, { kind: "degrade" }>["subtype"] | null;
 }
@@ -231,12 +231,10 @@ function rowsFor(
       return { ...base, status: "synthetic", outcome: synthetic, syntheticReason: hit.reason };
     }
     const result = expectDefined(close?.results[position], `result ${position}`);
-    if (result.type !== "tool_result") throw new Error("a tool round holds tool results");
-    const message = result.content.replace(/^Error: /, "");
     const settled = TurnToolOutcomeSchema.parse(
-      result.isError !== true
-        ? { kind: "ok", content: result.content }
-        : { kind: THROWING.has(block.name) ? "error" : "rejected", message },
+      result.outcome.kind === "error" && !THROWING.has(block.name)
+        ? { ...result.outcome, kind: "rejected" }
+        : result.outcome,
     );
     if (settled.kind === "synthetic") throw new Error("a handler's result is settled");
     return { ...base, status: "settled", outcome: settled };

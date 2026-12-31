@@ -1,6 +1,6 @@
 import { err, ok } from "neverthrow";
 import pino from "pino";
-import { match, P } from "ts-pattern";
+import { isMatching, match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
@@ -417,6 +417,30 @@ describe("degradedReply", () => {
       { type: "text_delta", text: APOLOGY },
       { type: "text_delta", text: APOLOGY },
     ]);
+  });
+
+  it("logs the cap's degrade from the attempt that inserts the row, not from a later one", async () => {
+    const script = Array.from({ length: DEFAULT_MAX_ITERATIONS }, (_, i) => capRound(i + 1));
+    const { deps, turnId } = await setup(script, { tools: capTools() });
+    const args = { turnId, reason: "iteration_cap" as const, lease: 12 };
+
+    const first = captureTurnLog();
+    await degradedReply(deps, args);
+    const second = captureTurnLog();
+    await degradedReply(deps, { ...args, lease: 13 });
+
+    const degrades = (lines: string[]) =>
+      lines
+        .map((line): unknown => JSON.parse(line))
+        .filter((line) => isMatching({ event: "agent.degrade" }, line));
+    expect(degrades(first)).toEqual([
+      expect.objectContaining({
+        reason: "iteration_cap",
+        subtype: null,
+        iteration: DEFAULT_MAX_ITERATIONS + 1,
+      }),
+    ]);
+    expect(degrades(second)).toEqual([]);
   });
 
   it("does nothing for a turn no longer open", async () => {
