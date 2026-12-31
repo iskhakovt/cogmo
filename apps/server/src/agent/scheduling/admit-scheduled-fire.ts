@@ -26,6 +26,14 @@ import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import {
+  type Destination,
+  type DestinationDeps,
+  holdDestination,
+  type Landing,
+  landingConversation,
+  readDestination,
+} from "../../transport/sessions/last-chat.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import {
   type AgentStore,
@@ -35,14 +43,6 @@ import {
   type ScheduledTaskFire,
   type ScheduledTaskFireSkipReason,
 } from "../store/index.js";
-import {
-  type Destination,
-  type DestinationDeps,
-  holdDestination,
-  type Landing,
-  landingConversation,
-  readDestination,
-} from "./destination.js";
 
 export interface AdmitScheduledFireDeps extends DestinationDeps {
   runInTx: Transactor;

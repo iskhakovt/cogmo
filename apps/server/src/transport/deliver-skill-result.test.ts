@@ -13,6 +13,7 @@ import { seedConversation, TEST_MODEL } from "../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { seedReturnedRun } from "../test/skill-run-fixtures.js";
+import { someoneThere } from "../test/someone-there.js";
 import type { ChannelActionResult } from "./channel-actions.js";
 import {
   type DeliverSkillResultDeps,
@@ -85,7 +86,7 @@ async function setup() {
     },
     // The generic port, over one kind of action.
     channelActions: { perform: perform as never },
-    isTabOpen: (address) => openTabs.has(address),
+    isSomeoneThere: someoneThere((address) => openTabs.has(address)),
     idleTimeoutMs: IDLE_MINUTES * 60_000,
     clock: () => new Date(),
   };

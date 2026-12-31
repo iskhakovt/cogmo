@@ -67,6 +67,7 @@ import { readCronRuns, scheduledFunctions } from "../temporal/cron-runs.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { readStalledWorkflows } from "../temporal/stalled-workflows.js";
+import { adaptersByType } from "../transport/adapters/index.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import {
   codingFailureNoticeFunction,
@@ -93,6 +94,7 @@ import {
   createSkillRunReturnedActivities,
   skillRunReturnedFunction,
 } from "../transport/skill-run-returned.js";
+import { askChannels } from "../transport/someone-there.js";
 import { tellWithdrawnApprovals } from "../transport/tell-withdrawn-approvals.js";
 import { loggableError } from "../util/loggable-error.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
@@ -287,12 +289,14 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
+  const isSomeoneThere = askChannels(adaptersByType, transport.webStreamRegistry);
   // Not awaited: a channel that doesn't answer holds up no start.
   void tellNarrowedStages({
     runInTx: core.runInTx,
     store: core.pipelineStore,
     agentStore: core.agentStore,
     transportStore: core.transportStore,
+    isSomeoneThere,
     channelActions: transport.channelActions,
   }).catch((err: unknown) => {
     logger.error({ err: loggableError(err) }, "pipeline tools notice failed");
@@ -304,7 +308,6 @@ export async function bootstrapRuntime(
     monotonic: () => SYSTEM_CLOCK.monotonic(),
     bounds: RECALL_CHECK_BOUNDS,
   });
-  const isTabOpen = (platformAddress: string) => transport.webStreamRegistry.has(platformAddress);
   const agent = createAgentFunctions(
     core,
     {
@@ -313,7 +316,7 @@ export async function bootstrapRuntime(
       timing,
       deliveryRouter: transport.deliveryRouter,
       channelActions: transport.channelActions,
-      isTabOpen,
+      isSomeoneThere,
       codingServiceFactory: coding.codingServiceFactory,
       skillRunner,
       mcpRegistry,
@@ -436,7 +439,7 @@ export async function bootstrapRuntime(
         runMessages: core.skillRunMessageStore,
         channelActions: transport.channelActions,
         skillRunner,
-        isTabOpen,
+        isSomeoneThere,
         idleTimeoutMs: timing.idleTimeoutMs,
         clock: () => new Date(),
       }),

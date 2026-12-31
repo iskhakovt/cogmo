@@ -168,6 +168,8 @@ async function loadSecretsDeps(): Promise<SecretsCliDeps> {
 
 async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {
   const { sessionTiming } = await import("./boot/transport.js");
+  const { adaptersByType } = await import("./transport/adapters/index.js");
+  const { askChannels } = await import("./transport/someone-there.js");
   const { runInTx, agentStore, transportStore, owedEventStore } = await loadCore();
   return {
     runInTx,
@@ -175,7 +177,7 @@ async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {
     transportStore,
     owedEvents: owedEventStore,
     // Tabs stream from the serve process, which this command can't ask.
-    isTabOpen: () => false,
+    isSomeoneThere: askChannels(adaptersByType, { has: () => false }),
     idleTimeoutMs: sessionTiming().idleTimeoutMs,
     clock: () => new Date(),
   };

@@ -17,6 +17,7 @@ import { seedProfile, seedUser, TEST_MODEL } from "../test/agent-store-fixtures.
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { mockAdapter, mockStreamHandle, mockStreamingAdapter } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { someoneThere } from "../test/someone-there.js";
 import { createDeliveryRouter, type ReplyRouting } from "./delivery-router.js";
 import { clientAddress } from "./direct/client-address.js";
 import { revokeDirectClient } from "./direct/revoke-client.js";
@@ -160,7 +161,7 @@ async function askFromChat(opts: { address?: string; isPrivate?: boolean } = {})
           runInTx: tx,
           ...stores,
           owedEvents: new DrizzleOwedEventStore(),
-          isTabOpen: () => false,
+          isSomeoneThere: someoneThere(() => false),
           idleTimeoutMs: 0,
           clock: () => new Date(),
         },

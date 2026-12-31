@@ -46,6 +46,7 @@ import {
 } from "./direct-client.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { createIsolatedUser } from "./isolated-user.js";
+import { someoneThere } from "./someone-there.js";
 
 const DRAFT_REPLY = "Draft: add a retry around the flaky call.";
 const BUILD_REPLY = "Built: the retry is in.";
@@ -284,6 +285,7 @@ function startRun(args: { name: string; profileId: string; originTurnId: string 
       transportStore: app.transportStore,
       owedEvents: app.owedEventStore,
       relay: app.owedRelay,
+      isSomeoneThere: someoneThere(() => false),
       gateChannelTypes: new Set(["telegram"]),
     },
     { userId, idempotencyKey: `it-run:${randomUUID()}`, ...args },

@@ -16,12 +16,14 @@ import type { Transaction, Transactor } from "../../db/index.js";
 import { buildPipelineStageDueEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
-import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
 import {
-  hasReader,
-  type ReachableChannel,
-  type TransportStore,
-} from "../../transport/store/index.js";
+  findReachableChats,
+  isTab,
+  type ReachableChatsDeps,
+} from "../../transport/sessions/reachable-chats.js";
+import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
+import type { IsSomeoneThere } from "../../transport/someone-there.js";
+import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { oweFreshEvent } from "./owe-event.js";
 import { findUnsupportedFeatures } from "./run-support.js";
@@ -36,10 +38,9 @@ export interface StartPipelineRunDeps {
     "createRun" | "getRunByIdempotencyKey" | "getRunWithDefinition" | "insertOrRecoverRun"
   >;
   agentStore: Pick<AgentStore, "claimNewestConversation" | "createConversation" | "getTurn">;
-  transportStore: Pick<
-    TransportStore,
-    "findLeftChats" | "findReachableChannelsForUserProfile" | "moveSession"
-  >;
+  transportStore: ReachableChatsDeps["transportStore"] &
+    Pick<TransportStore, "findLeftChats" | "moveSession">;
+  isSomeoneThere: IsSomeoneThere;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
   /** Channel types whose adapter posts gate keyboards (`AdapterModule.pipelineGates`). */
@@ -128,11 +129,7 @@ export async function startPipelineRun(
         return err({ kind: "unsupported_features", name: args.name, features: unsupported });
       }
 
-      const reachable = await deps.transportStore.findReachableChannelsForUserProfile(
-        tx,
-        args.userId,
-        args.profileId,
-      );
+      const reachable = await findReachableChats(deps, tx, args);
       const left = await findChatsLeftSince(deps, tx, args.originTurnId);
       const channels = reachable.filter(
         (ch) =>
@@ -141,7 +138,8 @@ export async function startPipelineRun(
               chat.channelId === ch.channelId && chat.platformAddress === ch.platformAddress,
           ),
       );
-      if (left.length > 0 && !channels.some(hasReader)) {
+      // A tab counts, open or closed: the run's page is what its user opens.
+      if (left.length > 0 && !channels.some((chat) => isTab(chat) || deps.isSomeoneThere(chat))) {
         return err({ kind: "chat_left", gates: false });
       }
       if (channels.length === 0) return err({ kind: "no_reachable_channel" });

@@ -19,6 +19,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
+import { someoneThere } from "../../test/someone-there.js";
 import { createSession } from "../../transport/sessions/create-session.js";
 import { supersedeSession } from "../../transport/sessions/supersede-session.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
@@ -59,7 +60,7 @@ function deps(runInTx: Transactor, now: Date): AdmitScheduledFireDeps {
     agentStore,
     transportStore,
     owedEvents: owedStore,
-    isTabOpen: () => false,
+    isSomeoneThere: someoneThere(() => false),
     idleTimeoutMs: 5 * 60_000,
     clock: () => now,
   };
@@ -79,11 +80,13 @@ async function seedClosedTab() {
         toolSet: [],
       })
       .then(expectOk);
-    const channel = await transportStore.createChannel(tx, {
-      type: `it-tab-${tag}`,
-      credentials: {},
-      identityMode: "fixed",
-    });
+    const channel =
+      (await transportStore.getChannelByType(tx, "web")) ??
+      (await transportStore.createChannel(tx, {
+        type: "web",
+        credentials: {},
+        identityMode: "fixed",
+      }));
     const old = await agentStore.createConversation(tx, { userId, profileId, isPrivate: true });
     await agentStore.insertMessage(tx, {
       conversationId: old.id,
@@ -304,7 +307,7 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
     const { won, lost, attempts } = await race(
       (runInTx) =>
         admitScheduledFire(
-          { ...deps(runInTx, idle), isTabOpen: (address) => address === tab },
+          { ...deps(runInTx, idle), isSomeoneThere: someoneThere((address) => address === tab) },
           admitArgs(first, SLOT),
         ),
       (runInTx) => admitScheduledFire(deps(runInTx, idle), admitArgs(second, SLOT)),
@@ -367,7 +370,10 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
     const { won, lost, attempts } = await race(
       (runInTx) =>
         admitScheduledFire(
-          { ...deps(runInTx, new Date()), isTabOpen: (address) => address === tab },
+          {
+            ...deps(runInTx, new Date()),
+            isSomeoneThere: someoneThere((address) => address === tab),
+          },
           admitArgs(first, SLOT),
         ),
       (runInTx) => admitScheduledFire(deps(runInTx, new Date()), admitArgs(second, SLOT)),
@@ -425,7 +431,7 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
         }),
       (runInTx) =>
         admitScheduledFire(
-          { ...deps(runInTx, new Date()), isTabOpen: () => true },
+          { ...deps(runInTx, new Date()), isSomeoneThere: someoneThere(() => true) },
           admitArgs(first, SLOT),
         ),
     );
