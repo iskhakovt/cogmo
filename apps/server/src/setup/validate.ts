@@ -1,51 +1,16 @@
 /**
- * Provider and channel validation helpers for the setup wizard.
+ * Channel and tool credential checks for setup. LLM providers' keys are
+ * checked in `llm/validate-provider-key.ts`.
  *
- * Each validator pings the provider's API with `fetch()` to confirm the
+ * Each validator pings the service's API with `fetch()` to confirm the
  * credential works.
  */
+import type { KeyValidation } from "../llm/validate-provider-key.js";
+import { messageOf } from "../util/message-of.js";
 
-export interface ValidationResult {
-  valid: boolean;
-  error?: string;
-  /** Provider-specific metadata (e.g., bot username for Telegram). */
+export interface ValidationResult extends KeyValidation {
+  /** Service-specific metadata (e.g., bot username for Telegram). */
   meta?: Record<string, string>;
-}
-
-/** Validate an Anthropic API key via GET /v1/models (free, no tokens consumed). */
-export async function validateAnthropicKey(
-  apiKey: string,
-  baseUrl?: string,
-): Promise<ValidationResult> {
-  const url = `${baseUrl ?? "https://api.anthropic.com"}/v1/models`;
-  try {
-    const res = await fetch(url, {
-      headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-    });
-    if (res.ok) return { valid: true };
-    if (res.status === 401) return { valid: false, error: "Invalid API key" };
-    return { valid: false, error: `Unexpected response: ${res.status}` };
-  } catch (err) {
-    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
-  }
-}
-
-/** Validate an OpenAI-compatible API key via GET /v1/models. */
-export async function validateOpenAICompatibleKey(
-  apiKey: string,
-  baseUrl: string,
-): Promise<ValidationResult> {
-  const url = `${baseUrl.replace(/\/+$/, "")}/models`;
-  try {
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${apiKey}` },
-    });
-    if (res.ok) return { valid: true };
-    if (res.status === 401) return { valid: false, error: "Invalid API key" };
-    return { valid: false, error: `Unexpected response: ${res.status}` };
-  } catch (err) {
-    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
-  }
 }
 
 /** Validate a Telegram bot token via getMe (free, returns bot username). */
@@ -158,30 +123,5 @@ export async function validateHindsight(url: string): Promise<ValidationResult> 
     return { valid: false, error: `Health check returned ${res.status}` };
   } catch (err) {
     return { valid: false, error: `Connection failed: ${messageOf(err)}` };
-  }
-}
-
-const UNPRINTABLE = "unprintable thrown value";
-
-/**
- * A caught value's text: its string `message` when it has one, else the value
- * stringified. Total: reading `message` or stringifying can itself throw (a
- * throwing getter or proxy trap, a revoked proxy, a null-prototype object), and
- * either failure yields a fixed placeholder.
- */
-function messageOf(err: unknown): string {
-  if ((typeof err === "object" && err !== null) || typeof err === "function") {
-    let message: unknown;
-    try {
-      message = Reflect.get(err, "message");
-    } catch {
-      return UNPRINTABLE;
-    }
-    if (typeof message === "string") return message;
-  }
-  try {
-    return String(err);
-  } catch {
-    return UNPRINTABLE;
   }
 }

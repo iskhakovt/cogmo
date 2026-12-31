@@ -8,6 +8,7 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import type { ReleaseToolchain } from "../../skills/toolchain.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { ElevenLabsRequestError } from "../../voice/elevenlabs-request-error.js";
+import type { WizardDeps } from "./step.js";
 
 // Sentinel-tx token — fakeRunInTx passes it through to every store call so
 // assertions on call args can use it directly (vs. `expect.anything()`).
@@ -59,6 +60,7 @@ interface TestDeps {
   transportStore: ReturnType<typeof mock<TransportStore>>;
   runInTx: Transactor;
   bootstrapLock: BootstrapLock;
+  validateProviderKey: WizardDeps["validateProviderKey"];
   releaseToolchain: ReleaseToolchain;
 }
 
@@ -77,6 +79,7 @@ function buildDeps(): TestDeps {
     agentStore,
     secretsStore,
     transportStore,
+    validateProviderKey: async () => ({ valid: true }),
     runInTx: fakeRunInTx,
     bootstrapLock: (fn) => fn(),
     releaseToolchain: { version: "test", entries: [] },
