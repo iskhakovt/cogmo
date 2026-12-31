@@ -10,7 +10,6 @@ import type {
   BankError,
   BankFact,
   BankObservation,
-  BankOperations,
   BankUnavailable,
   Consolidation,
   DocumentText,
@@ -36,11 +35,6 @@ interface SdkReply<T> {
   data?: T | undefined;
   error?: unknown;
   response?: Response | undefined;
-}
-
-interface OperationPage {
-  total: number;
-  newest: string | null;
 }
 
 /** `MemoryBank` over Hindsight's HTTP API. Each call is one request, or one per page. */
@@ -117,41 +111,32 @@ export class HindsightMemoryBank implements MemoryBank {
     ).map((d) => ({ text: d.original_text, contentHash: d.content_hash }));
   }
 
-  async readOperations(bankId: string): Promise<Result<BankOperations, BankUnavailable>> {
-    // The newest before the total: Hindsight counts before it lists, so one
-    // answer's total can lack the newest it names.
-    const before = await this.#listOperations(bankId, null);
-    const all = await this.#listOperations(bankId, null);
-    // What has ended stays ended, while an open one goes back and forth between
-    // waiting and running. So count those: whatever else there was is open.
-    const ended: Array<Result<OperationPage, BankUnavailable>> = [];
-    for (const status of ENDED) ended.push(await this.#listOperations(bankId, status));
-    const after = await this.#listOperations(bankId, null);
-    return Result.combine([before, all, after, Result.combine(ended)]).map(
-      ([first, counted, last, endedPages]) => {
-        const open = counted.total - R.sumBy(endedPages, (page) => page.total);
-        const isNew = last.newest !== first.newest;
-        return { open: Math.max(open, isNew ? 1 : 0), last: last.newest };
-      },
-    );
-  }
-
-  async #listOperations(
-    bankId: string,
-    status: (typeof ENDED)[number] | null,
-  ): Promise<Result<OperationPage, BankUnavailable>> {
-    const res = await sdk.listOperations({
+  async countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>> {
+    // Hindsight counts by status in one statement, so an operation that goes
+    // back and forth between waiting and running can't be missed. `refresh`
+    // passes by the counts it caches.
+    const res = await sdk.getAgentStats({
       client: this.#client,
       path: { bank_id: bankId },
-      query: { limit: 1, ...(status !== null && { status }) },
+      query: { refresh: true },
     });
-    if (isMissingBank(res.response?.status, res.error, bankId)) {
-      return ok({ total: 0, newest: null });
+    if (isMissingBank(res.response?.status, res.error, bankId)) return ok(0);
+    const stats = dataOf("count operations", res);
+    if (stats.isErr()) return err(stats.error);
+    const byStatus = stats.value.operations_by_status;
+    if (byStatus === undefined) {
+      return err({ kind: "unavailable", operation: "count operations", status: 200 });
     }
-    return dataOf("list operations", res).map(({ total, operations }) => ({
-      total,
-      newest: operations[0]?.id ?? null,
-    }));
+    return ok(R.sum(R.values(R.omit(byStatus, ENDED))));
+  }
+
+  async consolidatesByItself(bankId: string): Promise<Result<boolean, BankUnavailable>> {
+    const res = await sdk.getBankConfig({ client: this.#client, path: { bank_id: bankId } });
+    if (isMissingBank(res.response?.status, res.error, bankId)) return ok(false);
+    // Resolved from the server's setting and the bank's own.
+    return dataOf("read the bank's config", res).map(
+      ({ config }) => config.enable_auto_consolidation !== false,
+    );
   }
 
   /**

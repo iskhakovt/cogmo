@@ -80,6 +80,28 @@ async function retain(bankId: string, items: RetainRequest["items"]): Promise<vo
   });
 }
 
+/** The bank's own setting, which overrides the server's. */
+async function setAutomatic(bankId: string, on: boolean): Promise<void> {
+  const { sdkClient } = createHindsightClients(hindsight.url, hindsight.apiKey);
+  await sdk.updateBankConfig({
+    client: sdkClient,
+    path: { bank_id: bankId },
+    body: { updates: { enable_auto_consolidation: on } },
+    throwOnError: true,
+  });
+}
+
+/** How many operations Hindsight ever took on for a bank. */
+async function accepted(bankId: string): Promise<number> {
+  const { sdkClient } = createHindsightClients(hindsight.url, hindsight.apiKey);
+  const { data } = await sdk.listOperations({
+    client: sdkClient,
+    path: { bank_id: bankId },
+    throwOnError: true,
+  });
+  return data.total;
+}
+
 const sentence = (name: string) => `The user has a weekend plan at work named ${name}.`;
 
 /** A bank as an installation has it before the repair, its audit and the owner's decisions. */
@@ -110,6 +132,7 @@ async function legacyBank(): Promise<{ bankId: string; args: RepairArgs; before:
     }),
   );
   await hindsight.settledRows(bankId, CASES.length);
+  await setAutomatic(bankId, false);
   const before = expectOk(await bank.read(bankId));
   const audited: Inventory = {
     version: 1,
@@ -231,6 +254,31 @@ describe.concurrent("repairing a bank older than the one-origin rule", () => {
     expectOk(await repairBank(deps(), args));
 
     expect((await seen(bankId, OUTSIDER)).facts).toEqual(["plain"]);
+  });
+
+  // What the repair rests on: with the setting off, a relabel and a delete leave
+  // facts waiting and start nothing that could write an observation back.
+  it("has Hindsight consolidate only when asked", async ({ expect }) => {
+    const { bankId, args } = await legacyBank();
+    await setAutomatic(bankId, true);
+    expect((await repairBank(deps(), args))._unsafeUnwrapErr()).toEqual({
+      kind: "consolidates_by_itself",
+    });
+    const operations = await accepted(bankId);
+    const relabel = (origin: string) =>
+      bank.relabelDocument(bankId, "misread", [...LABELS, origin]).then(expectOk);
+
+    await setAutomatic(bankId, false);
+    await relabel(SEALED);
+    expectOk(await bank.clearObservations(bankId));
+    expect(await accepted(bankId)).toBe(operations);
+    const { facts, observations } = expectOk(await bank.read(bankId));
+    expect(observations).toEqual([]);
+    expect(facts.every((f) => f.consolidation === "pending")).toBe(true);
+
+    await setAutomatic(bankId, true);
+    await relabel(UNCLASSED);
+    expect(await accepted(bankId)).toBeGreaterThan(operations);
   });
 
   it("refuses a bank a late retain has changed", async ({ expect }) => {

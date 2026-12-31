@@ -334,6 +334,16 @@ describe("composeTurnTools", () => {
     ).toEqual(["get_current_time", "mcp__github__create_pr", "summarize_email"]);
   });
 
+  it("says whose each tool is", () => {
+    const merged = composeTurnTools({
+      builtIns: [stubSpec("web_search")],
+      skillTools: [stubSpec("publish_post")],
+      mcpTools: [stubSpec("mcp__github__create_issue")],
+      profile: { toolSet: ["*"], private: false },
+    });
+    expect(merged.snapshot().map(({ source }) => source)).toEqual([undefined, "skill", "mcp"]);
+  });
+
   it("exact name still works for backward compatibility", () => {
     const reg = composeTurnTools({
       builtIns: [stubSpec("get_current_time"), stubSpec("memory_recall")],

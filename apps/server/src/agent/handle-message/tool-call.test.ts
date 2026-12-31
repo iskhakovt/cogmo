@@ -377,7 +377,7 @@ describe("toolCall", () => {
 
     await call({ ...live, pipelineStore: mock<PipelineStore>() }, turnId, 11);
 
-    expect(JSON.stringify(prep.chat.mock.calls)).toContain("Available tools: write.");
+    expect(JSON.stringify(prep.chat.mock.calls)).toContain("Cogmo's own: write.");
   });
 
   it("runs a user_turn tool in a user turn", async () => {

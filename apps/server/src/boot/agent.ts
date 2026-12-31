@@ -46,7 +46,9 @@ import type { TemporalConnection } from "../temporal/client.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { adapterModules } from "../transport/adapters/index.js";
+import type { ChannelActions } from "../transport/channel-actions.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
+import { postPipelineActivation } from "../transport/post-pipeline-activation.js";
 import { createDbVoiceResolver } from "../voice/resolver.js";
 import type { BootstrapOptions, CoreDeps } from "./stages.js";
 import type { SessionTiming } from "./transport.js";
@@ -121,6 +123,7 @@ export interface AgentFunctionWiring {
   agentTools: AgentTools;
   timing: SessionTiming;
   deliveryRouter: DeliveryRouter;
+  channelActions: ChannelActions;
   /** Whether a Web UI tab streams from this process: `WebStreamRegistry.has`. */
   isTabOpen: (platformAddress: string) => boolean;
   codingServiceFactory: (conversationId: string) => CodingService;
@@ -148,6 +151,7 @@ export function createAgentFunctions(
     agentTools,
     timing,
     deliveryRouter,
+    channelActions,
     isTabOpen,
     codingServiceFactory,
     skillRunner,
@@ -252,6 +256,11 @@ export function createAgentFunctions(
           .filter((module) => module.pipelineGates === true)
           .map((module) => module.channelType),
       ),
+      postPipelineActivation: (args) =>
+        postPipelineActivation(
+          { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
+          args,
+        ),
       admitTurn: (args) =>
         admitTurn(
           {

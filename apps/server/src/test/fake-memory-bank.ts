@@ -15,7 +15,6 @@ import type {
   BankError,
   BankFact,
   BankObservation,
-  BankOperations,
   BankUnavailable,
   DocumentText,
   MemoryBank,
@@ -58,8 +57,8 @@ export class FakeMemoryBank implements MemoryBank {
   readonly calls: string[] = [];
   /** Runs before each change; a test throws from it to end a repair there. */
   beforeCall: (call: string) => void = () => {};
-  /** Hindsight accepts a relabel whose consolidation it then fails to submit. */
-  loseSubmissions = false;
+  /** A relabel starts a consolidation, as Hindsight does unless it is told not to. */
+  automatic = false;
   /** The facts whose next consolidation fails. */
   readonly failing = new Set<string>();
   /** Hindsight takes a request to consolidate and does nothing. */
@@ -71,7 +70,6 @@ export class FakeMemoryBank implements MemoryBank {
   /** The consolidation never ends. */
   stuck = false;
   #open = 0;
-  #accepted = 0;
   #made = 0;
 
   constructor(seed: ReadonlyArray<SeedDocument>) {
@@ -113,7 +111,7 @@ export class FakeMemoryBank implements MemoryBank {
         }),
       ),
     ];
-    this.#accept();
+    this.#open = 1;
   }
 
   /** Time passes: what is open finishes. */
@@ -145,16 +143,12 @@ export class FakeMemoryBank implements MemoryBank {
     });
   }
 
-  async readOperations(): Promise<Result<BankOperations, BankUnavailable>> {
-    return this.#answer("list operations", () => ({
-      open: this.#open,
-      last: this.#accepted === 0 ? null : `operation-${this.#accepted}`,
-    }));
+  async countOpenOperations(): Promise<Result<number, BankUnavailable>> {
+    return this.#answer("count operations", () => this.#open);
   }
 
-  #accept(): void {
-    this.#open = 1;
-    this.#accepted++;
+  async consolidatesByItself(): Promise<Result<boolean, BankUnavailable>> {
+    return this.#answer("read the bank's config", () => this.automatic);
   }
 
   async relabelDocument(
@@ -182,7 +176,7 @@ export class FakeMemoryBank implements MemoryBank {
       d.id === documentId ? { ...d, tags, observationScopes: "combined" } : d,
     );
     this.#invalidate(moved.map((f) => f.id));
-    if (moved.length > 0 && !this.loseSubmissions) this.#accept();
+    if (moved.length > 0 && this.automatic) this.#open = 1;
   }
 
   async clearObservations(): Promise<Result<void, BankUnavailable>> {
@@ -200,7 +194,7 @@ export class FakeMemoryBank implements MemoryBank {
       this.facts = this.facts.map((f) =>
         f.consolidation === "failed" ? { ...f, consolidation: "pending" } : f,
       );
-      this.#accept();
+      this.#open = 1;
     });
   }
 

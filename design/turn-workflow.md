@@ -472,7 +472,8 @@ Every call is an activity, and `ToolSpec.retry` sets its attempts: `safe` where 
 | `generate_image`, `send_document` | Billed generation, upload | `safe` | Passed to the provider and the upload | A key per attempt ([Generated objects](#generated-objects)). Residual: overlapping attempts both bill |
 | `write_file` | Object write | `safe` | Passed to S3 | Idempotent; a write whose current bytes equal its content succeeds without the freshness gate |
 | `edit_file` | Object edit | `once` | Passed to S3 | None: a lost attempt reads `unknown`, and the model re-reads |
-| `core_memory_update`, `activate_pipeline`, `remove_task` | Converging writes | `safe` | No | Idempotent |
+| `core_memory_update`, `remove_task` | Converging writes | `safe` | No | Idempotent |
+| `activate_pipeline` | Posts the preview with its button | `safe` | No | A second run posts it again; both buttons do the same |
 | `memory_retain` | `pending_memories` insert | `in_settle` | No | The tool row. A later turn re-admitting a failed turn's rows has new tool rows, so a retain it repeats stages a second row |
 | `define_pipeline` | Billed compile, inert version | `safe` | Passed to the compile | None: a stray inert version |
 | `web_search`, `web_answer`, `fetch_url`, `memory_recall`, `memory_reflect`, `subagent__*` | Billed reads | `safe` | Passed to `fetch` and `LlmProvider.chat` | None needed |

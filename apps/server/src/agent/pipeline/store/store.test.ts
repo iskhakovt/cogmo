@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../../db/index.js";
 import { createTestDatabase, truncateAll } from "../../../test/pglite.js";
@@ -72,6 +73,20 @@ describe("DrizzlePipelineStore", () => {
 
     const pinned = await tx((trx) => store.getDefinitionByName(trx, userId, "issue-to-pr", 1));
     expect(pinned?.version).toBe(1);
+  });
+
+  it("lists the notices owed and settles each once", async () => {
+    const userId = await createUser();
+    const [owed] = [await insertDefinition(userId), await insertDefinition(userId, "other")];
+    await db.execute(
+      sql`UPDATE pipeline_definitions SET tools_notice = 'owed' WHERE id = ${owed.id}`,
+    );
+    const listed = async () =>
+      (await tx((trx) => store.listOwedToolNotices(trx))).map(({ id }) => id);
+    expect(await listed()).toEqual([owed.id]);
+
+    await tx((trx) => store.markToolNoticesSent(trx, [owed.id]));
+    expect(await listed()).toEqual([]);
   });
 
   it("getActiveDefinition returns only the active version", async () => {

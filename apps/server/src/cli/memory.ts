@@ -467,6 +467,7 @@ async function repair(
   io.out(
     `Repaired and verified: ${relabelled} document(s) relabelled in this run, ${withheldFactIds.length} fact(s) withheld (${file}).`,
   );
+  io.out("Let Hindsight consolidate by itself again before you start `cogmo serve`.");
   return 0;
 }
 
@@ -509,6 +510,11 @@ function repairError(error: RepairError, io: CliIo): number {
           ),
         },
         (e) => planError(e),
+      )
+      .with(
+        { kind: "consolidates_by_itself" },
+        () =>
+          "error: Hindsight consolidates by itself, which could bring back what a repair deletes. Restart it with HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION=false on each of its processes, and remove the bank's own enable_auto_consolidation if it has one. Nothing was changed",
       )
       .with(
         { kind: "not_settled" },

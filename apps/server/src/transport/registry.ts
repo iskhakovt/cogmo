@@ -3,7 +3,7 @@ import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflection.js";
-import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
+import type { PipelineRunStore, PipelineStore } from "../agent/pipeline/store/index.js";
 import { createPrivateProfileCheck } from "../agent/profile/private-profile-check.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
@@ -63,8 +63,9 @@ export interface RegistryDeps {
   skillStore?: SkillStore;
   /** Skill drafts — paired with `codingStore`, for the cards' buttons and `/skills`. */
   skillDraftStore?: SkillDraftStore;
-  /** Run store behind the pipeline gate callback (`transport.pipelines`). */
+  /** Stores behind the pipeline gate and activation callbacks (`transport.pipelines`). */
   pipelineRunStore?: PipelineRunStore;
+  pipelineStore?: PipelineStore;
   /**
    * MCP registry — wired into `transport.mcp.{addServer,approveServer,…}` so
    * the `/mcp` admin commands drive the same singleton handle-message uses
@@ -154,6 +155,7 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.skillStore && { skillStore: deps.skillStore }),
       ...(deps.skillDraftStore && { skillDraftStore: deps.skillDraftStore }),
       ...(deps.pipelineRunStore && { pipelineRunStore: deps.pipelineRunStore }),
+      ...(deps.pipelineStore && { pipelineStore: deps.pipelineStore }),
       ...(deps.mcpRegistry && { mcpRegistry: deps.mcpRegistry }),
       ...(deps.triggerReflection && { triggerReflection: deps.triggerReflection }),
       ...(deps.compactConversation && { compactConversation: deps.compactConversation }),

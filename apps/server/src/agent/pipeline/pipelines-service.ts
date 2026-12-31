@@ -3,16 +3,21 @@
  * `activate_pipeline` / `list_pipelines` tool surface.
  *
  * Per-conversation scope: userId is baked in at factory time, mirroring
- * the scheduling namespace. Definitions insert inactive; activation is a
- * separate explicit call after the user confirms the preview in chat —
- * that two-step IS the confirmation gate for slice 1
- * (design/pipelines.md → Definition Lifecycle).
+ * the scheduling namespace. Definitions insert inactive. The agent can only ask
+ * for one to be activated: the user does it, by the button under the preview
+ * (`activate-shown-version.ts`; design/pipelines.md → Definition Lifecycle).
  */
 
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
+import {
+  activationRequest,
+  loadPipelineStanding,
+  type PipelineActivationRequest,
+} from "./activation-request.js";
 import { type CompileError, compilePipeline } from "./compile.js";
 import { renderPipelinePreview } from "./preview.js";
 import {
@@ -37,6 +42,12 @@ export type PipelinesError =
   | { kind: "source_too_long"; length: number; maxLength: number }
   | { kind: "definition_cap_exceeded"; limit: number; current: number }
   | { kind: "not_found"; name: string; version?: number }
+  | {
+      kind: "activation_not_shown";
+      name: string;
+      version: number;
+      reason: "no_channel" | "post_failed";
+    }
   | { kind: "not_active"; name: string }
   | { kind: "unsupported_features"; name: string; features: ReadonlyArray<string> }
   | { kind: "no_reachable_channel" }
@@ -48,7 +59,7 @@ export interface DefinePipelineResult {
   id: string;
   name: string;
   version: number;
-  /** Markdown preview — show the user verbatim; activation requires their explicit confirmation. */
+  /** What the user is shown again, with the button, when activation is requested. */
   preview: string;
 }
 
@@ -63,19 +74,27 @@ export interface PipelineSummary {
 export interface PipelinesService {
   /**
    * Compile free text into a definition and store it as a new inactive
-   * version. Returns the preview to confirm; nothing runs until
-   * {@link activate}. `signal` cancels the compile.
+   * version. Returns its preview; nothing runs until the user activates it
+   * ({@link requestActivation}). `signal` cancels the compile.
    */
   define(args: {
     sourceText: string;
     signal?: AbortSignal;
   }): Promise<Result<DefinePipelineResult, PipelinesError>>;
 
-  /** Activate a named definition — latest version unless `version` is given. */
-  activate(args: {
+  /**
+   * Show the user a named definition, its latest version unless `version` is
+   * given, with the button that activates it. Nothing here activates one.
+   */
+  requestActivation(args: {
     name: string;
     version?: number;
-  }): Promise<Result<{ name: string; version: number }, PipelinesError>>;
+  }): Promise<
+    Result<
+      { name: string; version: number; status: "requested" | "already_active" },
+      PipelinesError
+    >
+  >;
 
   /** One summary per pipeline name, with active + latest version. */
   list(): Promise<ReadonlyArray<PipelineSummary>>;
@@ -94,6 +113,11 @@ export interface PipelinesService {
   }): Promise<Result<StartedPipelineRun, PipelinesError>>;
 }
 
+/** `no_channel`: none of the conversation's chats can show the button. */
+export type PostActivation = (
+  request: PipelineActivationRequest,
+) => Promise<"posted" | "no_channel" | "post_failed">;
+
 export interface PipelinesServiceDeps {
   runInTx: Transactor;
   store: PipelineStore;
@@ -102,6 +126,8 @@ export interface PipelinesServiceDeps {
   resolveProvider: LlmProviderResolver;
   model: string;
   validation: ValidationContext;
+  /** Posts a definition's preview, with its Activate button, to the user's chat. */
+  postActivation: PostActivation;
   definitionCap?: number;
   /**
    * Run-engine wiring for `start`. Absent where runs can't be started (unit
@@ -190,31 +216,32 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
       });
     },
 
-    async activate(args) {
-      return await deps.runInTx(async (tx) => {
+    async requestActivation(args) {
+      const found = await deps.runInTx(async (tx) => {
         const row = await deps.store.getDefinitionByName(tx, deps.userId, args.name, args.version);
-        if (!row) {
-          return err({
-            kind: "not_found" as const,
-            name: args.name,
-            ...(args.version !== undefined && { version: args.version }),
-          });
-        }
-        const outcome = await deps.store.activateDefinition(tx, deps.userId, row.id);
-        if (outcome.kind === "not_found") {
-          return err({ kind: "not_found" as const, name: args.name });
-        }
-        log.info(
-          {
-            name: outcome.name,
-            version: outcome.version,
-            userId: deps.userId,
-            outcome: outcome.kind,
-          },
-          "pipeline definition activation",
-        );
-        return ok({ name: outcome.name, version: outcome.version });
+        const standing = await loadPipelineStanding(tx, deps.store, {
+          userId: deps.userId,
+          name: args.name,
+        });
+        return row !== undefined && standing !== null ? { row, standing } : null;
       });
+      if (found === null) {
+        return err({
+          kind: "not_found" as const,
+          name: args.name,
+          ...(args.version !== undefined && { version: args.version }),
+        });
+      }
+      const { row, standing } = found;
+      const { name, version } = row;
+      if (row.active) return ok({ name, version, status: "already_active" as const });
+      const post = await deps.postActivation(activationRequest(row, standing));
+      return match(post)
+        .with("posted", () => ok({ name, version, status: "requested" as const }))
+        .with("no_channel", "post_failed", (reason) =>
+          err({ kind: "activation_not_shown" as const, name, version, reason }),
+        )
+        .exhaustive();
     },
 
     async list() {

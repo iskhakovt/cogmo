@@ -6,7 +6,7 @@ import type { ToolUseBlock } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { textWithoutNul } from "../../util/without-nul.js";
 import { toolCallKey } from "../loop.js";
-import { stageToolNames } from "../pipeline/stage-tools.js";
+import { stageToolsOf } from "../pipeline/stage-tools.js";
 import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
 import { coercedWithoutNul } from "../tool-input-coercion.js";
@@ -137,7 +137,7 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     profile,
     coreMemoryScope: inputs.coreMemoryScope,
     model,
-    stageTools: stageToolNames(turnTools, live),
+    stageTools: stageToolsOf(turnTools, live),
     userMessageId: turn.userMessageId,
     retainWriter: runsInSettle(spec.retry) ? holdForSettle : deps.runInTx,
   });

@@ -6,6 +6,7 @@ import type { JsonSchema, ToolDefinition } from "../llm/types.js";
 import { logger } from "../logger.js";
 import type { Service } from "./service.js";
 import { coerceToolInput } from "./tool-input-coercion.js";
+import type { ToolSource } from "./tool-matchers.js";
 
 /**
  * Per-call context for one tool invocation. Distinct from {@link Service},
@@ -98,6 +99,8 @@ export type ToolHandler = (
  */
 export interface ToolSpec {
   name: string;
+  /** Whose tool it is, set where the turn's sources are composed; absent on Cogmo's own. */
+  source?: Exclude<ToolSource, "cogmo">;
   description: string;
   inputSchema: JsonSchema;
   handler: ToolHandler;

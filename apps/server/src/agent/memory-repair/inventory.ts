@@ -4,7 +4,6 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import * as R from "remeda";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type {
@@ -80,41 +79,18 @@ export function notQuiet(error: BankError): NotQuiet {
 }
 
 /**
- * The bank's contents while nothing changes them: two reads find the same rows,
- * with no operation open before or after them and none accepted in between. A
- * write that began and ended meanwhile leaves none open.
+ * The bank's contents while Hindsight has no work on it. Another writer has to be
+ * stopped: a write that began and ended during the read isn't seen.
  */
 export async function readQuietBank(
-  bank: Pick<MemoryBank, "read" | "readOperations">,
+  bank: Pick<MemoryBank, "read" | "countOpenOperations">,
   bankId: string,
 ): Promise<Result<BankContents, NotQuiet>> {
-  const before = await quietSince(bank, bankId);
+  const before = await bank.countOpenOperations(bankId);
   if (before.isErr()) return err(before.error);
-  const first = (await bank.read(bankId)).mapErr(notQuiet);
-  if (first.isErr()) return err(first.error);
-  const second = (await bank.read(bankId)).mapErr(notQuiet);
-  if (second.isErr()) return err(second.error);
-  const after = await quietSince(bank, bankId);
+  const contents = (await bank.read(bankId)).mapErr(notQuiet);
+  if (contents.isErr()) return err(contents.error);
+  const after = await bank.countOpenOperations(bankId);
   if (after.isErr()) return err(after.error);
-  const isStill =
-    after.value === before.value && R.isDeepEqual(byId(first.value), byId(second.value));
-  return isStill ? ok(second.value) : err({ kind: "busy" });
-}
-
-/** The operation a bank with none open accepted last. */
-async function quietSince(
-  bank: Pick<MemoryBank, "readOperations">,
-  bankId: string,
-): Promise<Result<string | null, NotQuiet>> {
-  const operations = await bank.readOperations(bankId);
-  if (operations.isErr()) return err(operations.error);
-  return operations.value.open > 0 ? err({ kind: "busy" }) : ok(operations.value.last);
-}
-
-function byId(bank: BankContents): BankContents {
-  return {
-    documents: R.sortBy(bank.documents, (d) => d.id),
-    facts: R.sortBy(bank.facts, (f) => f.id),
-    observations: R.sortBy(bank.observations, (o) => o.id),
-  };
+  return before.value + after.value > 0 ? err({ kind: "busy" }) : ok(contents.value);
 }

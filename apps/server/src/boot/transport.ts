@@ -99,6 +99,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     webStream: webStreamRegistry,
     codingStreamingRegistry: wiring.codingStreamingRegistry,
     pipelineRunStore: core.pipelineRunStore,
+    pipelineStore: core.pipelineStore,
     boundary: {
       promptTimeoutMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 1000,
       minUserTurns: env.BOUNDARY_PROMPT_MIN_USER_TURNS,

@@ -12,7 +12,14 @@
 import * as R from "remeda";
 import { z } from "zod";
 import type { JsonSchema } from "../llm/types.js";
-import { reject, TOOL_RETRY_CLASSES, type ToolHandler, ToolRegistry } from "./tools.js";
+import { isReservedFromSkills, TOOL_SOURCES, type ToolSource } from "./tool-matchers.js";
+import {
+  reject,
+  TOOL_RETRY_CLASSES,
+  type ToolHandler,
+  ToolRegistry,
+  type ToolSpec,
+} from "./tools.js";
 
 function isObjectJsonSchema(value: unknown): value is JsonSchema {
   return R.isPlainObject(value) && value.type === "object";
@@ -33,9 +40,11 @@ const FrozenToolSpecSchema = z.object({
   invocationBudget: z.number().int().positive().exactOptional(),
   // Absent in a table frozen before the class existed, which reads as `once`.
   retry: z.enum(TOOL_RETRY_CLASSES).exactOptional(),
+  // Whose tool it is. Absent in a table frozen before it was kept.
+  source: z.enum(TOOL_SOURCES).exactOptional(),
 });
 
-const FROZEN_KEYS = FrozenToolSpecSchema.keyof().options;
+const FROZEN_KEYS = FrozenToolSpecSchema.omit({ source: true }).keyof().options;
 
 /**
  * The tool table as `turn_inputs` stores it: JSON text. JSONB reorders object
@@ -44,7 +53,11 @@ const FROZEN_KEYS = FrozenToolSpecSchema.keyof().options;
  * string comes back as it went in.
  */
 export function freezeToolTable(registry: ToolRegistry): string {
-  return JSON.stringify(registry.snapshot().map((spec) => R.pick(spec, FROZEN_KEYS)));
+  return JSON.stringify(
+    registry
+      .snapshot()
+      .map((spec) => ({ ...R.pick(spec, FROZEN_KEYS), source: spec.source ?? "cogmo" })),
+  );
 }
 
 /**
@@ -55,9 +68,9 @@ export function freezeToolTable(registry: ToolRegistry): string {
  * A spec frozen without a retry class binds as `once`, the class that never
  * runs a handler twice.
  *
- * A live tool of a stricter retry class than the frozen one isn't its handler:
- * the turn retries by the frozen class, and another tool can have come to the
- * name, such as a server's where a skill's was.
+ * A live tool of another source isn't the frozen one's handler, since another
+ * tool has come to the name, such as a skill's where a built-in was. Nor is one
+ * of a stricter retry class: the turn retries by the frozen class.
  *
  * `requires` comes from `live`, as the handler does, so the running build's
  * policy is the one that applies.
@@ -69,8 +82,9 @@ export function freezeToolTable(registry: ToolRegistry): string {
  */
 export function bindFrozenTools(table: string, live: ToolRegistry): ToolRegistry {
   const registry = new ToolRegistry();
-  for (const spec of z.array(FrozenToolSpecSchema).parse(JSON.parse(table))) {
-    const found = live.get(spec.name);
+  for (const { source, ...spec } of z.array(FrozenToolSpecSchema).parse(JSON.parse(table))) {
+    const named = live.get(spec.name);
+    const found = named !== undefined && answers(named, spec.name, source) ? named : undefined;
     const retry = spec.retry ?? "once";
     const liveSpec = retry !== "once" && found?.retry === "once" ? undefined : found;
     registry.register({
@@ -78,10 +92,19 @@ export function bindFrozenTools(table: string, live: ToolRegistry): ToolRegistry
       retry,
       requires: liveSpec?.requires ?? "any_turn",
       handler: liveSpec?.handler ?? unavailable(spec.name),
+      ...(source !== undefined && source !== "cogmo" && { source }),
       ...(liveSpec?.normalizeInput !== undefined && { normalizeInput: liveSpec.normalizeInput }),
     });
   }
   return registry;
+}
+
+/** Whether a live tool is of the frozen one's source, as far as an older table tells. */
+function answers(live: ToolSpec, name: string, frozen: ToolSource | undefined): boolean {
+  const source = live.source ?? "cogmo";
+  return frozen === undefined
+    ? !(source === "skill" && isReservedFromSkills(name))
+    : source === frozen;
 }
 
 function unavailable(name: string): ToolHandler {
