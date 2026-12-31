@@ -68,7 +68,7 @@ export function renderProfileList(
   const lines = profiles.map((p) => {
     const owner = p.userId === null ? "org" : "you";
     const current = p.id === opts.currentProfileId ? " ← current" : "";
-    // Memory scope is null for most profiles (unrestricted) — only annotate
+    // Memory scope is null for most profiles (unscoped) — only annotate
     // when set, so the common case stays compact. Wraps the canonical
     // `formatScope` form so list and show views never drift in sync.
     const scope = p.memoryScope
@@ -132,7 +132,7 @@ export function formatScope(
   restrictedClasses?: ReadonlySet<string>,
   speakerClass?: string | null,
 ): string {
-  if (scope === null) return "unrestricted (recalls all memories)";
+  if (scope === null) return "unscoped (recalls all but restricted classes)";
   let sawCustom = false;
   let sawRestricted = false;
   const renderedCompartments = scope.compartments.map((c) => {

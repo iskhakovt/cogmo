@@ -26,6 +26,7 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({
     code: z.literal("profile_class_unrestrict_unconfirmed"),
     name: z.string(),
+    opens: z.boolean(),
     deletesIdentity: z.boolean(),
   }),
   z.object({

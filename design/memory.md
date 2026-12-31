@@ -284,7 +284,7 @@ Two commands delete blocks. Both ask first, in Transport, so every channel gets 
 | Command | Deletes | Behaviour |
 |-|-|-|
 | `/classes rm c` | `c`'s blocks, through the FK's cascade | Lists their keys and deletes only on confirmation; a class without blocks deletes at once. [Refused](#restricted-classes) while the class is restricted or in use. |
-| `/classes unrestrict r` | `r`'s `identity` override | Always asks, since the class's memories open to the user's other profiles. Says whether an override goes too, and deletes it in the flag change's transaction, so no unrestricted class shadows the shared block. |
+| `/classes unrestrict r` | `r`'s `identity` override | Asks when the class is restricted, since its memories open to the user's other profiles, or has an override. Deletes the override in the flag change's transaction, so no unrestricted class shadows the shared block. |
 
 - **Confirmation contract.** `profileClasses.delete` and `setRestricted` take `{ confirm }`. Unconfirmed, a delete of a class with blocks returns `profile_class_has_blocks` with their keys, unrestricting returns `profile_class_unrestrict_unconfirmed`, and neither changes anything. A refusal that no confirmation lifts comes first.
 - **Race.** An `r` turn already running when `/classes unrestrict r` lands can still write an override. An unrestricted class's reads leave it out, and running the command again deletes it.

@@ -40,7 +40,11 @@ describe("setProfileClassRestricted", () => {
       confirm: false,
     });
 
-    expect(res._unsafeUnwrapErr()).toEqual({ kind: "unconfirmed", deletesIdentity: true });
+    expect(res._unsafeUnwrapErr()).toEqual({
+      kind: "unconfirmed",
+      opens: true,
+      deletesIdentity: true,
+    });
     expect(agentStore.setProfileClassRestricted).not.toHaveBeenCalled();
   });
 
@@ -79,7 +83,11 @@ describe("setProfileClassRestricted", () => {
       confirm: false,
     });
 
-    expect(res._unsafeUnwrapErr()).toEqual({ kind: "unconfirmed", deletesIdentity: false });
+    expect(res._unsafeUnwrapErr()).toEqual({
+      kind: "unconfirmed",
+      opens: true,
+      deletesIdentity: false,
+    });
     expect(agentStore.setProfileClassRestricted).not.toHaveBeenCalled();
   });
 

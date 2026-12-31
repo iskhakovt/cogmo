@@ -17,7 +17,7 @@ export interface ProfileClassesNamespace {
   list(platformUserHandle: string): Promise<Result<ReadonlyArray<ProfileClass>, TransportError>>;
   /**
    * Register a class. `profile_class_named_in_scope` while a memory scope names
-   * it already: the class would come with that scope's grant.
+   * it already.
    */
   create(
     platformUserHandle: string,
@@ -135,9 +135,10 @@ export function createProfileClasses(deps: TransportContext): ProfileClassesName
         return set.mapErr((refusal) =>
           match(refusal)
             .returnType<TransportError>()
-            .with({ kind: "unconfirmed" }, ({ deletesIdentity }) => ({
+            .with({ kind: "unconfirmed" }, ({ opens, deletesIdentity }) => ({
               code: "profile_class_unrestrict_unconfirmed",
               name,
+              opens,
               deletesIdentity,
             }))
             .with({ kind: "not_found" }, () => ({ code: "profile_class_not_found", name }))

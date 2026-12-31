@@ -279,24 +279,34 @@ describe("handleClasses", () => {
   });
 
   it.each([
-    { deletesIdentity: false, identity: "" },
     {
+      opens: true,
+      deletesIdentity: false,
+      effects: "lets your other profiles read everything it has remembered so far",
+    },
+    {
+      opens: false,
       deletesIdentity: true,
-      identity:
-        " It also deletes the class's own identity block, and the class then reads the shared one.",
+      effects: "deletes the class's own identity block, so it reads the shared one",
+    },
+    {
+      opens: true,
+      deletesIdentity: true,
+      effects:
+        "lets your other profiles read everything it has remembered so far, and deletes the class's own identity block, so it reads the shared one",
     },
   ])(
-    "/classes unrestrict says what it opens and deletes, and how to confirm ($deletesIdentity)",
-    async ({ deletesIdentity, identity }) => {
+    "/classes unrestrict says what it does and how to confirm (opens $opens, identity $deletesIdentity)",
+    async ({ effects, ...change }) => {
       const setRestricted = vi
         .fn()
         .mockResolvedValue(
-          err({ code: "profile_class_unrestrict_unconfirmed", name: "game", deletesIdentity }),
+          err({ code: "profile_class_unrestrict_unconfirmed", name: "game", ...change }),
         );
       const ctx = mkCtx("unrestrict game");
       await handleClasses(transportWith({ profileClasses: { setRestricted } }), ctx);
       expect(ctx.reply).toHaveBeenCalledWith(
-        `Unrestricting "game" lets your other profiles read everything it has remembered so far.${identity} To go ahead: /classes unrestrict game confirm`,
+        `Unrestricting "game" ${effects}. To go ahead: /classes unrestrict game confirm`,
       );
     },
   );

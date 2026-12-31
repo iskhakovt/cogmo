@@ -268,7 +268,7 @@ describe("profileClasses", () => {
   it("unrestricting a restricted class with an identity override names it and changes nothing unconfirmed", async () => {
     const setProfileClassRestricted = vi.fn().mockResolvedValue({ updated: true });
     const agentStore = mockAgentStore({
-      listProfileClasses: listProfileClasses(),
+      listProfileClasses: vi.fn().mockResolvedValue([{ name: "game", restricted: true }]),
       setProfileClassRestricted,
       listCoreMemoryKeys: vi.fn().mockResolvedValue(["identity", "preferences"]),
     });
@@ -281,6 +281,7 @@ describe("profileClasses", () => {
     expect(res._unsafeUnwrapErr()).toEqual({
       code: "profile_class_unrestrict_unconfirmed",
       name: "game",
+      opens: true,
       deletesIdentity: true,
     });
     expect(setProfileClassRestricted).not.toHaveBeenCalled();

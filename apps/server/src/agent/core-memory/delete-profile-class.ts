@@ -14,9 +14,8 @@ export type DeleteProfileClassRefusal =
 /**
  * Delete one of the user's profile classes, and with it the core-memory
  * blocks scoped to the class. Refused while the class is restricted, while a
- * profile has it, and while a memory scope names it: a class made again under
- * the name would otherwise come with that scope's grant. Deleting blocks needs
- * `confirm`.
+ * profile has it, and while a memory scope names it (`profilesGrantingClass`).
+ * Deleting blocks needs `confirm`.
  *
  * Runs in the caller's transaction so the caller's identity check and the
  * delete see one snapshot.

@@ -35,11 +35,8 @@ function clearedClasses(
 }
 
 /**
- * The origin part of a reader's filter. The first leaf admits the origins the
- * reader may read: those its scope names and its own class, or, when the scope
- * names none, facts without a class and every class that is open or cleared.
- * The second hides a fact that also carries a restricted class the reader isn't
- * cleared for.
+ * The origin part of a reader's filter: a leaf for the origins it may read, and
+ * one that hides a fact carrying an uncleared restricted class beside them.
  */
 export function originFilter(
   reader: MemoryReader,

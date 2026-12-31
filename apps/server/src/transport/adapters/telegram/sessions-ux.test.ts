@@ -290,7 +290,7 @@ describe("renderConversationStatus", () => {
   it("renders the same fields under the Closed state header", () => {
     const text = renderConversationStatus(mkStatus(), { now: NOW });
     expect(text).toContain("main · claude-sonnet-4-6 · tools: 4 · auto-recall: heuristic");
-    expect(text).toContain("scope: unrestricted");
+    expect(text).toContain("scope: unscoped");
     expect(text).toContain("last turn — in: 23.4k · out: 412 · budget: 180k (13%)");
     expect(text).toContain("steering: 2 rules");
     expect(text).toContain("MCP: 3 servers · 14/25 tools");
@@ -408,8 +408,8 @@ describe("renderModelList", () => {
 });
 
 describe("formatScope", () => {
-  it("null → 'unrestricted (recalls all memories)'", () => {
-    expect(formatScope(null)).toBe("unrestricted (recalls all memories)");
+  it("null → 'unscoped (recalls all but restricted classes)'", () => {
+    expect(formatScope(null)).toBe("unscoped (recalls all but restricted classes)");
   });
 
   it("set scope renders compartments + trust", () => {

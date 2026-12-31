@@ -5,8 +5,8 @@ import { IDENTITY_BLOCK_KEY } from "./scope.js";
 
 /** Why a restricted-flag change changed nothing. */
 export type SetProfileClassRestrictedRefusal =
-  /** Unrestricting needs `confirm`; `deletesIdentity` when it also deletes the class's override. */
-  { kind: "unconfirmed"; deletesIdentity: boolean } | { kind: "not_found" };
+  /** `opens` the class's memories to other profiles; `deletesIdentity`, the class's own override. */
+  { kind: "unconfirmed"; opens: boolean; deletesIdentity: boolean } | { kind: "not_found" };
 
 /**
  * Set or clear the `restricted` flag on one of the user's profile classes.
@@ -37,7 +37,7 @@ export async function setProfileClassRestricted(
     (await agentStore.listCoreMemoryKeys(tx, userId, name)).includes(IDENTITY_BLOCK_KEY);
   const opens = cls.restricted && !restricted;
   if ((opens || override) && !confirm) {
-    return err({ kind: "unconfirmed", deletesIdentity: override });
+    return err({ kind: "unconfirmed", opens, deletesIdentity: override });
   }
   const result = await agentStore.setProfileClassRestricted(tx, userId, name, restricted);
   if (!result.updated) return err({ kind: "not_found" });

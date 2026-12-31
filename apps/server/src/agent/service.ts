@@ -192,9 +192,9 @@ export function createService(
   const leaves = buildIsolationLeaves({ scope: memoryScope, speakerClass }, classes);
   return {
     memory: {
-      recall: (query, opts) => memory.recall(bankId, query, withinScope(leaves, opts)),
+      recall: (query, opts) => memory.recall(bankId, query, withinScope(leaves, opts ?? {})),
       retain: async (content, opts) => ok(await memory.retain(bankId, content, opts)),
-      reflect: (query, opts) => memory.reflect(bankId, query, withinScope(leaves, opts)),
+      reflect: (query, opts) => memory.reflect(bankId, query, withinScope(leaves, opts ?? {})),
       stageRetain,
     },
     files,
@@ -218,17 +218,17 @@ type TagOptions = Pick<RecallOptions, "tags" | "tagsMatch" | "tagGroups">;
  */
 function withinScope<O extends TagOptions>(
   leaves: ReadonlyArray<TagGroup>,
-  opts: O | undefined,
+  opts: O,
 ): Omit<O, keyof TagOptions> & { tagGroups: TagGroup[] } {
-  const { tags = [], tagsMatch, tagGroups = [], ...rest } = opts ?? ({} as O);
+  const { tags = [], tagsMatch, tagGroups = [], ...rest } = opts;
   const caller: TagGroup[] = tags.length > 0 ? [{ tags, match: tagsMatch ?? "any" }] : [];
   return { ...rest, tagGroups: [{ and: [...leaves, ...caller, ...tagGroups] }] };
 }
 
 /**
  * The leaves of a reader's filter: compartment and trust where the profile has
- * a scope, and always the origin (`originFilter`). All are strict, so a fact
- * that lacks a dimension's tag is not returned.
+ * a scope, and always the origin (`originFilter`). Every leaf
+ * that admits is strict, so a fact that lacks a dimension's tag is not returned.
  */
 function buildIsolationLeaves(
   reader: MemoryReader,

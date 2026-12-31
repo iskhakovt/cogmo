@@ -1,7 +1,7 @@
 /**
  * Memory isolation over a small universe, exhaustively: every fact both
- * writers can write and rows neither should, every reader, recall and reflect, with and without a
- * caller's filter. Real: the writers and the service's filter. Modelled:
+ * writers can write and rows neither should, every reader, recall and reflect,
+ * with and without a caller's filter. Real: the writers and the service's filter. Modelled:
  * Hindsight (`test/hindsight-model.ts`). Expected: `test/memory-policy.ts`.
  */
 

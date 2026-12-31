@@ -21,7 +21,7 @@ const USAGE =
   "  /profile default <name>                                 → pin a default for new conversations in this chat\n" +
   "  /profile default clear                                  → unpin (fall back to the global default)\n" +
   "  /profile scope <name>                                   → show current scope\n" +
-  "  /profile scope <name> clear                             → unrestricted (recall all)\n" +
+  "  /profile scope <name> clear                             → no compartment or trust limit\n" +
   "  /profile scope <name> compartments=work,technical trust=first-party\n" +
   "                                                          → set (compartments + trust required; classes optional)\n" +
   "  /profile scope <name> compartments=… trust=… classes=intimate\n" +

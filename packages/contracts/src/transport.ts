@@ -35,7 +35,12 @@ export type TransportError =
   | { code: "profile_name_taken" }
   | { code: "profile_class_in_use"; assigned: string[]; scoped: string[] }
   | { code: "profile_class_restricted"; name: string }
-  | { code: "profile_class_unrestrict_unconfirmed"; name: string; deletesIdentity: boolean }
+  | {
+      code: "profile_class_unrestrict_unconfirmed";
+      name: string;
+      opens: boolean;
+      deletesIdentity: boolean;
+    }
   | { code: "profile_class_named_in_scope"; name: string; profiles: string[] }
   | { code: "profile_class_has_blocks"; keys: string[] }
   | { code: "profile_class_not_found"; name: string }

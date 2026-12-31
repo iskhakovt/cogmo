@@ -73,7 +73,7 @@ export interface ProfilesNamespace {
 export function createProfiles(deps: TransportContext): ProfilesNamespace {
   const { channelId, runInTx, transportStore, agentStore } = deps;
 
-  /** Every compartment and class the scope names exists, and stays until the save commits. */
+  /** Every compartment and class the scope names exists; the classes are held until the save commits. */
   async function checkMemoryScope(
     tx: Transaction,
     userId: string,
