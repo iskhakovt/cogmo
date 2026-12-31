@@ -318,7 +318,7 @@ The rows exist; the commands and pages that read them don't (S12, `todo.md`):
 | Which secrets, and where they went | `skill_context_calls`, `skill_egress.bindings` |
 | What it wrote | `skill_context_calls` for memory and files, `skill_egress` for requests |
 | How it got here | `skill_deploys` with its `classifier_log`, `skill_drafts` |
-| Why a fire didn't run | the tombstone's `skip_reason`; later [`skill_cron_fires`](skills-runs.md#fires-as-rows-proposed) |
+| Why a fire didn't run | the tombstone's `skip_reason`; later the [fire's row](skills-runs.md#fires-as-rows-proposed) too |
 
 Planned: `cogmo skills runs <name>`, `run-log <runId>`, `activity <name>`, `drafts`; the same reads on the web UI's Skills page; drafts' buttons in `/skills`.
 
