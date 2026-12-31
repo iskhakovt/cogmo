@@ -1,0 +1,454 @@
+[
+  {
+    "type": "dependency",
+    "from": "src/agent/coding/check-git-remote-tasks.ts",
+    "to": "node_modules/drizzle-orm/index.cjs",
+    "unresolvedTo": "drizzle-orm",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/agent/pipeline/check-run-stages.ts",
+    "to": "node_modules/drizzle-orm/index.cjs",
+    "unresolvedTo": "drizzle-orm",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/boot/checks.ts",
+    "to": "node_modules/drizzle-orm/index.cjs",
+    "unresolvedTo": "drizzle-orm",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/sandbox/store-failure.ts",
+    "to": "node_modules/drizzle-orm/index.cjs",
+    "unresolvedTo": "drizzle-orm",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/seed.ts",
+    "to": "node_modules/drizzle-orm/postgres-js/index.js",
+    "unresolvedTo": "drizzle-orm/postgres-js",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/index.ts",
+    "to": "node_modules/drizzle-orm/postgres-js/index.js",
+    "unresolvedTo": "drizzle-orm/postgres-js",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/reset.ts",
+    "to": "node_modules/drizzle-orm/index.cjs",
+    "unresolvedTo": "drizzle-orm",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/skills/egress/proxy-lock.ts",
+    "to": "node_modules/drizzle-orm/index.cjs",
+    "unresolvedTo": "drizzle-orm",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/skills/egress/proxy-lock.ts",
+    "to": "node_modules/drizzle-orm/postgres-js/index.js",
+    "unresolvedTo": "drizzle-orm/postgres-js",
+    "dependencyTypes": [
+      "npm",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "drizzle-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/agent/provider/add-provider.ts",
+    "to": "src/setup/validate.ts",
+    "unresolvedTo": "../../setup/validate.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "features-inward"
+    }
+  },
+  {
+    "type": "cycle",
+    "from": "src/sandbox/index.ts",
+    "to": "src/sandbox/supervisor.ts",
+    "unresolvedTo": "./supervisor.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-runtime-loop"
+    },
+    "cycle": [
+      {
+        "name": "src/sandbox/supervisor.ts",
+        "dependencyTypes": [
+          "local",
+          "require"
+        ]
+      },
+      {
+        "name": "src/sandbox/index.ts",
+        "dependencyTypes": [
+          "local",
+          "require"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "src/skills/worker-container/host.ts",
+    "to": "src/skills/worker-container/worker.ts",
+    "unresolvedTo": "./worker.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-runtime-loop"
+    },
+    "cycle": [
+      {
+        "name": "src/skills/worker-container/worker.ts",
+        "dependencyTypes": [
+          "local",
+          "require"
+        ]
+      },
+      {
+        "name": "src/skills/worker-container/host.ts",
+        "dependencyTypes": [
+          "local",
+          "require"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "dependency",
+    "from": "src/agent/coding/check-git-remote-tasks.ts",
+    "to": "src/agent/coding/store/schema.ts",
+    "unresolvedTo": "./store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/agent/cutover/has-handover.ts",
+    "to": "src/agent/store/schema.ts",
+    "unresolvedTo": "../store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/agent/pipeline/check-run-stages.ts",
+    "to": "src/agent/pipeline/store/schema.ts",
+    "unresolvedTo": "./store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/agent/pipeline/notify-stage-run.ts",
+    "to": "src/agent/pipeline/store/schema.ts",
+    "unresolvedTo": "./store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/agent/system-prompt-snapshot.ts",
+    "to": "src/agent/store/schema.ts",
+    "unresolvedTo": "./store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/cli/connector.ts",
+    "to": "src/connector/store/schema.ts",
+    "unresolvedTo": "../connector/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/cli/image-model.ts",
+    "to": "src/agent/store/schema.ts",
+    "unresolvedTo": "../agent/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/cli/image-provider.ts",
+    "to": "src/agent/store/schema.ts",
+    "unresolvedTo": "../agent/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/db/index.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "./schemas.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/seed.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "./db/schemas.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/index.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "../db/schemas.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/reset.ts",
+    "to": "src/secrets/store/schema.ts",
+    "unresolvedTo": "../secrets/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/reset.ts",
+    "to": "src/skills/store/schema.ts",
+    "unresolvedTo": "../skills/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/reset.ts",
+    "to": "src/transport/store/schema.ts",
+    "unresolvedTo": "../transport/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/setup/wizard/image-providers.ts",
+    "to": "src/agent/store/schema.ts",
+    "unresolvedTo": "../../agent/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/skills/egress/proxy-lock.ts",
+    "to": "src/db/schemas.ts",
+    "unresolvedTo": "../../db/schemas.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/transport/adapters/telegram/commands/profile-args.ts",
+    "to": "src/agent/store/schema.ts",
+    "unresolvedTo": "../../../../agent/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/transport/types.ts",
+    "to": "src/skills/store/schema.ts",
+    "unresolvedTo": "../skills/store/schema.js",
+    "dependencyTypes": [
+      "local",
+      "require"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "schema-in-stores"
+    }
+  }
+]

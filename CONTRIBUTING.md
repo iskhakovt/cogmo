@@ -18,7 +18,7 @@ This is a private personal project, but the conventions below apply to anyone (h
 Before pushing, run:
 
 ```bash
-pnpm typecheck && pnpm lint && pnpm knip && pnpm test && pnpm --filter web test
+pnpm typecheck && pnpm lint && pnpm knip && pnpm depcruise && pnpm test && pnpm --filter web test
 ```
 
 The web tests need Chromium once per checkout: `pnpm --filter web exec playwright install chromium`.
@@ -85,7 +85,7 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 |-|-|
 | **PR Title** | Validates Conventional Commits format (PRs only) |
 | **Schema ⇒ design doc** | Fails a PR that changes a store schema, a migration or a `jsonbZod` column's Zod schema without touching `design/`. A PR body line that is exactly `[schema-only]` waives it (PRs only) |
-| **Typecheck, Lint & Knip** | `pnpm typecheck && pnpm lint && pnpm knip` |
+| **Typecheck, Lint & Knip** | `pnpm typecheck && pnpm lint && pnpm knip && pnpm depcruise` |
 | **Connector contract** | `buf lint`, `buf breaking`, and that the generated code matches the `.proto` files |
 | **Unit Tests** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM) + Codecov upload on pushes to `main` |
 | **Unit Tests (Pyodide)** | `pnpm test:unit-pyodide`, the `unit-pyodide` project of `pnpm test`: the files that boot Pyodide, beside Unit Tests + Codecov upload on pushes to `main` |

@@ -17,8 +17,9 @@ export const pendingMemorySource = pgEnum("pending_memory_source", [
 ]);
 
 /**
- * Memory writes awaiting Observer classification before retention to
- * Hindsight. User-scoped (not conversation-scoped) so /reset doesn't
+ * The Observer's inbox: memory writes awaiting its classification before
+ * retention to Hindsight. Others only stage rows; the Observer
+ * takes them out. User-scoped (not conversation-scoped) so /reset doesn't
  * destroy pending rows; drain on any subsequent conversation/idle.
  *
  * `origin` is the origin tag of the turn or run that staged the row

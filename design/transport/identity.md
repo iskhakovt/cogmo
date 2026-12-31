@@ -66,6 +66,6 @@ So a group channel needs a memory rule before it ships: what a user told the age
 The adapter sets `isPrivate` when it creates a conversation. No adapter serves groups today, but the transport already holds a non-private conversation to its own thread:
 
 - Only source routing: a broadcast throws ([response-routing.md](response-routing.md)).
-- No alias or resume (`access_denied`).
-- Not listed in `/sessions` or the web UI. Known gap: the web UI's history read checks only the owner, so its owner can still load one by opening `/chat/<conversation id>`. Close it before an adapter serves groups.
+- No alias, resume or history read (`access_denied`).
+- Not listed in `/sessions` or the web UI.
 - Owned by the user who invoked the agent. Other people's messages would be context, not separate users.

@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import type { AgentStore } from "../agent/store/index.js";
 import type { ProviderAttrs } from "../agent/store/schema.js";
 import type { Transactor } from "../db/index.js";
-import type { SecretsStore } from "../secrets/store/index.js";
 import { expectDefined } from "../test/assertions.js";
 import { mockProvider } from "../test/factories.js";
 import type { Effort } from "./effort.js";
@@ -64,8 +62,8 @@ function makeDeps(opts: DepsOpts = {}) {
 
   const getSecretById = vi.fn().mockResolvedValue(opts.secret ?? "test-key");
 
-  const agentStore = { listProvidersForModel } as unknown as AgentStore;
-  const secretsStore = { getSecretById } as unknown as SecretsStore;
+  const agentStore = { listProvidersForModel };
+  const secretsStore = { getSecretById };
   return { agentStore, secretsStore, listProvidersForModel, getSecretById };
 }
 

@@ -131,10 +131,8 @@
 
 Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) and Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
 
-- [ ] `p1` A — the direction check in CI: dependency-cruiser with four rules and a generated baseline.
 - [ ] `p1` B — one guard for a private conversation, shared by history, alias and resume.
 - [ ] `p2` C — provider key checks out of `setup/validate.ts`, so `add-provider.ts` stops importing the wizard, and MCP answering which servers name a secret. (deep review A3)
-- [ ] `p2` C — `llm/resolver.ts` and `voice/resolver.ts` take the store methods they call, not the composite `AgentStore`.
 - [ ] `p2` D — the doubles left, one PR each:
   - The coding task's unconditional setters.
   - The conversation's name.

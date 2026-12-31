@@ -1,5 +1,5 @@
 {
-  "id": "c2c151b6-35ca-42b2-9851-8c83d471261b",
+  "id": "be6bd161-d093-404c-81fa-6a552c3ff96e",
   "prevId": "71207178-cdb7-4fce-a73b-9daa3178afd6",
   "version": "7",
   "dialect": "postgresql",
@@ -2412,10 +2412,10 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "steering_rules_contradicted_in_turn_id_turn_observations_id_fk": {
-          "name": "steering_rules_contradicted_in_turn_id_turn_observations_id_fk",
+        "steering_rules_contradicted_in_turn_id_messages_id_fk": {
+          "name": "steering_rules_contradicted_in_turn_id_messages_id_fk",
           "tableFrom": "steering_rules",
-          "tableTo": "turn_observations",
+          "tableTo": "messages",
           "columnsFrom": ["contradicted_in_turn_id"],
           "columnsTo": ["id"],
           "onDelete": "set null",
@@ -7270,6 +7270,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "is_wildcard": {
+          "name": "is_wildcard",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
         "auto_created": {
           "name": "auto_created",
           "type": "boolean",
@@ -7314,7 +7320,12 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_wildcard_handle": {
+          "name": "chk_wildcard_handle",
+          "value": "is_wildcard = (platform_handle IS NULL)"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.web_sessions": {
