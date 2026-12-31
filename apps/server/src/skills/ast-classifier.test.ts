@@ -16,7 +16,12 @@ import * as R from "remeda";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Node } from "web-tree-sitter";
 import { expectDefined } from "../test/assertions.js";
-import { classifyWithAst, classifyWithAstForRollback, importRoots } from "./ast-classifier.js";
+import {
+  classifyWithAst,
+  classifyWithAstForRollback,
+  computeRiskTier,
+  importRoots,
+} from "./ast-classifier.js";
 import { BUILD_CAPABILITIES, type SkillsCapabilities } from "./capabilities.js";
 import { readSkillTree } from "./python-ast.js";
 import { __resetParserForTests, loadPythonParser, withPythonTree } from "./python-parser.js";
@@ -656,6 +661,38 @@ async def run(inputs, ctx):
     const log = await classifyAtRegister(manifestWith(overrides), HARMLESS, BUILD_CAPABILITIES);
     expect(log.risk_tier).toBe(tier);
     expect(log.reasons).toEqual([reason]);
+  });
+
+  const EVERY_CAPABILITY: SkillsCapabilities = {
+    wasmHardened: true,
+    reviewPanel: true,
+    wasmMemoryBounded: true,
+    egressListener: true,
+    bindingsSubstituted: true,
+  };
+
+  // `notify` goes live unread, so no other input may bring this pair down to it.
+  it.each(
+    R.pipe(
+      [1, 3].flatMap((secretsCount) =>
+        (["wasm", "container"] as const).map((tier) => ({ secretsCount, tier })),
+      ),
+      R.flatMap((row) =>
+        [[], ["some-obscure-pkg==1.0.0"]].map((dependencies) => ({ ...row, dependencies })),
+      ),
+      R.flatMap((row) =>
+        [BUILD_CAPABILITIES, EVERY_CAPABILITY].map((capabilities) => ({ ...row, capabilities })),
+      ),
+    ),
+  )("needs approval for a secret with network access, whatever else holds: %j", (rest) => {
+    const { riskTier } = computeRiskTier({
+      declared: [],
+      detected: [],
+      validationErrors: [],
+      hasNetwork: true,
+      ...rest,
+    });
+    expect(riskTier).toBe("approve");
   });
 
   it("raises approve_gating_effect for a detected effect, without the cap", async () => {

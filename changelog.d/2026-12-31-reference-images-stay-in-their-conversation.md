@@ -1,0 +1,1 @@
+**`generate_image` edits only images from its own conversation.** The model names a reference image by its stored path, and any stored path used to be read. It now has to be an image sent in the same conversation or one generated there. To edit one from another chat, or one generated before 3.0, send it again.

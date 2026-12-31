@@ -10,6 +10,10 @@ import type { AttachmentStore } from "../transport/attachment-store.js";
 import { loggableError } from "../util/loggable-error.js";
 import { withRetry } from "../util/with-retry.js";
 import { type ProbeFailure, probeImage } from "./attachments/normalize-image.js";
+import type {
+  ConversationImageError,
+  ReadConversationImage,
+} from "./attachments/read-conversation-image.js";
 import { writeGeneratedObject } from "./generated-objects.js";
 import {
   detectImageFailure,
@@ -376,6 +380,20 @@ function referenceRefusal(failure: ProbeFailure): string {
     .exhaustive();
 }
 
+/** Why a reference image's path gave no bytes, as the end of a sentence naming it. */
+function unreadableReference(error: ConversationImageError): string {
+  return match(error)
+    .with(
+      { kind: "not_in_conversation" },
+      () =>
+        "no image of this conversation is at that path. Pass the path from an " +
+        "`Image <n>: <path>` label or of an image you generated here.",
+    )
+    .with({ kind: "missing" }, () => "the image is no longer stored.")
+    .with({ kind: "undecryptable" }, () => "the stored image can't be decrypted.")
+    .exhaustive();
+}
+
 /**
  * Build the `generate_image` tool from the loaded image catalog.
  *
@@ -389,7 +407,10 @@ function referenceRefusal(failure: ProbeFailure): string {
 export function createImageTools(deps: {
   models: ReadonlyArray<ImageModelWithProvider>;
   providers: ReadonlyMap<string, ImageProvider>;
-  attachments: AttachmentStore;
+  /** Where a generated image is written. */
+  attachments: Pick<AttachmentStore, "upload" | "put">;
+  /** Reads a reference image, confined to the calling conversation's own. */
+  readImage: ReadConversationImage;
   /**
    * Override the post-generation moderation/failure detector. Defaults to
    * the real `detectImageFailure`. Tests that exercise the happy path with
@@ -514,10 +535,9 @@ export function createImageTools(deps: {
         // act on: (a) required-but-missing → re-call with the path;
         // (b) supplied-but-unsupported by this model → pick a different
         // model or drop the field; (c) supplied to a non-fal provider →
-        // pick a fal model (the only validated path today). An
-        // attachment-store miss on the fetch rejects too, and so do bytes
-        // the image loader allowlist doesn't read: the path can name any
-        // stored attachment, a PDF or a text document included.
+        // pick a fal model (the only validated path today). A path that
+        // isn't an image of this conversation rejects too, and so do bytes
+        // the image loader allowlist doesn't read.
         const imageInputCap = row.capabilities.imageInput;
         if (imageInputCap === "required" && !input.referenceImage) {
           return reject(
@@ -537,16 +557,26 @@ export function createImageTools(deps: {
         }
         let referenceImageBytes: Buffer | undefined;
         if (input.referenceImage) {
+          let read: Awaited<ReturnType<ReadConversationImage>>;
           try {
-            referenceImageBytes = await deps.attachments.download(
-              input.referenceImage,
-              signal !== undefined ? { signal } : {},
-            );
+            read =
+              ctx === undefined
+                ? err({ kind: "not_in_conversation" })
+                : await deps.readImage(
+                    { conversationId: ctx.conversationId, path: input.referenceImage },
+                    { signal: ctx.signal },
+                  );
           } catch (e) {
             if (signal?.aborted === true) throw e;
             const reason = e instanceof Error ? e.message : String(e);
             return reject(`couldn't load referenceImage "${input.referenceImage}": ${reason}`);
           }
+          if (read.isErr()) {
+            return reject(
+              `couldn't load referenceImage "${input.referenceImage}": ${unreadableReference(read.error)}`,
+            );
+          }
+          referenceImageBytes = read.value;
           const probe = await probeImage(referenceImageBytes);
           if (probe.isErr()) {
             return reject(

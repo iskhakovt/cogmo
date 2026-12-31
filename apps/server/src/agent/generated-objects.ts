@@ -48,6 +48,12 @@ export function turnObjectPrefix(turnId: string): `${typeof GENERATED_PREFIX}/${
   return `${GENERATED_PREFIX}/${turnId}/`;
 }
 
+/** The turn whose tool call wrote `path`; null when it isn't an attempt's key. */
+export function turnOfObject(path: string): string | null {
+  const [, turnId, attempt] = TURN_OBJECT.exec(path) ?? [];
+  return turnId !== undefined && attempt !== undefined && ATTEMPT_KEY.test(attempt) ? turnId : null;
+}
+
 /**
  * The paths among `paths` that are provably a superseded or unsettled
  * attempt's, in a terminal turn whose settled calls are `settled`. Kept: a
@@ -68,6 +74,10 @@ export function strayObjects(
     return !settled.some(({ text }) => text !== null && names(text, path));
   });
 }
+
+/** A turn's id and what follows its prefix (`turnObjectPrefix`). */
+const TURN_OBJECT =
+  /^generated\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(.+)$/;
 
 /** `<iteration>/<position>/<lease>` as `attemptKey` writes it, positions alone from 0, then the store's extension. */
 const ATTEMPT_KEY = /^([1-9]\d*\/(?:0|[1-9]\d*)\/[1-9]\d*)\.[^/]+$/;

@@ -12,7 +12,7 @@ An adapter passes the `platformUserHandle`, and the transport resolves it. A cha
 | `mapped` | The handle's row | Reject | One per handle | Telegram |
 | `create` `[proposed]` | The handle's row | Create the user and identity. **Not built**: it rejects, and setup makes no such channel | One per handle | Open access |
 
-**Wildcard and per-handle rows never share a channel, and the allowlist depends on it.** Resolution doesn't read the mode: it takes a wildcard row first, then the handle's, so a wildcard row on a `mapped` channel would admit everyone as that user. The writers of identity rows hold the rule (channel setup, admin operations); nothing in the database does.
+**Wildcard and per-handle rows never share a channel, and the allowlist depends on it.** Resolution takes a wildcard row on a `fixed` channel only, and the handle's row otherwise, so a wildcard row on a `mapped` channel admits nobody. The writers of identity rows hold the rule (channel setup, admin operations); nothing in the database does.
 
 ## Schema
 

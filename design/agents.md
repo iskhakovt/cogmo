@@ -12,7 +12,11 @@ Tools reach the user's data and Cogmo's own subsystems through a **`Service`** (
 
 **This is the ACL boundary for that data.** `buildTurnService` (`src/agent/turn-service.ts`) builds it per tool call, scoped to the turn's user and profile, so a tool can't choose whose data it reads. It calls `createService`, which fixes the user's bank and adds the profile's memory scope to every recall and reflect as a `tag_groups` filter. Writes aren't scoped: the Observer tags them when it drains. A private profile's `Service` is then wrapped by `withoutSharedWrites`.
 
-**It isn't the only way out.** Some tools hold a dependency injected when the catalog is built, so restricting `Service` doesn't restrict them. `web_search` calls its provider with its own credential, and `generate_image` reads reference images from the attachment store and sends them to the image provider.
+**What a tool may hold beside it.** Some tools hold a dependency injected when the catalog is built, and restricting `Service` doesn't restrict them. The rule for such a dependency:
+
+- **A stateless external provider** may be injected as it is, with its own credential: `web_search`'s and `generate_image`'s.
+- **Anything that reads the user's data** checks each read against the calling turn's conversation or user. The orchestrator supplies that, and the model can't. `generate_image` takes a stored image's path from the model, and `readConversationImage` (`src/agent/attachments/read-conversation-image.ts`) reads it only when a user sent that image in the calling conversation or one of its turns wrote the object. That can be a document `send_document` wrote, whose bytes the image check then refuses. Its other access to the store, and `send_document`'s, is to write.
+- **A sub-agent tool** holds the provider resolver and its own row. It makes one completion with no tools, from the text the turn passes in.
 
 **Why an interface and not service injection:** the same contract can hold across a plugin boundary. WASM plugins `[proposed]` would get a bridge that implements `Service`, and give their input as JSON Schema ([integrations.md](integrations.md)).
 
@@ -203,7 +207,7 @@ The mark is a boolean setting, not a status: setting it twice changes nothing, a
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
 | The mark can't be read, or not within two seconds, before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 
-**Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own. `generate_image` takes a stored image by its path in any profile, so a path copied out of a private conversation gives that image away; the path holds a random id, and no other profile's tool shows it.
+**Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own. `generate_image` takes a stored image by its path, and only in the conversation that holds it ([Service](#service)), so a path copied out of a private conversation gives nothing away.
 
 ## Routing: Agents-as-Tools `[confirmed]`
 

@@ -192,6 +192,9 @@ export interface TranscriptStore {
     inboundId: string,
   ): Promise<{ id: string; createdAt: Date } | undefined>;
 
+  /** Whether a row of the conversation holds an image whose sent or original copy is at `path`. */
+  hasImage(tx: Transaction, conversationId: string, path: string): Promise<boolean>;
+
   /** The conversation's user row `messageId`; undefined when it has none by that id. */
   findUserMessage(
     tx: Transaction,
@@ -532,6 +535,24 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .orderBy(desc(messages.id))
       .limit(1);
     return rows[0];
+  }
+
+  async hasImage(tx: Transaction, conversationId: string, path: string): Promise<boolean> {
+    // Drizzle's `arrayContains` would bind the partial block through the
+    // column's schema, which refuses it, so the containment is raw.
+    const holds = (block: object) =>
+      sql`${messages.content} @> ${JSON.stringify([{ type: "image_ref", ...block }])}::jsonb`;
+    const rows = await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          or(holds({ path }), holds({ original: { path } })),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
   }
 
   async findUserMessage(
