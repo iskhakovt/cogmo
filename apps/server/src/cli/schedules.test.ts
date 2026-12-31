@@ -2,9 +2,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import type { Database, Transactor } from "../db/index.js";
 import { DrizzleOwedEventStore } from "../temporal/store/index.js";
-import { expectOk } from "../test/assertions.js";
+import { seedConversation } from "../test/agent-store-fixtures.js";
+import { assertKind, expectOk } from "../test/assertions.js";
 import { captureIo, mockTransportStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { SKILL_SHA, seedScheduledSkill, seedSkillFire } from "../test/skill-fires.js";
 import { someoneThere } from "../test/someone-there.js";
 import { type CliIo, runCli } from "./run.js";
 import { type SchedulesCliDeps, schedulesCli } from "./schedules.js";
@@ -120,6 +122,12 @@ async function status(fireId: string) {
   return (await tx((trx) => store.getFire(trx, fireId)))?.status;
 }
 
+/** The event a skill's fire of `SLOT` is delivered by. */
+const skillFire = (skillId: string) => ({
+  name: "skills/cron.fire",
+  data: { skillId, gitSha: SKILL_SHA, scheduledFor: SLOT.toISOString() },
+});
+
 describe("schedulesCli", () => {
   it("lists owed fires with their age, and recently skipped ones with their reasons", async () => {
     const owed = await seedFire("owed");
@@ -129,11 +137,55 @@ describe("schedulesCli", () => {
     expect(await run(["fires", "list"], deps(), io)).toBe(0);
 
     expect(out[0]).toBe("Owed: 1.");
-    expect(out[2]).toMatch(new RegExp(`^${owed.fireId}\t${owed.taskId}\t${SLOT.toISOString()}\t`));
+    expect(out[2]).toMatch(
+      new RegExp(`^${owed.fireId}\ttask ${owed.taskId}\t${SLOT.toISOString()}\t`),
+    );
     expect(out[3]).toBe("Skipped in the last 24 hours: 1.");
     expect(out[5]).toBe(
-      `${skipped.fireId}\t${skipped.taskId}\t${SLOT.toISOString()}\tsuperseded\t0s ago`,
+      `${skipped.fireId}\ttask ${skipped.taskId}\t${SLOT.toISOString()}\tsuperseded\t0s ago`,
     );
+  });
+
+  it("lists a skill's fire, and retry owes its event again under a new id", async () => {
+    const { userId, profileId } = await seedConversation(tx);
+    const skill = await seedScheduledSkill(tx, { userId, profileId });
+    const { id } = await seedSkillFire(tx, skill, SLOT);
+    const { io, out } = captureIo();
+
+    expect(await run(["fires", "list"], deps(), io)).toBe(0);
+    expect(out[2]).toMatch(new RegExp(`^${id}\\tskill ${skill.id}\\t`));
+
+    expect(await run(["fires", "retry", id], deps(), io)).toBe(0);
+    expect(await run(["fires", "retry", id], deps(), io)).toBe(0);
+
+    const owed = await tx((trx) =>
+      new DrizzleOwedEventStore().listDue(trx, { afterId: null, limit: 10 }),
+    );
+    const events = owed.map((due) => {
+      assertKind(due, "parsed");
+      return due.row;
+    });
+    expect(events.map(({ event }) => event)).toEqual([
+      expect.objectContaining(skillFire(skill.id)),
+      expect.objectContaining(skillFire(skill.id)),
+    ]);
+    expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(2);
+    expect(await status(id)).toBe("owed");
+  });
+
+  it("retry of a skill's resolved fire owes nothing", async () => {
+    const { userId, profileId } = await seedConversation(tx);
+    const skill = await seedScheduledSkill(tx, { userId, profileId });
+    const { id } = await seedSkillFire(tx, skill, SLOT);
+    await tx((trx) => store.skipFire(trx, id, { reason: "expired", resolvedAt: NOW }));
+    const { io, err } = captureIo();
+
+    expect(await run(["fires", "retry", id], deps(), io)).toBe(1);
+
+    expect(err).toEqual([`Fire ${id} is skipped (expired), not run.`]);
+    expect(
+      await tx((trx) => new DrizzleOwedEventStore().listDue(trx, { afterId: null, limit: 10 })),
+    ).toEqual([]);
   });
 
   it("lists none of either", async () => {

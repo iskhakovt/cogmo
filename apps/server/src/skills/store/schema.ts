@@ -12,7 +12,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { conversations, messages, profiles, users } from "../../agent/store/schema.js";
+import { conversations, messages, profiles, schedules, users } from "../../agent/store/schema.js";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
 import { userIdentities } from "../../transport/store/schema.js";
 import { SkillSpecSchema } from "../draft/spec.js";
@@ -147,25 +147,15 @@ export const skills = pgTable(
     tier: skillTier("tier").notNull(),
     riskTier: skillRiskTier("risk_tier").notNull(),
     effects: jsonbZod("effects", SkillEffectsSchema).notNull(),
-    schedule: text("schedule"), // cron expression; null = not scheduled
+    /** When its cron fires; null = not scheduled. Written by register, approve and rollback. */
+    scheduleId: uuid("schedule_id").references(() => schedules.id),
     /**
-     * Next scheduled fire time in UTC. Populated by register/approve/rollback
-     * via `computeNextRun(schedule, env.USER_TIMEZONE, now())` whenever
-     * `schedule` is non-null; otherwise null. The ticker (`skill-cron-ticker`)
-     * locks rows whose `next_run_at <= now()` and advances the column in the
-     * same transaction. The `(schedule IS NULL) = (next_run_at IS NULL)`
-     * invariant is enforced by `chk_skills_next_run_at_iff_schedule` below.
-     */
-    nextRunAt: timestamp("next_run_at", { withTimezone: true }),
-    /**
-     * Who a cron fire runs as. Set iff the schedule is live — `schedule` set
-     * on an enabled row (`chk_skills_run_as_iff_live_schedule`); see
+     * Who a cron fire runs as. Set iff the schedule is live — `schedule_id`
+     * set on an enabled row (`chk_skills_run_as_iff_live_schedule`); see
      * design/skills.md → Run-as identity.
      */
     runAsUserId: uuid("run_as_user_id").references(() => users.id),
     runAsProfileId: uuid("run_as_profile_id").references(() => profiles.id),
-    /** Last fire timestamp. Null = never fired. */
-    lastFiredAt: timestamp("last_fired_at", { withTimezone: true }),
     gitSha: text("git_sha").notNull(),
     /**
      * sha256 of `requirements.lock` at `git_sha`. Null when the skill's
@@ -182,18 +172,10 @@ export const skills = pgTable(
     createdAt: ts(),
   },
   (t) => [
-    // Partial index over scheduled, enabled rows — the ticker's hot path. A
-    // composite (disabled, next_run_at) index over the full table would scan
-    // unscheduled rows on every tick; partial keeps the b-tree to just the
-    // O(scheduled) rows that can actually fire.
-    index("idx_skills_due").on(t.nextRunAt).where(sql`schedule IS NOT NULL AND disabled = false`),
-    check(
-      "chk_skills_next_run_at_iff_schedule",
-      sql`(${t.schedule} IS NULL) = (${t.nextRunAt} IS NULL)`,
-    ),
+    unique("uniq_skills_schedule").on(t.scheduleId),
     check(
       "chk_skills_run_as_iff_live_schedule",
-      sql`(${t.schedule} IS NOT NULL AND NOT ${t.disabled}) = (${t.runAsUserId} IS NOT NULL) AND (${t.schedule} IS NOT NULL AND NOT ${t.disabled}) = (${t.runAsProfileId} IS NOT NULL)`,
+      sql`(${t.scheduleId} IS NOT NULL AND NOT ${t.disabled}) = (${t.runAsUserId} IS NOT NULL) AND (${t.scheduleId} IS NOT NULL AND NOT ${t.disabled}) = (${t.runAsProfileId} IS NOT NULL)`,
     ),
   ],
 );

@@ -1,21 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx } from "../../test/factories.js";
-import type { AgentStore, TaskFire } from "../store/index.js";
+import type { AgentStore, TargetedFire } from "../store/index.js";
 import { discardScheduledFire } from "./discard-scheduled-fire.js";
 
 const NOW = new Date("2026-05-14T09:30:00.000Z");
 const FIELDS = {
   id: "fire-1",
   scheduleId: "schedule-1",
-  taskId: "task-1",
+  target: { kind: "task", taskId: "task-1" } as const,
   scheduledFor: new Date("2026-05-14T09:00:00.000Z"),
   missedSlots: 0,
   expiresAt: null,
   createdAt: new Date("2026-05-14T09:00:01.000Z"),
 };
 
-function deps(fire: TaskFire | undefined) {
+function deps(fire: TargetedFire | undefined) {
   const agentStore = mock<Pick<AgentStore, "getFire" | "skipFire">>();
   agentStore.getFire.mockResolvedValue(fire);
   agentStore.skipFire.mockResolvedValue({ kind: "transitioned" });

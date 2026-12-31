@@ -30,8 +30,8 @@ export type ScheduleFireSkipReasonValue = (typeof scheduleFireSkipReason.enumVal
 
 /**
  * One slot of one schedule (design/scheduling.md → Fires). The tick
- * writes it with the advance and its owed `agent/scheduled-task.fire`, one
- * admission claims it, and every delivery of the event reads what the first
+ * writes it with the advance and its owed event, one admission of the task or
+ * claim of the skill's run resolves it, and every delivery of the event reads what the first
  * committed. A skipped fire's one datum is its reason, so its per-state data
  * stays single columns under CHECKs.
  */
@@ -42,7 +42,7 @@ export const scheduleFires = pgTable(
     scheduleId: uuid("schedule_id")
       .notNull()
       .references(() => schedules.id, { onDelete: "cascade" }),
-    // The slot, a UTC instant; with the task's id, the event's id.
+    // The slot, a UTC instant; with the task's or the skill's id, the event's id.
     scheduledFor: timestamp("scheduled_for", { withTimezone: true }).notNull(),
     // Earlier slots coalesced into this one, capped at 1,000.
     missedSlots: integer("missed_slots").notNull(),

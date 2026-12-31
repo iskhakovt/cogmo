@@ -1,10 +1,11 @@
 import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { profiles, users } from "../../agent/store/schema.js";
+import { profiles, scheduleFires, schedules, users } from "../../agent/store/schema.js";
 import type { Database, Transaction, Transactor } from "../../db/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { seedSkillFire } from "../../test/skill-fires.js";
 import { channels, userIdentities } from "../../transport/store/schema.js";
 import type { ClassifierLog, SkillInputs, SkillSchemas } from "../types.js";
 import {
@@ -1103,7 +1104,7 @@ describe("DrizzleSkillStore", () => {
     });
   });
 
-  describe("lockDueScheduledSkills + advanceSkillSchedule", () => {
+  describe("lockDueScheduledSkills", () => {
     it("returns nothing when no rows are due", async () => {
       await seedSkill({
         name: "future",
@@ -1137,7 +1138,7 @@ describe("DrizzleSkillStore", () => {
           except: [passed.id],
         }),
       );
-      expect(rows.map((row) => row.id)).toEqual([due.id]);
+      expect(rows.map(({ skill }) => skill.id)).toEqual([due.id]);
     });
 
     it("locks due rows in next_run_at order", async () => {
@@ -1158,7 +1159,7 @@ describe("DrizzleSkillStore", () => {
           except: [],
         }),
       );
-      expect(due.map((r) => r.id)).toEqual([b.id, a.id]);
+      expect(due.map(({ skill }) => skill.id)).toEqual([b.id, a.id]);
     });
 
     it("skips disabled rows", async () => {
@@ -1178,7 +1179,7 @@ describe("DrizzleSkillStore", () => {
       expect(due).toEqual([]);
     });
 
-    it("skips rows with null schedule (defense in depth — partial index already filters)", async () => {
+    it("skips a skill with no schedule", async () => {
       await seedSkill({ name: "unscheduled", schedule: null, scheduleNextRunAt: null });
       const due = await tx((trx) =>
         store.lockDueScheduledSkills(trx, {
@@ -1206,20 +1207,6 @@ describe("DrizzleSkillStore", () => {
         }),
       );
       expect(due).toHaveLength(2);
-    });
-
-    it("advanceSkillSchedule writes both last_fired_at and next_run_at", async () => {
-      const row = await seedSkill({
-        name: "advancing",
-        schedule: "0 9 * * *",
-        scheduleNextRunAt: new Date("2026-06-01T09:00:00Z"),
-      });
-      const lastFiredAt = new Date("2026-06-01T09:00:00Z");
-      const nextRunAt = new Date("2026-06-02T09:00:00Z");
-      await tx((trx) => store.advanceSkillSchedule(trx, row.id, { lastFiredAt, nextRunAt }));
-      const after = await tx((trx) => store.getSkillById(trx, row.id));
-      expect(after?.lastFiredAt?.toISOString()).toBe(lastFiredAt.toISOString());
-      expect(after?.nextRunAt?.toISOString()).toBe(nextRunAt.toISOString());
     });
   });
 
@@ -2127,6 +2114,54 @@ describe("DrizzleSkillStore", () => {
       ).rejects.toMatchObject({
         cause: { message: expect.stringMatching(/chk_skills_run_as_iff_live_schedule/) },
       });
+    });
+
+    it("a deploy moves the schedule in place, keeping its fires' history", async () => {
+      const first = await register();
+      assertKind(first, "live");
+      const scheduleId = expectDefined(first.skill.scheduleId, "schedule");
+      const fired = new Date("2026-06-01T09:00:00Z");
+      // The final slot switched it off.
+      await db
+        .update(schedules)
+        .set({ enabled: false, lastRunAt: fired, lastDispatchedFor: fired });
+
+      const nextRunAt = new Date("2026-06-02T07:00:00Z");
+      const second = await register({
+        branchTipSha: "f".repeat(40),
+        schedule: "0 7 * * *",
+        scheduleNextRunAt: nextRunAt,
+      });
+
+      assertKind(second, "live");
+      expect(second.skill).toMatchObject({ scheduleId, schedule: "0 7 * * *", nextRunAt });
+      expect(await db.select().from(schedules)).toMatchObject([
+        {
+          id: scheduleId,
+          enabled: true,
+          timezone: null,
+          lateness: { kind: "next_occurrence" },
+          lastRunAt: fired,
+          lastDispatchedFor: fired,
+        },
+      ]);
+    });
+
+    it("a deploy with no schedule deletes the one the skill had, with its fires", async () => {
+      const first = await register();
+      assertKind(first, "live");
+      await seedSkillFire(tx, first.skill, new Date("2026-06-01T09:00:00Z"));
+
+      const second = await register({
+        branchTipSha: "f".repeat(40),
+        schedule: null,
+        scheduleNextRunAt: null,
+      });
+
+      assertKind(second, "live");
+      expect(second.skill).toMatchObject({ scheduleId: null, schedule: null, nextRunAt: null });
+      expect(await db.select().from(schedules)).toEqual([]);
+      expect(await db.select().from(scheduleFires)).toEqual([]);
     });
 
     it("disabling a scheduled skill clears its identity and keeps the schedule", async () => {

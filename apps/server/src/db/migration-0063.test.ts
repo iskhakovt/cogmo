@@ -3,7 +3,7 @@
  * every live (scheduled, enabled) skill with the install owner and the default
  * profile, then pins `chk_skills_run_as_iff_live_schedule`. Runs the raw migration SQL against
  * PGlite over rows written in the pre-migration shape (the columns dropped
- * first, since the pushed schema already has them).
+ * first, since the pushed schema already has them, and the schedule put back).
  */
 
 import { readFile } from "node:fs/promises";
@@ -40,7 +40,14 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
-  await db.execute(sql`ALTER TABLE skills DROP CONSTRAINT chk_skills_run_as_iff_live_schedule`);
+  await db.execute(sql`
+    ALTER TABLE skills
+      DROP COLUMN IF EXISTS schedule_id,
+      ADD COLUMN IF NOT EXISTS schedule text,
+      ADD COLUMN IF NOT EXISTS next_run_at timestamptz`);
+  await db.execute(
+    sql`ALTER TABLE skills DROP CONSTRAINT IF EXISTS chk_skills_run_as_iff_live_schedule`,
+  );
   await db.execute(sql`ALTER TABLE skills DROP COLUMN run_as_user_id`);
   await db.execute(sql`ALTER TABLE skills DROP COLUMN run_as_profile_id`);
 });

@@ -34,9 +34,9 @@ export const LatenessSchema = z.discriminatedUnion("kind", [
 export type Lateness = z.infer<typeof LatenessSchema>;
 
 /**
- * When something is due and how late it may start: what a scheduled task
- * points at (design/scheduling.md → Pattern). The ticker
- * locks the due rows with `FOR UPDATE SKIP LOCKED`, advances `next_run_at`,
+ * When something is due and how late it may start: what a scheduled task or a
+ * skill points at (design/scheduling.md → Pattern). Each kind has a ticker,
+ * which locks its due rows with `FOR UPDATE SKIP LOCKED`, advances `next_run_at`,
  * and writes one `schedule_fires` row per due row with its owed event, in one
  * transaction. The tick fires one slot per due row, the latest occurrence at or
  * before `now`, and counts the earlier ones it coalesces.
@@ -48,8 +48,9 @@ export const schedules = pgTable(
     kind: scheduleKind("kind").notNull(),
     cron: text("cron"), // NULL for kind='one_off', NOT NULL for kind='recurring' (CHECK enforced)
     // IANA tz, validated where the schedule is made. The occurrences are
-    // anchored to it, so DST transitions don't drift.
-    timezone: text("timezone").notNull(),
+    // anchored to it, so DST transitions don't drift. NULL = the server's
+    // `USER_TIMEZONE`, whatever it is at each tick, which a skill's schedule follows.
+    timezone: text("timezone"),
     nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull(),
     lastRunAt: timestamp("last_run_at", { withTimezone: true }), // null = never fired
     // The highest slot an admission dispatched; null = none yet. Outlives the

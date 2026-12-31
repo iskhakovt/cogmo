@@ -28,7 +28,7 @@ import {
   wait,
 } from "../temporal/test/harness.js";
 import { expectDefined } from "../test/assertions.js";
-import { fakeRunInTx, mockFilesService } from "../test/factories.js";
+import { fakeRunInTx, mockAgentStore, mockFilesService } from "../test/factories.js";
 import { createSkillCronFireActivities, skillCronFireFunction } from "./cron-fire.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import type { SkillRunner } from "./runner.js";
@@ -46,6 +46,7 @@ const ROW: SkillRow = {
   tier: "wasm",
   riskTier: "auto",
   effects: [],
+  scheduleId: "schedule-1",
   schedule: "0 9 * * *",
   nextRunAt: new Date("2026-06-02T09:00:00Z"),
   runAsUserId: RUN_AS.userId,
@@ -81,6 +82,8 @@ beforeAll(async () => {
           runner,
           runInTx: fakeRunInTx,
           store,
+          agentStore: mockAgentStore(),
+          clock: () => new Date(),
           resolveRunAs: async () => RUN_AS,
           sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
         }),
@@ -158,6 +161,7 @@ describe("skill-cron-fire", () => {
       trigger: "cron",
       idempotencyKey: `skill-cron:${skillId}:${scheduledFor}`,
       runAs: RUN_AS,
+      claim: expect.any(Function),
       signal: expect.any(AbortSignal),
     });
     // Retries are spaced 15 s, then 30 s.

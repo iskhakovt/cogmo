@@ -134,11 +134,9 @@ export function createSkillFunctions(
   skillRunner: SkillRunnerImpl,
   owedRelay: Pick<OwedEventRelay, "wake">,
 ) {
-  // Skill cron ticker — parallel 1-min cron that locks due rows from
-  // `skills` (where `schedule IS NOT NULL`) and owes their
-  // `skills/cron.fire` events. Separate from `scheduled-task-ticker` because
-  // skills are host-scoped and dispatch via `runner.invoke` rather than
-  // the inbound pipeline. See `src/skills/cron-ticker.ts`.
+  // Skill cron ticker — parallel 1-min cron that locks the skills' due
+  // schedules and owes their `skills/cron.fire` events. Separate from
+  // `scheduled-task-ticker`, so neither's failure holds up the other. See `src/skills/cron-ticker.ts`.
   const skillCronTicker = createSkillCronTickerActivities({
     runInTx: core.runInTx,
     store: core.skillStore,
@@ -154,6 +152,8 @@ export function createSkillFunctions(
     runner: skillRunner,
     runInTx: core.runInTx,
     store: core.skillStore,
+    agentStore: core.agentStore,
+    clock: () => new Date(),
     resolveRunAs: (identity) => resolveSkillRunAs(core, identity),
     sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
   });

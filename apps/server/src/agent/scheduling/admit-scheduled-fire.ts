@@ -37,12 +37,12 @@ import {
 import type { TransportStore } from "../../transport/store/index.js";
 import {
   type AgentStore,
-  type FireTransition,
   MAX_MISSED_SLOTS,
   type ScheduledTask,
   type ScheduleFire,
   type ScheduleFireSkipReason,
 } from "../store/index.js";
+import { assertTransitioned, tooLate } from "./owed-fire.js";
 
 export interface AdmitScheduledFireDeps extends DestinationDeps {
   runInTx: Transactor;
@@ -154,13 +154,8 @@ function decide(
   destination: Destination,
   now: Date,
 ): Decision {
-  if (fire.expiresAt !== null && fire.expiresAt.getTime() <= now.getTime()) {
-    return { kind: "skip", reason: "expired" };
-  }
-  const highest = task.lastDispatchedFor;
-  if (highest !== null && highest.getTime() >= fire.scheduledFor.getTime()) {
-    return { kind: "skip", reason: "superseded" };
-  }
+  const reason = tooLate(fire, task.lastDispatchedFor, now);
+  if (reason !== null) return { kind: "skip", reason };
   return match(destination)
     .with({ kind: "none" }, (): Decision => ({ kind: "skip", reason: "no_reachable_channel" }))
     .with(
@@ -227,20 +222,6 @@ async function committedVerdict(
       // The claim and the inbound commit in one transaction.
       if (inbound === undefined) throw new Error(`fire ${fire.id}: dispatched with no inbound`);
       return { kind: "dispatched", conversationId: inbound.conversationId, inboundId: inbound.id };
-    })
-    .exhaustive();
-}
-
-/**
- * A conditional write on a fire this transaction read as `owed`, under the
- * schedule's lock. A concurrent discard or sweep that commits after the snapshot
- * raises `40001` on the write, so matching no row is an invariant violation.
- */
-function assertTransitioned(outcome: FireTransition, id: string): void {
-  match(outcome)
-    .with({ kind: "transitioned" }, () => undefined)
-    .with({ kind: "stale" }, () => {
-      throw new Error(`fire ${id}: read as owed, written as not`);
     })
     .exhaustive();
 }

@@ -12,7 +12,13 @@ import {
 } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { DrizzleAgentStore } from "../agent/store/index.js";
-import { profiles, scheduledTasks, users } from "../agent/store/schema.js";
+import {
+  profiles,
+  scheduledTasks,
+  scheduleFires,
+  schedules,
+  users,
+} from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { OwedEvent } from "../temporal/owed/events.js";
@@ -25,12 +31,7 @@ import {
   type SkillCronTickerDeps,
   skillCronTickerFunction,
 } from "./cron-ticker.js";
-import {
-  DrizzleSkillStore,
-  type InsertSkillParams,
-  type SkillRunIdentity,
-  type SkillStore,
-} from "./store/index.js";
+import { DrizzleSkillStore, type InsertSkillParams, type SkillRunIdentity } from "./store/index.js";
 import { skills } from "./store/schema.js";
 
 let db: Database;
@@ -153,13 +154,9 @@ describe("advanceDueSkillSchedules", () => {
     expect(JSON.stringify(events)).not.toMatch(/earlier|later/);
   });
 
-  it("advances next_run_at to the first occurrence AFTER now() — skip-ahead, no backfill", async () => {
-    // Cron fires daily at 09:00 UTC. next_run_at is 3 days in the past;
-    // now() is 2026-06-04T08:00. One fire and next_run_at skips to 09:00
-    // the same day (the first occurrence after now()).
-    const row = await seedScheduled({
-      scheduleNextRunAt: new Date("2026-06-01T09:00:00Z"),
-    });
+  it("fires a late schedule's latest slot, counting the ones it missed", async () => {
+    // Daily at 09:00 UTC, due since 1 June; the tick is on 4 June at 08:00.
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T09:00:00Z") });
 
     const events = await tick({
       runInTx: tx,
@@ -167,31 +164,21 @@ describe("advanceDueSkillSchedules", () => {
       userTimezone: "UTC",
       now: () => new Date("2026-06-04T08:00:00Z"),
     });
-    expect(events).toHaveLength(1);
-    expect(events[0]?.scheduledFor).toBe("2026-06-01T09:00:00.000Z");
 
-    const after = await tx((trx) => store.getSkillById(trx, row.id));
-    expect(after?.nextRunAt?.toISOString()).toBe("2026-06-04T09:00:00.000Z");
-    expect(after?.lastFiredAt?.toISOString()).toBe("2026-06-01T09:00:00.000Z");
-  });
-
-  it("event scheduledFor uses the row's stale fire time, not now()", async () => {
-    // Regression guard: the lateness signal lives in `scheduledFor` —
-    // operators reading skill_runs match it against `created_at` to spot
-    // catch-up fires. A future bug swapping row.nextRunAt for `now` here
-    // would silently make every fire look on-time.
-    const stale = new Date("2026-06-01T09:00:00Z");
-    await seedScheduled({ scheduleNextRunAt: stale });
-
-    const now = new Date("2026-06-04T08:00:00Z");
-    const events = await tick({
-      runInTx: tx,
-      store,
-      userTimezone: "UTC",
-      now: () => now,
+    expect(events.map((event) => event.scheduledFor)).toEqual(["2026-06-03T09:00:00.000Z"]);
+    expect(await db.select().from(scheduleFires)).toMatchObject([
+      {
+        scheduleId: row.scheduleId,
+        scheduledFor: new Date("2026-06-03T09:00:00Z"),
+        missedSlots: 2,
+        status: "owed",
+        expiresAt: new Date("2026-06-04T09:00:00Z"),
+      },
+    ]);
+    expect(await tx((trx) => store.getSkillById(trx, row.id))).toMatchObject({
+      nextRunAt: new Date("2026-06-04T09:00:00Z"),
+      lastFiredAt: new Date("2026-06-03T09:00:00Z"),
     });
-    expect(events[0]?.scheduledFor).toBe(stale.toISOString());
-    expect(events[0]?.scheduledFor).not.toBe(now.toISOString());
   });
 
   it("skips disabled rows even when next_run_at is in the past", async () => {
@@ -234,43 +221,6 @@ describe("advanceDueSkillSchedules", () => {
       batchSize: 2,
     });
     expect(events).toHaveLength(2);
-  });
-
-  it("throws loudly if the store yields a row with schedule=null (defense in depth)", async () => {
-    // The DB CHECK + partial index reject this, so it should be unreachable.
-    // A future shape drift that bypasses the store layer would otherwise
-    // silently advance next_run_at to itself; the explicit throw stops that.
-    const fakeStore = mock<Pick<SkillStore, "lockDueScheduledSkills" | "advanceSkillSchedule">>();
-    fakeStore.lockDueScheduledSkills.mockResolvedValue([
-      {
-        id: "skill-malformed",
-        name: "malformed",
-        tier: "wasm",
-        riskTier: "auto",
-        effects: [],
-        schedule: null,
-        nextRunAt: new Date("2026-06-01T09:00:00Z"),
-        runAsUserId: null,
-        runAsProfileId: null,
-        lastFiredAt: null,
-        gitSha: SHA,
-        lockfileHash: null,
-        inputs: { type: "object", properties: {} },
-        outputs: null,
-        disabled: false,
-        createdAt: new Date("2026-06-01T00:00:00Z"),
-      },
-    ]);
-
-    await expect(
-      tick({
-        runInTx: tx,
-        store: fakeStore,
-        userTimezone: "UTC",
-        now: () => new Date("2026-06-01T09:30:00Z"),
-      }),
-    ).rejects.toThrow(/invariant violated/);
-    expect(fakeStore.advanceSkillSchedule).not.toHaveBeenCalled();
   });
 });
 
@@ -351,7 +301,10 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     });
     expect(await tickAt(NOW)).toEqual([]);
 
-    await db.update(skills).set({ schedule: "0 7 * * *" }).where(eq(skills.id, broken.id));
+    await db
+      .update(schedules)
+      .set({ cron: "0 7 * * *" })
+      .where(eq(schedules.id, expectDefined(broken.scheduleId, "schedule")));
 
     expect(await tickAt(new Date("2026-06-01T09:01:00Z"))).toEqual([
       { skillId: broken.id, gitSha: SHA, scheduledFor: "2026-06-01T07:00:00.000Z" },
@@ -390,7 +343,10 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
         scheduleNextRunAt: new Date(slot),
       });
     }
-    const other = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const other = await seedScheduled({
+      schedule: "0 8 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
 
     expect(
       await tick({ runInTx: tx, store, userTimezone: "UTC", now: () => NOW, batchSize: 1 }),
@@ -402,7 +358,7 @@ describe("advanceDueSkillSchedules with a schedule it can't advance", () => {
     // A redeploy after the clock was set back computes the fired slot again.
     const slot = new Date("2026-06-01T08:00:00Z");
     const row = await seedScheduled({ schedule: "0 8 * * *", scheduleNextRunAt: slot });
-    await db.update(skills).set({ lastFiredAt: slot }).where(eq(skills.id, row.id));
+    await db.update(schedules).set({ lastRunAt: slot });
 
     await tickAt(NOW);
 
@@ -500,7 +456,10 @@ describe("advanceDueSkillSchedules's owed fires", () => {
   }
 
   it("records each fire as owed with the advance, so a retry that finds nothing due keeps them", async () => {
-    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const row = await seedScheduled({
+      schedule: "0 8 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
     const deps = {
       runInTx: tx,
       store,
@@ -528,7 +487,10 @@ describe("advanceDueSkillSchedules's owed fires", () => {
   });
 
   it("wakes the relay once the advance has committed", async () => {
-    await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    await seedScheduled({
+      schedule: "0 8 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
     let committed = false;
     const runInTx: Transactor = async (cb) => {
       const result = await tx(cb);
@@ -570,7 +532,10 @@ describe("advanceDueSkillSchedules's owed fires", () => {
   });
 
   it("rolls the advance back when the record fails", async () => {
-    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const row = await seedScheduled({
+      schedule: "0 8 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
     const owedEvents = mock<Pick<OwedEventStore, "record">>();
     owedEvents.record.mockRejectedValue(new Error("db blip"));
     const woken = relay();
@@ -592,7 +557,10 @@ describe("advanceDueSkillSchedules's owed fires", () => {
   });
 
   it("keeps the advance when a fire's id is refused, waiting for an operator", async () => {
-    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const row = await seedScheduled({
+      schedule: "0 8 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
     const owedEvents = mock<Pick<OwedEventStore, "record">>();
     owedEvents.record.mockResolvedValue([
       { kind: "refused", eventId: `${row.id}:2026-06-01T08:00:00.000Z`, reason: "invalid_event" },
@@ -609,12 +577,15 @@ describe("advanceDueSkillSchedules's owed fires", () => {
     });
 
     const after = await tx((trx) => store.getSkillById(trx, row.id));
-    expect(after?.nextRunAt?.toISOString()).toBe("2026-06-02T09:00:00.000Z");
+    expect(after?.nextRunAt?.toISOString()).toBe("2026-06-02T08:00:00.000Z");
     expect(woken.wake).toHaveBeenCalledOnce();
   });
 
   it("logs a refused fire once, after the commit, when the transaction is retried", async () => {
-    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const row = await seedScheduled({
+      schedule: "0 8 * * *",
+      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
     const eventId = `${row.id}:2026-06-01T08:00:00.000Z`;
     const owedEvents = mock<Pick<OwedEventStore, "record">>();
     owedEvents.record.mockResolvedValue([{ kind: "refused", eventId, reason: "invalid_event" }]);

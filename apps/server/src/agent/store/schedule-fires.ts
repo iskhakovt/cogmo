@@ -15,6 +15,7 @@ import {
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import { skills } from "../../skills/store/schema.js";
 import { type ScheduleFireSkipReasonValue, scheduledTasks, scheduleFires } from "./schema.js";
 
 export { MAX_MISSED_SLOTS } from "./schema.js";
@@ -58,15 +59,19 @@ export interface InsertedFire {
 /** A conditional write on an `owed` fire: `stale` when the fire is no longer `owed`. */
 export type FireTransition = { kind: "transitioned" } | { kind: "stale" };
 
-/** A fire with the task it is of. */
-export type TaskFire = ScheduleFire & { taskId: string };
+/** What a fire starts, with the version of a skill that is live now. */
+export type FireTarget =
+  { kind: "task"; taskId: string } | { kind: "skill"; skillId: string; gitSha: string };
+
+/** A fire with what it starts. */
+export type TargetedFire = ScheduleFire & { target: FireTarget };
 
 /** What `cogmo schedules fires list` shows. */
 export interface FiresView {
   /** Oldest first. */
-  owed: ReadonlyArray<Extract<TaskFire, { status: "owed" }>>;
+  owed: ReadonlyArray<Extract<TargetedFire, { status: "owed" }>>;
   /** Skipped at or after the `skippedSince` asked for, newest first. */
-  skipped: ReadonlyArray<Extract<TaskFire, { status: "skipped" }>>;
+  skipped: ReadonlyArray<Extract<TargetedFire, { status: "skipped" }>>;
 }
 
 /** The `schedule_fires` rows: the tick writes them, one admission resolves each. */
@@ -87,7 +92,7 @@ export interface ScheduleFireStore {
   ): Promise<ScheduleFire | undefined>;
 
   /** A fire by its id, as `cogmo schedules fires list` prints it. */
-  getFire(tx: Transaction, id: string): Promise<TaskFire | undefined>;
+  getFire(tx: Transaction, id: string): Promise<TargetedFire | undefined>;
 
   /** `owed` → `dispatched`. */
   claimFire(tx: Transaction, id: string, resolvedAt: Date): Promise<FireTransition>;
@@ -151,16 +156,33 @@ function rowToFire(row: FireRow): ScheduleFire {
     .exhaustive();
 }
 
-/** Every task's fire, with the task's id. */
-function selectTaskFires(tx: Transaction) {
+/** Every fire, with the task or the skill whose schedule it is of. */
+export function selectTargetedFires(tx: Transaction) {
   return tx
-    .select({ fire: scheduleFires, taskId: scheduledTasks.id })
+    .select({
+      fire: scheduleFires,
+      taskId: scheduledTasks.id,
+      skillId: skills.id,
+      gitSha: skills.gitSha,
+    })
     .from(scheduleFires)
-    .innerJoin(scheduledTasks, eq(scheduledTasks.scheduleId, scheduleFires.scheduleId));
+    .leftJoin(scheduledTasks, eq(scheduledTasks.scheduleId, scheduleFires.scheduleId))
+    .leftJoin(skills, eq(skills.scheduleId, scheduleFires.scheduleId));
 }
 
-function rowToTaskFire({ fire, taskId }: { fire: FireRow; taskId: string }): TaskFire {
-  return { ...rowToFire(fire), taskId };
+type TargetedFireRow = Awaited<ReturnType<typeof selectTargetedFires>>[number];
+
+export function rowToTargetedFire({ fire, ...of }: TargetedFireRow): TargetedFire {
+  return { ...rowToFire(fire), target: fireTarget(fire.scheduleId, of) };
+}
+
+function fireTarget(scheduleId: string, of: Omit<TargetedFireRow, "fire">): FireTarget {
+  if (of.taskId !== null) return { kind: "task", taskId: of.taskId };
+  if (of.skillId !== null && of.gitSha !== null) {
+    return { kind: "skill", skillId: of.skillId, gitSha: of.gitSha };
+  }
+  // A schedule is written with, and deleted with, the one thing that points at it.
+  throw new Error(`schedule ${scheduleId}: neither a task nor a skill points at it`);
 }
 
 export class DrizzleScheduleFireStore implements ScheduleFireStore {
@@ -201,9 +223,9 @@ export class DrizzleScheduleFireStore implements ScheduleFireStore {
     return row === undefined ? undefined : rowToFire(row);
   }
 
-  async getFire(tx: Transaction, id: string): Promise<TaskFire | undefined> {
-    const [row] = await selectTaskFires(tx).where(eq(scheduleFires.id, id));
-    return row === undefined ? undefined : rowToTaskFire(row);
+  async getFire(tx: Transaction, id: string): Promise<TargetedFire | undefined> {
+    const [row] = await selectTargetedFires(tx).where(eq(scheduleFires.id, id));
+    return row === undefined ? undefined : rowToTargetedFire(row);
   }
 
   async claimFire(tx: Transaction, id: string, resolvedAt: Date): Promise<FireTransition> {
@@ -287,10 +309,10 @@ export class DrizzleScheduleFireStore implements ScheduleFireStore {
   }
 
   async inspectFires(tx: Transaction, params: { skippedSince: Date }): Promise<FiresView> {
-    const owed = await selectTaskFires(tx)
+    const owed = await selectTargetedFires(tx)
       .where(eq(scheduleFires.status, "owed"))
       .orderBy(asc(scheduleFires.createdAt));
-    const skipped = await selectTaskFires(tx)
+    const skipped = await selectTargetedFires(tx)
       .where(
         and(
           eq(scheduleFires.status, "skipped"),
@@ -299,8 +321,8 @@ export class DrizzleScheduleFireStore implements ScheduleFireStore {
       )
       .orderBy(desc(scheduleFires.resolvedAt));
     return {
-      owed: owed.map(rowToTaskFire).filter((fire) => fire.status === "owed"),
-      skipped: skipped.map(rowToTaskFire).filter((fire) => fire.status === "skipped"),
+      owed: owed.map(rowToTargetedFire).filter((fire) => fire.status === "owed"),
+      skipped: skipped.map(rowToTargetedFire).filter((fire) => fire.status === "skipped"),
     };
   }
 }

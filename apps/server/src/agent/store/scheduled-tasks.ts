@@ -265,6 +265,8 @@ interface TaskRow {
 }
 
 function rowToScheduledTask({ task, schedule }: TaskRow): ScheduledTask {
+  // `insertSchedule` writes a task's own; only a skill's has none.
+  if (schedule.timezone === null) throw new Error(`scheduled_task ${task.id}: no timezone`);
   return {
     id: task.id,
     scheduleId: schedule.id,

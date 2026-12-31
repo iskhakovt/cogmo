@@ -20,6 +20,12 @@ import { type ActivityOutcome, resultActivity } from "../temporal/activity.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import { heartbeating } from "../temporal/heartbeat.js";
 import {
+  type ClaimSkillFireDeps,
+  claimSkillFire,
+  type SkillSlot,
+  skipKeyedFire,
+} from "./claim-fire.js";
+import {
   RETRYABLE_WASM_FAILURES,
   type RetryableWasmFailure,
   SKILL_CRON_FIRE_DISPOSITIONS,
@@ -47,7 +53,11 @@ export const skillCronFireFunction = defineFunction({
 export interface SkillCronFireDeps {
   runner: SkillRunner;
   runInTx: Transactor;
-  store: Pick<SkillStore, "getSkillById" | "getRunByIdempotencyKey" | "skipKeyedRun" | "sweepRun">;
+  store: ClaimSkillFireDeps["store"] &
+    Pick<SkillStore, "getSkillById" | "getRunByIdempotencyKey" | "sweepRun">;
+  agentStore: ClaimSkillFireDeps["agentStore"];
+  /** Wall clock, against which a fire's deadline is read under its claim. */
+  clock: () => Date;
   /** The scoped services for a stored identity (`resolveSkillRunAs`). */
   resolveRunAs(identity: SkillRunIdentity): Promise<SkillRunAs>;
   /** Resolves after `ms`; rejects early once `signal` aborts. */
@@ -57,8 +67,11 @@ export interface SkillCronFireDeps {
 /** How often a fire whose run is in flight reads the run again. */
 const SETTLE_POLL_MS = 5_000;
 
-/** A rejection the fire acts on: an `inflight` one is waited out. */
+/** A rejection once no run is in flight. */
 type SettledRejection = Exclude<SkillInvokeRejection, { kind: "inflight" }>;
+
+/** A rejection of the skill itself, rather than of this fire of it. */
+type SkillRejection = Exclude<SettledRejection, { kind: "fire_refused" }>;
 
 type InvokeOptions = Parameters<SkillRunner["invoke"]>[0] & { idempotencyKey: string };
 
@@ -101,7 +114,13 @@ function fireKey({ skillId, scheduledFor }: SkillCronFireArgs): string {
   return `skill-cron:${skillId}:${scheduledFor}`;
 }
 
-function skipped(reason: SkillCronSkipReason): SkillCronFireResult {
+function slotOf({ skillId, scheduledFor }: SkillCronFireArgs): SkillSlot {
+  return { skillId, scheduledFor: new Date(scheduledFor) };
+}
+
+function skipped(
+  reason: Extract<SkillCronFireResult, { status: "skipped" }>["reason"],
+): SkillCronFireResult {
   return { status: "skipped", reason };
 }
 
@@ -120,22 +139,22 @@ function finishedOutcome(run: SkillRunRow): SkillCronFireResult {
 
 /**
  * Write the fire's skip tombstone under its key (design/skills-runs.md → Stuck
- * runs). Its `error` is the detail, or the reason when there is none.
+ * runs), unless the fire is skipped already. Its `error` is the detail, or the reason when there is none.
  */
 function writeTombstone(
-  deps: Pick<SkillCronFireDeps, "runInTx" | "store">,
+  deps: SkillCronFireDeps,
   args: SkillCronFireArgs,
   { reason, detail }: SkillCronSkip,
 ) {
   return deps.runInTx((tx) =>
-    deps.store.skipKeyedRun(tx, {
+    skipKeyedFire(tx, deps, slotOf(args), {
       skillId: args.skillId,
       trigger: "cron",
       inputs: {},
       idempotencyKey: fireKey(args),
       skipReason: reason,
       message: detail ?? reason,
-      finishedAt: new Date(),
+      finishedAt: deps.clock(),
     }),
   );
 }
@@ -155,6 +174,7 @@ async function skipFire(
 ): Promise<SkillCronFireResult> {
   logger.warn({ ...args, ...skip }, "skill cron fire skips");
   const fenced = await writeTombstone(deps, args, skip);
+  if (fenced.kind === "already_skipped") return skipped(fenced.reason);
   if (fenced.kind !== "recovered") return skipped(skip.reason);
   return match(await settledRun(deps, fireKey(args), signal))
     .with({ recoveryPoint: "finished" }, finishedOutcome)
@@ -195,7 +215,9 @@ export async function fenceSkillCronFire(
   });
   return match(fenced)
     .returnType<Promise<SkillCronFenceResult>>()
-    .with({ kind: P.union("inserted", "no_skill") }, async () => ({ kind: "fenced" }))
+    .with({ kind: P.union("inserted", "no_skill", "already_skipped") }, async () => ({
+      kind: "fenced",
+    }))
     .with({ kind: "recovered", row: { errorKind: "fire_skipped" } }, async () => ({
       kind: "fenced",
     }))
@@ -235,7 +257,7 @@ export async function fenceSkillCronFire(
  * by the next attempt. A wheel with no pure build or a hash the lockfile does
  * not carry is terminal for the lockfile, and retries can't repair the rest.
  */
-function retryableFailure(rejection: SettledRejection): RetryableWasmFailure | null {
+function retryableFailure(rejection: SkillRejection): RetryableWasmFailure | null {
   return match(rejection)
     .with({ kind: "wasm_packages_unavailable" }, ({ error }) =>
       match(error.kind)
@@ -255,7 +277,7 @@ function retryableFailure(rejection: SettledRejection): RetryableWasmFailure | n
 }
 
 /** The skip a runner rejection becomes. */
-function skipReason(rejection: SettledRejection): SkillCronSkipReason {
+function skipReason(rejection: SkillRejection): SkillCronSkipReason {
   return match(rejection.kind)
     .returnType<SkillCronSkipReason>()
     .with("not_found", () => "skill_not_found")
@@ -326,8 +348,11 @@ async function invokeSettled(
  * gives its skip. Only a fire with no run yet, or one left `executed`, meets
  * the skill's checks, and every attempt lands in `runner.invoke` under the
  * key, whose recovery point finalizes an `executed` run and recovers a row
- * another attempt inserted after the read. Every skip writes its tombstone
- * under the key first ({@link skipFire}).
+ * another attempt inserted after the read. A new run's row commits with the
+ * fire's claim, which refuses a fire that is skipped or too late, and one
+ * whose skill changed since this attempt read it: that one starts over. Every
+ * skip of the skill's own writes its tombstone under the key first
+ * ({@link skipFire}).
  */
 export async function dispatchSkillCronFire(
   deps: SkillCronFireDeps,
@@ -366,12 +391,20 @@ export async function dispatchSkillCronFire(
       trigger: "cron",
       idempotencyKey,
       runAs,
+      claim: (tx, prepared) => claimSkillFire(tx, deps, slotOf(args), prepared),
       signal,
     },
     signal,
   );
   if (invoked.isOk()) return ok(fireOutcome(invoked.value));
   const rejection = invoked.error;
+  if (rejection.kind === "fire_refused") {
+    return match(rejection.refusal)
+      .returnType<Promise<Result<SkillCronFireResult, SkillCronFireError>>>()
+      .with({ kind: "skipped" }, async ({ reason }) => ok(skipped(reason)))
+      .with({ kind: "skill_changed" }, () => dispatchSkillCronFire(deps, args, signal))
+      .exhaustive();
+  }
   const detail = describeInvokeRejection(rejection);
   const failure = retryableFailure(rejection);
   if (failure !== null) {

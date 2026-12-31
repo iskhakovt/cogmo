@@ -1,13 +1,8 @@
 import { and, asc, eq, exists, inArray, isNotNull, lt } from "drizzle-orm";
 import type { Transaction } from "../../db/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
-import {
-  type CooldownState,
-  conversations,
-  scheduledTasks,
-  scheduleFires,
-  turns,
-} from "./schema.js";
+import { rowToTargetedFire, selectTargetedFires, type TargetedFire } from "./schedule-fires.js";
+import { type CooldownState, conversations, scheduleFires, turns } from "./schema.js";
 import type { ReconcileTurnRow } from "./turn-reconcile.js";
 import { HELD } from "./turns.js";
 
@@ -36,11 +31,8 @@ export interface HandoverWorkStore {
     bound: CreatedBefore,
   ): Promise<ReadonlyArray<{ conversationId: string; cooldown: CooldownState }>>;
 
-  /** The scheduled fires still `owed`, oldest first. */
-  listOwedFires(
-    tx: Transaction,
-    bound: CreatedBefore,
-  ): Promise<ReadonlyArray<{ taskId: string; scheduledFor: Date }>>;
+  /** The tasks' and the skills' fires still `owed`, oldest first. */
+  listOwedFires(tx: Transaction, bound: CreatedBefore): Promise<ReadonlyArray<TargetedFire>>;
 }
 
 export class DrizzleHandoverWorkStore implements HandoverWorkStore {
@@ -115,12 +107,10 @@ export class DrizzleHandoverWorkStore implements HandoverWorkStore {
   async listOwedFires(
     tx: Transaction,
     { createdBefore }: CreatedBefore,
-  ): Promise<ReadonlyArray<{ taskId: string; scheduledFor: Date }>> {
-    return tx
-      .select({ taskId: scheduledTasks.id, scheduledFor: scheduleFires.scheduledFor })
-      .from(scheduleFires)
-      .innerJoin(scheduledTasks, eq(scheduledTasks.scheduleId, scheduleFires.scheduleId))
+  ): Promise<ReadonlyArray<TargetedFire>> {
+    const rows = await selectTargetedFires(tx)
       .where(and(eq(scheduleFires.status, "owed"), lt(scheduleFires.createdAt, createdBefore)))
       .orderBy(asc(scheduleFires.createdAt), asc(scheduleFires.id));
+    return rows.map(rowToTargetedFire);
   }
 }
