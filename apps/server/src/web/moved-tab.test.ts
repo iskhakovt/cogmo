@@ -16,6 +16,7 @@ import { seedConversation, TEST_MODEL } from "../test/agent-store-fixtures.js";
 import { assertKind, expectDefined, expectOk } from "../test/assertions.js";
 import { mockTransportDeep } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { someoneThere } from "../test/someone-there.js";
 import { WebUiAdapter } from "../transport/adapters/web/index.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
@@ -206,7 +207,7 @@ async function fireReminder(user: {
       agentStore,
       transportStore,
       owedEvents: new DrizzleOwedEventStore(),
-      isTabOpen: user.isTabOpen,
+      isSomeoneThere: someoneThere(user.isTabOpen),
       idleTimeoutMs: 0,
       clock: () => new Date(),
     },

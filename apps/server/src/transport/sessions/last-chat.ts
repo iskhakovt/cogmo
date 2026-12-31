@@ -1,22 +1,19 @@
 /**
- * Which chat a message Cogmo starts by itself goes to (design/scheduling.md →
- * Fires → Admission, step 3): a scheduled task's fire and a scheduled skill's
- * result follow this one rule. A caller reads the destination, holds it, and
- * lands on it in one transaction.
+ * The chat the user used last, where a message Cogmo starts by itself goes
+ * (design/scheduling.md → Fires → Admission, step 3): a scheduled task's fire
+ * and a scheduled skill's result follow this one rule. A caller reads the
+ * destination, holds it, and lands on it in one transaction.
  */
 
 import * as R from "remeda";
 import { match } from "ts-pattern";
+import type { AgentStore } from "../../agent/store/index.js";
 import type { Transaction } from "../../db/index.js";
-import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
-import {
-  hasReader,
-  type ReachableChannel,
-  type TransportStore,
-} from "../../transport/store/index.js";
-import type { AgentStore } from "../store/index.js";
+import type { ReachableChannel, TransportStore } from "../store/index.js";
+import { findReachableChats, isTab, type ReachableChatsDeps } from "./reachable-chats.js";
+import { rotateSessions } from "./rotate-sessions.js";
 
-export interface DestinationDeps {
+export interface DestinationDeps extends ReachableChatsDeps {
   agentStore: Pick<
     AgentStore,
     | "getLastMessageTimes"
@@ -26,12 +23,8 @@ export interface DestinationDeps {
     | "lockNewestConversation"
     | "createConversation"
   >;
-  transportStore: Pick<
-    TransportStore,
-    "findReachableChannelsForUserProfile" | "lockSession" | "moveSession"
-  >;
-  /** Whether the Web UI tab at the address holds a live stream to this process. */
-  isTabOpen: (platformAddress: string) => boolean;
+  transportStore: ReachableChatsDeps["transportStore"] &
+    Pick<TransportStore, "lockSession" | "moveSession">;
   idleTimeoutMs: number;
 }
 
@@ -73,19 +66,15 @@ export async function readDestination(
   deps: DestinationDeps,
   recipient: Recipient,
 ): Promise<(now: Date) => Destination> {
-  const reachable = await deps.transportStore.findReachableChannelsForUserProfile(
-    tx,
-    recipient.userId,
-    recipient.profileId,
-  );
+  const reachable = await findReachableChats(deps, tx, recipient);
   if (reachable.length === 0) return () => ({ kind: "none" });
   const channels = reachable.filter((channel) => isOpen(deps, channel));
-  const newest = reachable.some((channel) => channel.receive === "all")
+  const newest = reachable.some(isTab)
     ? await deps.agentStore.findNewestPrivateConversation(tx, recipient.userId)
     : undefined;
   // With every tab closed and no other reader, the user next sees their newest
   // conversation, which `/chat` opens, unless that runs another profile.
-  const read = channels.filter(hasReader);
+  const read = channels.filter(deps.isSomeoneThere);
   const shown =
     read.length > 0 || newest === undefined
       ? (read.length > 0 ? read : channels)
@@ -154,11 +143,8 @@ export async function holdDestination(
 }
 
 /** A closed tab shows nothing, whatever session its address still has. */
-function isOpen(
-  deps: DestinationDeps,
-  chat: Pick<ReachableChannel, "receive" | "platformAddress">,
-): boolean {
-  return chat.receive !== "all" || deps.isTabOpen(chat.platformAddress);
+function isOpen(deps: DestinationDeps, chat: ReachableChannel): boolean {
+  return !isTab(chat) || deps.isSomeoneThere(chat);
 }
 
 /** The conversation landed on, a rotation's opened here with its chats moved to it. */

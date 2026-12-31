@@ -11,6 +11,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedConversation, seedUser, TEST_MODEL } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { someoneThere } from "../../test/someone-there.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { admitScheduledFire } from "./admit-scheduled-fire.js";
@@ -155,7 +156,7 @@ async function openUser() {
           agentStore,
           transportStore,
           owedEvents: new DrizzleOwedEventStore(),
-          isTabOpen: (address) => openTabs.has(address),
+          isSomeoneThere: someoneThere((address) => openTabs.has(address)),
           idleTimeoutMs: IDLE_MINUTES * 60_000,
           clock: () => {
             afterReads?.();

@@ -5,6 +5,7 @@ import { anthropicAttachmentLimits } from "../../llm/attachment-limits.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { expectDefined } from "../../test/assertions.js";
 import { turnFixture } from "../../test/factories.js";
+import { someoneThere } from "../../test/someone-there.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { activationRequest } from "./activation-request.js";
@@ -277,6 +278,7 @@ describe("PipelinesService.start", () => {
         transportStore,
         owedEvents: { record },
         relay: { wake: async () => undefined },
+        isSomeoneThere: someoneThere(() => false),
         gateChannelTypes: new Set(["telegram"]),
       },
       pipelineStore,

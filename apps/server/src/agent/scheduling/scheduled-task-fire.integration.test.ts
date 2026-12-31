@@ -28,6 +28,7 @@ import {
 } from "../../temporal/test/harness.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
+import { someoneThere } from "../../test/someone-there.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -73,7 +74,7 @@ beforeAll(async () => {
           },
         },
         owedEvents: owedStore,
-        isTabOpen: () => false,
+        isSomeoneThere: someoneThere(() => false),
         idleTimeoutMs: 5 * 60_000,
         clock: () => NOW,
         relay,

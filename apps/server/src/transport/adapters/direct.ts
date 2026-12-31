@@ -128,4 +128,9 @@ function logUnwritten(written: DirectReplyAppend, kind: DirectReplyKind): void {
     .exhaustive();
 }
 
-export default { channelType, setup } satisfies AdapterModule;
+export default {
+  channelType,
+  setup,
+  // An address outside a client's has no feed.
+  isSomeoneThere: isClientAddress,
+} satisfies AdapterModule;
