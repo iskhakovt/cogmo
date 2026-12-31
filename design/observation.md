@@ -249,7 +249,7 @@ A step returns the typed kinds as a `Result` (`ObserverStepError`), which `resul
 | j | A follow-up budget spent, or held turns, in a conversation nobody returns to | Unchanged | [Residual](#how-far-a-fire-reads-confirmed) |
 | k | A rule merged or retired between extraction and apply | `applied` | Counted as `unknownRuleReinforcementsSkipped` |
 | l | A memory rule set after the extraction read the rules, under a profile that sees them | `applied` | Residual: it binds from the next turn on |
-| m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the rules and carry the class of the later profile |
+| m | The conversation's profile changes between fires | Extracted under the fire's profile | Residual until step 1b: a turn's facts follow the rules of the later profile. They keep [the class they were spoken under](memory.md#whose-words-a-turn-holds-confirmed) |
 | n | Hindsight accepts an async retain, then fails to process it | `applied` | Residual ([liveness.md](liveness.md) watches stuck operations) |
 | o | `recordObserverEvent` commits, then its attempt fails | One audit row | The row is keyed on `evolution_events.run_id`, so the retry returns it. Residual: a call scheduled by a release without the key carries no run id, and its retry inserts a second row |
 | p | The classifier fails for a staged row in the drain | The row stays staged | The fire counts it as `unclassified`, with no failed phase. Residual: a row that always fails takes a place in every batch |
