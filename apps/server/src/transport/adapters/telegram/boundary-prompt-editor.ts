@@ -18,7 +18,7 @@ export function boundaryOutcomeText(reason: BoundaryResolvedReason): string {
       // one the prompt referenced, so "where we left off" wouldn't be literally
       // true here.
       .with("user_resume_target", () => "↶ Resuming that conversation.")
-      .with("user_fresh", "user_command", () => "✦ Started a fresh chat.")
+      .with("user_fresh", "user_command", "prompt_failed", () => "✦ Started a fresh chat.")
       .with("waiter_timeout", () => "✦ No reply — started a fresh chat.")
       .exhaustive()
   );

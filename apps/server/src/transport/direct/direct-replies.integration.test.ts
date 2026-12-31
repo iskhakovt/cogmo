@@ -60,7 +60,7 @@ beforeAll(async () => {
       await transportStore.createChannel(trx, {
         type: `${PREFIX}direct`,
         credentials: {},
-        identityMode: "mapped",
+        identityMode: "fixed",
       })
     ).id;
     await transportStore.createWildcardIdentity(trx, { userId: fileDefaultUserId(), channelId });
