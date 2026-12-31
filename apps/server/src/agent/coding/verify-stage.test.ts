@@ -11,6 +11,7 @@ import {
 } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleCodingStore } from "./store/index.js";
+import { codingRepos } from "./store/schema.js";
 import { PRESUBMIT_FIX_PASSES } from "./types.js";
 import { readVerifyTimeout, runVerify } from "./verify-stage.js";
 
@@ -97,6 +98,15 @@ describe("runVerify", () => {
     expect(task.status).toBe("verifying");
     expect(task.verifyOutput).toContain("all green");
     expect(await owed()).toEqual([]);
+  });
+
+  it("a repo without a check command passes with no output stored, whatever its shell prints", async () => {
+    const taskId = await verifyingTask();
+    await db.update(codingRepos).set({ verifyCommand: "true" });
+    const s = suite({ output: "welcome\n", exitCode: 0 });
+
+    expect(expectOk(await runVerify(s.deps, s.args(taskId), BOUNDS))).toBe("passed");
+    expect((await row(taskId)).verifyOutput).toBeNull();
   });
 
   it("runs the suite under the cap the workflow sized the activity with", async () => {
