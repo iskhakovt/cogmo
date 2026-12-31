@@ -140,7 +140,6 @@ const NO_WORDS: Record<string, ReadonlyArray<string>> = {
   messages: ["model", "transcript_head"],
   model_catalogs: ["entries"],
   model_providers: ["extra_body", "model"],
-  networks: ["docker_id", "labels"],
   orchestration_cutovers: ["namespace_id"],
   owed_events: ["event", "event_id", "refusal_issues"],
   pending_memories: ["skill_name"],
@@ -157,6 +156,7 @@ const NO_WORDS: Record<string, ReadonlyArray<string>> = {
     "tool_set",
   ],
   reply_deliveries: ["owner_workflow_id"],
+  sandbox_objects: ["docker_id", "labels"],
   scheduled_tasks: ["idempotency_key"],
   schedules: ["cron", "lateness", "timezone"],
   secrets: ["ciphertext", "description", "name", "nonce"],
@@ -176,7 +176,6 @@ const NO_WORDS: Record<string, ReadonlyArray<string>> = {
   turns: ["execution_key", "interrupt_wake_id", "probed_cooldown_epoch"],
   user_identities: ["platform_handle"],
   voice_config: ["stt_base_url", "stt_model", "tts_base_url", "tts_model", "tts_voice"],
-  volumes: ["docker_id", "labels"],
   web_sessions: ["token_hash"],
 };
 

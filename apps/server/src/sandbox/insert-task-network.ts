@@ -18,7 +18,7 @@ interface InsertTaskNetworkDeps {
 }
 
 /**
- * Insert the `networks` row of a network the daemon created through the
+ * Insert the `sandbox_objects` row of a network the daemon created through the
  * proxy, in `created` (design/sandbox.md → Network and volume state
  * machine), before the proxy answers the task, unless `cutOff` aborts
  * first: the create's deadline, or its socket's teardown.

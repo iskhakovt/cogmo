@@ -131,9 +131,6 @@
 
 Steps by letter, one PR at a time. F is in S12's cron fires (Skills autonomy) and Q's commands are the operator facade's slices, below. The owner looks again after H, before I.
 
-- [ ] `p2` D — the doubles left, one PR each:
-  - The conversation's name.
-  - Networks and volumes.
 - [ ] `p2` I to Q `[proposed]`, after the owner's second look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI). Related to M: `createService`'s options object (Code style & refactors).
 
 ### Operator facade (design/operator-facade.md)

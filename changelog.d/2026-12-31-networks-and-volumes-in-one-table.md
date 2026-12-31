@@ -1,0 +1,1 @@
+The Docker networks and volumes a task creates are recorded in one table, `sandbox_objects`, with a `kind`, instead of the twin tables `networks` and `volumes`. The migration moves every row with its id, lineage, status and reason. Creating, looking up and reaping them work as before: a network's id stays unique for ever, a volume's name only while the volume exists.

@@ -159,7 +159,7 @@ cogmo_instances (
 )
 ```
 
-- `networks` and `volumes` have the same lineage, a `created | reaped` status and a `sandbox_object_reaped_reason`, tied by a CHECK. They hold the objects a task created through the proxy. `volumes.docker_id` is unique among `created` rows only.
+- `sandbox_objects` holds the networks and volumes a task created through the proxy, told apart by `kind` (`sandbox_object_kind`: `network`, `volume`). It has the same lineage, a `created | reaped` status (`sandbox_object_status`) and a `sandbox_object_reaped_reason`, tied by a CHECK. `docker_id` is unique across every network row, and for volumes among `created` rows only.
 - There is no exit code: a reap removes the container before anything reads it.
 - **An instance** is one sandbox client in one process. A graceful stop closes its row, unless the skills pool or the sandbox didn't shut down in time. Then, as after a crash, it stays open until the next boot's reconcile. Nothing reads `host` or `pid`, so **a crashed instance counts as live until then** (`todo.md`).
 - A `cogmo skills` command has an instance row while its client exists, and runs no reconcile. A serve that boots meanwhile closes the row and reaps its containers.
@@ -492,7 +492,7 @@ For a child's create through the proxy:
 
 ### Network and volume state machine `[confirmed]`
 
-**Unit:** a `networks` or `volumes` row, `created` then `reaped`. A network's id is never reused; a volume's name can be.
+**Unit:** a `sandbox_objects` row, a network's or a volume's, `created` then `reaped`. A network's id is never reused; a volume's name can be.
 
 | From | To | By (reason) |
 |-|-|-|
@@ -504,7 +504,7 @@ For a child's create through the proxy:
 
 Every guard is `status = 'created'`, and a second writer is `stale`.
 
-- **`insertOrSupersedeVolume`** writes through `ON CONFLICT` on the partial index and returns `inserted`, `existing`, `superseded` (the old row reaped and the new inserted in one transaction), `foreign` or `other_instance`; the last two write nothing. The conflict target repeats the index's predicate as a literal (`status = 'created'::volume_status`), or Postgres can't infer the index under a generic plan. The conflict arm holds the row's lock until the commit, so a stale supersede is an invariant violation, and throws.
+- **`insertOrSupersedeVolume`** writes through `ON CONFLICT` on the partial index and returns `inserted`, `existing`, `superseded` (the old row reaped and the new inserted in one transaction), `foreign` or `other_instance`; the last two write nothing. The conflict target repeats the index's predicate as a literal (`CREATED_VOLUME` in `sandbox/store/schema.ts`), or Postgres can't infer the index under a generic plan. The conflict arm holds the row's lock until the commit, so a stale supersede is an invariant violation, and throws.
 - **`reapNetwork`** looks the network up by its exact id first, since a removal by id could hit another network named so.
 - **`reapVolume`** inspects first and removes only a volume whose labels match the row. A mismatch is `superseded`, with nothing removed.
 - **In use** (a network's 403, a volume's 409) leaves the row for the next tick, or after a cascade for the TTL pass.

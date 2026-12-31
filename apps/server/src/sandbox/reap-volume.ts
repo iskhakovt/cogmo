@@ -56,7 +56,7 @@ export async function reapVolume(
   const read = await storeCall(deps.runInTx, (tx) => deps.store.getVolume(tx, args.id));
   if (read.isErr()) return err(read.error);
   const row = read.value;
-  if (row === undefined) throw new Error(`reapVolume: no volumes row with id ${args.id}`);
+  if (row === undefined) throw new Error(`reapVolume: no volume row with id ${args.id}`);
   return match(row.status)
     .returnType<Promise<Result<ReapVolumeOutcome, ReapObjectError>>>()
     .with("reaped", async (status) => ok({ kind: "stale", status }))

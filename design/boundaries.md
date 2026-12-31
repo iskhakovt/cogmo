@@ -30,6 +30,7 @@ Some couplings are kept on purpose:
 | Use cases pass the transaction `tx` on and never call it | One snapshot, one lock order, and one commit for a reply, its deliveries, its owed event and its stage. |
 | Drizzle rows are the domain's shapes, and stores join across modules | No mapper per table. Keyed inserts and their retry are Postgres contracts. |
 | `llm/`'s message blocks, Zod, ts-pattern, Remeda, neverthrow, logging and metrics are used everywhere | They are shared vocabulary; a second format would be translated at every border. |
+| A conversation's name stays in its own table, `aliases` | On the conversation's row, a rename to a name in use would hold that row while it waits for a turn on the conversation that has the name, and so stall a turn. |
 | `sandbox/` is one adapter module | Its rules are Docker's API. Limits and approvals stay with the features. |
 
 ## The check `[confirmed]`
@@ -54,13 +55,13 @@ Nothing changes for the owner except in F. A step stops when its last column com
 | **A. Direction check** | [The check](#the-check-confirmed) runs in CI with its baseline. | small | — | the baseline changes without a code change |
 | **B. One guard for a private conversation** | Reading a conversation's history, naming it and resuming it share one check that the caller owns it and that it is private, tested as owner, stranger and group through real stores. | small | — | an error code would have to change |
 | **C. Cheap direction breaks** | Provider key checks leave `setup/`; the wizard and the CLI get the same one injected and keep their own save rules. MCP answers which servers name a secret, so `secrets/` doesn't read MCP's configuration. The model and voice resolvers ask for the few store methods they call. | 2 × small | A | — |
-| **D. Five doubles** | Five things recorded or decided twice become one each ([below](#the-five-doubles-of-step-d)). | 4 × small, 1 × medium | — | see below |
+| **D. Four doubles** | Four things recorded or decided twice become one each ([below](#the-doubles-of-step-d)). | 3 × small, 1 × medium | — | see below |
 | **E. Sessions own "the chat used last"** | Scheduled messages and skill results ask sessions where to go, and each channel answers "can somebody read this now?" for itself. The choice, its locks and the dispatch stay in one transaction. A pipeline's start keeps its own rule. | medium | — | schedules still need a second answer |
 | **F. One schedule** | Scheduled skills move onto the scheduler that fires prompts ([scheduling.md](scheduling.md#skills-on-this-scheduler-proposed)). A late skill then fires its latest slot, as a prompt does. What that section lists as open is settled first. | medium | E | — |
 | **G. The label travels** | Everything derived from a labelled source carries the source's label, and a missing label stays hidden in memory. Tested after the real writers ([access-labels.md](../.agents/rules/access-labels.md)). No central service. | medium | B | a derivative can't carry a label |
 | **H. Learning runs one way** | The Observer holds its own inbox, and a steering rule names the turn that contradicted it. Today each points at the other. | small | — | — |
 
-### The five doubles of step D
+### The doubles of step D
 
 None depends on another. Those that change a table land one after the other, each with a migration tested on rows from the last release. Moving networks and volumes keeps ids and lineage, with the Docker proxy and the reaper stopped.
 
@@ -68,7 +69,6 @@ None depends on another. Those that change a table land one after the other, eac
 |-|-|-|
 | A channel's wildcard identity is a null handle and also an `is_wildcard` flag | The null handle alone | any handle resolves differently |
 | A coding task's worktree, session, container and plan have unconditional setters beside the writer that checks the run owns the task | The checked writer alone | a real writer has no claim |
-| A conversation's name is a row in a one-to-one `aliases` table | A nullable column on `conversations`, unique per user | a rename delays a running turn, or the migration finds a name whose owner isn't the owner of its private conversation |
 | What a model call's outcome means for the turn is decided once for a first return and again for a retry that reads the stored row | One set of rules for both | call order, retry class, degradation or an activity's result changes, since open workflow histories replay over it |
 | Task-owned Docker networks and volumes have a table, a status enum and a store path each | One table with a kind. Uniqueness and clean-up rules stay per kind | keys collide, or crash recovery changes |
 
