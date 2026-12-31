@@ -3,6 +3,7 @@
 import { match } from "ts-pattern";
 import { CORE_COMPARTMENTS } from "../../../../agent/evolution/memory-extraction-schema.js";
 import type { PipelineRunStatus } from "../../../../agent/pipeline/store/index.js";
+import { describeUntrustedStdio } from "../../../../mcp/errors.js";
 import { describeDraftStatus } from "../../../../skills/draft/describe-status.js";
 import type { TransportError } from "../../../transport.js";
 import type { InlineButton } from "../sessions-ux.js";
@@ -155,10 +156,22 @@ export function errorMessage(err: TransportError): string {
       return `Invalid MCP server config: ${err.reason}`;
     case "mcp_tool_not_found":
       return `Tool "${err.toolName}" not found on server ${shortenId(err.serverId)}.`;
+    case "mcp_tool_changed":
+      return `Tool "${err.toolName}" changed again after this message. See what changed with /mcp approve <server> ${err.toolName}.`;
+    case "mcp_tool_removed":
+      return "This tool's server was removed, or no longer lists it.";
+    case "mcp_untrusted_stdio":
+      return describeUntrustedStdio(err.name);
     case "mcp_connection_failed":
       return `MCP connection failed: ${err.reason}`;
     case "profile_class_in_use":
-      return `Class is referenced by ${err.profileRefs} profile(s). Clear /profile class first.`;
+      return classInUseMessage(err);
+    case "profile_class_restricted":
+      return `Class "${err.name}" is restricted, so it can't be removed. Unrestrict it first with /classes unrestrict ${err.name}. Its memories are then open to your other profiles until you remove the class, and to none after that.`;
+    case "profile_class_unrestrict_unconfirmed":
+      return `Unrestricting "${err.name}" lets your other profiles read everything it has remembered so far. If it has an identity block of its own, that is deleted, and the class reads the shared one. To go ahead: /classes unrestrict ${err.name} confirm`;
+    case "profile_class_named_in_scope":
+      return `The memory scope of ${quoted(err.profiles)} already names "${err.name}", and would read the new class at once. Take it out with /profile scope first, or pick another name.`;
     case "profile_class_has_blocks":
       return `This deletes the class's core-memory blocks (${err.keys.join(", ")}). Repeat the command with confirm to go ahead.`;
     case "profile_class_not_found":
@@ -259,4 +272,20 @@ export function toCmdCtx(ctx: GrammyCtxLite, overrideMatch?: string): TelegramCo
     reply: (text, options) =>
       ctx.reply(text, options === undefined ? undefined : toGrammyReplyOptions(options)),
   };
+}
+
+function quoted(names: ReadonlyArray<string>): string {
+  return names.map((n) => `"${n}"`).join(", ");
+}
+
+function classInUseMessage(use: { assigned: string[]; scoped: string[] }): string {
+  const steps = [
+    ...(use.assigned.length > 0
+      ? [`it is the class of ${quoted(use.assigned)} (clear it with /profile class)`]
+      : []),
+    ...(use.scoped.length > 0
+      ? [`the memory scope of ${quoted(use.scoped)} names it (change it with /profile scope)`]
+      : []),
+  ];
+  return `The class is in use: ${steps.join(", and ")}.`;
 }

@@ -186,7 +186,7 @@ An event trigger is future work.
 
 ### Run-as identity `[confirmed]`
 
-Every run acts for a user: `ctx.user()` returns them, and `ctx.memory` and `ctx.files` go through a `Service` scoped to them. `ctx.memory` gets what the agent's own memory tools get: the profile's scope, the exclusion of restricted classes, and writes staged in `pending_memories` for the Observer, which drains them at that user's next idle conversation. So a user who rarely chats sees a scheduled skill's writes late.
+Every run acts for a user: `ctx.user()` returns them, and `ctx.memory` and `ctx.files` go through a `Service` scoped to them. `ctx.memory` gets what the agent's own memory tools get: the profile's scope and class filter, and writes staged in `pending_memories` for the Observer, which drains them at that user's next idle conversation. So a user who rarely chats sees a scheduled skill's writes late.
 
 | Trigger | Runs as |
 |-|-|

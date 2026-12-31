@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
 import { PIPELINE_ACTIVATION_CALLBACK_REGEX } from "../../../agent/pipeline/activation-request.js";
 import { PIPELINE_GATE_CALLBACK_REGEX } from "../../../agent/pipeline/gate-keyboard.js";
+import { buildMcpToolKeyboard, MCP_TOOL_CALLBACK_REGEX } from "../../../mcp/tool-keyboard.js";
 import { DRAFT_CARD_CALLBACK_REGEX } from "../../../skills/draft/draft-keyboard.js";
 import { SKILLS_DEPLOY_CALLBACK_REGEX } from "../../../skills/skills-keyboard.js";
 import { expectDefined } from "../../../test/assertions.js";
@@ -153,6 +154,33 @@ describe("registerCallbackQueries", () => {
       );
       expect(ctx.editMessageText.mock.calls[0]?.[0]).toContain("echo is being written");
       expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
+    });
+
+    it("changed MCP tool: a tap approves that version, and the change stays readable", async () => {
+      const { transport } = await createAdapter();
+      vi.mocked(transport.mcp.approveTool).mockResolvedValue(ok({ toolName: "create_pr" }));
+      const { inline_keyboard } = buildMcpToolKeyboard({
+        pinId: PENDING_ID,
+        schemaHash: "ab".repeat(32),
+      });
+      const data = expectDefined(inline_keyboard[0]?.[0], "button").callback_data;
+      const ctx = {
+        ...makeCallbackCtx(data),
+        editMessageReplyMarkup: vi.fn().mockResolvedValue({}),
+      };
+
+      await handlers.get(`callbackQuery:${MCP_TOOL_CALLBACK_REGEX.source}`)(ctx);
+
+      expect(transport.mcp.approveTool).toHaveBeenCalledWith("111", {
+        pinId: PENDING_ID,
+        revision: "ab".repeat(20),
+      });
+      expect(ctx.editMessageReplyMarkup).toHaveBeenCalledWith({
+        reply_markup: { inline_keyboard: [] },
+      });
+      expect(ctx.editMessageText).not.toHaveBeenCalled();
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: 'Tool "create_pr" approved.' });
+      expect(ctx.reply).toHaveBeenCalledWith('Tool "create_pr" approved.');
     });
 
     it("skill approval: a tap with no chat is answered, not dispatched", async () => {

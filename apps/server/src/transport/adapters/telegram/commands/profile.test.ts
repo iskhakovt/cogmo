@@ -93,7 +93,7 @@ describe("handleProfile", () => {
     expect(profileClassesList).toHaveBeenCalled();
     const reply = ctx.reply.mock.calls[0]?.[0];
     // Restricted class gets the trailing `!` marker (matching the
-    // `! = restricted` convention `formatScope` already uses); unrestricted
+    // `! = restricted` convention `formatScope` already uses); unscoped
     // stays bare. `*` is reserved for custom compartments on the same line.
     expect(reply).toContain("[class=intimate!]");
     expect(reply).toContain("[class=general]");
@@ -466,7 +466,7 @@ describe("handleProfile", () => {
       };
     }
 
-    it("shows current scope when called with no spec — null renders as 'unrestricted'", async () => {
+    it("shows current scope when called with no spec — null renders as 'unscoped'", async () => {
       const transport = transportWith({
         profiles: {
           list: vi.fn().mockResolvedValue(ok([makeProfile(null)])),
@@ -477,7 +477,7 @@ describe("handleProfile", () => {
       });
       const ctx = mkCtx("scope personal");
       await handleProfile(transport, ctx, mkDialogs());
-      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("unrestricted"));
+      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("unscoped"));
     });
 
     it("shows current scope when set", async () => {
@@ -573,7 +573,7 @@ describe("handleProfile", () => {
       expect(confirmation).toContain("(* = custom)");
     });
 
-    it("show: skips the customs-list fetch when the current scope is null (unrestricted)", async () => {
+    it("show: skips the customs-list fetch when the current scope is null (unscoped)", async () => {
       const compartmentsList = vi.fn().mockResolvedValue(ok([]));
       const transport = transportWith({
         profiles: {
@@ -832,7 +832,7 @@ describe("handleProfile", () => {
       const ctx = mkCtx("scope personal clear");
       await handleProfile(transport, ctx, mkDialogs());
       expect(update).toHaveBeenCalledWith("1", "p1", { memoryScope: null });
-      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("unrestricted"));
+      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("unscoped"));
     });
 
     it("set → calls update with parsed scope", async () => {

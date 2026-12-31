@@ -9,7 +9,13 @@ export type TransportError =
   | { code: "profile_not_found" }
   | { code: "profile_in_use" }
   | { code: "profile_name_taken" }
-  | { code: "profile_class_in_use"; profileRefs: number }
+  | { code: "profile_class_in_use"; assigned: string[]; scoped: string[] }
+  | { code: "profile_class_restricted"; name: string }
+  | {
+      code: "profile_class_unrestrict_unconfirmed";
+      name: string;
+    }
+  | { code: "profile_class_named_in_scope"; name: string; profiles: string[] }
   | { code: "profile_class_has_blocks"; keys: string[] }
   | { code: "profile_class_not_found"; name: string }
   | { code: "profile_class_name_taken"; name: string }
@@ -65,6 +71,9 @@ export type TransportError =
   | { code: "mcp_server_name_taken"; name: string }
   | { code: "mcp_invalid_config"; reason: string }
   | { code: "mcp_tool_not_found"; serverId: string; toolName: string }
+  | { code: "mcp_tool_changed"; toolName: string }
+  | { code: "mcp_tool_removed" }
+  | { code: "mcp_untrusted_stdio"; name: string }
   | { code: "mcp_connection_failed"; serverId: string; reason: string }
   /**
    * Scheduled task lookup failed — either the id doesn't exist, or it

@@ -4,6 +4,7 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { err, ok, type Result } from "neverthrow";
@@ -30,8 +31,14 @@ export interface McpConnection {
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<Result<unknown, McpSessionEnded>>;
-  /** Every tool the server offers, across the pages of `tools/list`. */
-  listTools(): Promise<readonly McpToolDescriptor[]>;
+  /**
+   * Every tool the server offers, across the pages of `tools/list`. Each page
+   * has `timeoutMs`; `signal` cancels the page in flight and those after it.
+   */
+  listTools(opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<Result<readonly McpToolDescriptor[], McpSessionEnded>>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
   /** Subscribe to transport close. Returns an unsubscribe fn. */
@@ -113,12 +120,16 @@ export class SdkMcpConnection implements McpConnection {
     input: unknown,
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<Result<unknown, McpSessionEnded>> {
+    return this.#inSession(() => this.#callTool(name, input, opts));
+  }
+
+  async #inSession<T>(request: () => Promise<T>): Promise<Result<T, McpSessionEnded>> {
     if (this.#closed) throw new Error("MCP connection is closed");
     // The spec has a server answer an ended session's id with 404. Without an
     // id, a 404 is about the address.
     const inSession = this.#transport.sessionId !== undefined;
     try {
-      return ok(await this.#callTool(name, input, opts));
+      return ok(await request());
     } catch (e) {
       if (inSession && e instanceof StreamableHTTPError && e.code === 404) {
         this.#sessionEnded = true;
@@ -134,10 +145,16 @@ export class SdkMcpConnection implements McpConnection {
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<unknown> {
     const params = { name, arguments: (input ?? {}) as Record<string, unknown> };
+    return this.#request(opts, (options) => this.#client.callTool(params, undefined, options));
+  }
+
+  /** `send` under the caller's timeout and signal. */
+  async #request<T>(
+    opts: { timeoutMs: number; signal?: AbortSignal },
+    send: (options: RequestOptions) => Promise<T>,
+  ): Promise<T> {
     const caller = opts.signal;
-    if (caller === undefined) {
-      return this.#client.callTool(params, undefined, { timeout: opts.timeoutMs });
-    }
+    if (caller === undefined) return send({ timeout: opts.timeoutMs });
     // The SDK never removes the abort listener it adds, and on an abort after
     // the request settled it cancels the settled request; it gets a signal of
     // its own, which the caller's abort reaches only while the request runs.
@@ -146,21 +163,31 @@ export class SdkMcpConnection implements McpConnection {
     caller.addEventListener("abort", relay, { once: true });
     if (caller.aborted) relay();
     try {
-      return await this.#client.callTool(params, undefined, {
-        timeout: opts.timeoutMs,
-        signal: request.signal,
-      });
+      return await send({ timeout: opts.timeoutMs, signal: request.signal });
     } finally {
       caller.removeEventListener("abort", relay);
     }
   }
 
-  async listTools(): Promise<readonly McpToolDescriptor[]> {
-    if (this.#closed) throw new Error("MCP connection is closed");
+  async listTools(opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<Result<readonly McpToolDescriptor[], McpSessionEnded>> {
+    return this.#inSession(() => this.#listTools(opts));
+  }
+
+  async #listTools(opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<readonly McpToolDescriptor[]> {
     const pages: McpToolDescriptor[][] = [];
     let cursor: string | undefined;
     while (pages.length < MAX_TOOL_PAGES) {
-      const result = await this.#client.listTools(cursor === undefined ? {} : { cursor });
+      opts.signal?.throwIfAborted();
+      const params = cursor === undefined ? {} : { cursor };
+      const result = await this.#request(opts, (options) =>
+        this.#client.listTools(params, options),
+      );
       pages.push(
         result.tools.map((t) => ({
           name: t.name,

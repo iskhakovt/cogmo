@@ -1,8 +1,9 @@
-/** Taps on the plan, pipeline-gate, skill deploy and skill draft keyboards, as what the adapter writes back. */
+/** Taps on the plan, pipeline-gate, skill deploy, skill draft and changed-tool keyboards, as what the adapter writes back. */
 
 import { match, P } from "ts-pattern";
 import type { PipelineActivationTap } from "../../../../agent/pipeline/activation-request.js";
 import type { ParsedPipelineGateCallback } from "../../../../agent/pipeline/gate-keyboard.js";
+import type { McpToolTap } from "../../../../mcp/tool-keyboard.js";
 import type { RolledBack } from "../../../../skills/deploy/rollback-deploy.js";
 import type { DraftCardTap } from "../../../../skills/draft/draft-keyboard.js";
 import type { ParsedSkillsDeployCallback } from "../../../../skills/skills-keyboard.js";
@@ -324,4 +325,22 @@ function keepsDraftKeyboard(error: TransportError): boolean {
   return match(error)
     .with({ code: P.union("identity_rejected", "access_denied", "skills_disabled") }, () => true)
     .otherwise(() => false);
+}
+
+/** A tap on Approve under what changed in an MCP tool. The message keeps the change it showed. */
+export async function handleMcpToolTap(
+  transport: Transport,
+  tap: McpToolTap,
+  tapperPlatformHandle: string,
+): Promise<{ toast: string; clearKeyboard: boolean }> {
+  const res = await transport.mcp.approveTool(tapperPlatformHandle, tap);
+  return res.match(
+    ({ toolName }) => ({ toast: `Tool "${toolName}" approved.`, clearKeyboard: true }),
+    (error) => ({
+      toast: errorMessage(error),
+      clearKeyboard: match(error)
+        .with({ code: P.union("identity_rejected", "mcp_disabled") }, () => false)
+        .otherwise(() => true),
+    }),
+  );
 }

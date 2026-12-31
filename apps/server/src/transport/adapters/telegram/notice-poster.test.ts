@@ -8,7 +8,9 @@ describe("postNotice", () => {
     const sendMessage = vi.fn().mockResolvedValue(undefined);
     const text = "x".repeat(5_000);
     expect(await postNotice({ action: action(text), sendMessage })).toBe("posted");
-    expect(sendMessage.mock.calls.map(([, part]) => part).join("")).toBe(text);
+    const parts = sendMessage.mock.calls.map(([, part]) => String(part));
+    expect(parts.join("")).toBe(text);
+    expect(parts.every((part) => part.length <= 4096)).toBe(true);
   });
 
   it("answers post_failed when a send fails", async () => {

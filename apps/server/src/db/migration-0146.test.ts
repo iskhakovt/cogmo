@@ -1,5 +1,5 @@
 /**
- * The `0145_pipeline_tools_notice` migration owes a notice for the stored
+ * The `0146_pipeline_tools_notice` migration owes a notice for the stored
  * pipelines whose stages have fewer tools. Runs the committed file over rows
  * in the shape before it.
  */
@@ -13,7 +13,7 @@ import { applyFirstMigrations, migrationIndex } from "../test/pending-migration.
 import type { Database } from "./index.js";
 import * as schema from "./schemas.js";
 
-const BEFORE = migrationIndex("0145_pipeline_tools_notice");
+const BEFORE = migrationIndex("0146_pipeline_tools_notice");
 
 let client: PGlite;
 let db: Database;
@@ -44,7 +44,7 @@ async function store(name: string, stages: object[], active: boolean): Promise<v
   `);
 }
 
-describe("migration 0145", { timeout: 30_000 }, () => {
+describe("migration 0146", { timeout: 30_000 }, () => {
   it("owes a notice for an active version with a stage that lists no tools, or lists a pattern", async () => {
     await db.execute(sql`INSERT INTO users DEFAULT VALUES`);
     await store("no-list", [agentic(), gate], true);

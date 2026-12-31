@@ -64,11 +64,13 @@ describe("webRouter", () => {
       enabled: true,
       approvalStatus: "approved",
       private: false,
+      trusted: false,
       lastConnectedAt: new Date("2026-01-01T00:00:00Z"),
       lastError: null,
       createdAt: new Date("2026-01-01T00:00:00Z"),
       toolCount: 5,
       approvedToolCount: 3,
+      changedTools: [],
     };
     const client = clientFor(mockTransportDeep({ mcp: { listServers: async () => ok([status]) } }));
 

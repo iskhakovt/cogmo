@@ -1,5 +1,5 @@
 {
-  "id": "5470f11e-c1eb-472e-ab13-c38d8faff2ca",
+  "id": "41e7970a-d590-4307-9721-a07a510bc827",
   "prevId": "5e896733-a26a-49d2-b15f-61e67d8129bb",
   "version": "7",
   "dialect": "postgresql",
@@ -478,13 +478,6 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": true
-        },
-        "tools_notice": {
-          "name": "tools_notice",
-          "type": "pipeline_tools_notice",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -3857,6 +3850,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "approved_snapshot": {
+          "name": "approved_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -3886,7 +3885,12 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_mcp_server_tool_approved_snapshot": {
+          "name": "chk_mcp_server_tool_approved_snapshot",
+          "value": "\"mcp_server_tools\".\"approval_status\" <> 'approved' OR \"mcp_server_tools\".\"approved_snapshot\" IS NULL"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.mcp_servers": {
@@ -3927,6 +3931,13 @@
         },
         "private": {
           "name": "private",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "trusted": {
+          "name": "trusted",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
@@ -7479,11 +7490,6 @@
         "failed",
         "cancelled"
       ]
-    },
-    "public.pipeline_tools_notice": {
-      "name": "pipeline_tools_notice",
-      "schema": "public",
-      "values": ["owed", "sent"]
     },
     "public.stage_phase": {
       "name": "stage_phase",

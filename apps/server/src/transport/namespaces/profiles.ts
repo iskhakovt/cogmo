@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { findUnknownCompartment } from "../../agent/evolution/find-unknown-compartment.js";
 import type { CodingAutoapproveMode, Profile } from "../../agent/store/index.js";
 import type { ProfileMemoryScope, ToolSet } from "../../agent/store/schema.js";
+import type { Transaction } from "../../db/index.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
 
@@ -71,6 +72,20 @@ export interface ProfilesNamespace {
 
 export function createProfiles(deps: TransportContext): ProfilesNamespace {
   const { channelId, runInTx, transportStore, agentStore } = deps;
+
+  /** Every compartment and class the scope names exists; the classes are held until the save commits. */
+  async function checkMemoryScope(
+    tx: Transaction,
+    userId: string,
+    scope: ProfileMemoryScope,
+  ): Promise<Result<void, TransportError>> {
+    const compartment = await findUnknownCompartment(tx, agentStore, userId, scope.compartments);
+    if (compartment !== null) return err({ code: "compartment_unknown", name: compartment });
+    const missing = await agentStore.holdProfileClasses(tx, userId, scope.profileClasses ?? []);
+    if (missing !== null) return err({ code: "unknown_profile_class", name: missing });
+    return ok(undefined);
+  }
+
   return {
     async list(platformUserHandle) {
       return runInTx(async (tx) => {
@@ -88,15 +103,8 @@ export function createProfiles(deps: TransportContext): ProfilesNamespace {
           return err({ code: "model_unavailable" as const, model: input.model });
         }
         if (input.memoryScope) {
-          const unknown = await findUnknownCompartment(
-            tx,
-            agentStore,
-            identity.userId,
-            input.memoryScope.compartments,
-          );
-          if (unknown !== null) {
-            return err({ code: "compartment_unknown" as const, name: unknown });
-          }
+          const checked = await checkMemoryScope(tx, identity.userId, input.memoryScope);
+          if (checked.isErr()) return err(checked.error);
         }
         const created = await agentStore.createProfile(tx, {
           userId: identity.userId,
@@ -137,15 +145,8 @@ export function createProfiles(deps: TransportContext): ProfilesNamespace {
           return err({ code: "model_unavailable" as const, model: changes.model });
         }
         if (changes.memoryScope) {
-          const unknown = await findUnknownCompartment(
-            tx,
-            agentStore,
-            identity.userId,
-            changes.memoryScope.compartments,
-          );
-          if (unknown !== null) {
-            return err({ code: "compartment_unknown" as const, name: unknown });
-          }
+          const checked = await checkMemoryScope(tx, identity.userId, changes.memoryScope);
+          if (checked.isErr()) return err(checked.error);
         }
         // Pre-validate the cooldown-clear side effect BEFORE the
         // profile update commits, so a wrong / missing / mismatched

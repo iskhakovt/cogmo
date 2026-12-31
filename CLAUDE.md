@@ -10,3 +10,4 @@
 @.agents/rules/state-machines.md
 @.agents/rules/temporal.md
 @.agents/rules/protobuf.md
+@.agents/rules/access-labels.md

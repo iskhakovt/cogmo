@@ -420,6 +420,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     createSubAgent: vi.fn().mockResolvedValue(ok({ id: "sub-agent-1" })),
     deleteSubAgent: vi.fn().mockResolvedValue({ deleted: true }),
     listProfileClasses: vi.fn().mockResolvedValue([]),
+    holdProfileClasses: vi.fn().mockResolvedValue(null),
     createProfileClass: vi.fn().mockResolvedValue(
       ok({
         id: "class-1",
@@ -1060,6 +1061,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       removeServer: vi.fn().mockResolvedValue(ok(undefined)),
       listServers: vi.fn().mockResolvedValue(ok([])),
       approveServer: vi.fn().mockResolvedValue(ok(undefined)),
+      getTool: vi.fn(),
       approveTool: vi.fn().mockResolvedValue(ok(undefined)),
       rejectTool: vi.fn().mockResolvedValue(ok(undefined)),
     },
@@ -1383,6 +1385,7 @@ export function mcpServer(overrides: Partial<McpServer>): McpServer {
     enabled: true,
     approvalStatus: "approved",
     private: false,
+    trusted: false,
     lastConnectedAt: null,
     lastError: null,
     createdAt: new Date(0),
@@ -1396,6 +1399,7 @@ export function mockMcpStore(): MockProxy<McpStore> {
   store.listServers.mockResolvedValue([]);
   store.getToolPins.mockResolvedValue([]);
   store.markServerPrivate.mockResolvedValue(true);
+  store.trustServer.mockResolvedValue(true);
   return store;
 }
 

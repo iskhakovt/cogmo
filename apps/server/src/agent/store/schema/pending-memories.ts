@@ -28,8 +28,8 @@ export const pendingMemorySource = pgEnum("pending_memory_source", [
  * the speaker-isolation boundary. Nullable because migration-sourced
  * rows (`source: "migration"`) and any pre-existing live retains have
  * no staging-time profile lineage. `ON DELETE SET NULL` so deleting a
- * profile doesn't cascade-destroy the user's pending writes — the row
- * just loses its class lineage and drains as unclassed.
+ * profile doesn't cascade-destroy the user's pending writes — the row's
+ * origin is then unknown, and no profile reads the fact it drains to.
  *
  * `skill_name` names the skill that staged a `skill` row, and is null on
  * every other source; the drain writes it to Hindsight's `metadata.skill`.

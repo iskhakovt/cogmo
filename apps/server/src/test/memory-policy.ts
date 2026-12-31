@@ -19,8 +19,13 @@ export interface Reader {
 export interface FactLabels {
   compartment: string;
   trust: string;
-  /** The class of the profile whose turn the fact comes from; null for one without a class. */
-  profileClass: string | null;
+  /**
+   * The classes of the profiles whose turns the fact comes from, null for a
+   * profile without one. A writer gives a fact exactly one; none means its
+   * origin is unknown. A deleted class beside a readable one hides the fact
+   * here, though no filter can see it.
+   */
+  origins: ReadonlyArray<string | null>;
 }
 
 /** May `reader` read `fact`, and an observation built only from facts like it? */
@@ -31,14 +36,19 @@ export function mayRead(
 ): boolean {
   const { scope, speakerClass } = reader;
   const named = scope?.profileClasses ?? [];
-  const own = fact.profileClass !== null && fact.profileClass === speakerClass;
-  const granted = fact.profileClass !== null && named.includes(fact.profileClass);
-  if (fact.profileClass !== null && !own && !granted) {
-    const cls = classes.find((c) => c.name === fact.profileClass);
+  // A grant counts only while its class exists.
+  const cleared = (origin: string | null) =>
+    classes.some((c) => c.name === origin) &&
+    origin !== null &&
+    (origin === speakerClass || named.includes(origin));
+  if (fact.origins.length === 0) return false;
+  for (const origin of fact.origins) {
+    if (origin === null || cleared(origin)) continue;
+    const cls = classes.find((c) => c.name === origin);
     if (cls === undefined || cls.restricted) return false;
   }
   // A scope that names classes reads those and the reader's own.
-  if (named.length > 0 && !own && !granted) return false;
+  if (named.length > 0 && !fact.origins.some(cleared)) return false;
   if (scope === null) return true;
   return scope.compartments.includes(fact.compartment) && scope.trust.includes(fact.trust);
 }
