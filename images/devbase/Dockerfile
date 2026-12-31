@@ -66,7 +66,7 @@ ARG CLAUDE_CODE_VERSION
 # hadolint ignore=DL3005
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends fd-find \
+ && apt-get install -y --no-install-recommends fd-find python3 \
  && rm -rf /var/lib/apt/lists/* \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && rm -f /usr/bin/pebble
