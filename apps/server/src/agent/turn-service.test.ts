@@ -12,7 +12,7 @@ import { passesFilter } from "../test/hindsight-model.js";
 import { originOf } from "./memory-tags.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
-import { buildTurnService, type TurnServiceArgs } from "./turn-service.js";
+import { buildTurnService, type SchedulingAccess, type TurnServiceArgs } from "./turn-service.js";
 
 async function harness() {
   const agentStore = mockAgentStore({
@@ -278,7 +278,7 @@ describe("buildTurnService", () => {
       userId: "user-7",
       profile,
       ...noNamespaces,
-      scheduling,
+      scheduling: () => scheduling,
     });
     expect(withScheduling.scheduling).toBe(scheduling);
     expect(withScheduling.pipelines).toBeUndefined();
@@ -292,6 +292,29 @@ describe("buildTurnService", () => {
       pipelines,
     });
     expect(withPipelines.pipelines).toBe(pipelines);
+  });
+
+  it.each([
+    { loaded: "intimate", now: "intimate", shown: true, made: "class" },
+    { loaded: "intimate", now: null, shown: false, made: "unknown" },
+    { loaded: null, now: "intimate", shown: false, made: "unknown" },
+  ])("gives a turn of $loaded, then $now, the tasks it may see: $shown", async (c) => {
+    const { deps, agentStore, profile } = await harness();
+    vi.mocked(agentStore.getProfile).mockResolvedValue({ ...profile, profileClass: c.now });
+    const scheduling = vi.fn((_: SchedulingAccess) => mock<SchedulingService>());
+
+    await buildTurnService(deps, {
+      userId: "user-7",
+      profile: { ...profile, profileClass: c.loaded },
+      ...noNamespaces,
+      scheduling,
+    });
+
+    const access = expectDefined(scheduling.mock.calls[0], "a scheduling service")[0];
+    expect(access.mayBeShown({ kind: "class", name: "intimate" })).toBe(c.shown);
+    expect(access.mayBeShown({ kind: "class", name: "general" })).toBe(true);
+    vi.mocked(agentStore.getMessageOrigin).mockResolvedValue(originOf(c.loaded));
+    expect((await fakeRunInTx(access.spokenOrigin)).kind).toBe(c.made);
   });
 
   it("refuses a private profile's writes to what every profile reads, and keeps its reads", async () => {

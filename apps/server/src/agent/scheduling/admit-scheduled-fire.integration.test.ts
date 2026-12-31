@@ -109,6 +109,7 @@ async function seedClosedTab() {
         nextRunAt: LATER,
         enabled: true,
         lateness: { kind: "next_occurrence" },
+        origin: { kind: "unclassed" },
         source: "wizard",
       });
       await agentStore.insertOrRecoverFire(tx, {
@@ -170,6 +171,7 @@ async function seed(slots: ReadonlyArray<Date>) {
       nextRunAt: new Date("2026-05-14T11:00:00.000Z"),
       enabled: true,
       lateness: { kind: "next_occurrence" },
+      origin: { kind: "unclassed" },
       source: "wizard",
     });
     const fireIds: string[] = [];

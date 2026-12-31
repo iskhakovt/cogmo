@@ -51,6 +51,7 @@ function task(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
     lastDispatchedFor: null,
     enabled: true,
     lateness: { kind: "next_occurrence" },
+    origin: { kind: "unclassed" },
     source: "wizard",
     createdAt: new Date("2026-05-01T00:00:00.000Z"),
     ...overrides,

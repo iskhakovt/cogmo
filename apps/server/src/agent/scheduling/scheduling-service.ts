@@ -21,8 +21,9 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import {
   type AgentStore,
   type Lateness,
@@ -120,7 +121,8 @@ export interface SchedulingService {
 
   /**
    * List the scoped user's scheduled tasks, newest-first, disabled rows
-   * included. Another profile's are left out when that profile is private.
+   * included. Another profile's are left out when that profile is private, and
+   * any made under a restricted class the turn isn't cleared for.
    */
   list(): Promise<ReadonlyArray<ScheduledTaskSummary>>;
 
@@ -140,6 +142,10 @@ export interface SchedulingServiceDeps {
   profileId: string;
   /** Whether the profile was private when the caller read it: only then does it see a private profile's tasks. */
   profilePrivate: boolean;
+  /** Whose words a task made now holds: the turn's. */
+  spokenOrigin: (tx: Transaction) => Promise<MemoryOrigin>;
+  /** Whether words of an origin may be shown to the turn. */
+  mayBeShown: (origin: MemoryOrigin) => boolean;
   /** Fallback IANA tz when create() args omit `timezone`. Sourced from `env.USER_TIMEZONE`. */
   defaultTimezone: string;
   /** Maximum active (enabled or disabled) tasks per user. Defaults to `DEFAULT_SCHEDULED_TASK_CAP`. */
@@ -291,6 +297,7 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
         const values = {
           userId: deps.userId,
           profileId: deps.profileId,
+          origin: await deps.spokenOrigin(tx),
           kind,
           cron,
           timezone,
@@ -331,7 +338,9 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
         const rows = await deps.agentStore.listScheduledTasks(tx, deps.userId);
         const profiles = await deps.agentStore.listProfiles(tx, deps.userId);
         const shown = new Set(profiles.filter(visible).map((p) => p.id));
-        return rows.filter((row) => shown.has(row.profileId)).map(toSummary);
+        return rows
+          .filter((row) => shown.has(row.profileId) && deps.mayBeShown(row.origin))
+          .map(toSummary);
       });
     },
 
@@ -344,7 +353,13 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
       return await deps.runInTx(async (tx) => {
         const row = await deps.agentStore.getScheduledTask(tx, id);
         const owner = row && (await deps.agentStore.getProfile(tx, row.profileId));
-        if (!row || row.userId !== deps.userId || !owner || !visible(owner)) {
+        if (
+          !row ||
+          row.userId !== deps.userId ||
+          !owner ||
+          !visible(owner) ||
+          !deps.mayBeShown(row.origin)
+        ) {
           return err({ kind: "not_found" as const, id });
         }
         await deps.agentStore.deleteScheduledTask(tx, id);

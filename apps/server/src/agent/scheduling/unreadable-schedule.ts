@@ -88,6 +88,8 @@ export async function tellUnreadableSchedule(
   if (await store.getScheduledTaskByIdempotencyKey(tx, idempotencyKey)) return false;
   const { kind } = await store.createOrRecoverScheduledTask(tx, {
     ...schedule.owner,
+    // Quotes a prompt of a class it doesn't know.
+    origin: { kind: "unknown" },
     kind: "one_off",
     cron: null,
     timezone: "UTC",

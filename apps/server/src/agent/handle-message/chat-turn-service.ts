@@ -19,7 +19,7 @@ import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import type { Service } from "../service.js";
 import type { AgentStore, Profile } from "../store/index.js";
 import type { TurnBatchSource } from "../store/turns.js";
-import { buildTurnService, type RetainWriter } from "../turn-service.js";
+import { buildTurnService, type RetainWriter, type SchedulingAccess } from "../turn-service.js";
 
 export interface ChatTurnServiceDeps {
   runInTx: Transactor;
@@ -92,14 +92,16 @@ export async function buildChatTurnService(
   // so `schedule_task` / `list_tasks` / `remove_task` can't leak
   // across users. Always constructed when handle-message runs —
   // unlike coding/skills there's no env-gated absence.
-  const schedulingService = createSchedulingService({
-    runInTx: deps.runInTx,
-    agentStore: deps.agentStore,
-    userId,
-    profileId,
-    profilePrivate: args.profile?.private === true,
-    defaultTimezone: deps.userTimezone,
-  });
+  const schedulingService = (access: SchedulingAccess) =>
+    createSchedulingService({
+      ...access,
+      runInTx: deps.runInTx,
+      agentStore: deps.agentStore,
+      userId,
+      profileId,
+      profilePrivate: args.profile?.private === true,
+      defaultTimezone: deps.userTimezone,
+    });
   // Pipelines service compiles on the conversation's current model and
   // validates stage tool lists against the tools of this turn a stage may
   // use, so a definition can't allowlist a tool the profile can't see or a

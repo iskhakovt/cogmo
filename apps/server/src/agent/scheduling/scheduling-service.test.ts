@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
   createSchedulingService,
@@ -27,6 +28,9 @@ afterAll(async () => {
   await close();
 });
 
+const UNCLASSED = { kind: "unclassed" } as const;
+const anyone = { spokenOrigin: async () => UNCLASSED, mayBeShown: () => true };
+
 async function seed(
   taskCap?: number,
 ): Promise<{ userId: string; profileId: string; service: SchedulingService }> {
@@ -50,6 +54,7 @@ async function seed(
     userId,
     profileId,
     profilePrivate: false,
+    ...anyone,
     defaultTimezone: "UTC",
     ...(taskCap !== undefined && { taskCap }),
   });
@@ -258,6 +263,7 @@ describe("SchedulingService.create — cap enforcement", () => {
       userId,
       profileId,
       profilePrivate: false,
+      ...anyone,
       defaultTimezone: "UTC",
       taskCap: 2,
     });
@@ -287,6 +293,7 @@ describe("SchedulingService.create — cap enforcement", () => {
       userId,
       profileId,
       profilePrivate: false,
+      ...anyone,
       defaultTimezone: "UTC",
       taskCap: 1,
     });
@@ -403,6 +410,7 @@ describe("SchedulingService — a private profile's tasks", () => {
         userId,
         profileId: other.id,
         profilePrivate,
+        ...anyone,
         defaultTimezone: "UTC",
       });
     const before = mailService(false);
@@ -424,6 +432,61 @@ describe("SchedulingService — a private profile's tasks", () => {
     const mail = mailService(true);
     expect((await mail.list()).map((t) => t.id).toSorted()).toEqual([own.id, hidden.id].toSorted());
     expect((await mail.remove(hidden.id)).isOk()).toBe(true);
+  });
+});
+
+describe("SchedulingService — a task made under a class", () => {
+  const SEALED = { kind: "class", name: "sealed" } as const;
+
+  it("is listed and removed only by a turn that may be shown its words", async () => {
+    const { userId, profileId, service } = await seed();
+    const of = (origin: MemoryOrigin, cleared: boolean) =>
+      createSchedulingService({
+        runInTx: tx,
+        agentStore: store,
+        userId,
+        profileId,
+        profilePrivate: false,
+        spokenOrigin: async () => origin,
+        mayBeShown: (o) => cleared || o.kind !== "class",
+        defaultTimezone: "UTC",
+      });
+    const insider = of(SEALED, true);
+    const outsider = of(UNCLASSED, false);
+    const cron = { kind: "recurring", cron: "0 9 * * *" } as const;
+    const open = expectOk(await service.create({ ...cron, prompt: "standup" }));
+    const sealed = expectOk(await insider.create({ ...cron, prompt: "a sealed plan" }));
+
+    expect((await outsider.list()).map((t) => t.id)).toEqual([open.id]);
+    expect((await outsider.remove(sealed.id))._unsafeUnwrapErr()).toEqual({
+      kind: "not_found",
+      id: sealed.id,
+    });
+
+    expect((await insider.list()).map((t) => t.id)).toEqual([sealed.id, open.id]);
+    expectOk(await insider.remove(sealed.id));
+    expect(await insider.list()).toHaveLength(1);
+  });
+
+  it("keeps the class of the turn that made it on a retry", async () => {
+    const { userId, profileId } = await seed();
+    const create = (origin: MemoryOrigin) =>
+      createSchedulingService({
+        runInTx: tx,
+        agentStore: store,
+        userId,
+        profileId,
+        profilePrivate: false,
+        spokenOrigin: async () => origin,
+        mayBeShown: () => true,
+        defaultTimezone: "UTC",
+      }).create({ kind: "recurring", cron: "0 9 * * *", prompt: "p" }, "key-1");
+    const { id } = expectOk(await create(SEALED));
+
+    expect(expectOk(await create(UNCLASSED)).id).toBe(id);
+
+    const row = await tx((trx) => store.getScheduledTask(trx, id));
+    expect(row?.origin).toEqual(SEALED);
   });
 });
 

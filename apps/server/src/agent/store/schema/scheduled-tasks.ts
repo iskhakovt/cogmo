@@ -89,6 +89,8 @@ export const scheduledTasks = pgTable(
     profileId: uuid("profile_id")
       .notNull()
       .references(() => profiles.id), // RESTRICT — deleting a profile fails if schedules still reference it
+    // Whose words `prompt` holds, as in `messages.origin`. NULL: unknown.
+    origin: text("origin"),
     kind: scheduleKind("kind").notNull(),
     cron: text("cron"), // NULL for kind='one_off', NOT NULL for kind='recurring' (CHECK enforced)
     timezone: text("timezone").notNull(), // IANA tz, validated at tool boundary

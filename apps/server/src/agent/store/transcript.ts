@@ -208,6 +208,9 @@ export interface TranscriptStore {
   /** Whose words the row `messageId` holds. The id is one the caller read, so a missing row throws. */
   getMessageOrigin(tx: Transaction, messageId: string): Promise<MemoryOrigin>;
 
+  /** Every origin the words of a conversation have, each once. */
+  listSpokenOrigins(tx: Transaction, conversationId: string): Promise<ReadonlyArray<MemoryOrigin>>;
+
   /** The content of the row `messageId` and the model it is stamped with; undefined when there is none. */
   getMessage(
     tx: Transaction,
@@ -577,6 +580,17 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .from(messages)
       .where(eq(messages.id, messageId));
     return originFrom(single(rows).origin);
+  }
+
+  async listSpokenOrigins(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<ReadonlyArray<MemoryOrigin>> {
+    const rows = await tx
+      .selectDistinct({ origin: messages.origin })
+      .from(messages)
+      .where(eq(messages.conversationId, conversationId));
+    return rows.map((r) => originFrom(r.origin));
   }
 
   async getMessage(

@@ -255,6 +255,7 @@ async function owedFire(at: Seat) {
       nextRunAt: new Date(Date.now() + 86_400_000),
       enabled: true,
       lateness: { kind: "next_occurrence" },
+      origin: { kind: "unclassed" },
       source: "wizard",
     });
     await core.agentStore.insertOrRecoverFire(tx, {

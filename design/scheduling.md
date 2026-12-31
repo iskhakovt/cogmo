@@ -40,6 +40,7 @@ scheduled_tasks (
   id              UUID v7 PK,
   user_id         UUID NOT NULL FK → users,
   profile_id      UUID NOT NULL FK → profiles,
+  origin          TEXT,                          -- whose words `prompt` holds: the origin of the turn that made the task; NULL: unknown (memory.md → Whose words a turn holds)
   kind            schedule_kind NOT NULL,        -- pgEnum: 'recurring' | 'one_off'
   cron            TEXT,                          -- nullable: only for kind='recurring'
   timezone        TEXT NOT NULL,                 -- IANA tz, e.g. "Europe/London"
@@ -85,7 +86,7 @@ remove_task({ id })
 
 Each returns text: the new task's id and first fire, a numbered list (full id, schedule, timezone, shortened prompt, next fire, enabled or not), or a confirmation. A `SchedulingError` from the service becomes a rejection the model reads.
 
-`list_tasks` and `remove_task` leave out the tasks of a [private profile](agents.md#private-profiles-confirmed) other than the caller's; `/schedules`, which only the user reads, shows them all, up to its display cap; the web UI's System page lists them, with their ids and no cap.
+`list_tasks` and `remove_task` leave out the tasks of a [private profile](agents.md#private-profiles-confirmed) other than the caller's, and those made under a [restricted class](memory.md#beyond-memory-confirmed) the caller isn't cleared for; `/schedules`, which only the user reads, shows them all, up to its display cap; the web UI's System page lists them, with their ids and no cap.
 
 Each `schedule` branch is strict: an unknown field, `catchupMissed` included, is refused, as is a `grace` outside 300 to 31,536,000 whole seconds (`invalid_grace` from the service for a caller past the tool's schema). Cron strings are validated with `croner` (zero-dep, `Intl.DateTimeFormat`-backed for IANA tz). The handler restricts to standard 5-field cron (rejecting croner's optional 6-field-with-seconds form so "minutes" stays the smallest unit) and enforces a per-user task cap (200, `DEFAULT_SCHEDULED_TASK_CAP`). Validation errors are structured (`unsupported_field_count` / `invalid_timezone` / `malformed` / `interval_too_short` / `no_next_occurrence`) so the LLM can self-correct from the `tool_result`; unstructured ones are known to cause retry loops.
 

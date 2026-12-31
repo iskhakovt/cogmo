@@ -64,6 +64,7 @@ function recurringParams(
     nextRunAt: overrides.nextRunAt ?? new Date("2026-06-01T08:00:00Z"),
     enabled: overrides.enabled ?? true,
     lateness: NEXT_OCCURRENCE,
+    origin: { kind: "unclassed" } as const,
     source: "wizard" as const,
   };
 }
@@ -79,6 +80,7 @@ function oneOffParams(userId: string, profileId: string, nextRunAt: Date) {
     nextRunAt,
     enabled: true,
     lateness: NO_CUTOFF,
+    origin: { kind: "unclassed" } as const,
     source: "agent" as const,
   };
 }
@@ -113,6 +115,7 @@ describe("DrizzleScheduledTaskStore", () => {
       prompt: "morning briefing",
       enabled: true,
       lateness: { kind: "next_occurrence" },
+      origin: { kind: "unclassed" } as const,
       source: "wizard",
       lastRunAt: null,
     });
@@ -136,6 +139,7 @@ describe("DrizzleScheduledTaskStore", () => {
         nextRunAt: new Date("2026-07-04T12:00:00Z"),
         enabled: true,
         lateness: { kind: "none" },
+        origin: { kind: "unclassed" } as const,
         source: "agent",
       }),
     );
@@ -168,6 +172,7 @@ describe("DrizzleScheduledTaskStore", () => {
         nextRunAt: new Date(),
         enabled: true,
         lateness: { kind: "none" },
+        origin: { kind: "unclassed" } as const,
         source: "manual",
       }),
     ).catch((e: unknown) => e);
@@ -476,6 +481,7 @@ describe("DrizzleScheduledTaskStore", () => {
         nextRunAt: new Date(),
         enabled: true,
         lateness: { kind: "next_occurrence" },
+        origin: { kind: "unclassed" } as const,
         source: "agent",
       }),
     ).catch((e: unknown) => e);
@@ -496,6 +502,7 @@ describe("DrizzleScheduledTaskStore", () => {
         nextRunAt: new Date(),
         enabled: true,
         lateness: { kind: "next_occurrence" },
+        origin: { kind: "unclassed" } as const,
         source: "agent",
       }),
     ).catch((e: unknown) => e);

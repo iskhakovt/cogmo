@@ -74,6 +74,11 @@ export function errorMessage(err: TransportError): string {
         "This conversation's profile is private, so the conversation stays with it. " +
         "Use /new <profile> to start one under another."
       );
+    case "restricted_conversation":
+      return (
+        "Something in this conversation was said under a restricted class, or may have been, " +
+        "and that profile isn't allowed to read it. Use /new <profile> to start one under it."
+      );
     case "alias_taken":
       return "That alias is already used by another conversation.";
     case "access_denied":

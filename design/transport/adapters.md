@@ -44,7 +44,7 @@ transport.emit(session.id, content, platformTs)
 
 - **Every change goes through `Transport`**, so ownership and validation have one home. It has no admin bypass.
 - **`create`** always sets the caller as owner. **`create`** and **`update`** take only a model that `models.list` returns, or fail `model_unavailable`; `user_selectable` keeps internal models out of the list ([providers.md](../providers.md) → Model policy).
-- **`setProfile`** takes effect on the next turn ([overview.md](overview.md#profile-and-model-stamping)). It refuses to take a conversation off a private profile (`private_profile_conversation`).
+- **`setProfile`** takes effect on the next turn ([overview.md](overview.md#profile-and-model-stamping)). It refuses to take a conversation off a private profile (`private_profile_conversation`), or to give one that holds a restricted class's words to a profile not cleared for it (`restricted_conversation`, [memory.md](../memory.md#beyond-memory-confirmed)).
 - **`delete`** fails `profile_in_use` while anything refers to the profile: a conversation, stamped messages, a schedule or live scheduled skill that runs as it, a skill run, a steering rule scoped to it, or a private profile's pending memories. Message and skill-run history pin a profile for good.
 
 <a id="web-ui-delivery-confirmed"></a>

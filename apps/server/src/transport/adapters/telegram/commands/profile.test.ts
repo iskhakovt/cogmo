@@ -181,8 +181,11 @@ describe("handleProfile", () => {
     expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("switched"));
   });
 
-  it("says a private profile's conversation stays with it", async () => {
-    const setProfile = vi.fn().mockResolvedValue(err({ code: "private_profile_conversation" }));
+  it.each([
+    { code: "private_profile_conversation", why: "profile is private" },
+    { code: "restricted_conversation", why: "said under a restricted class" },
+  ] as const)("says why a conversation stays with its profile: $code", async ({ code, why }) => {
+    const setProfile = vi.fn().mockResolvedValue(err({ code }));
     const transport = transportWith({
       profiles: {
         list: vi.fn().mockResolvedValue(
@@ -217,6 +220,7 @@ describe("handleProfile", () => {
     });
     const ctx = mkCtx("switch coder");
     await handleProfile(transport, ctx, mkDialogs());
+    expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining(why));
     expect(ctx.reply).toHaveBeenCalledWith(
       expect.stringContaining("Use /new <profile> to start one"),
     );
