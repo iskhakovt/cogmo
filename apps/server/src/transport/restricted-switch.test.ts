@@ -8,14 +8,22 @@ import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { prepareTurn } from "../agent/handle-message/prepare-turn.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
+import { admitWake } from "../agent/turn/admit-wake.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
-import { TEST_MODEL } from "../test/agent-store-fixtures.js";
-import { expectDefined, expectOk } from "../test/assertions.js";
+import { seedSession, TEST_MODEL } from "../test/agent-store-fixtures.js";
+import { assertKind, expectDefined, expectOk } from "../test/assertions.js";
 import { mockTransportStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
-import { admitScheduledTurn, moveToClass, turnPreparation } from "../test/turn-preparation.js";
+import {
+  admitScheduledTurn,
+  completeWithReply,
+  moveToClass,
+  pendingUserRow,
+  type TurnPreparation,
+  turnPreparation,
+} from "../test/turn-preparation.js";
 import { createConversations } from "./namespaces/conversations.js";
 
 let db: Database;
@@ -39,7 +47,11 @@ async function spoken(spokenAs: string) {
   await moveToClass(tx, prep, spokenAs);
   const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question");
   expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+  return takeable({ ...prep, turnId });
+}
 
+/** The seeded conversation, a profile it could go to, and the switch to it. */
+async function takeable<P extends TurnPreparation>(prep: P) {
   const { userId } = expectDefined(
     await tx((trx) => store.getConversation(trx, prep.conversationId)),
     "conversation",
@@ -91,6 +103,61 @@ it("keeps a conversation from an outsider once its profile left the class, not f
 
 it("gives an outsider a conversation held under a class that isn't restricted", async () => {
   const { target, take, holder } = await spoken("sealed");
+
+  expect(await take()).toEqual(ok(undefined));
+  expect(await holder()).toBe(target);
+});
+
+/** The turn a wake admits over what waits, answered with the reply it writes. */
+async function answerWaiting(prep: TurnPreparation) {
+  const admission = expectOk(
+    await admitWake(
+      {
+        runInTx: tx,
+        turnStore: store,
+        owedEvents: prep.deps.owedEvents,
+        relay: prep.deps.relay,
+      },
+      {
+        conversationId: prep.conversationId,
+        executionKey: "answers-waiting",
+        wake: { origin: "window", triggerInboundId: null },
+      },
+    ),
+  );
+  assertKind(admission, "admitted");
+  expectOk(await prepareTurn(prep.deps, { turnId: admission.turn.id, generation: 0 }));
+  await completeWithReply(tx, prep, admission.turn.id, "the reply");
+}
+
+it("counts a message that waits by the present profile's class, until it is answered", async () => {
+  const { prep, userId, target, take, holder } = await spoken("plain");
+  await completeWithReply(tx, prep, prep.turnId, "the reply");
+  const present = (name: string) =>
+    tx(async (trx) => expectOk(await store.setProfileClass(trx, prep.stamp.profileId, name)));
+  await moveToClass(tx, prep, "sealed");
+  await tx((trx) => store.setProfileClassRestricted(trx, userId, "sealed", true));
+  const sessionId = await seedSession(tx, prep.conversationId);
+  await pendingUserRow(db, prep.conversationId, sessionId, "waits");
+
+  expect((await take())._unsafeUnwrapErr()).toEqual({ code: "restricted_conversation" });
+  expect(await holder()).toBe(prep.stamp.profileId);
+
+  await present("plain");
+  await answerWaiting(prep);
+  await present("sealed");
+  expect(await take()).toEqual(ok(undefined));
+  expect(await holder()).toBe(target);
+});
+
+it("gives an insider a conversation whose message waits", async () => {
+  const prep = await turnPreparation(tx);
+  await moveToClass(tx, prep, "sealed");
+  const { userId, target, take, holder } = await takeable(prep);
+  await tx((trx) => store.setProfileClassRestricted(trx, userId, "sealed", true));
+  expectOk(await tx((trx) => store.setProfileClass(trx, target, "sealed")));
+  const sessionId = await seedSession(tx, prep.conversationId);
+  await pendingUserRow(db, prep.conversationId, sessionId, "waits");
 
   expect(await take()).toEqual(ok(undefined));
   expect(await holder()).toBe(target);
