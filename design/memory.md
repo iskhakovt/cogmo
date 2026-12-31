@@ -178,16 +178,18 @@ Facts retained before the one-origin rule need the owner:
 |-|-|-|
 | `undecided` | one live origin, shared by all its facts | none needed: its target is that origin |
 | `undecided` | a decision | its target is the decided origin, or none for `withhold` |
-| `to relabel` | the bank is quiet and, beside origins, equal to the audited one; no document `undecided`; every target a class that exists | `PATCH` the document's tags and `combined` scope. Hindsight moves the change to its facts, deletes their observations and queues them again. If a fact's origins differ from its document's, a first `PATCH` puts them all on the document, and every restricted class with them, so the next can take them off every fact |
+| `to relabel` | the bank is quiet and, beside origins, equal to the audited one; no document `undecided`; every target a class that exists | `PATCH` the document's tags and `combined` scope. Hindsight moves the change to its facts, deletes their observations and queues them again. If a fact's origins differ from its document's, a first `PATCH` puts them all on the document, and every restricted class with them, so the next can take them off every fact. If the document had the target already, a `PATCH` in between leaves it no origin, so that the last gives the target to every fact |
 | `labelled` | no operation open, every fact consolidated | verify |
 
 The repair is done only when the settled bank verifies: the same documents and facts as audited, with the same text and dates; each document and fact with its target as its only origin; every observation with exactly the tags of each of its sources. An observation that fails is deleted through one of its facts and rebuilt, three times at most.
 
 | Crash or fault | Leaves | Why it is safe |
 |-|-|-|
-| Between two `PATCH`es, or the two of one document | some documents relabelled, one halfway | Halfway, a fact is as readable as it was or as decided, or it carries every restricted class. The next run finishes. Exception: in a document whose restricted class one of its facts lacks, that fact can carry another fact's origin until then. No writer makes one, and `cogmo serve` stays stopped until the bank verifies |
+| Between two `PATCH`es, or the two of one document | some documents relabelled, one halfway | Halfway, a fact is as readable as it was or as decided, carries every restricted class, or has no origin and reaches nobody. The next run finishes. Exception: in a document whose restricted class one of its facts lacks, that fact can carry another fact's origin until then. No writer makes one, and `cogmo serve` stays stopped until the bank verifies |
 | Hindsight accepts a `PATCH` and loses the consolidation | facts that wait | The wait asks for them again, and gives up with counts after five rounds without progress |
 | A write during the repair (`serve` left running, another client) | a document or fact the audit doesn't have | Planning or verifying refuses it by id. Audit again: decisions on unchanged documents stay |
+| Hindsight stops answering | what was relabelled so far | A wait asks again until its time is up; a change that fails ends the run. The next run finishes |
+| Two repairs at once | documents one run is halfway through as the other verifies | Both work to the same decisions, and the later one plans from what it finds. Residual: only the run that ends last has checked the final bank |
 | A decision for a class deleted since | an origin nobody could be cleared for | Planning refuses it |
 | An observation whose sources are all gone | an observation no request can rebuild | Verifying names it. The owner removes it in Hindsight |
 

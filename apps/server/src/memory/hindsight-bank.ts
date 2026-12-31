@@ -1,13 +1,16 @@
 import { type Client, type ListMemoryUnitsResponse, sdk } from "@vectorize-io/hindsight-client";
+import { err, ok, Result } from "neverthrow";
 import * as R from "remeda";
 import { z } from "zod";
-import { isMissingBank, requestError } from "./hindsight.js";
+import { isMissingBank } from "./hindsight.js";
 import { createHindsightClients } from "./hindsight-clients.js";
 import type {
   BankContents,
   BankDocument,
+  BankError,
   BankFact,
   BankObservation,
+  BankUnavailable,
   Consolidation,
   MemoryBank,
 } from "./memory-bank.js";
@@ -35,7 +38,7 @@ export class HindsightMemoryBank implements MemoryBank {
     this.#client = createHindsightClients(baseUrl, apiKey).sdkClient;
   }
 
-  async read(bankId: string): Promise<BankContents> {
+  async read(bankId: string): Promise<Result<BankContents, BankError>> {
     const documents = await everyPage("list documents", bankId, (offset) =>
       sdk.listDocuments({
         client: this.#client,
@@ -50,9 +53,11 @@ export class HindsightMemoryBank implements MemoryBank {
         query: { limit: PAGE, offset, state: "valid" },
       }),
     );
-    const [observations, facts] = R.partition(rows, (r) => r.fact_type === "observation");
-    return {
-      documents: documents.map(
+    if (documents.isErr()) return err(documents.error);
+    if (rows.isErr()) return err(rows.error);
+    const [observations, facts] = R.partition(rows.value, (r) => r.fact_type === "observation");
+    return ok({
+      documents: documents.value.map(
         (d): BankDocument => ({
           id: d.id,
           tags: d.tags ?? [],
@@ -70,10 +75,10 @@ export class HindsightMemoryBank implements MemoryBank {
           sourceIds: o.source_memory_ids ?? [],
         }),
       ),
-    };
+    });
   }
 
-  async countOpenOperations(bankId: string): Promise<number> {
+  async countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>> {
     const totals = await Promise.all(
       ["pending", "processing"].map(async (status) => {
         const res = await sdk.listOperations({
@@ -81,42 +86,45 @@ export class HindsightMemoryBank implements MemoryBank {
           path: { bank_id: bankId },
           query: { status, limit: 1 },
         });
-        if (isMissingBank(res.response?.status, res.error, bankId)) return 0;
-        return dataOf("list operations", res).total;
+        if (isMissingBank(res.response?.status, res.error, bankId)) return ok(0);
+        return dataOf("list operations", res).map((page) => page.total);
       }),
     );
-    return R.sum(totals);
+    return Result.combine(totals).map((counts) => R.sum(counts));
   }
 
   async relabelDocument(
     bankId: string,
     documentId: string,
     tags: ReadonlyArray<string>,
-  ): Promise<void> {
-    dataOf(
+  ): Promise<Result<void, BankUnavailable>> {
+    return dataOf(
       "update document",
       await sdk.updateDocument({
         client: this.#client,
         path: { bank_id: bankId, document_id: documentId },
         body: { tags: [...tags], observation_scopes: "combined" },
       }),
-    );
+    ).map(() => undefined);
   }
 
-  async clearObservations(bankId: string, factId: string): Promise<void> {
-    dataOf(
+  async clearObservations(bankId: string, factId: string): Promise<Result<void, BankUnavailable>> {
+    return dataOf(
       "clear observations",
       await sdk.clearMemoryObservations({
         client: this.#client,
         path: { bank_id: bankId, memory_id: factId },
       }),
-    );
+    ).map(() => undefined);
   }
 
-  async consolidate(bankId: string): Promise<void> {
+  async consolidate(bankId: string): Promise<Result<void, BankUnavailable>> {
     const request = { client: this.#client, path: { bank_id: bankId } };
-    dataOf("recover consolidation", await sdk.recoverConsolidation(request));
-    dataOf("trigger consolidation", await sdk.triggerConsolidation(request));
+    const recovered = dataOf("recover consolidation", await sdk.recoverConsolidation(request));
+    if (recovered.isErr()) return err(recovered.error);
+    return dataOf("trigger consolidation", await sdk.triggerConsolidation(request)).map(
+      () => undefined,
+    );
   }
 }
 
@@ -141,9 +149,10 @@ function consolidationOf(row: MemoryRow): Consolidation {
   return row.consolidated_at != null ? "done" : "pending";
 }
 
-function dataOf<T>(operation: string, res: SdkReply<T>): T {
-  if (res.data === undefined) throw requestError(operation, res.response?.status, res.error);
-  return res.data;
+function dataOf<T>(operation: string, res: SdkReply<T>): Result<T, BankUnavailable> {
+  return res.data === undefined
+    ? err({ kind: "unavailable", operation, status: res.response?.status ?? null })
+    : ok(res.data);
 }
 
 /** Every row of a list; none for a bank that was never created. */
@@ -151,18 +160,20 @@ async function everyPage<T extends { id: string }>(
   operation: string,
   bankId: string,
   list: (offset: number) => Promise<SdkReply<{ items: T[]; total: number }>>,
-): Promise<ReadonlyArray<T>> {
+): Promise<Result<ReadonlyArray<T>, BankError>> {
   const rows: T[] = [];
   for (;;) {
     const res = await list(rows.length);
-    if (isMissingBank(res.response?.status, res.error, bankId)) return [];
-    const { items, total } = dataOf(operation, res);
+    if (isMissingBank(res.response?.status, res.error, bankId)) return ok([]);
+    const page = dataOf(operation, res);
+    if (page.isErr()) return err(page.error);
+    const { items, total } = page.value;
     rows.push(...items);
     if (items.length > 0 && rows.length < total) continue;
     // Pages go by offset, so a write between two of them can repeat or skip a row.
     if (rows.length !== total || R.uniqueBy(rows, (r) => r.id).length !== total) {
-      throw new Error(`${operation}: the bank changed while it was read`);
+      return err({ kind: "changing" });
     }
-    return rows;
+    return ok(rows);
   }
 }

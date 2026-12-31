@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as R from "remeda";
 import { afterEach, describe, expect, it } from "vitest";
+import { expectOk } from "../test/assertions.js";
 import { HindsightMemoryBank } from "./hindsight-bank.js";
 
 let server: Server | undefined;
@@ -11,9 +12,9 @@ afterEach(() => {
 });
 
 /** A Hindsight that answers each request by `reply`: a status and a JSON body. */
-async function serve(reply: (url: URL) => { status?: number; body: unknown }) {
+async function serve(reply: (url: URL, method: string) => { status?: number; body: unknown }) {
   const started = createServer((req, res) => {
-    const { status, body } = reply(new URL(req.url ?? "/", "http://hindsight"));
+    const { status, body } = reply(new URL(req.url ?? "/", "http://hindsight"), req.method ?? "");
     res.writeHead(status ?? 200, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   });
@@ -57,7 +58,7 @@ describe("HindsightMemoryBank.read", () => {
       }),
     );
 
-    const contents = await bank.read("bank");
+    const contents = expectOk(await bank.read("bank"));
 
     expect(contents.documents).toEqual([
       { id: "d", tags: ["t"], observationScopes: "per_tag", createdAt: null },
@@ -77,22 +78,30 @@ describe("HindsightMemoryBank.read", () => {
     const bank = await serve(
       lists({ documents: [], memories: [{ id: "f", fact_type: "world", ...row }] }),
     );
-    expect((await bank.read("bank")).facts[0]?.consolidation).toBe(state);
+    expect(expectOk(await bank.read("bank")).facts[0]?.consolidation).toBe(state);
   });
 
   it("refuses pages that a write moved", async () => {
     const row = { id: "f", fact_type: "world" };
     const bank = await serve(lists({ documents: [], memories: [row, row] }));
-    await expect(bank.read("bank")).rejects.toThrow("the bank changed while it was read");
+    expect((await bank.read("bank"))._unsafeUnwrapErr()).toEqual({ kind: "changing" });
   });
 
   it("reads a bank that was never created as empty, and passes any other failure on", async () => {
     let detail = "Bank 'bank' not found";
     const bank = await serve(() => ({ status: 404, body: { detail } }));
-    expect(await bank.read("bank")).toEqual({ documents: [], facts: [], observations: [] });
-    expect(await bank.countOpenOperations("bank")).toBe(0);
+    expect(expectOk(await bank.read("bank"))).toEqual({
+      documents: [],
+      facts: [],
+      observations: [],
+    });
+    expect(expectOk(await bank.countOpenOperations("bank"))).toBe(0);
     detail = "Not Found";
-    await expect(bank.read("bank")).rejects.toThrow("list documents 404");
+    expect((await bank.read("bank"))._unsafeUnwrapErr()).toEqual({
+      kind: "unavailable",
+      operation: "list documents",
+      status: 404,
+    });
   });
 });
 
@@ -102,6 +111,40 @@ describe("HindsightMemoryBank.countOpenOperations", () => {
     const bank = await serve((url) => ({
       body: { operations: [], total: totals[url.searchParams.get("status") ?? ""] ?? 99 },
     }));
-    expect(await bank.countOpenOperations("bank")).toBe(3);
+    expect(expectOk(await bank.countOpenOperations("bank"))).toBe(3);
+  });
+});
+
+describe("HindsightMemoryBank's changes", () => {
+  it.each([
+    {
+      change: "clears a fact's observations",
+      make: (bank: HindsightMemoryBank) => bank.clearObservations("bank", "fact"),
+      requests: ["DELETE /v1/default/banks/bank/memories/fact/observations"],
+    },
+    {
+      change: "recovers failed facts, then consolidates",
+      make: (bank: HindsightMemoryBank) => bank.consolidate("bank"),
+      requests: [
+        "POST /v1/default/banks/bank/consolidation/recover",
+        "POST /v1/default/banks/bank/consolidate",
+      ],
+    },
+  ])("$change, and passes a refusal on", async ({ make, requests }) => {
+    const seen: string[] = [];
+    let status = 200;
+    const bank = await serve((url, method) => {
+      seen.push(`${method} ${url.pathname}`);
+      return { status, body: {} };
+    });
+
+    expectOk(await make(bank));
+    expect(seen).toEqual(requests);
+
+    status = 503;
+    expect((await make(bank))._unsafeUnwrapErr()).toMatchObject({
+      kind: "unavailable",
+      status: 503,
+    });
   });
 });

@@ -6,12 +6,15 @@
  * fact of them. The model behind it merges all facts of one scope.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import type {
   BankContents,
   BankDocument,
+  BankError,
   BankFact,
   BankObservation,
+  BankUnavailable,
   MemoryBank,
 } from "../memory/memory-bank.js";
 import { observationTags } from "./hindsight-model.js";
@@ -52,6 +55,12 @@ export class FakeMemoryBank implements MemoryBank {
   loseSubmissions = false;
   /** The facts whose next consolidation fails. */
   readonly failing = new Set<string>();
+  /** Hindsight takes a request to consolidate and does nothing. */
+  idle = false;
+  /** Hindsight answers a request to clear observations and deletes none. */
+  keepObservations = false;
+  /** How many of the next requests fail. */
+  down = 0;
   /** The consolidation never ends. */
   stuck = false;
   #open = 0;
@@ -103,7 +112,11 @@ export class FakeMemoryBank implements MemoryBank {
     this.#consolidate();
   }
 
-  async read(): Promise<BankContents> {
+  async read(): Promise<Result<BankContents, BankError>> {
+    return this.#answer("read", () => this.contents());
+  }
+
+  contents(): BankContents {
     return structuredClone({
       documents: this.documents,
       facts: this.facts,
@@ -111,15 +124,19 @@ export class FakeMemoryBank implements MemoryBank {
     });
   }
 
-  async countOpenOperations(): Promise<number> {
-    return this.#open;
+  async countOpenOperations(): Promise<Result<number, BankUnavailable>> {
+    return this.#answer("list operations", () => this.#open);
   }
 
   async relabelDocument(
     _bankId: string,
     documentId: string,
     tags: ReadonlyArray<string>,
-  ): Promise<void> {
+  ): Promise<Result<void, BankUnavailable>> {
+    return this.#answer("update document", () => this.#relabel(documentId, tags));
+  }
+
+  #relabel(documentId: string, tags: ReadonlyArray<string>): void {
     this.#called(`relabel ${documentId}`);
     const document = this.documents.find((d) => d.id === documentId);
     if (document === undefined) throw new Error(`update document 404: ${documentId}`);
@@ -139,18 +156,32 @@ export class FakeMemoryBank implements MemoryBank {
     if (moved.length > 0 && !this.loseSubmissions) this.#open = 1;
   }
 
-  async clearObservations(_bankId: string, factId: string): Promise<void> {
-    this.#called(`clear ${factId}`);
-    this.#invalidate([factId]);
-    this.#open = 1;
+  async clearObservations(_bankId: string, factId: string): Promise<Result<void, BankUnavailable>> {
+    return this.#answer("clear observations", () => {
+      this.#called(`clear ${factId}`);
+      if (this.keepObservations) return;
+      this.#invalidate([factId]);
+      this.#open = 1;
+    });
   }
 
-  async consolidate(): Promise<void> {
-    this.#called("consolidate");
-    this.facts = this.facts.map((f) =>
-      f.consolidation === "failed" ? { ...f, consolidation: "pending" } : f,
-    );
-    this.#open = 1;
+  async consolidate(): Promise<Result<void, BankUnavailable>> {
+    return this.#answer("trigger consolidation", () => {
+      this.#called("consolidate");
+      if (this.idle) return;
+      this.facts = this.facts.map((f) =>
+        f.consolidation === "failed" ? { ...f, consolidation: "pending" } : f,
+      );
+      this.#open = 1;
+    });
+  }
+
+  #answer<T>(operation: string, reply: () => T): Result<T, BankUnavailable> {
+    if (this.down > 0) {
+      this.down--;
+      return err({ kind: "unavailable", operation, status: 503 });
+    }
+    return ok(reply());
   }
 
   #called(call: string): void {

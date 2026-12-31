@@ -549,9 +549,9 @@ describe("DrizzleTranscriptStore", () => {
         });
         return { profileId: profile.id, conversationId: conversation.id };
       });
-      const [mine, unknown, theirs] = ["1", "2", "3"].map(
-        (n) => `019d0000-0000-7000-8000-00000000000${n}`,
-      ) as [string, string, string];
+      const mine = "019d0000-0000-7000-8000-000000000001";
+      const unknown = "019d0000-0000-7000-8000-000000000002";
+      const theirs = "019d0000-0000-7000-8000-000000000003";
       const said = (conversation: string, cursor: string, profileId: string) =>
         tx((trx) =>
           store.insertMessage(trx, {

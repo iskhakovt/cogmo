@@ -33,14 +33,14 @@ const LEGACY: ReadonlyArray<SeedDocument> = [
   },
 ];
 
-async function audited(bank: FakeMemoryBank): Promise<Inventory> {
+function audited(bank: FakeMemoryBank): Inventory {
   return {
     version: 1,
     userId: "user-1",
     takenAt: NOW.toISOString(),
     classes: CLASSES,
     speakers: {},
-    ...(await bank.read()),
+    ...bank.contents(),
   };
 }
 
@@ -57,8 +57,8 @@ function decisions(inventory: Inventory, origins: Record<string, string | null>)
 
 const DECIDED = { plain: UNCLASSED, both: SEALED, gone: null, mixed: SEALED };
 
-function setup(seed: ReadonlyArray<SeedDocument> = LEGACY) {
-  const bank = new FakeMemoryBank(seed);
+function setup() {
+  const bank = new FakeMemoryBank(LEGACY);
   let clock = 0;
   const deps: RepairDeps = {
     bank,
@@ -74,16 +74,16 @@ function setup(seed: ReadonlyArray<SeedDocument> = LEGACY) {
 
 const WAIT = { settleMs: 600_000, pollMs: 5_000 };
 
-async function legacyRepair(seed?: ReadonlyArray<SeedDocument>) {
-  const { bank, deps } = setup(seed);
-  const inventory = await audited(bank);
+async function legacyRepair() {
+  const { bank, deps } = setup();
+  const inventory = audited(bank);
   const args = {
     audited: inventory,
     classes: CLASSES,
     decisions: decisions(inventory, DECIDED),
     ...WAIT,
   };
-  return { bank, deps, args, before: await bank.read() };
+  return { bank, deps, args, before: bank.contents() };
 }
 
 function tagsByFact(bank: FakeMemoryBank): Record<string, string[]> {
@@ -137,12 +137,12 @@ describe("repairBank", () => {
   it("changes nothing the second time", async () => {
     const { bank, deps, args } = await legacyRepair();
     expectOk(await repairBank(deps, args));
-    const [after, calls] = [await bank.read(), bank.calls.length];
+    const [after, calls] = [bank.contents(), bank.calls.length];
 
     expect(expectOk(await repairBank(deps, args)).relabelled).toBe(0);
 
     expect(bank.calls).toHaveLength(calls);
-    expect(await bank.read()).toEqual(after);
+    expect(bank.contents()).toEqual(after);
   });
 
   it("finishes from wherever an earlier run died", async () => {
@@ -185,6 +185,82 @@ describe("repairBank", () => {
       waitingFacts: 8,
       failedFacts: 0,
     });
+  });
+
+  it("gives up on an earlier run's work that never ends, before it changes anything", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    await bank.consolidate();
+    bank.stuck = true;
+
+    const error = (await repairBank(deps, args))._unsafeUnwrapErr();
+
+    expect(error).toMatchObject({ kind: "not_settled", openOperations: 1, waitingFacts: 0 });
+    expect(bank.calls).toEqual(["consolidate"]);
+  });
+
+  it("gives up on a quiet bank that ignores five requests to consolidate", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.loseSubmissions = true;
+    bank.idle = true;
+
+    const error = (await repairBank(deps, args))._unsafeUnwrapErr();
+
+    expect(error).toEqual({
+      kind: "not_settled",
+      openOperations: 0,
+      waitingFacts: 8,
+      failedFacts: 0,
+    });
+    expect(bank.calls.filter((c) => c === "consolidate")).toHaveLength(5);
+  });
+
+  it("rides out a Hindsight that fails while it waits", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    const { sleep } = deps;
+    let waits = 0;
+    const flaky: RepairDeps = {
+      ...deps,
+      sleep: async (ms) => {
+        await sleep(ms);
+        if (++waits === 1) bank.down = 3;
+      },
+    };
+
+    expectOk(await repairBank(flaky, args));
+
+    expect(waits).toBeGreaterThan(3);
+    expect(tagsByFact(bank)).toEqual(REPAIRED);
+  });
+
+  it("ends when Hindsight stays away, and is finished by another run", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    bank.beforeCall = (call) => {
+      if (call === "relabel both") bank.down = Number.POSITIVE_INFINITY;
+    };
+
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({
+      kind: "unavailable",
+      operation: "update document",
+      status: 503,
+    });
+
+    bank.beforeCall = () => {};
+    bank.down = 0;
+    expectOk(await repairBank(deps, args));
+    expect(tagsByFact(bank)).toEqual(REPAIRED);
+  });
+
+  it("fails on a stale observation that three clears leave in place", async () => {
+    const { bank, deps, args } = await legacyRepair();
+    expectOk(await repairBank(deps, args));
+    bank.observations.push({ id: "stale", text: "x", tags: [OPEN], sourceIds: ["sealed-1"] });
+    bank.keepObservations = true;
+
+    expect((await repairBank(deps, args))._unsafeUnwrapErr()).toEqual({
+      kind: "not_verified",
+      issues: [{ kind: "observation_tags", id: "stale" }],
+    });
+    expect(bank.calls.filter((c) => c === "clear sealed-1")).toHaveLength(3);
   });
 
   it("clears an observation that survived with other tags than its facts", async () => {
@@ -234,12 +310,10 @@ describe("repairBank", () => {
   it("doesn't call a bank verified that took on work as it was read", async () => {
     const { bank, deps, args } = await legacyRepair();
     const read = bank.read.bind(bank);
-    let settledReads = 0;
     bank.read = async () => {
       const contents = await read();
-      const settled = contents.facts.every((f) => f.consolidation === "done");
-      // The first settled read ends the wait, the second is what is verified.
-      if (bank.calls.length > 0 && settled && ++settledReads === 2) await bank.consolidate();
+      const settled = bank.facts.every((f) => f.consolidation === "done");
+      if (bank.calls.length > 0 && settled) await bank.consolidate();
       return contents;
     };
 
@@ -279,7 +353,7 @@ describe("previewRepair", () => {
       "sealed",
     ]);
     expect(Object.fromEntries(plan.targets)).toEqual({ ...DECIDED, sealed: SEALED });
-    expect(await bank.read()).toEqual(before);
+    expect(bank.contents()).toEqual(before);
   });
 
   it("refuses while an operation is open", async () => {

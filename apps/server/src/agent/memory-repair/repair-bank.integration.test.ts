@@ -84,7 +84,7 @@ async function legacyBank(): Promise<{ bankId: string; args: RepairArgs; before:
     })),
   );
   await hindsight.settledRows(bankId, CASES.length);
-  const before = await bank.read(bankId);
+  const before = expectOk(await bank.read(bankId));
   const audited: Inventory = {
     version: 1,
     userId: bankId,
@@ -159,7 +159,7 @@ describe.concurrent("repairing a bank older than the one-origin rule", () => {
     const inside = ["plain", "sealed", "both", "misread"];
     expect(await seen(bankId, INSIDER)).toEqual({ facts: inside, observations: inside });
 
-    const after = await bank.read(bankId);
+    const after = expectOk(await bank.read(bankId));
     expect(identities(after)).toEqual(identities(before));
     const withheld = after.facts.filter((f) => f.documentId === "gone").map((f) => f.id);
     expect(withheld).not.toHaveLength(0);
@@ -167,7 +167,7 @@ describe.concurrent("repairing a bank older than the one-origin rule", () => {
 
     // The second run finds nothing to do and verifies the same bank.
     expect(expectOk(await repairBank(deps(), args)).relabelled).toBe(0);
-    expect(await bank.read(bankId)).toEqual(after);
+    expect(expectOk(await bank.read(bankId))).toEqual(after);
   });
 
   it("finishes a run that died halfway", async ({ expect }) => {
@@ -177,7 +177,7 @@ describe.concurrent("repairing a bank older than the one-origin rule", () => {
     const relabel = dying.relabelDocument.bind(dying);
     dying.relabelDocument = async (...call) => {
       if (++relabels === 3) throw new Error("the process died");
-      await relabel(...call);
+      return relabel(...call);
     };
     await expect(repairBank(deps({ bank: dying }), args)).rejects.toThrow("the process died");
 

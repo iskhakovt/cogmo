@@ -110,7 +110,7 @@ function isClientError(statusCode: number | undefined): boolean {
 }
 
 /** A failed request's error: its text for the caller, its status and network code for a log line. */
-export function requestError(
+function requestError(
   operation: string,
   httpStatus: number | undefined,
   error: unknown,

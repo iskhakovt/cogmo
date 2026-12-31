@@ -336,8 +336,9 @@ async function decideOn(
   }
   const chosen = args.undecided ? undecided(documents, decisions) : selected(args, documents, io);
   if (chosen === null) return 1;
-  if (chosen.length > 0) await files.appendDecision(decide(chosen, origin, deps.now()));
-  const left = undecided(documents, (await files.decisions()).unwrapOr([]));
+  const decision = decide(chosen, origin, deps.now());
+  if (chosen.length > 0) await files.appendDecision(decision);
+  const left = undecided(documents, [...decisions, decision]);
   io.out(
     `${chosen.length} document(s): ${args.origin}. ${left.length} document(s) still need a decision.`,
   );
@@ -417,6 +418,11 @@ function repairError(error: RepairError, io: CliIo): number {
         { kind: "busy" },
         () =>
           "error: Hindsight still has work, or something writes to it. Stop `cogmo serve`, let it finish and run this again",
+      )
+      .with(
+        { kind: "unavailable" },
+        (e) =>
+          `error: Hindsight failed to ${e.operation} (${e.status ?? "no answer"}). Check it and run this again; until a repair has verified the bank, \`cogmo serve\` stays stopped`,
       )
       .with(
         {

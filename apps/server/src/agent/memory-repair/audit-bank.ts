@@ -5,7 +5,7 @@ import * as R from "remeda";
 import type { Transactor } from "../../db/index.js";
 import type { MemoryBank } from "../../memory/memory-bank.js";
 import type { AgentStore } from "../store/index.js";
-import { type Inventory, readQuietBank } from "./inventory.js";
+import { type Inventory, type NotQuiet, readQuietBank } from "./inventory.js";
 
 export interface AuditDeps {
   runInTx: Transactor;
@@ -17,9 +17,10 @@ export interface AuditDeps {
 export async function auditBank(
   deps: AuditDeps,
   userId: string,
-): Promise<Result<Inventory, { kind: "busy" }>> {
-  const contents = await readQuietBank(deps.bank, userId);
-  if (contents === null) return err({ kind: "busy" });
+): Promise<Result<Inventory, NotQuiet>> {
+  const read = await readQuietBank(deps.bank, userId);
+  if (read.isErr()) return err(read.error);
+  const contents = read.value;
   const turns = contents.documents.flatMap((d) => {
     const cursor = turnOf(d.id);
     return cursor === undefined ? [] : [{ documentId: d.id, cursor }];

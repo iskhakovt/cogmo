@@ -261,7 +261,10 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
   };
 }
 
-/** The database as it is: `loadCore` would migrate it, and the listing changes nothing. */
+/**
+ * The database as it is: the repair runs before the first `serve` of a release,
+ * whose migrations are its own to apply.
+ */
 async function loadMemoryDeps(): Promise<MemoryCliDeps> {
   const { db, transactor } = await import("./db/index.js");
   const { env } = await import("./env.js");
@@ -276,6 +279,7 @@ async function loadMemoryDeps(): Promise<MemoryCliDeps> {
   };
 }
 
+/** The database as it is: `loadCore` would migrate it, and the listing changes nothing. */
 async function loadObserverDeps(): Promise<ObserverCliDeps> {
   const { db, transactor } = await import("./db/index.js");
   const { DrizzleAgentStore } = await import("./agent/store/index.js");

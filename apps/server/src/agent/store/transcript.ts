@@ -607,7 +607,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     userId: string,
     cursors: ReadonlyArray<string>,
   ): Promise<ReadonlyMap<string, ReadonlyArray<string>>> {
-    const speakers = new Map<string, string[]>();
+    const spoke: Array<{ cursor: string; profileId: string }> = [];
     for (const some of R.chunk(cursors, CURSORS_PER_QUERY)) {
       const rows = await tx
         .selectDistinct({ cursor: messages.lastInboundMessageId, profileId: messages.profileId })
@@ -615,11 +615,14 @@ export class DrizzleTranscriptStore implements TranscriptStore {
         .innerJoin(conversations, eq(conversations.id, messages.conversationId))
         .where(and(eq(conversations.userId, userId), inArray(messages.lastInboundMessageId, some)))
         .orderBy(asc(messages.profileId));
-      for (const { cursor, profileId } of rows) {
-        speakers.set(cursor, [...(speakers.get(cursor) ?? []), profileId]);
-      }
+      spoke.push(...rows);
     }
-    return speakers;
+    return new Map(
+      R.entries(R.groupBy(spoke, (s) => s.cursor)).map(([cursor, rows]) => [
+        cursor,
+        rows.map((r) => r.profileId),
+      ]),
+    );
   }
 
   async getLastAssistantMessage(

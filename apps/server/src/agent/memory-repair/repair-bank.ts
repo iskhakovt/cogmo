@@ -9,9 +9,9 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { MemoryBank } from "../../memory/memory-bank.js";
+import type { BankContents, MemoryBank } from "../../memory/memory-bank.js";
 import type { Decision } from "./decisions.js";
-import { type Inventory, readQuietBank } from "./inventory.js";
+import { checkQuiet, type Inventory, type NotQuiet, notQuiet, readQuietBank } from "./inventory.js";
 import { type PlanError, planRepair, type RepairPlan } from "./plan-repair.js";
 import { factsToClear, type RepairIssue, verifyRepair } from "./verify-repair.js";
 
@@ -40,8 +40,7 @@ export interface RepairArgs {
 
 export type RepairError =
   | PlanError
-  /** Something else is writing, or Hindsight hasn't finished. */
-  | { kind: "busy" }
+  | NotQuiet
   | { kind: "not_settled"; openOperations: number; waitingFacts: number; failedFacts: number }
   | { kind: "not_verified"; issues: ReadonlyArray<RepairIssue> };
 
@@ -55,10 +54,9 @@ export interface Repaired {
 export async function previewRepair(
   deps: Pick<RepairDeps, "bank">,
   args: Pick<RepairArgs, "audited" | "classes" | "decisions">,
-): Promise<Result<RepairPlan, PlanError | { kind: "busy" }>> {
+): Promise<Result<RepairPlan, PlanError | NotQuiet>> {
   const current = await readQuietBank(deps.bank, args.audited.userId);
-  if (current === null) return err({ kind: "busy" });
-  return planRepair({ ...args, current });
+  return current.isErr() ? err(current.error) : planRepair({ ...args, current: current.value });
 }
 
 export async function repairBank(
@@ -71,36 +69,46 @@ export async function repairBank(
   const quiet = await waitForOperations(deps, args, bankId);
   if (quiet.isErr()) return err(quiet.error);
 
-  const plan = planRepair({ ...args, current: await bank.read(bankId) });
+  const found = await bank.read(bankId);
+  if (found.isErr()) return err(notQuiet(found.error));
+  const plan = planRepair({ ...args, current: found.value });
   if (plan.isErr()) return err(plan.error);
   const { targets, relabel } = plan.value;
   progress(`Relabelling ${relabel.length} of ${targets.size} documents.`);
   for (const { documentId, steps } of relabel) {
-    for (const tags of steps) await bank.relabelDocument(bankId, documentId, tags);
+    for (const tags of steps) {
+      const relabelled = await bank.relabelDocument(bankId, documentId, tags);
+      if (relabelled.isErr()) return err(relabelled.error);
+    }
   }
 
   for (let round = 0; ; round++) {
     const settled = await settle(deps, args, bankId);
     if (settled.isErr()) return err(settled.error);
-    const current = await bank.read(bankId);
+    const current = settled.value;
     const stale = factsToClear(current);
     if (stale.length === 0 || round === CLEAR_ROUNDS) {
       const issues = verifyRepair(args.audited, current, targets);
       if (issues.length > 0) return err({ kind: "not_verified", issues });
       // An operation accepted since the read could change what was verified.
-      if ((await bank.countOpenOperations(bankId)) > 0) return err({ kind: "busy" });
+      const still = await checkQuiet(bank, bankId);
+      if (still.isErr()) return err(still.error);
       const withheld = current.facts.filter(
         (f) => f.documentId !== null && targets.get(f.documentId) === null,
       );
       return ok({ relabelled: relabel.length, withheldFactIds: withheld.map((f) => f.id) });
     }
     progress(`Rebuilding the observations of ${stale.length} facts.`);
-    for (const factId of stale) await bank.clearObservations(bankId, factId);
+    for (const factId of stale) {
+      const cleared = await bank.clearObservations(bankId, factId);
+      if (cleared.isErr()) return err(cleared.error);
+    }
   }
 }
 
-type NotSettled = Extract<RepairError, { kind: "not_settled" }>;
+type NotSettled = NotQuiet | Extract<RepairError, { kind: "not_settled" }>;
 
+/** Wait until no operation is open. A poll that fails is taken again until the time is up. */
 async function waitForOperations(
   deps: RepairDeps,
   args: RepairArgs,
@@ -109,37 +117,49 @@ async function waitForOperations(
   const deadline = deps.now() + args.settleMs;
   for (;;) {
     const open = await deps.bank.countOpenOperations(bankId);
-    if (open === 0) return ok(undefined);
-    if (deps.now() >= deadline) return err(await notSettled(deps, bankId, open));
+    if (open.isOk() && open.value === 0) return ok(undefined);
+    if (deps.now() >= deadline) {
+      return err(open.isErr() ? open.error : await notSettled(deps, bankId, open.value));
+    }
     await deps.sleep(args.pollMs);
   }
 }
 
 /**
- * Wait until no operation is open and every fact is consolidated. Hindsight
- * accepts a relabel even when it fails to submit the consolidation, and a fact
- * can fail one, so a quiet bank with facts left is asked again.
+ * Wait until no operation is open and every fact is consolidated, and return
+ * the bank as it then is. Hindsight accepts a relabel even when it fails to
+ * submit the consolidation, and a fact can fail one, so a quiet bank with facts
+ * left is asked again. A request that fails is made again until the time is up.
  */
 async function settle(
   deps: RepairDeps,
   args: RepairArgs,
   bankId: string,
-): Promise<Result<void, NotSettled>> {
+): Promise<Result<BankContents, NotSettled>> {
   const deadline = deps.now() + args.settleMs;
   let fewest = Number.POSITIVE_INFINITY;
   let idle = 0;
   for (;;) {
     const open = await deps.bank.countOpenOperations(bankId);
-    if (open === 0) {
-      const left = (await deps.bank.read(bankId)).facts.filter((f) => f.consolidation !== "done");
-      if (left.length === 0) return ok(undefined);
-      idle = left.length < fewest ? 1 : idle + 1;
-      fewest = Math.min(fewest, left.length);
-      if (idle > IDLE_POLLS) return err(await notSettled(deps, bankId, open));
-      deps.progress(`Asking Hindsight to consolidate ${left.length} facts.`);
-      await deps.bank.consolidate(bankId);
+    let failure: NotQuiet | null = open.isErr() ? open.error : null;
+    if (open.isOk() && open.value === 0) {
+      const contents = await deps.bank.read(bankId);
+      if (contents.isErr()) {
+        failure = notQuiet(contents.error);
+      } else {
+        const left = contents.value.facts.filter((f) => f.consolidation !== "done").length;
+        if (left === 0) return ok(contents.value);
+        idle = left < fewest ? 1 : idle + 1;
+        fewest = Math.min(fewest, left);
+        if (idle > IDLE_POLLS) return err(await notSettled(deps, bankId, 0));
+        deps.progress(`Asking Hindsight to consolidate ${left} facts.`);
+        const asked = await deps.bank.consolidate(bankId);
+        if (asked.isErr()) failure = asked.error;
+      }
     }
-    if (deps.now() >= deadline) return err(await notSettled(deps, bankId, open));
+    if (deps.now() >= deadline) {
+      return err(failure ?? (await notSettled(deps, bankId, open.unwrapOr(0))));
+    }
     await deps.sleep(args.pollMs);
   }
 }
@@ -149,7 +169,9 @@ async function notSettled(
   bankId: string,
   openOperations: number,
 ): Promise<NotSettled> {
-  const { facts } = await deps.bank.read(bankId);
+  const contents = await deps.bank.read(bankId);
+  if (contents.isErr()) return notQuiet(contents.error);
+  const { facts } = contents.value;
   return {
     kind: "not_settled",
     openOperations,

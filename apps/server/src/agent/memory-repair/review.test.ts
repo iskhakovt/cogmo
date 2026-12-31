@@ -13,7 +13,7 @@ async function review(
   seed: ReadonlyArray<SeedDocument>,
   opts: Partial<Pick<Inventory, "classes" | "speakers">> = {},
 ) {
-  const contents = await new FakeMemoryBank(seed).read();
+  const contents = new FakeMemoryBank(seed).contents();
   return reviewDocuments({ classes: CLASSES, speakers: {}, ...opts, ...contents });
 }
 

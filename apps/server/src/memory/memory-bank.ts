@@ -4,6 +4,8 @@
  * extracting a fact again. Turns use `MemoryProvider`, which can't list a bank.
  */
 
+import type { Result } from "neverthrow";
+
 export interface BankDocument {
   id: string;
   tags: ReadonlyArray<string>;
@@ -43,20 +45,32 @@ export interface BankContents {
   observations: ReadonlyArray<BankObservation>;
 }
 
+export type BankError =
+  /** Something wrote to the bank between two pages of a read. */
+  | { kind: "changing" }
+  /** The request failed: its answer's status, or null where there was no answer. */
+  | { kind: "unavailable"; operation: string; status: number | null };
+
+export type BankUnavailable = Extract<BankError, { kind: "unavailable" }>;
+
 export interface MemoryBank {
   /** Every document, fact and observation. Consistent only while nothing writes. */
-  read(bankId: string): Promise<BankContents>;
+  read(bankId: string): Promise<Result<BankContents, BankError>>;
   /** How many operations wait or run, waits between retries included. */
-  countOpenOperations(bankId: string): Promise<number>;
+  countOpenOperations(bankId: string): Promise<Result<number, BankUnavailable>>;
   /**
    * Set a document's tags and ask for `combined` observations, in one
    * transaction. Each of its facts loses the tags the document dropped and
    * gains the ones it gained; the observations this makes stale are deleted and
    * their facts consolidated again.
    */
-  relabelDocument(bankId: string, documentId: string, tags: ReadonlyArray<string>): Promise<void>;
+  relabelDocument(
+    bankId: string,
+    documentId: string,
+    tags: ReadonlyArray<string>,
+  ): Promise<Result<void, BankUnavailable>>;
   /** Delete the observations built from a fact and consolidate their facts again. */
-  clearObservations(bankId: string, factId: string): Promise<void>;
+  clearObservations(bankId: string, factId: string): Promise<Result<void, BankUnavailable>>;
   /** Start consolidating what waits, facts whose consolidation failed included. */
-  consolidate(bankId: string): Promise<void>;
+  consolidate(bankId: string): Promise<Result<void, BankUnavailable>>;
 }
