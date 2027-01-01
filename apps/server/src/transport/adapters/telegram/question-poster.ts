@@ -5,24 +5,37 @@ import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 import { splitTelegramMessages } from "./message-limit.js";
 
 /** Mutable arrays match grammY's Bot API types. */
-interface QuestionKeyboard {
-  reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] };
+export interface SendOptions {
+  reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] };
+  reply_parameters?: { message_id: number };
 }
 
-type SendText = (text: string, opts?: QuestionKeyboard) => Promise<unknown>;
+type SendText = (text: string, opts?: SendOptions) => Promise<{ message_id: number }>;
 
 /**
  * The question's text as plain text, over as many messages as it takes. The
  * buttons are under the last, so they are there only once all of the text is.
+ * Every later message replies to the first, which names what is asked, since
+ * another question's messages can come in between.
  */
 export async function sendQuestion(send: SendText, { text, buttons }: Question): Promise<void> {
-  const messages = splitTelegramMessages(text.split("\n"));
-  for (const message of messages.slice(0, -1)) await send(message);
-  await send(messages.at(-1) ?? text, {
+  const keyboard = {
     reply_markup: {
       inline_keyboard: [buttons.map(({ label, code }) => ({ text: label, callback_data: code }))],
     },
-  });
+  };
+  const [head = text, ...rest] = splitTelegramMessages(text.split("\n"));
+  if (rest.length === 0) {
+    await send(head, keyboard);
+    return;
+  }
+  const { message_id } = await send(head);
+  for (const [i, part] of rest.entries()) {
+    await send(part, {
+      reply_parameters: { message_id },
+      ...(i === rest.length - 1 && keyboard),
+    });
+  }
 }
 
 /**
@@ -32,7 +45,11 @@ export async function sendQuestion(send: SendText, { text, buttons }: Question):
  */
 export async function postQuestionMessage(args: {
   action: Extract<ChannelAction, { kind: "post_question" }>;
-  sendMessage: (chatId: number, text: string, opts?: QuestionKeyboard) => Promise<unknown>;
+  sendMessage: (
+    chatId: number,
+    text: string,
+    opts?: SendOptions,
+  ) => Promise<{ message_id: number }>;
 }): Promise<ChannelActionOutcomes["post_question"]> {
   const { platformAddress, question } = args.action;
   const chatId = Number(platformAddress);
