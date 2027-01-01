@@ -33,14 +33,11 @@ export function buildDraftCardKeyboard(
   };
 }
 
-/** For grammY's `bot.callbackQuery(REGEX, ...)`; the groups are what {@link parseDraftCardTap} reads. */
-export const DRAFT_CARD_CALLBACK_REGEX = new RegExp(
-  `^draft:(${UUID_PATTERN}):(approve|retry|abandon):(\\d{1,9})$`,
-);
+const CODE = new RegExp(`^draft:(${UUID_PATTERN}):(approve|retry|abandon):(\\d{1,9})$`);
 
 /** Null on malformed input. */
 export function parseDraftCardTap(data: string): DraftCardTap | null {
-  const [, draftId, action, parkSeq] = DRAFT_CARD_CALLBACK_REGEX.exec(data) ?? [];
+  const [, draftId, action, parkSeq] = CODE.exec(data) ?? [];
   if (draftId === undefined || parkSeq === undefined) return null;
   return match(action)
     .returnType<DraftCardTap | null>()
