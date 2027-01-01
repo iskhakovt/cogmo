@@ -130,13 +130,13 @@ export async function turnPreparation(
     prefixViolation: TEST_PREFIX_VIOLATION,
     owedEvents: new DrizzleOwedEventStore(),
     relay: { wake: async () => undefined },
-    featureServices: ({ userId, profileId, spokenOrigin, mayBeShown }) => ({
+    featureServices: ({ userId, profileId, profile, spokenOrigin, mayBeShown }) => ({
       scheduling: createSchedulingService({
         runInTx: tx,
         agentStore: new DrizzleAgentStore(),
         userId,
         profileId,
-        profilePrivate: false,
+        profilePrivate: profile?.private === true,
         spokenOrigin,
         mayBeShown,
         defaultTimezone: "UTC",
