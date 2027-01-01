@@ -1603,7 +1603,8 @@ class Input(BaseModel):
         admitEgress(
           {
             runInTx: tx,
-            store: egressStore,
+            runs: skillStore,
+            registerSessions: egressStore,
             loadPolicy: async () => ({ allow: [origin], tier: "container", bound: [] }),
           },
           subject,

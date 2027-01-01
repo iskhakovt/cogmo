@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNotNull,
   isNull,
@@ -27,6 +28,7 @@ import type {
   SkillRunResourceUsage,
   SkillSchemas,
 } from "../types.js";
+import { STARTED_RUN_BOUND_MS } from "../wall-clock.js";
 import {
   RUNNING_RUN,
   skillContextCalls,
@@ -520,6 +522,12 @@ export type SweepRunTransition =
   /** The row left the stuck state first: its own transition won. */
   | { kind: "moved_on" };
 
+/** Whether a credential's run is where its class is admitted. */
+export type EgressRun =
+  | { kind: "missing" }
+  | { kind: "not_admitted" }
+  | { kind: "admitted"; skillName: string; gitSha: string; shadow: boolean };
+
 /** Outcome of {@link SkillStore.denyPendingDeploy}. */
 export type DenyDeployTransition =
   | { kind: "transitioned"; deployId: string }
@@ -792,6 +800,16 @@ export interface SkillStore {
     tx: Transaction,
     params: { id: string; verdict: SkillRunVerdict },
   ): Promise<FinishRunTransition>;
+
+  /**
+   * The run a credential names, admitted for `run` while it is `dispatched`
+   * and before its deadline, and for `populate` while it is `started` and
+   * younger than {@link STARTED_RUN_BOUND_MS}, by the database's clock.
+   */
+  getEgressRun(
+    tx: Transaction,
+    subject: { class: "run" | "populate"; runId: string },
+  ): Promise<EgressRun>;
 
   // --- skill_context_calls ---
   recordContextCall(tx: Transaction, params: RecordContextCallParams): Promise<void>;
@@ -1941,6 +1959,40 @@ export class DrizzleSkillStore implements SkillStore {
       .where(eq(skillRuns.idempotencyKey, idempotencyKey))
       .limit(1);
     return rows[0];
+  }
+
+  async getEgressRun(
+    tx: Transaction,
+    subject: { class: "run" | "populate"; runId: string },
+  ): Promise<EgressRun> {
+    const admitted = match(subject.class)
+      .with("run", () =>
+        and(eq(skillRuns.recoveryPoint, "dispatched"), gt(skillRuns.deadlineAt, sql`now()`)),
+      )
+      .with("populate", () =>
+        and(
+          eq(skillRuns.recoveryPoint, "started"),
+          gt(
+            skillRuns.createdAt,
+            sql`now() - make_interval(secs => ${STARTED_RUN_BOUND_MS / 1000})`,
+          ),
+        ),
+      )
+      .exhaustive();
+    const [row] = await tx
+      .select({
+        skillName: skills.name,
+        gitSha: skillRuns.gitSha,
+        shadow: skillRuns.shadow,
+        admitted: sql<boolean>`${admitted}`,
+      })
+      .from(skillRuns)
+      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
+      .where(eq(skillRuns.id, subject.runId));
+    if (row === undefined) return { kind: "missing" };
+    const { gitSha, skillName, shadow } = row;
+    if (!row.admitted || gitSha === null) return { kind: "not_admitted" };
+    return { kind: "admitted", skillName, gitSha, shadow };
   }
 
   // --- skill_context_calls ---

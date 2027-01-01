@@ -1,6 +1,7 @@
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { SkillEgressStore } from "../store/egress.js";
+import type { SkillStore } from "../store/index.js";
 import type { SkillManifest } from "../types.js";
 import {
   type EgressSubject,
@@ -25,7 +26,8 @@ const RUN_LIMITS: Readonly<Record<SkillManifest["tier"], EgressLimitsKey>> = {
 
 export interface EgressAdmissionDeps {
   runInTx: Transactor;
-  store: Pick<SkillEgressStore, "getEgressRun" | "getEgressRegisterSession">;
+  runs: Pick<SkillStore, "getEgressRun">;
+  registerSessions: Pick<SkillEgressStore, "getEgressRegisterSession">;
   /** The egress policy of skill `name` as committed at `gitSha`. */
   loadPolicy(name: string, gitSha: string): Promise<SkillEgressPolicy>;
 }
@@ -67,7 +69,7 @@ async function admitRegister(
   const { registerSessionId } = subject;
   const phase = REGISTER_PHASE_OF[subject.class];
   const session = await deps.runInTx((tx) =>
-    deps.store.getEgressRegisterSession(tx, { phase, registerSessionId }),
+    deps.registerSessions.getEgressRegisterSession(tx, { phase, registerSessionId }),
   );
   return match(session)
     .returnType<Promise<EgressAdmission>>()
@@ -90,7 +92,7 @@ async function admitRun(
   deps: EgressAdmissionDeps,
   subject: Extract<EgressSubject, { runId: string }>,
 ): Promise<EgressAdmission> {
-  const run = await deps.runInTx((tx) => deps.store.getEgressRun(tx, subject));
+  const run = await deps.runInTx((tx) => deps.runs.getEgressRun(tx, subject));
   return match(run)
     .returnType<Promise<EgressAdmission>>()
     .with({ kind: "missing" }, async () => ({ kind: "missing" }))
