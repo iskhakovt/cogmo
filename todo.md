@@ -131,7 +131,7 @@
 
 Steps by letter, one PR at a time. Q's commands are the operator facade's slices, below. The owner looks again after the confirmed ones.
 
-- [ ] `p2` I and M `[confirmed]`. Related to M: `createService`'s options object (Code style & refactors).
+- [ ] `p2` I `[confirmed]`.
 - [ ] `p2` J, K, the rest of N, and O to Q `[proposed]`, after the owner's next look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI).
 
 ### Operator facade (design/operator-facade.md)
@@ -396,7 +396,7 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 - [ ] `p3` Make `ImageProviderRow` a discriminated union on `type`, with `baseUrl: null` for `fal` and `string` for the others, narrowed where the store reads it. The CHECK guarantees it, but the type doesn't, so `buildImageProvider` (`src/llm/image-providers.ts`) carries unreachable null checks. Do it with the `openai` image provider type (Setup, secrets & config).
 - [ ] `p3` When a slice adds a cluster of fields to `coding_tasks` that are only set together, such as per-turn CLI metadata (`session_id`, `cli_version`, `model`), store it as one JSONB blob like `worktree_assignment`. The single-field columns stay as they are.
 - [ ] `p3` Pass coupled deps as one field in `createTransport` and `RegistryDeps`: `skills?: { runner, store }` and `coding?: { store, streamingRegistry }`. Each pair is optional on its own in the type and checked together at runtime (`src/transport/transport.ts`, `src/transport/registry.ts`, `src/boot/transport.ts`).
-- [ ] `p3` Turn `createService`'s 12 positional arguments (`src/agent/service.ts`) into an options object, before the next sub-namespace adds one. Its production caller is `src/agent/turn-service.ts`.
+- [ ] `p3` Turn `createService`'s 8 positional arguments (`src/agent/service.ts`) into an options object. Its production caller is `src/agent/turn-service.ts`.
 - [ ] `p3` One name for the `fetch` function shape. `(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>` is written out across `src/`, named only by `FetchLike` in `src/voice/resolver.ts`, while other files say `typeof fetch` (`src/voice/elevenlabs.ts` does both). Export one from `src/util/`.
 - [ ] `p3` Move the git, GitHub identity and SSH-key utilities out of `secrets/` into the coding domain, keeping encryption, blobs, env files and the store there. (deep review A2)
 - [ ] `p3` Move the skills register, approve and rollback use cases out of the skills store, and the provider domain rules (adapter mapping, base-URL rule, cache dialect, extra body) out of the CLI and setup into use cases. (deep review A6)

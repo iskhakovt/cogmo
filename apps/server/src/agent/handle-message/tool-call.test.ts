@@ -20,6 +20,7 @@ import { builtInTools } from "../built-ins.js";
 import type { ToolProvider } from "../live-tool-catalog.js";
 import { memoryRetain } from "../memory-tools.js";
 import type { PipelineStore } from "../pipeline/store/index.js";
+import { type TurnPipelinesDeps, turnPipelines } from "../pipeline/turn-pipelines.js";
 import { scheduleTask } from "../scheduling/tools.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { profiles, scheduledTasks, turns } from "../store/schema.js";
@@ -186,6 +187,24 @@ async function failTurn(prep: TurnPreparation, turnId: string) {
   });
 }
 
+/** `deps` with the pipelines feature giving its service. */
+function withPipelines(
+  deps: ToolCallDeps & Pick<TurnPipelinesDeps, "resolveProvider">,
+): ToolCallDeps {
+  const pipelineDeps = mock<TurnPipelinesDeps>({
+    runInTx: deps.runInTx,
+    resolveProvider: deps.resolveProvider,
+    pipelineStore: mock<PipelineStore>(),
+  });
+  return {
+    ...deps,
+    featureServices: (turn) => {
+      const pipelines = turnPipelines(pipelineDeps, turn);
+      return pipelines === undefined ? {} : { pipelines };
+    },
+  };
+}
+
 /** A `write` tool recording whether its `Service` has a `pipelines` namespace. */
 function pipelinesProbe() {
   const offered: boolean[] = [];
@@ -212,7 +231,7 @@ describe("toolCall", () => {
     const { turnId, deps } = await awaitingCallTo(tool, { q: "a" });
     if (source === "pipeline") await makePipelineTurn(db, turnId);
 
-    expect(await call({ ...deps, pipelineStore: mock<PipelineStore>() }, turnId, 11)).toEqual({
+    expect(await call(withPipelines(deps), turnId, 11)).toEqual({
       kind: "ok",
     });
 
@@ -378,7 +397,7 @@ describe("toolCall", () => {
     const live = offering(deps, tool("write", "any_turn"), tool("restricted", "user_turn"));
     prep.chat.mockRejectedValue(new Error("stop here"));
 
-    await call({ ...live, pipelineStore: mock<PipelineStore>() }, turnId, 11);
+    await call(withPipelines({ ...live, resolveProvider: deps.resolveProvider }), turnId, 11);
 
     expect(JSON.stringify(prep.chat.mock.calls)).toContain("Cogmo's own: write.");
   });

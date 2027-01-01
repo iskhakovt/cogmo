@@ -16,6 +16,7 @@ import { DrizzleMcpStore } from "../mcp/store/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner, SkillToolDef } from "../skills/runner.js";
 import { skillTools } from "../skills/skill-tool-builder.js";
+import { expectDefined } from "../test/assertions.js";
 import { mockProvider } from "../test/factories.js";
 import { approvePinnedTool } from "../test/mcp.js";
 import { createTestDatabase } from "../test/pglite.js";
@@ -200,10 +201,25 @@ describe("buildLiveToolCatalog", () => {
   });
 
   it("freezes each source's tools with their schemas in the order they were written", async () => {
-    const live = await catalog(shared("subagent__*", "digest", "mcp__mail__read"));
+    const live = await catalog(shared("generate_image", "subagent__*", "digest", "mcp__mail__*"));
     expect(freezeToolTable(live)).toMatchInlineSnapshot(
-      `"[{"name":"subagent__poet","description":"Writes verse","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"task":{"type":"string","minLength":1,"description":"The self-contained subtask for the specialist to perform."},"context":{"description":"Optional supporting context the specialist needs. It has no memory, file, or tool access — pass everything it requires here.","type":"string"}},"required":["task"],"additionalProperties":false},"parallelSafe":true,"sideEffectful":false,"invocationBudget":3,"retry":"safe","source":"cogmo"},{"name":"digest","description":"The digest skill","inputSchema":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}},"retry":"safe","source":"skill"},{"name":"mcp__mail__read","description":"Read a mail","inputSchema":{"type":"object","required":["id"]},"retry":"once","source":"mcp"}]"`,
+      `"[{"name":"generate_image","description":"Generate an image from a text description. The image is returned to the user.\\n\\nChoose the model based on the task:\\n- \`flux-dev\` — balanced (ratios: 1:1)\\n\\nWrite a detailed prompt — describe subject, style, composition, colors, and mood. The prompt is the main lever for image quality.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"prompt":{"type":"string","minLength":1,"description":"Detailed image description"},"model":{"default":"flux-dev","description":"Model — choose based on task (see tool description)","type":"string","enum":["flux-dev"]},"aspectRatio":{"description":"Aspect ratio (if model supports it)","type":"string","enum":["1:1"]},"seed":{"description":"Seed (if model honors it)","type":"integer","minimum":-9007199254740991,"maximum":9007199254740991},"referenceImage":{"description":"AttachmentStore path of an image to edit: for a user's image, the path in the \`Image <n>: <path> (<name>)\` label before it. Only valid for models marked \`[needs reference image]\` or \`[optional reference image]\`.","type":"string"},"negativePrompt":{"description":"Free-form description of what to avoid in the image. Only forwarded for models marked \`[supports negativePrompt]\`; silently dropped for models that don't accept one.","type":"string","maxLength":2000}},"required":["prompt","model"],"additionalProperties":false},"parallelSafe":true,"invocationBudget":2,"retry":"safe","source":"cogmo"},{"name":"subagent__poet","description":"Writes verse","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"task":{"type":"string","minLength":1,"description":"The self-contained subtask for the specialist to perform."},"context":{"description":"Optional supporting context the specialist needs. It has no memory, file, or tool access — pass everything it requires here.","type":"string"}},"required":["task"],"additionalProperties":false},"parallelSafe":true,"sideEffectful":false,"invocationBudget":3,"retry":"safe","source":"cogmo"},{"name":"digest","description":"The digest skill","inputSchema":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}},"retry":"safe","source":"skill"},{"name":"mcp__mail__send","description":"The mcp__mail__send skill","inputSchema":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}},"retry":"safe","source":"skill"},{"name":"mcp__mail__read","description":"Read a mail","inputSchema":{"type":"object","required":["id"]},"retry":"once","source":"mcp"}]"`,
     );
+  });
+
+  it("keeps the skill an approved server's tool shares a name with, and a built-in over a skill", async () => {
+    const live = await catalog(shared("*"));
+    const winner = (name: string) => {
+      const { source, retry, requires } = expectDefined(live.get(name), name);
+      return { source, retry, requires };
+    };
+    expect(winner("mcp__mail__send")).toEqual({
+      source: "skill",
+      retry: "safe",
+      requires: "any_turn",
+    });
+    expect(winner("web_search")).toMatchObject({ source: undefined });
+    expect(winner("mcp__mail__read")).toMatchObject({ source: "mcp", retry: "once" });
   });
 
   it("offers a private profile what it names, and no skill under another source's name", async () => {

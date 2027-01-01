@@ -46,10 +46,6 @@ export async function resolveSkillRunAs(
     profile,
     userMessageId: null,
     coreMemoryScope: { kind: "none" },
-    coding: undefined,
-    skills: undefined,
-    scheduling: undefined,
-    pipelines: undefined,
     retainWriter: deps.runInTx,
   });
   return {

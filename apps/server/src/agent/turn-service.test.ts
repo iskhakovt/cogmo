@@ -12,7 +12,7 @@ import { passesFilter } from "../test/hindsight-model.js";
 import { originOf } from "./memory-tags.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
-import { buildTurnService, type SchedulingAccess, type TurnServiceArgs } from "./turn-service.js";
+import { buildTurnService, type TurnAccess, type TurnServiceArgs } from "./turn-service.js";
 
 async function harness() {
   const agentStore = mockAgentStore({
@@ -37,10 +37,6 @@ const noNamespaces: Omit<TurnServiceArgs, "userId" | "profile"> = {
   conversationId: "conv-1",
   userMessageId: "message-1",
   coreMemoryScope: { kind: "unclassed" },
-  coding: undefined,
-  skills: undefined,
-  scheduling: undefined,
-  pipelines: undefined,
   retainWriter: fakeRunInTx,
 };
 
@@ -278,7 +274,7 @@ describe("buildTurnService", () => {
       userId: "user-7",
       profile,
       ...noNamespaces,
-      scheduling: () => scheduling,
+      features: () => ({ scheduling }),
     });
     expect(withScheduling.scheduling).toBe(scheduling);
     expect(withScheduling.pipelines).toBeUndefined();
@@ -289,7 +285,7 @@ describe("buildTurnService", () => {
       userId: "user-7",
       profile,
       ...noNamespaces,
-      pipelines,
+      features: () => ({ pipelines }),
     });
     expect(withPipelines.pipelines).toBe(pipelines);
   });
@@ -301,16 +297,16 @@ describe("buildTurnService", () => {
   ])("gives a turn of $loaded, then $now, the tasks it may see: $shown", async (c) => {
     const { deps, agentStore, profile } = await harness();
     vi.mocked(agentStore.getProfile).mockResolvedValue({ ...profile, profileClass: c.now });
-    const scheduling = vi.fn((_: SchedulingAccess) => mock<SchedulingService>());
+    const features = vi.fn((_: TurnAccess) => ({}));
 
     await buildTurnService(deps, {
       userId: "user-7",
       profile: { ...profile, profileClass: c.loaded },
       ...noNamespaces,
-      scheduling,
+      features,
     });
 
-    const access = expectDefined(scheduling.mock.calls[0], "a scheduling service")[0];
+    const access = expectDefined(features.mock.calls[0], "the features' call")[0];
     expect(access.mayBeShown({ kind: "class", name: "intimate" })).toBe(c.shown);
     expect(access.mayBeShown({ kind: "class", name: "general" })).toBe(true);
     vi.mocked(agentStore.getMessageOrigin).mockResolvedValue(originOf(c.loaded));

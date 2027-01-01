@@ -9,14 +9,15 @@ import { randomUUID } from "node:crypto";
 import { count, eq, inArray } from "drizzle-orm";
 import { ok } from "neverthrow";
 import { vi } from "vitest";
-import { mock } from "vitest-mock-extended";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import { builtInTools } from "../agent/built-ins.js";
 import type { InboundContent } from "../agent/conversation/inbound-content.js";
 import { turnOriginOf } from "../agent/evolution/observation/turns.js";
 import { buildTurnInputs, type PrepareTurnDeps } from "../agent/handle-message/prepare-turn.js";
+import type { ToolCallDeps } from "../agent/handle-message/tool-call.js";
 import type { MemoryOrigin } from "../agent/memory-tags.js";
 import type { PromptSource } from "../agent/prompt.js";
+import { createSchedulingService } from "../agent/scheduling/scheduling-service.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import type { FrozenTurnInputsValue, MessageRole } from "../agent/store/schema.js";
 import {
@@ -36,7 +37,6 @@ import type { Database, Transactor } from "../db/index.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { constantResolver } from "../llm/resolver.js";
 import type { LlmResponse } from "../llm/types.js";
-import type { EventPublisher } from "../temporal/event-publisher.js";
 import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
@@ -52,7 +52,6 @@ import {
   mockProvider,
   TEST_PREFIX_VIOLATION,
 } from "./factories.js";
-import { someoneThere } from "./someone-there.js";
 
 /** More tokens than any compaction threshold of the test model. */
 export const OVER_BUDGET = 10_000_000;
@@ -72,13 +71,16 @@ export interface TurnPreparation {
   stamp: { profileId: string; model: string };
   /** What `deps` offers as built-ins. */
   tools: ToolRegistry;
-  deps: PrepareTurnDeps;
+  deps: PreparationDeps;
   countTokens: ReturnType<typeof vi.fn<LlmProvider["countTokens"]>>;
   chat: ReturnType<typeof vi.fn<LlmProvider["chat"]>>;
   /** The provider every model resolves to, unless a test swaps the resolver. */
   provider: LlmProvider;
   deliveryRouter: DeliveryRouter;
 }
+
+/** What preparing a turn and running its tool calls take. */
+type PreparationDeps = PrepareTurnDeps & Pick<ToolCallDeps, "featureServices">;
 
 function oneTool(): ToolRegistry {
   const tools = new ToolRegistry();
@@ -96,7 +98,7 @@ function oneTool(): ToolRegistry {
 /** A seeded conversation and the deps `prepareTurn` runs on, counting 100 tokens unless scripted. */
 export async function turnPreparation(
   tx: Transactor,
-  { tools = oneTool(), ...over }: Partial<PrepareTurnDeps> & { tools?: ToolRegistry } = {},
+  { tools = oneTool(), ...over }: Partial<PreparationDeps> & { tools?: ToolRegistry } = {},
 ): Promise<TurnPreparation> {
   const { conversationId, stamp } = await seedConversation(tx);
   const countTokens = vi.fn<LlmProvider["countTokens"]>().mockResolvedValue(100);
@@ -110,12 +112,10 @@ export async function turnPreparation(
   const attachments = mockAttachmentStore();
   const provider = mockProvider({ countTokens, chat });
   const deliveryRouter = mockDeliveryRouter();
-  const deps: PrepareTurnDeps = {
+  const deps: PreparationDeps = {
     runInTx: tx,
-    publisher: mock<EventPublisher>(),
     agentStore: new DrizzleAgentStore(),
     transportStore: new DrizzleTransportStore(),
-    isSomeoneThere: someoneThere(() => false),
     resolveProvider: constantResolver(provider),
     toolProviders: [builtInTools(tools)],
     memory: mockMemoryProvider(),
@@ -130,6 +130,18 @@ export async function turnPreparation(
     prefixViolation: TEST_PREFIX_VIOLATION,
     owedEvents: new DrizzleOwedEventStore(),
     relay: { wake: async () => undefined },
+    featureServices: ({ userId, profileId, profile, spokenOrigin, mayBeShown }) => ({
+      scheduling: createSchedulingService({
+        runInTx: tx,
+        agentStore: new DrizzleAgentStore(),
+        userId,
+        profileId,
+        profilePrivate: profile?.private === true,
+        spokenOrigin,
+        mayBeShown,
+        defaultTimezone: "UTC",
+      }),
+    }),
     ...over,
   };
   return { conversationId, stamp, tools, deps, countTokens, chat, provider, deliveryRouter };

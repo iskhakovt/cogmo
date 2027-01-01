@@ -164,6 +164,9 @@ export interface Service {
   pipelines?: PipelinesService;
 }
 
+/** The namespaces other features provide, each absent where its feature gives none. */
+export type FeatureServices = Pick<Service, "coding" | "skills" | "scheduling" | "pipelines">;
+
 /**
  * Create a scoped Service for a conversation turn.
  *
@@ -181,10 +184,7 @@ export function createService(
   files: Service["files"],
   coreMemory: Service["coreMemory"],
   stageRetain: StageRetainFn,
-  coding?: CodingService,
-  skills?: SkillsService,
-  scheduling?: SchedulingService,
-  pipelines?: PipelinesService,
+  features: FeatureServices = {},
 ): Service {
   if (readers.length === 0) throw new Error("a service reads memory for at least one reader");
   const leaves = readers.flatMap((reader) => buildIsolationLeaves(reader, classes));
@@ -196,10 +196,7 @@ export function createService(
     },
     files,
     coreMemory,
-    ...(coding !== undefined && { coding }),
-    ...(skills !== undefined && { skills }),
-    ...(scheduling !== undefined && { scheduling }),
-    ...(pipelines !== undefined && { pipelines }),
+    ...features,
   };
 }
 

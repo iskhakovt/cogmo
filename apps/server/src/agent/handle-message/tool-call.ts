@@ -7,7 +7,6 @@ import { logger } from "../../logger.js";
 import { textWithoutNul } from "../../util/without-nul.js";
 import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "../live-tool-catalog.js";
 import { toolCallKey } from "../loop.js";
-import { stageToolsOf } from "../pipeline/stage-tools.js";
 import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
 import { coercedWithoutNul } from "../tool-input-coercion.js";
@@ -15,13 +14,19 @@ import { NO_PROFILE_TOOLS } from "../tool-matchers.js";
 import { reject, runsInSettle, type ToolOutcome, type ToolSpec } from "../tools.js";
 import { errorName } from "../turn/send-turn-control.js";
 import { authorize, refusalMessage, type ToolVerdict, turnAuthorityOf } from "../turn-authority.js";
-import type { RetainWriter } from "../turn-service.js";
+import {
+  buildTurnService,
+  type FeatureServicesFor,
+  type RetainWriter,
+  type TurnServiceDeps,
+} from "../turn-service.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
-import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
 
-export interface ToolCallDeps extends ChatTurnServiceDeps, LiveToolCatalogDeps {
+export interface ToolCallDeps extends TurnServiceDeps, LiveToolCatalogDeps {
   agentStore: AgentStore;
+  /** The services other features give the turn's tools. */
+  featureServices: FeatureServicesFor;
 }
 
 export interface ToolCallArgs {
@@ -129,16 +134,21 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
   const holdForSettle: RetainWriter = async (write) => {
     held.push(write);
   };
-  const service = await buildChatTurnService(deps, {
-    batchSource: turn.batchSource,
-    conversationId: turn.conversationId,
-    userId: loaded.userId,
-    profileId,
-    profile,
+  const scope = { conversationId: turn.conversationId, userId: loaded.userId, profile };
+  const service = await buildTurnService(deps, {
+    ...scope,
     coreMemoryScope: inputs.coreMemoryScope,
-    model,
-    stageTools: stageToolsOf(turnTools, live),
     userMessageId: turn.userMessageId,
+    features: (access) =>
+      deps.featureServices({
+        ...scope,
+        ...access,
+        profileId,
+        batchSource: turn.batchSource,
+        model,
+        tools: turnTools,
+        liveTools: live,
+      }),
     retainWriter: runsInSettle(spec.retry) ? holdForSettle : deps.runInTx,
   });
   const turnKey = turn.inboundIds[0];
