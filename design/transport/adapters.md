@@ -97,12 +97,11 @@ interface ChannelActions {
 | Kind | Does | Owner |
 |-|-|-|
 | `edit_boundary_prompt` | Rewrites a resolved boundary prompt | [sessions.md](sessions.md#prompt-cleanup-on-resolution-confirmed) |
-| `post_question` | Asks the owner: the text whole, over several messages if need be, and the buttons under the last, so none is offered under a part. What it says and its buttons' codes are the asking feature's (`agent/question.ts`). A module that performs it declares `questions`, which `start_pipeline` checks a run's channels against | [pipelines.md](../pipelines.md) |
+| `post_question` | Asks the owner: the text whole, over several messages if need be, and the buttons under the last, so none is offered under a part. Each later message replies to the first. What it says and its buttons' codes are the asking feature's (`agent/question.ts`). A module that performs it declares `questions`, which `start_pipeline` checks a run's channels against | [pipelines.md](../pipelines.md), [skill-drafts.md](../skill-drafts.md) |
 | `post_notice` | Posts a notice of Cogmo's own, whole, as plain text | [mcp.md](../integrations/mcp.md#schema-pins), [pipelines.md](../pipelines.md#safety-proposed) |
 | `follow_coding_task` | Subscribes the chat to a task's progress once, and renders its current state | [coding-delegation.md](../coding-delegation.md#telegram-coding-progress) |
 | `post_coding_failure` | Posts a coding task's failure | [coding-delegation.md](../coding-delegation.md) |
 | `post_skill_deploy_outcome` | Posts how a skill's register ended | [skills-deploy.md](../skills-deploy.md#notifications-and-undo) |
-| `post_skill_draft_card` | Asks a draft's owner to decide | [skill-drafts.md](../skill-drafts.md) |
 | `post_skill_result` | Posts what a scheduled skill returned. The one kind every channel performs: a message on Telegram, a notice on Direct's feed (`unsupported` for an address that isn't a client's, `post_failed` for a client that is gone or revoked), a history frame to web tabs, `posted` even with none open | [skills-runs.md](../skills-runs.md#scheduled-results-confirmed) |
 
 - **Actions and verdicts are plain data**, so an adapter in another process could take them over RPC. The port parses an action before the adapter sees it.

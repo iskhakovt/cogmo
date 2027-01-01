@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
+import type { QuestionButton } from "../../agent/question.js";
 import { UUID_PATTERN } from "../../util/uuid.js";
-import type { SkillsInlineKeyboardMarkup } from "../skills-keyboard.js";
 
 /** The buttons of a skill draft's cards; each names the park its card was posted for. */
 export type DraftCardAction = "approve" | "retry" | "abandon";
@@ -9,6 +9,8 @@ export interface DraftCardTap {
   draftId: string;
   parkSeq: number;
   action: DraftCardAction;
+  /** Whether its card showed all it had to say, however long. */
+  whole: boolean;
 }
 
 const LABELS: Readonly<Record<DraftCardAction, string>> = {
@@ -17,27 +19,26 @@ const LABELS: Readonly<Record<DraftCardAction, string>> = {
   abandon: "🗑️ Abandon",
 };
 
-/** `actions` in one row, for the draft's park `parkSeq`. */
-export function buildDraftCardKeyboard(
-  { draftId, parkSeq }: Omit<DraftCardTap, "action">,
+/** The buttons for `actions`, of the draft's park `parkSeq`. */
+export function draftButtons(
+  { draftId, parkSeq }: Pick<DraftCardTap, "draftId" | "parkSeq">,
   actions: readonly DraftCardAction[],
-): SkillsInlineKeyboardMarkup {
-  return {
-    inline_keyboard: [
-      actions.map((action) => ({
-        text: LABELS[action],
-        // Telegram caps it at 64 bytes: 6 + 36 + 1 + 7 + 1 leaves the park 13 digits.
-        callback_data: `draft:${draftId}:${action}:${parkSeq}`,
-      })),
-    ],
-  };
+): QuestionButton[] {
+  return actions.map((action) => ({
+    label: LABELS[action],
+    // Telegram caps it at 64 bytes: 7 + 36 + 1 + 7 + 1 leaves the park 12 digits.
+    code: `draft2:${draftId}:${action}:${parkSeq}`,
+  }));
 }
 
-const CODE = new RegExp(`^draft:(${UUID_PATTERN}):(approve|retry|abandon):(\\d{1,9})$`);
+/** `draft:` is a card's of 4.1.0 or before, which cut a long spec to one message. */
+const DRAFT_CARD_CODE = new RegExp(
+  `^(draft2?):(${UUID_PATTERN}):(approve|retry|abandon):(\\d{1,9})$`,
+);
 
 /** Null on malformed input. */
 export function parseDraftCardTap(data: string): DraftCardTap | null {
-  const [, draftId, action, parkSeq] = CODE.exec(data) ?? [];
+  const [, prefix, draftId, action, parkSeq] = DRAFT_CARD_CODE.exec(data) ?? [];
   if (draftId === undefined || parkSeq === undefined) return null;
   return match(action)
     .returnType<DraftCardTap | null>()
@@ -45,6 +46,7 @@ export function parseDraftCardTap(data: string): DraftCardTap | null {
       draftId,
       parkSeq: Number(parkSeq),
       action: known,
+      whole: prefix === "draft2",
     }))
     .otherwise(() => null);
 }

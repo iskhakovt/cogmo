@@ -249,12 +249,15 @@ describe("registerCallbackQueries", () => {
       }
 
       it("is posted whole, its buttons last, before the old message gives way", async () => {
-        const reply = vi.fn().mockResolvedValue(undefined);
+        const reply = vi.fn().mockResolvedValue({ message_id: 7 });
         const { ctx, tapped } = await tapCut(reply);
         await tapped;
 
         expect(reply.mock.calls.map(([text]) => text).join("")).toBe(asked.text);
-        expect(reply.mock.calls.map(([, opts]) => opts !== undefined)).toEqual([false, true]);
+        expect(reply.mock.calls.map(([, opts]) => opts?.reply_markup !== undefined)).toEqual([
+          false,
+          true,
+        ]);
         expect(ctx.editMessageText).toHaveBeenCalledExactlyOnceWith("It follows in full.", {
           reply_markup: { inline_keyboard: [] },
         });
@@ -264,7 +267,7 @@ describe("registerCallbackQueries", () => {
       it("leaves the old message as it was when it can't be posted whole", async () => {
         const reply = vi
           .fn()
-          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce({ message_id: 7 })
           .mockRejectedValueOnce(new Error("x"));
         const { ctx, tapped } = await tapCut(reply);
         await expect(tapped).rejects.toThrow("x");
