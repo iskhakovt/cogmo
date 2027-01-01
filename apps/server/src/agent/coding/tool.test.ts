@@ -48,6 +48,7 @@ describe("delegate_coding tool", () => {
     // The async-submit contract: tool result no longer carries a plan.
     expect(parsed.plan).toBeUndefined();
     expect(parsed.nextStep).toMatch(/separate message/);
+    expect(parsed.nextStep).toMatch(/page in the web UI/);
     expect(parsed.nextStep).toMatch(/don't speculate/);
   });
 
