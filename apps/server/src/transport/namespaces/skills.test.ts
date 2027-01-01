@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
+import { MORE_THAN_SHOWN_AT_APPROVE } from "../../skills/deploy/approve.js";
 import type {
   DeregisterResult,
   EnableResult,
@@ -20,7 +21,7 @@ import type {
 import type { SkillDraftRow, SkillDraftStore } from "../../skills/store/drafts.js";
 import type { SkillDeployRow, SkillRow, SkillStore } from "../../skills/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
-import { deployFactsFixture, liveRegisterResult } from "../../test/skills-fixtures.js";
+import { liveRegisterResult } from "../../test/skills-fixtures.js";
 import type { ActiveSession, TransportStore } from "../store/index.js";
 import { createSkills } from "./skills.js";
 
@@ -463,42 +464,39 @@ describe("Transport.skills.approveDeploy", () => {
         actor: { identityId: IDENTITY_ID, userId: USER_ID },
         conversation: null,
       },
+      showsWhole: shownWhole,
     });
   });
 
-  it("approves nothing its chat could not show whole, and names the deploy to read instead", async () => {
-    const outcome = {
-      status: "pending_approval",
-      skillId: SKILL_ID,
-      deployId: PENDING_ID,
-      skillName: "echo",
-      riskTier: "approve",
-      gitSha: "abcdef0abcdef0abcdef0abcdef0abcdef0abcd0",
-      facts: deployFactsFixture({ description: "Says it back." }),
-    } as const;
+  it("names the deploy to read instead, when its chat could not show it whole", async () => {
+    const gitSha = "abcdef0abcdef0abcdef0abcdef0abcdef0abcd0";
     const runner = mock<SkillRunner>();
-    runner.loadDeployOutcome.mockResolvedValue(outcome);
-    runner.approveDeploy.mockResolvedValue(liveRegisterResult({ riskTier: "approve" }));
+    runner.approveDeploy.mockResolvedValue({
+      name: "echo",
+      riskTier: "approve",
+      status: "rejected",
+      gitSha,
+      errors: [MORE_THAN_SHOWN_AT_APPROVE],
+    });
     const store = mock<SkillStore>();
     store.getDeployById.mockResolvedValue(makeDeployRow());
-    const showsWhole = vi.fn().mockReturnValue(false);
 
     const result = await makeSkills({ runner, store }).approveDeploy(
       PENDING_ID,
       KNOWN_HANDLE,
       CHAT,
-      showsWhole,
+      shownWhole,
     );
 
-    expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr()).toEqual({
       code: "skill_deploy_too_long",
       deployId: PENDING_ID,
       skillName: "echo",
-      gitSha: outcome.gitSha,
+      gitSha,
     });
-    expect(showsWhole).toHaveBeenCalledExactlyOnceWith(outcome);
-    expect(runner.approveDeploy).not.toHaveBeenCalled();
+    expect(runner.approveDeploy).toHaveBeenCalledWith(
+      expect.objectContaining({ pendingId: PENDING_ID, showsWhole: shownWhole }),
+    );
   });
 
   it("passes the conversation of the chat the tap came from as the approval's origin", async () => {
@@ -533,6 +531,7 @@ describe("Transport.skills.approveDeploy", () => {
         actor: { identityId: IDENTITY_ID, userId: USER_ID },
         conversation: { userId: USER_ID, profileId: "profile-9" },
       },
+      showsWhole: shownWhole,
     });
   });
 

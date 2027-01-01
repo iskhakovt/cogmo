@@ -71,8 +71,9 @@ export type TransportError =
   | { code: "skill_deploy_not_found"; pendingId: string }
   | { code: "skill_deploy_not_pending"; pendingId: string; status: string }
   | { code: "skill_deploy_register_failed"; pendingId: string; reason: string }
-  /** A Roll back tap on a deploy whose version a later deploy, or a rollback to another version, replaced. */
+  /** More than one message shows, so it is approved on the server. */
   | { code: "skill_deploy_too_long"; deployId: string; skillName: string; gitSha: string }
+  /** A Roll back tap on a deploy whose version a later deploy, or a rollback to another version, replaced. */
   | { code: "skill_deploy_superseded"; deployId: string }
   | { code: "skill_rollback_failed"; deployId: string; reason: string }
   | { code: "skill_draft_not_found"; draftId: string }

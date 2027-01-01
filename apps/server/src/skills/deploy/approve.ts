@@ -10,6 +10,7 @@ import type { SkillManifest } from "../types.js";
 import { advanceMain, runDeployTx } from "./advance-main.js";
 import { type DeployDeps, requireRepo } from "./deploy-deps.js";
 import { deployFacts } from "./deploy-facts.js";
+import { type DeployOutcome, deployOutcome } from "./load-deploy-outcome.js";
 import { type LockfileCheckError, readManifestLockfile } from "./lockfile-check.js";
 import { mirrorMain } from "./mirror.js";
 import { deployRunAs, type SkillDeployOrigin } from "./origin.js";
@@ -75,13 +76,20 @@ function readLockfileByDeadline(
 /** Why an approve is refused once `main` has moved off the deploy's base. */
 export const NON_FAST_FORWARD_AT_APPROVE = "non_fast_forward_at_approve_time";
 
+/** Why an approve is refused where its message couldn't show the deploy whole. */
+export const MORE_THAN_SHOWN_AT_APPROVE = "more_than_shown_at_approve_time";
+
+/** Whether a deploy's message shows all of it, where it is approved. */
+export type ShowsDeployWhole = (outcome: DeployOutcome) => boolean;
+
 /**
  * Put a pending deploy live: re-check it against main and its source, then
  * advance main onto it in one transaction and mirror main to the remote.
+ * A chat passes `showsWhole`; the CLI, which shows no message, doesn't.
  */
 export async function approveDeploy(
   deps: DeployDeps,
-  opts: { pendingId: string; origin: SkillDeployOrigin },
+  opts: { pendingId: string; origin: SkillDeployOrigin; showsWhole?: ShowsDeployWhole },
 ): Promise<RegisterResult> {
   const repo = requireRepo(deps, "approveDeploy");
   const repoPath = repo.path;
@@ -121,6 +129,11 @@ export async function approveDeploy(
       deploy.gitSha,
       `target_skill_mismatch: deploy sha belongs to skill '${manifest.name}', not '${skill.name}'`,
     );
+  }
+
+  const shown = deployOutcome("pending_approval", { deploy, skill, manifest });
+  if (opts.showsWhole?.(shown) === false) {
+    return { ...rejectedResult(deploy.gitSha, MORE_THAN_SHOWN_AT_APPROVE), name: skill.name };
   }
 
   // The schemas register checked; a row that recorded none has its sha's

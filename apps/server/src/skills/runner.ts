@@ -17,7 +17,7 @@ import {
   type EnableResult,
   enableSkill,
 } from "./deploy/activation.js";
-import { approveDeploy } from "./deploy/approve.js";
+import { approveDeploy, type ShowsDeployWhole } from "./deploy/approve.js";
 import { checkRegisterDryRun } from "./deploy/check-register-dry-run.js";
 import { type DenyDeployError, denyDeploy } from "./deploy/deny.js";
 import type { DeployDeps, DeployDrafts } from "./deploy/deploy-deps.js";
@@ -156,8 +156,15 @@ export interface SkillRunner {
   }): Promise<RegisterDryRun>;
   /** Register the commit a draft's task published; its deploy waits for the owner. */
   registerDraft(opts: RegisterDraftCommitOpts): Promise<RegisterDraftCommitResult>;
-  /** A `user` origin is also recorded as the deploy's `approved_by`. */
-  approveDeploy(opts: { pendingId: string; origin: SkillDeployOrigin }): Promise<RegisterResult>;
+  /**
+   * A `user` origin is also recorded as the deploy's `approved_by`. One that
+   * `showsWhole` refuses is rejected as `MORE_THAN_SHOWN_AT_APPROVE`.
+   */
+  approveDeploy(opts: {
+    pendingId: string;
+    origin: SkillDeployOrigin;
+    showsWhole?: ShowsDeployWhole;
+  }): Promise<RegisterResult>;
   /** `not_found` or `not_pending` (with the row's status) when nothing was pending to deny. */
   denyDeploy(opts: { pendingId: string; reason?: string }): Promise<Result<void, DenyDeployError>>;
   rollback(opts: {
@@ -625,7 +632,11 @@ export class SkillRunnerImpl implements SkillRunner {
     return registerDraftCommit(this.#deploy, opts);
   }
 
-  approveDeploy(opts: { pendingId: string; origin: SkillDeployOrigin }): Promise<RegisterResult> {
+  approveDeploy(opts: {
+    pendingId: string;
+    origin: SkillDeployOrigin;
+    showsWhole?: ShowsDeployWhole;
+  }): Promise<RegisterResult> {
     return approveDeploy(this.#deploy, opts);
   }
 
