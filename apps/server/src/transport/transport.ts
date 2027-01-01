@@ -1,7 +1,7 @@
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflection.js";
-import type { PipelineRunStore, PipelineStore } from "../agent/pipeline/store/index.js";
+import type { QuestionAnswerers } from "../agent/question.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { McpRegistry } from "../mcp/registry.js";
@@ -25,12 +25,12 @@ import { createDirectReplies, type DirectRepliesNamespace } from "./namespaces/d
 import { createEvolution, type EvolutionNamespace } from "./namespaces/evolution.js";
 import { createMcp, type McpNamespace } from "./namespaces/mcp.js";
 import { createModels, type ModelsNamespace } from "./namespaces/models.js";
-import { createPipelines, type PipelinesNamespace } from "./namespaces/pipelines.js";
 import {
   createProfileClasses,
   type ProfileClassesNamespace,
 } from "./namespaces/profile-classes.js";
 import { createProfiles, type ProfilesNamespace } from "./namespaces/profiles.js";
+import { createQuestions, type QuestionsNamespace } from "./namespaces/questions.js";
 import { createRepos, type ReposNamespace } from "./namespaces/repos.js";
 import { createScheduling, type SchedulingNamespace } from "./namespaces/scheduling.js";
 import { createSenders, type SendersNamespace } from "./namespaces/senders.js";
@@ -69,7 +69,7 @@ export interface Transport extends TransportSessions {
   models: ModelsNamespace;
   repos: ReposNamespace;
   coding: CodingNamespace;
-  pipelines: PipelinesNamespace;
+  questions: QuestionsNamespace;
   skills: SkillsNamespace;
   skillDrafts: SkillDraftsNamespace;
   scheduling: SchedulingNamespace;
@@ -116,12 +116,8 @@ export interface TransportDeps {
   skillStore?: SkillStore;
   /** Skill drafts. Optional — when undefined, `skillDrafts.*` returns `skills_disabled`. */
   skillDraftStore?: SkillDraftStore;
-  /**
-   * Stores behind the pipeline gate and activation callbacks. Optional —
-   * without its store, a `pipelines.*` method returns `pipelines_disabled`.
-   */
-  pipelineRunStore?: PipelineRunStore;
-  pipelineStore?: PipelineStore;
+  /** Optional — without it, every `questions.answer` says the button is out of date. */
+  questions?: QuestionAnswerers;
   /**
    * MCP client registry. Production bootstrap always supplies it (the
    * registry is lazy-connect, so it carries zero cost when unused).
@@ -220,12 +216,7 @@ export function createTransport(deps: TransportDeps): Transport {
       owedEvents: deps.owedEvents,
       relay: deps.owedRelay,
     }),
-    pipelines: createPipelines({
-      ...ctx,
-      publisher,
-      pipelineRunStore: deps.pipelineRunStore,
-      pipelineStore: deps.pipelineStore,
-    }),
+    questions: createQuestions({ ...ctx, answerers: deps.questions ?? new Map() }),
     skills: createSkills({
       ...ctx,
       skillRunner: deps.skillRunner,

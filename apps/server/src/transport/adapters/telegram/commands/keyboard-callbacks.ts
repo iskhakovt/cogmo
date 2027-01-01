@@ -1,8 +1,6 @@
-/** Taps on the plan, pipeline-gate, skill deploy, skill draft and changed-tool keyboards, as what the adapter writes back. */
+/** Taps on the plan, skill deploy, skill draft and changed-tool keyboards, as what the adapter writes back. */
 
 import { match, P } from "ts-pattern";
-import type { PipelineActivationTap } from "../../../../agent/pipeline/activation-request.js";
-import type { ParsedPipelineGateCallback } from "../../../../agent/pipeline/gate-keyboard.js";
 import type { McpToolTap } from "../../../../mcp/tool-keyboard.js";
 import type { RolledBack } from "../../../../skills/deploy/rollback-deploy.js";
 import type { DraftCardTap } from "../../../../skills/draft/draft-keyboard.js";
@@ -68,78 +66,6 @@ export async function handlePlanCallback(
     };
   }
   return { editText: "❌ Plan cancelled.", toast: "Cancelled" };
-}
-
-export interface PipelineGateCallbackOutcome {
-  editText: string;
-  toast: string;
-  /**
-   * Whether the keyboard should go. Yes unless the tapper was rejected: a
-   * rejected tap must not take the buttons away from whoever can use them,
-   * while every other outcome (sent, already resolved, run gone, pipelines
-   * disabled) leaves buttons that can never do anything again.
-   */
-  clearKeyboard: boolean;
-}
-
-/**
- * Pure handler for Approve / Cancel taps on a pipeline gate keyboard.
- * Identity, the gate token and the parked-gate check live in
- * `transport.pipelines`; this only renders what the adapter writes back over
- * the keyboard. The text says the decision was sent, not that it won: a tap
- * can still lose to the gate's own timeout, and the resolver reports that.
- */
-export async function handlePipelineGateCallback(
-  transport: Transport,
-  parsed: ParsedPipelineGateCallback,
-  tapperPlatformHandle: string,
-): Promise<PipelineGateCallbackOutcome> {
-  const res = await transport.pipelines.resolveGate(parsed, tapperPlatformHandle);
-  if (res.isErr()) {
-    return {
-      editText: errorMessage(res.error),
-      toast: errorMessage(res.error),
-      clearKeyboard: res.error.code !== "identity_rejected",
-    };
-  }
-  const { pipelineName, stageId } = res.value;
-  return parsed.action === "approve"
-    ? {
-        editText: `✅ Approval sent for checkpoint "${stageId}" of pipeline "${pipelineName}".`,
-        toast: "Approved",
-        clearKeyboard: true,
-      }
-    : {
-        editText: `❌ Cancellation sent for checkpoint "${stageId}" of pipeline "${pipelineName}".`,
-        toast: "Cancelling",
-        clearKeyboard: true,
-      };
-}
-
-export interface PipelineActivationTapOutcome {
-  /** The toast and, once the button is spent, the message under the preview. */
-  text: string;
-  /** Whether the button should go: not for a rejected tapper, who isn't the one it is for. */
-  clearKeyboard: boolean;
-}
-
-/** Pure handler for a tap on the Activate button; `transport.pipelines` checks it. */
-export async function handlePipelineActivationTap(
-  transport: Transport,
-  tap: PipelineActivationTap,
-  tapperPlatformHandle: string,
-): Promise<PipelineActivationTapOutcome> {
-  const res = await transport.pipelines.activate(tap, tapperPlatformHandle);
-  return res.match(
-    ({ name, version }) => ({
-      text: `✅ Pipeline "${name}" version ${version} is active.`,
-      clearKeyboard: true,
-    }),
-    (error) => ({
-      text: errorMessage(error),
-      clearKeyboard: error.code !== "identity_rejected",
-    }),
-  );
 }
 
 export interface SkillsDeployCallbackOutcome {

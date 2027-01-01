@@ -1,3 +1,4 @@
+import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
 /**
  * Transport: the session timing every channel shares, the channel adapters,
  * the delivery router, the web UI's Transport, and the boundary hold's
@@ -80,6 +81,12 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
+    questions: pipelineQuestions({
+      runInTx: core.runInTx,
+      publisher: wiring.publisher,
+      runStore: core.pipelineRunStore,
+      store: core.pipelineStore,
+    }),
     publisher: wiring.publisher,
     owedEvents: core.owedEventStore,
     owedRelay: wiring.owedRelay,
@@ -98,8 +105,6 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     publisher: wiring.publisher,
     webStream: webStreamRegistry,
     codingStreamingRegistry: wiring.codingStreamingRegistry,
-    pipelineRunStore: core.pipelineRunStore,
-    pipelineStore: core.pipelineStore,
     boundary: {
       promptTimeoutMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 1000,
       minUserTurns: env.BOUNDARY_PROMPT_MIN_USER_TURNS,

@@ -4,7 +4,6 @@ import {
   encodePipelineGateCallback,
   gateToken,
   namesCurrentGate,
-  PIPELINE_GATE_CALLBACK_REGEX,
   parsePipelineGateCallback,
 } from "./gate-keyboard.js";
 
@@ -86,7 +85,6 @@ describe("pipeline gate keyboard", () => {
       action: "cancel",
       token: TOKEN,
     });
-    expect(PIPELINE_GATE_CALLBACK_REGEX.test(`pipe:${RUN_ID}:cancel:${TOKEN}`)).toBe(true);
   });
 
   it.each([
@@ -99,6 +97,5 @@ describe("pipeline gate keyboard", () => {
     ["trailing data", `pipe:${RUN_ID}:approve:${TOKEN}:extra`],
   ])("rejects %s", (_label, data) => {
     expect(parsePipelineGateCallback(data)).toBeNull();
-    expect(PIPELINE_GATE_CALLBACK_REGEX.test(data)).toBe(false);
   });
 });

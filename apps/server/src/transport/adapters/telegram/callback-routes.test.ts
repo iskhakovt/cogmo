@@ -1,8 +1,7 @@
 import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
-import { PIPELINE_ACTIVATION_CALLBACK_REGEX } from "../../../agent/pipeline/activation-request.js";
-import { PIPELINE_GATE_CALLBACK_REGEX } from "../../../agent/pipeline/gate-keyboard.js";
+import type { QuestionOutcome } from "../../../agent/question.js";
 import { buildMcpToolKeyboard, MCP_TOOL_CALLBACK_REGEX } from "../../../mcp/tool-keyboard.js";
 import { DRAFT_CARD_CALLBACK_REGEX } from "../../../skills/draft/draft-keyboard.js";
 import { SKILLS_DEPLOY_CALLBACK_REGEX } from "../../../skills/skills-keyboard.js";
@@ -20,7 +19,7 @@ describe("registerCallbackQueries", () => {
   });
 
   // Inline-keyboard callbackQuery handlers are wired with one regex per
-  // keyboard (plan / pipeline gate / skill deploy). The pure handler logic
+  // keyboard (plan / skill deploy), and every other button by one last route. The pure handler logic
   // lives in commands/keyboard-callbacks.ts and is tested there; this block exercises the
   // adapter-side wiring — does the registered handler dispatch to the right
   // transport call, edit the original message, send the toast, and (where
@@ -259,86 +258,44 @@ describe("registerCallbackQueries", () => {
       },
     );
 
-    it("pipeline gate: approve → pipelines.resolveGate with the token, edit clears keyboard, answers toast", async () => {
+    it.each([
+      ["a gate's", `pipe2:${TASK_ID}:approve:0a1b2c3d`],
+      ["a gate's in the slug form", `pipe:${TASK_ID}:cancel:0a1b2c3d`],
+      ["an activation's", `pipeact:${TASK_ID}:0123456789abcdef`],
+      ["one no feature reads", "gone:1"],
+    ])("hands a button to whoever asked: %s", async (_what, data) => {
       const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`pipe2:${TASK_ID}:approve:0a1b2c3d`);
+      const ctx = makeCallbackCtx(data);
 
-      const handler = handlers.get(`callbackQuery:${PIPELINE_GATE_CALLBACK_REGEX.source}`);
-      await handler(ctx);
+      await handlers.get("on:callback_query:data")(ctx);
 
-      expect(transport.pipelines.resolveGate).toHaveBeenCalledWith(
-        { form: "index", runId: TASK_ID, action: "approve", token: "0a1b2c3d" },
-        "111",
-      );
-      expect(ctx.editMessageText).toHaveBeenCalledWith(
-        '✅ Approval sent for checkpoint "approve" of pipeline "issue-to-pr".',
-        { reply_markup: { inline_keyboard: [] } },
-      );
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
+      expect(transport.questions.answer).toHaveBeenCalledExactlyOnceWith(data, "111");
     });
 
-    it("pipeline activation: a tap activates the version, takes the button away and says so", async () => {
+    it.each<[QuestionOutcome["question"], { edit?: string; clears: boolean; reply?: string }]>([
+      [{ kind: "keep" }, { clears: false }],
+      [
+        { kind: "replace", text: "Sent." },
+        { edit: "Sent.", clears: false },
+      ],
+      [
+        { kind: "follow", text: "Active." },
+        { clears: true, reply: "Active." },
+      ],
+    ])("shows an answer: %o", async (question, shown) => {
       const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`pipeact:${TASK_ID}:0123456789abcdef`);
+      vi.mocked(transport.questions.answer).mockResolvedValue({ toast: "Toast", question });
+      const ctx = makeCallbackCtx("pipe2:x");
 
-      await handlers.get(`callbackQuery:${PIPELINE_ACTIVATION_CALLBACK_REGEX.source}`)(ctx);
+      await handlers.get("on:callback_query:data")(ctx);
 
-      expect(transport.pipelines.activate).toHaveBeenCalledWith(
-        { definitionId: TASK_ID, token: "0123456789abcdef" },
-        "111",
+      const cleared = { reply_markup: { inline_keyboard: [] } };
+      expect(ctx.editMessageText.mock.calls).toEqual(
+        shown.edit === undefined ? [] : [[shown.edit, cleared]],
       );
-      const text = '✅ Pipeline "issue-to-pr" version 1 is active.';
-      expect(ctx.editMessageReplyMarkup).toHaveBeenCalledWith({
-        reply_markup: { inline_keyboard: [] },
-      });
-      expect(ctx.reply).toHaveBeenCalledWith(text);
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text });
-    });
-
-    it("pipeline activation: a rejected tapper leaves the button", async () => {
-      const { transport } = await createAdapter();
-      vi.mocked(transport.pipelines.activate).mockResolvedValue(err({ code: "identity_rejected" }));
-      const ctx = makeCallbackCtx(`pipeact:${TASK_ID}:0123456789abcdef`);
-
-      await handlers.get(`callbackQuery:${PIPELINE_ACTIVATION_CALLBACK_REGEX.source}`)(ctx);
-
-      expect(ctx.editMessageReplyMarkup).not.toHaveBeenCalled();
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({
-        text: "You're not authorized on this bot.",
-      });
-    });
-
-    it("pipeline gate: a rejected tap answers with a toast and leaves the keyboard", async () => {
-      const { transport } = await createAdapter({
-        pipelines: {
-          resolveGate: vi.fn().mockResolvedValue(err({ code: "identity_rejected" })),
-          activate: vi.fn(),
-        },
-      });
-      const ctx = makeCallbackCtx(`pipe2:${TASK_ID}:approve:0a1b2c3d`);
-
-      const handler = handlers.get(`callbackQuery:${PIPELINE_GATE_CALLBACK_REGEX.source}`);
-      await handler(ctx);
-
-      expect(transport.pipelines.resolveGate).toHaveBeenCalled();
-      expect(ctx.editMessageText).not.toHaveBeenCalled();
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({
-        text: "You're not authorized on this bot.",
-      });
-    });
-
-    it("pipeline gate: cancel from a slug-form button → pipelines.resolveGate with its form", async () => {
-      const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`pipe:${TASK_ID}:cancel:0a1b2c3d`);
-
-      const handler = handlers.get(`callbackQuery:${PIPELINE_GATE_CALLBACK_REGEX.source}`);
-      await handler(ctx);
-
-      expect(transport.pipelines.resolveGate).toHaveBeenCalledWith(
-        { form: "slug", runId: TASK_ID, action: "cancel", token: "0a1b2c3d" },
-        "111",
-      );
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Cancelling" });
+      expect(ctx.editMessageReplyMarkup.mock.calls).toEqual(shown.clears ? [[cleared]] : []);
+      expect(ctx.reply.mock.calls).toEqual(shown.reply === undefined ? [] : [[shown.reply]]);
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledExactlyOnceWith({ text: "Toast" });
     });
 
     it("missing callbackQuery.data exits early without dispatching", async () => {
