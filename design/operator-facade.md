@@ -87,7 +87,7 @@ Everything address-keyed stays here. The operator-side methods that take an addr
 ```typescript
 interface Operator {
   conversations: { list, getMessages, summary, setAlias, setProfile, repair, compact, setVoiceMode };
-  profiles; profileClasses; compartments; models; repos; coding; pipelines; skills; scheduling; mcp; evolution;
+  profiles; profileClasses; compartments; models; repos; coding; skills; scheduling; mcp; evolution;
   skillDrafts;                     // added since the plan
 }
 ```
@@ -101,12 +101,12 @@ type OperatorError =
   | { code: "conversation_not_found" } | { code: "profile_not_found" } | { code: "access_denied"; reason }   // shared with TransportError
   | { code: "alias_taken" } | { code: "operation_not_permitted" }                                           // operator-only today (setAlias, coding)
   | { code: "invalid_id"; field: string }                                   // any id argument that is not a UUID, before the first query
-  | { code: "feature_disabled"; feature: OperatorFeature }                   // replaces repos/sandbox/skills/pipelines/mcp `*_disabled`
+  | { code: "feature_disabled"; feature: OperatorFeature }                   // replaces repos/sandbox/skills/mcp `*_disabled`
   | … every other current TransportError code except session_not_found, session_closed and identity_rejected …
 ```
 
 - The shared set is derived from the emitters, not chosen: `profile_not_found` is raised by `chats.*` and `getCurrent` on the transport side and by `profiles.*` on the operator side; `alias_taken` and `operation_not_permitted` are raised only by operator-side code.
-- `identity_rejected` leaves the operator side: a `Principal` is the proof. The coding and pipelines ownership checks that return it today return `task_not_found` / `pipeline_run_not_found` instead, the same collapse the other namespaces use; this is a `data.code` change and lands in slice 2 with the Telegram renderers (`keyboard-callbacks.ts`, `profile-dialog.ts`) that print it. A tap refused for its identity leaves the gate's buttons in place today, and `pipeline_run_not_found` clears them, so the renderer has to keep telling the two apart or a stranger's tap removes the owner's buttons.
+- `identity_rejected` leaves the operator side: a `Principal` is the proof. The coding ownership check that returns it today returns `task_not_found` instead, the same collapse the other namespaces use; this is a `data.code` change and lands in slice 2 with the Telegram renderers (`keyboard-callbacks.ts`, `profile-dialog.ts`) that print it.
 - `schedule_id_malformed` is replaced by `invalid_id`. `evolution_unavailable`, `compaction_unavailable` become `feature_disabled`; `github_identity_unavailable` stays (it is a runtime condition, not a feature switch).
 - One union, mirrored in `packages/contracts` through the existing parity assert. The Telegram error renderers (`commands/reply.ts`, `repo-dialog.ts`) change in the same PR as the codes.
 
@@ -116,14 +116,13 @@ type OperatorError =
 interface OperatorFeatures {
   coding?: { codingStore; secretsStore; reposDir };      // also serves `repos`
   skills?: { skillRunner; skillStore; skillDraftStore };
-  pipelines?: { pipelineRunStore };
   mcp?: { mcpRegistry };
   evolution?: { triggerReflection };
   compaction?: { compactConversation };
 }
 ```
 
-`createOperator(core, features)` reads the bag once. For `coding`, `skills`, `pipelines` and `mcp` an absent feature yields a namespace stub: every `Result`-returning method returns `feature_disabled`; `mcp.toolBudget` becomes `Result`-returning in slice 2, and `summary.mcp` keeps its explicit `null` for "not wired". `evolution` and `compaction` gate one method each (`triggerReflection`, `compact`): the evolution read methods stay available without a reflection trigger, as today, and `compact` lives on a namespace whose other methods need no feature. Core deps (`runInTx`, `agentStore`, `transportStore`, the `EventPublisher`, the owed-event store and its relay) are required. `Transport` keeps `sessionReceive`, `idleTimeoutMs`, `defaultProfileId`, `attachments` as its own config; nothing optional remains on it.
+`createOperator(core, features)` reads the bag once. For `coding`, `skills` and `mcp` an absent feature yields a namespace stub: every `Result`-returning method returns `feature_disabled`; `mcp.toolBudget` becomes `Result`-returning in slice 2, and `summary.mcp` keeps its explicit `null` for "not wired". `evolution` and `compaction` gate one method each (`triggerReflection`, `compact`): the evolution read methods stay available without a reflection trigger, as today, and `compact` lives on a namespace whose other methods need no feature. Core deps (`runInTx`, `agentStore`, `transportStore`, the `EventPublisher`, the owed-event store and its relay) are required. `Transport` keeps `sessionReceive`, `idleTimeoutMs`, `defaultProfileId`, `attachments` as its own config; nothing optional remains on it.
 
 ### Namespace rule `[proposed]`
 
@@ -156,7 +155,7 @@ A namespace method validates its id arguments (`invalid_id`), calls one use case
 11. **`adapters.md` states a rule that is already untrue** (`adapters never see user ids`): adapters receive a `CodingStore` (through `codingProgress`) and profile DTOs with `userId`. The rewrite narrows it to what the branded `Principal` guarantees and names the remaining exposure as follow-up.
 12. **Test factories.** `mockTransport*` is used across the adapter and namespace tests. The factory gets an `Operator` twin; the churn lands with the signature change (slice 2), not the split.
 13. **Identity resolution honours a wildcard row on a `fixed` channel only** (`resolveIdentity`); an exact handle matches in every mode. A null handle is a wildcard in any mode, so a stray wildcard row can exist on another channel. `transport.identify` queries only the channel mode's row type, with a red-first test for the stray-wildcard case.
-14. **The event port.** What slice 1's pipelines row emits goes through `EventPublisher` (`src/temporal/event-publisher.ts`). Coding's plan approval and `conversations.repair`'s resume record an owed event in the transition's transaction instead ([owed-events.md](owed-events.md)).
+14. **The event port.** What a use case emits goes through `EventPublisher` (`src/temporal/event-publisher.ts`). Coding's plan approval and `conversations.repair`'s resume record an owed event in the transition's transaction instead ([owed-events.md](owed-events.md)).
 
 ## Migration plan
 
@@ -174,7 +173,6 @@ No interface change. Each PR hoists one namespace's methods into `(deps, args)` 
 | `profiles` | `agent/profile/{create,update,delete,set-class}-profile.ts`; `agent/conversation/clear-cooldown.ts` | Gap 7; the clear use case is shared with `conversations`. `delete`'s count-then-delete lives in the store and is a separate fix, not this plan. |
 | `conversations` | `agent/conversation/{summarize-conversation-state,set-alias,set-profile,repair-conversation,set-voice-mode,compact-conversation-for-user}.ts` | Gap 8; `setProfile`/`repair` reuse `clear-cooldown`. `compactionFailureReason` moves as is. |
 | `coding` | `agent/coding/approve-plan.ts`; the cancel is built (`cancel-coding-task.ts`) | Ownership + conditional transition; the approval's event stays owed in the transition's transaction. Keeps returning `identity_rejected` until slice 2 swaps it. |
-| `pipelines` | `agent/pipeline/resolve-gate-for-user.ts` | Gate-token check + emit through `EventPublisher`. Returns `identity_rejected` until slice 2, as `coding` does. |
 | `scheduling` | `agent/scheduling/{list,remove,…}-scheduled-task.ts` | Ownership and the id guard move; the guard becomes the shared `invalid_id` in slice 2. |
 | `evolution`, `compartments` | `agent/evolution/*`, `agent/core-memory/*` | `trigger-reflection.ts` and `find-unknown-compartment.ts` are built; the reads are store-direct. |
 | `skills`, `mcp` | `approveDeploy`, `denyDeploy` and `enableSkill` (`skills/deploy/{approve,deny,activation}.ts`) already exist behind the runner; `mcp/parse-server-config.ts` | Only the MCP config parse is logic; the registry already returns `Result`s, so the `mcp` namespace mostly loses its disabled checks. |
