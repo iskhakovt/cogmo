@@ -198,5 +198,5 @@ Still one facade. `principal.ts` with the class and `resolvePrincipal` (`ownerPr
 
 - **Scope creep in slice 1.** Each PR hoists one namespace and changes behaviour only where the table says. A store-level fix (`profiles.delete`) is a separate PR.
 - **Contract break for the SPA and Telegram renderers.** `feature_disabled`, `invalid_id` and the rename change `data.code` values the Telegram renderers match on and the SPA prints. Each lands with its consumers in the same PR; the parity assert catches a missed mirror.
-- **Idempotent emits.** The owed event of `/repair`'s resume is made outside any workflow and must keep their event names and idempotency ids; a unit assertion on the sent event's name and `id` is the gate.
+- **Idempotent emits.** The owed event of `/repair`'s resume is made outside any workflow and must keep its event name and idempotency id; a unit assertion on the sent event's name and `id` is the gate.
 - **A half-moved tree.** Slice 3 is a large mechanical diff and is one PR, opened and merged the same day.
