@@ -16,6 +16,10 @@ const PLAN = {
     { label: "✏️ Revise", code: "plan2:t-1:revise" },
   ],
 };
+const OTHER = {
+  text: "The other plan",
+  buttons: [{ label: "❌ Cancel", code: "plan2:t-2:cancel" }],
+};
 const button = (name: string) => page.getByRole("button", { name });
 
 beforeEach(() => {
@@ -54,6 +58,40 @@ describe("Questions", () => {
       .toHaveTextContent("Plan revised. What should change?");
     await expect.element(button("✏️ Revise")).not.toBeInTheDocument();
     expect(answer.mock.calls).toEqual([[{ code: "plan2:t-1:revise" }]]);
+  });
+
+  it.each([
+    ["fails", () => Promise.reject(new Error("503"))],
+    ["hangs", () => new Promise(() => {})],
+    ["still lists it", () => Promise.resolve([PLAN, OTHER])],
+  ])("drops the answered question, and no other, when the read after it %s", async (_how, next) => {
+    waiting.mockResolvedValue([PLAN, OTHER]);
+    answer.mockImplementation(async () => {
+      waiting.mockImplementation(next);
+      return { toast: "Approved", question: { kind: "replace", text: "Plan approved." } };
+    });
+    await render(<Questions conversationId="c-1" />);
+
+    await button("✅ Approve").click();
+
+    await expect.element(page.getByText("Plan approved.")).toBeVisible();
+    await expect.element(button("✅ Approve")).not.toBeInTheDocument();
+    await expect.element(button("❌ Cancel")).toBeEnabled();
+  });
+
+  it("shows a read that comes back after the next one was sent", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const first = Promise.withResolvers<(typeof PLAN)[]>();
+      waiting.mockReturnValueOnce(first.promise).mockReturnValue(new Promise(() => {}));
+      await render(<Questions conversationId="c-1" />);
+      vi.advanceTimersByTime(10_000);
+      await expect.poll(() => waiting.mock.calls.length).toBe(2);
+      first.resolve([PLAN]);
+      await expect.element(button("✅ Approve")).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the question when the answer was refused or its request failed", async () => {

@@ -14,15 +14,20 @@ export function Questions({ conversationId }: { conversationId: string }) {
   const [waiting, setWaiting] = useState<readonly Question[]>([]);
   const [said, setSaid] = useState<string | null>(null);
   const [answering, setAnswering] = useState(false);
-  // Only the latest read counts: one sent before an answer may still list its question.
-  const latest = useRef(0);
+  // Decided here, so a read that still lists one doesn't offer it again.
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
+  const sent = useRef(0);
+  // A read counts unless a later one came back first.
+  const shown = useRef(0);
 
   const read = useCallback(async () => {
-    latest.current += 1;
-    const mine = latest.current;
+    sent.current += 1;
+    const mine = sent.current;
     try {
       const questions = await api.questions.waiting({ conversationId });
-      if (latest.current === mine) setWaiting(questions);
+      if (mine <= shown.current) return;
+      shown.current = mine;
+      setWaiting(questions);
     } catch {
       // The list stays as it is; the next read tries again.
     }
@@ -33,43 +38,48 @@ export function Questions({ conversationId }: { conversationId: string }) {
     const timer = setInterval(() => void read(), READ_EVERY_MS);
     return () => {
       clearInterval(timer);
-      latest.current += 1;
+      shown.current = sent.current;
     };
   }, [read]);
 
-  const answer = async (code: string) => {
+  const answer = async (question: Question, code: string) => {
     setAnswering(true);
     try {
-      setSaid(outcomeText(await api.questions.answer({ code })));
+      const outcome = await api.questions.answer({ code });
+      setSaid(outcomeText(outcome));
+      if (outcome.question.kind !== "keep") {
+        setAnswered((before) => new Set(before).add(keyOf(question)));
+      }
     } catch {
       setSaid(
         "⚠️ Couldn't tell whether your answer arrived. If the question is still here, answer again.",
       );
     }
-    await read();
     setAnswering(false);
+    void read();
   };
 
-  if (waiting.length === 0 && said === null) return null;
+  const open = waiting.filter((question) => !answered.has(keyOf(question)));
+  if (open.length === 0 && said === null) return null;
   return (
     <section
       aria-label="Waiting for your answer"
       className="flex max-h-[60%] flex-col border-t border-line"
     >
       <div className="flex flex-col gap-3 overflow-y-auto px-6 py-3 empty:hidden">
-        {waiting.map(({ text, buttons }) => (
+        {open.map((question) => (
           <article
-            key={buttons.map(({ code }) => code).join()}
+            key={keyOf(question)}
             className="rounded-lg border border-line bg-surface px-3.5 py-2.5 text-ink"
           >
-            <p className="whitespace-pre-wrap break-words leading-relaxed">{text}</p>
+            <p className="whitespace-pre-wrap break-words leading-relaxed">{question.text}</p>
             <div className="mt-2.5 flex flex-wrap gap-2">
-              {buttons.map(({ label, code }) => (
+              {question.buttons.map(({ label, code }) => (
                 <button
                   key={code}
                   type="button"
                   disabled={answering}
-                  onClick={() => void answer(code)}
+                  onClick={() => void answer(question, code)}
                   className="rounded border border-line bg-bg px-3 py-1.5 text-sm font-medium disabled:opacity-50"
                 >
                   {label}
@@ -84,6 +94,11 @@ export function Questions({ conversationId }: { conversationId: string }) {
       </p>
     </section>
   );
+}
+
+/** A question's codes name what is asked, and no other question has them. */
+function keyOf({ buttons }: Question): string {
+  return buttons.map(({ code }) => code).join();
 }
 
 /** What the answer did, in the words a chat shows in the question's place. */
