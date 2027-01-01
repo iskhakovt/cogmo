@@ -209,7 +209,7 @@ every non-terminal status → failed, cancelled
 | a run's live status → `failed` | the activity that failed, or `recordRunFailure` (`failTaskIfOwned`) | `task-failed-<taskId>` owed in the same transaction |
 | a live or pending status → `failed` | `reconcileCodingRun` ([The lane's report](#the-lanes-report)) | the reported run's exact token, or its trigger's exact pending state |
 | a non-terminal status → `failed` | the coding re-arm ([Cutover re-arm](#cutover-re-arm)) | not terminal |
-| a non-terminal status → `cancelled` | Cancel or Revise at the plan, `cogmo coding cancel`, a draft's Abandon (`cancelTaskIfActive`) | not terminal; at the plan, `plan_approved_at` null |
+| a non-terminal status → `cancelled` | Cancel or Revise at the plan, `cogmo coding cancel`, a draft's Abandon (`cancelTaskIfActive`) | not terminal; at the plan, `awaiting_approval` with `plan_approved_at` null |
 
 #### Per-state data `[confirmed]`
 

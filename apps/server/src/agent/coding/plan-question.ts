@@ -121,6 +121,9 @@ function refused(taskId: string, error: ApprovePlanError | DeclinePlanError): Qu
     .with({ kind: "not_pending" }, ({ status }) =>
       replacedBy(`This plan can't be approved (status: ${status}).`),
     )
+    .with({ kind: "not_waiting" }, ({ status }) =>
+      replacedBy(`This plan isn't waiting for an answer (status: ${status}).`),
+    )
     .with({ kind: "already_terminal" }, ({ status }) =>
       replacedBy(`Task already finished (status: ${status}).`),
     )

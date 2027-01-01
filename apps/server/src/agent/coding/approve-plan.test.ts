@@ -187,7 +187,7 @@ describe("approvePlan", () => {
     const early = await approvePlan(deps(), { taskId, userId: owner });
     expect(early._unsafeUnwrapErr()).toEqual({ kind: "not_pending", status: "planning" });
 
-    expectOk(await declinePlan(deps(), { taskId, userId: owner, reason: "user_cancelled" }));
+    await tx((trx) => codingStore.cancelTaskIfActive(trx, taskId, "user_cancelled"));
     const late = await approvePlan(deps(), { taskId, userId: owner });
     expect(late._unsafeUnwrapErr()).toEqual({ kind: "not_pending", status: "cancelled" });
     expect(await owed()).toEqual([]);
@@ -215,6 +215,18 @@ describe("declinePlan", () => {
     expectOk(await declinePlan(deps(), { taskId, userId: owner, reason }));
     expect(await taskRow(taskId)).toMatchObject({ status: "cancelled", failureReason: reason });
   });
+
+  it.each(["chat", "page"] as const)(
+    "ends no task before its plan waits for an answer, from the %s",
+    async (from) => {
+      const taskId = await plannedTask({ triggerSource: "user", parked: false });
+      for (const reason of ["user_requested_revisions", "user_cancelled"] as const) {
+        const early = await declinePlan(deps(from), { taskId, userId: owner, reason });
+        expect(early._unsafeUnwrapErr()).toEqual({ kind: "not_waiting", status: "planning" });
+      }
+      expect((await taskRow(taskId)).status).toBe("planning");
+    },
+  );
 
   it("leaves a task whose plan is approved to run", async () => {
     const taskId = await plannedTask({ triggerSource: "user", parked: true });

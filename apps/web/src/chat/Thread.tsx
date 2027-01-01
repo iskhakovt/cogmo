@@ -77,7 +77,7 @@ export function Thread({ conversationId }: { conversationId: string }) {
         </ThreadPrimitive.Empty>
         <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
       </ThreadPrimitive.Viewport>
-      <Questions conversationId={conversationId} />
+      <Questions key={conversationId} conversationId={conversationId} />
       <ComposerPrimitive.Root className="flex gap-2 border-t border-line bg-sunk px-6 py-3">
         <ComposerPrimitive.Input
           className="max-h-48 min-h-[2.5rem] flex-1 resize-none rounded border border-line bg-bg px-3 py-2 text-sm text-ink outline-none focus:border-accent"
