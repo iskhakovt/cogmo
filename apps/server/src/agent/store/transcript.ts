@@ -1046,16 +1046,19 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     tx: Transaction,
     { messageId, ids }: { messageId: string; ids: ReadonlyArray<string> },
   ): Promise<void> {
-    await tx
-      .update(skillRunMessages)
-      .set({ shownMessageId: messageId })
-      .where(
-        and(
-          inArray(skillRunMessages.id, [...ids]),
-          inArray(skillRunMessages.status, ["sent", "failed"]),
-          isNull(skillRunMessages.shownMessageId),
-        ),
-      );
+    // A statement takes at most 65,535 parameters, and nothing bounds the backlog.
+    for (const batch of R.chunk(ids, 10_000)) {
+      await tx
+        .update(skillRunMessages)
+        .set({ shownMessageId: messageId })
+        .where(
+          and(
+            inArray(skillRunMessages.id, batch),
+            inArray(skillRunMessages.status, ["sent", "failed"]),
+            isNull(skillRunMessages.shownMessageId),
+          ),
+        );
+    }
   }
 
   async listSkillResults(

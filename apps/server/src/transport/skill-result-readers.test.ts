@@ -7,11 +7,14 @@
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { loadUnshownSkillResults } from "../agent/conversation/load-unshown-skill-results.js";
 import { prepareTurn } from "../agent/handle-message/prepare-turn.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import { profiles } from "../agent/store/schema.js";
 import { SKILL_RESULTS_HEADER, SKILL_RESULTS_SHOWN } from "../agent/turn-context.js";
 import type { Database, Transactor } from "../db/index.js";
+import type { SkillRunMessageOutcome } from "../skills/store/run-messages.js";
+import { skillRunMessages } from "../skills/store/schema.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import { seedUser, TEST_MODEL } from "../test/agent-store-fixtures.js";
@@ -28,6 +31,7 @@ import {
 import { createConversations } from "./namespaces/conversations.js";
 
 const RESULT = "the rate is 1.09";
+const SENT: SkillRunMessageOutcome = { status: "sent" };
 
 let db: Database;
 let tx: Transactor;
@@ -77,21 +81,25 @@ async function setup() {
     mcpRegistry: undefined,
     compactConversation: undefined,
   });
+  let current = own;
   return {
     userId,
+    conversationId: prep.conversationId,
     own,
     other,
     profile,
-    place: (text: string, profileId: string) =>
+    place: (text: string, profileId: string, outcome: SkillRunMessageOutcome | null = SENT) =>
       seedSkillResult(tx, {
         userId,
         profileId,
         conversationId: prep.conversationId,
         text,
-        outcome: { status: "sent" },
+        outcome,
       }),
-    switchTo: async (profileId: string) =>
-      expectOk(await conversations.setProfile("handle", prep.conversationId, profileId)),
+    async switchTo(profileId: string) {
+      expectOk(await conversations.setProfile("handle", prep.conversationId, profileId));
+      current = profileId;
+    },
     /** The context the conversation's next turn leads with; the turn is answered. */
     async nextTurn(): Promise<string> {
       const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question");
@@ -100,7 +108,8 @@ async function setup() {
       const context = await tx((trx) =>
         store.getTurnContext(trx, expectDefined(turn.userMessageId, "user row")),
       );
-      await completeWithReply(tx, prep, turnId, "the reply");
+      const stamp = { ...prep.stamp, profileId: current };
+      await completeWithReply(tx, { ...prep, stamp }, turnId, "the reply");
       return expectDefined(context, "turn context").rendered;
     },
   };
@@ -164,6 +173,32 @@ describe("a scheduled skill's result", () => {
 
     await switchTo(own);
     expect(await nextTurn()).toContain(RESULT);
+  });
+
+  it("is judged by the rules in force when it is read", async () => {
+    const { userId, conversationId, own, other, place } = await setup();
+    await tx((trx) => store.setProfileClassRestricted(trx, userId, "sealed", false));
+    const id = await place(RESULT, own, null);
+    // The class closes, and then the send ends, as soon as the read's first transaction has.
+    const closing: Transactor = async (cb) => {
+      const read = await tx(cb);
+      await tx((trx) => store.setProfileClassRestricted(trx, userId, "sealed", true));
+      await db.update(skillRunMessages).set(SENT).where(eq(skillRunMessages.id, id));
+      return read;
+    };
+
+    const unshown = await loadUnshownSkillResults(
+      { runInTx: closing, agentStore: store },
+      {
+        conversationId,
+        userId,
+        turnRowId: id,
+        profileId: other,
+        profile: await tx((trx) => store.getProfile(trx, other)),
+      },
+    );
+
+    expect(unshown).toEqual({ latest: [], older: [] });
   });
 
   it("of a private profile is told to that profile alone", async () => {

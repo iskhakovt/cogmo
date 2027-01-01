@@ -25,8 +25,9 @@ export async function loadUnshownSkillResults(
   },
 ): Promise<UnshownSkillResults> {
   const { conversationId, userId, turnRowId, profileId, profile } = args;
-  const { readers, classes } = await loadReaders(deps, userId, profile);
   return deps.runInTx(async (tx) => {
+    // In the results' snapshot, so none is judged by rules older than it.
+    const { readers, classes } = await loadReaders(tx, deps, userId, profile);
     const unshown = await deps.agentStore.listUnshownSkillResults(tx, {
       conversationId,
       turnRowId,
