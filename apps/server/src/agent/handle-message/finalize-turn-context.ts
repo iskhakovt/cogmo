@@ -23,7 +23,7 @@ import {
   replaceTurnContext,
   shownMemories,
   type TurnContextAuthority,
-  type UnshownSkillResults,
+  type TurnNotices,
 } from "../turn-context.js";
 import type { TurnRecall } from "./assemble-turn-context.js";
 import type { TurnSystemPromptArgs } from "./freeze-turn-inputs.js";
@@ -55,8 +55,8 @@ export interface FinalizeTurnContextArgs {
   voiceMode: boolean;
   authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
-  /** The results the provisional turn context told of. */
-  skillResults: UnshownSkillResults;
+  /** The notices the provisional turn context told of. */
+  notices: TurnNotices;
   timezone: string;
   turnLogger: Logger;
 }
@@ -133,7 +133,7 @@ export async function finalizeTurnContext(
         ...(args.recall.unavailable && { recallUnavailable: true }),
       },
       coreMemoryUpdates: { scope: args.coreMemoryScope, blocks: announced },
-      skillResults: args.skillResults,
+      notices: args.notices,
     },
   );
 

@@ -106,11 +106,13 @@ describe("buildTurnService", () => {
     async ({ row, loaded, now, origin }) => {
       const { deps, agentStore, profile } = await harness();
       const begun = { ...profile, profileClass: loaded };
+      const features = vi.fn((_: TurnAccess) => ({}));
       vi.mocked(agentStore.getProfile).mockResolvedValue(begun);
       const service = await buildTurnService(deps, {
         userId: "user-7",
         profile: begun,
         ...noNamespaces,
+        features,
         userMessageId: row === undefined ? null : "message-1",
       });
       if (row !== undefined) {
@@ -125,6 +127,9 @@ describe("buildTurnService", () => {
         "the staged row",
       );
       expect(staged.origin.kind).toBe(origin);
+      // What a feature writes in its words, a coding task among them, is recorded under the same.
+      const [access] = expectDefined(features.mock.calls[0], "the features' call");
+      expect((await access.spokenOrigin(FAKE_TX)).kind).toBe(origin);
     },
   );
 

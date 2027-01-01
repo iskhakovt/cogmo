@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore, CodingTaskRow } from "../agent/coding/store/index.js";
 import type { CodingTaskFailureNoticeData } from "../temporal/events.js";
-import { codingTaskRow } from "../test/coding-fixtures.js";
+import { codingRepoRow, codingTaskRow } from "../test/coding-fixtures.js";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
 import { fakeNoticeStore } from "../test/notice-store.js";
 import { captureLogLines } from "../test/telegram/harness.js";
@@ -33,18 +33,20 @@ function setup(
   const transportStore = mockTransportStore({
     getActiveSessionsForConversation: vi.fn().mockResolvedValue(sessions),
   });
-  const codingStore = mock<Pick<CodingStore, "getTask">>();
+  const codingStore = mock<Pick<CodingStore, "getTask" | "getRepoById">>();
   codingStore.getTask.mockResolvedValue(row);
+  codingStore.getRepoById.mockResolvedValue(codingRepoRow({ name: "skills" }));
+  const agentStore = fakeNoticeStore();
   const channelActions = mock<ChannelActions>();
   channelActions.perform.mockResolvedValue(POSTED);
   const activities = createCodingFailureNoticeActivities({
     runInTx: fakeRunInTx,
-    agentStore: fakeNoticeStore(),
+    agentStore,
     transportStore,
     codingStore,
     channelActions,
   });
-  return { activities, transportStore, codingStore, channelActions };
+  return { activities, agentStore, transportStore, codingStore, channelActions };
 }
 
 afterEach(() => {
@@ -188,6 +190,29 @@ describe("postCodingFailureNotice", () => {
     );
     stuck.resolve(POSTED);
     await posts;
+  });
+
+  it("tells the agent of the task's failure, as of the task's profile and origin", async () => {
+    const { activities, agentStore } = setup([{ channelId: "tg", platformAddress: "42" }], {
+      ...ROW,
+      profileId: "p-1",
+      origin: "origin:unclassed",
+    });
+    const insert = vi.spyOn(agentStore, "insertNotice");
+
+    await activities.postCodingFailureNotice(NOTICE);
+
+    expect(insert).toHaveBeenCalledWith(
+      expect.anything(),
+      { kind: "coding_failure", key: `coding-failure:${TASK_ID}` },
+      expect.objectContaining({
+        about: {
+          subject: `skills, task ${TASK_ID}`,
+          profileId: "p-1",
+          origin: { kind: "unclassed" },
+        },
+      }),
+    );
   });
 
   it("posts once when the activity runs again after its result was lost", async () => {

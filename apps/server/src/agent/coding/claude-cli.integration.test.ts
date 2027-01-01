@@ -204,6 +204,8 @@ function makeTask(taskId: string): CodingTaskRow {
     id: taskId,
     repoId: repo.id,
     conversationId: null,
+    profileId: null,
+    origin: null,
     // Pointed at the planted greet.ts so the model has something concrete
     // to plan against — empty workspaces make the model bail without a plan.
     goal: "Read /workspace/greet.ts. Plan a single change: add a JSDoc comment to the greet function describing what it returns. Keep the plan to one short paragraph.",

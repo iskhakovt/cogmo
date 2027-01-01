@@ -16,7 +16,14 @@ export const noticeKind = pgEnum("notice_kind", [
   "turn",
 ]);
 
-export const noticeStatus = pgEnum("notice_status", ["sending", "sent", "failed", "skipped"]);
+export const noticeStatus = pgEnum("notice_status", [
+  "sending",
+  "sent",
+  "failed",
+  "skipped",
+  // For the agent alone: recorded with its conversation, never posted.
+  "unposted",
+]);
 
 export const noticeReason = pgEnum("notice_reason", [
   // `skipped`: never placed in a conversation.
@@ -44,15 +51,15 @@ export const notices = pgTable(
     reason: noticeReason("reason"),
     /** Null iff `skipped`, as `text` is (`chk_notices_placed`). */
     conversationId: uuid("conversation_id").references(() => conversations.id),
-    /** What was sent, without the channel's heading. */
+    /** What was sent, or an `unposted` one tells the agent, without the channel's heading. */
     text: text("text"),
-    /** The name the agent is told it is about, a skill's. Null where no agent is told, or on a `skipped` one. */
+    /** The name the agent is told it is about, a skill's or a coding task's. Null where no agent is told, or on a `skipped` one. */
     subject: text("subject"),
     /** The profile it was made for, null where `subject` is. */
     profileId: uuid("profile_id").references(() => profiles.id),
     /**
-     * Whose words `text` holds, as in `messages.origin`: the class `profile_id`
-     * had as it was written. NULL: unknown.
+     * Whose words `text` holds, as in `messages.origin`: a coding task's as it
+     * was delegated, else the class `profile_id` had as this was written. NULL: unknown.
      */
     origin: text("origin"),
     /** The user row whose turn context told the agent of it; null until one has. */
@@ -76,7 +83,7 @@ export const notices = pgTable(
     ),
     check(
       "chk_notices_shown",
-      sql`${t.shownMessageId} IS NULL OR ${t.status} IN ('sent', 'failed')`,
+      sql`${t.shownMessageId} IS NULL OR ${t.status} NOT IN ('sending', 'skipped')`,
     ),
   ],
 );

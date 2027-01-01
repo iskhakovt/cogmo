@@ -22,9 +22,10 @@ import { TURN_SOURCES } from "./turn-authority.js";
  * refused at preparation (design/agents.md → Turn Authority), absent on a row
  * written before the field. `recallUnavailable` is present when the turn's
  * auto-recall failed, or was skipped because recall is known to be down.
- * `skillResultIds` are the scheduled skills' results (`notices`) the
- * block shows, oldest first, absent when there were none; `olderSkillResults`
- * how many before them it only counts, absent when it shows them all.
+ * `skillResultIds` and `codingFailureIds` are the notices of each kind
+ * the block shows, oldest first, absent when there were none;
+ * `olderSkillResults` and `olderCodingFailures` how many before them it only
+ * counts, absent when it shows them all.
  */
 export const TurnContextSchema = z.object({
   recalledMemories: z.array(z.string()),
@@ -43,6 +44,8 @@ export const TurnContextSchema = z.object({
   recallUnavailable: z.literal(true).exactOptional(),
   skillResultIds: z.array(z.string()).nonempty().exactOptional(),
   olderSkillResults: z.number().int().positive().exactOptional(),
+  codingFailureIds: z.array(z.string()).nonempty().exactOptional(),
+  olderCodingFailures: z.number().int().positive().exactOptional(),
 });
 
 export type TurnContext = z.infer<typeof TurnContextSchema>;
@@ -67,23 +70,30 @@ export const RECALL_UNAVAILABLE =
   "Memory recall: unavailable for this message, so stored memories may exist that aren't shown here. " +
   "Don't take their absence as knowing nothing about the user.";
 
-/** A scheduled skill's result that Cogmo put in the conversation, for the agent to know of. */
-export interface SkillResult {
+/** A notice in the conversation (design/transport/notices.md), for the agent to know of. */
+export interface ToldNotice {
   id: string;
-  skillName: string;
-  /** What the user was sent, from outside. */
+  /** The skill's name, or the coding task's repo and id. */
+  subject: string;
+  /** What the user was sent, or what there is to know; from outside. */
   text: string;
-  /** False when Cogmo can't tell that a chat took it. */
-  delivered: boolean;
+  /** `failed` when Cogmo can't tell that a chat took it; `unposted` when it sent none. */
+  status: "sent" | "failed" | "unposted";
   createdAt: Date;
 }
 
-/** What a turn has to be told of. */
-export interface UnshownSkillResults {
-  /** The newest, {@link SKILL_RESULTS_SHOWN} at most, oldest first. */
-  latest: ReadonlyArray<SkillResult>;
+/** The notices of one kind a turn has to be told of. */
+export interface UnshownNotices {
+  /** The newest, {@link NOTICES_SHOWN} at most, oldest first. */
+  latest: ReadonlyArray<ToldNotice>;
   /** The ids of those before them, which the turn only counts. */
   older: ReadonlyArray<string>;
+}
+
+/** What a turn has to be told of. */
+export interface TurnNotices {
+  skillResults: UnshownNotices;
+  codingFailures: UnshownNotices;
 }
 
 /**
@@ -94,11 +104,16 @@ export const SKILL_RESULTS_HEADER =
   "Results of scheduled skills, which Cogmo put in this conversation by itself, oldest first. " +
   "The user may be answering one of them.";
 
-/** The results a turn shows, the newest; older ones are counted. */
-export const SKILL_RESULTS_SHOWN = 10;
+/** What leads the coding failures, explaining itself as {@link SKILL_RESULTS_HEADER} does. */
+export const CODING_FAILURES_HEADER =
+  "Coding tasks delegated from this conversation that have failed, oldest first. " +
+  "None of them is still running.";
 
-/** One result's text in the block. */
-export const SKILL_RESULT_CHARS = 4_000;
+/** The notices of a kind a turn shows, the newest; older ones are counted. */
+export const NOTICES_SHOWN = 10;
+
+/** One notice's text in the block. */
+export const NOTICE_CHARS = 4_000;
 
 /** The standing system-prompt section explaining the block, voice guidance included. */
 export const TURN_CONTEXT_GUIDANCE = `# Turn context
@@ -125,8 +140,8 @@ export interface TurnContextInput {
   context: TurnContext;
   /** The blocks `context.announcedCoreMemoryBlocks` names, with their content, in the turn's scope. */
   coreMemoryUpdates: CoreMemoryView;
-  /** The results no turn has shown; absent for a turn that isn't told of them. */
-  skillResults?: UnshownSkillResults;
+  /** The notices no turn has shown; absent for a turn that isn't told of them. */
+  notices?: TurnNotices;
 }
 
 /**
@@ -139,7 +154,7 @@ export function renderTurnContext({
   timezone,
   context,
   coreMemoryUpdates,
-  skillResults,
+  notices,
 }: TurnContextInput): string {
   const delivery = [
     `Reply modality: ${context.voiceMode ? "voice" : "text"}`,
@@ -162,26 +177,44 @@ export function renderTurnContext({
       : []),
     ...(context.recallUnavailable === true ? [RECALL_UNAVAILABLE] : []),
     ...(coreMemoryUpdates.blocks.length > 0 ? [formatCoreMemoryUpdates(coreMemoryUpdates)] : []),
-    ...(skillResults !== undefined && skillResults.latest.length > 0
-      ? [formatSkillResults(skillResults, timezone)]
-      : []),
+    ...(notices === undefined
+      ? []
+      : [
+          ...formatNotices(SKILL_RESULTS_HEADER, notices.skillResults, timezone),
+          ...formatNotices(CODING_FAILURES_HEADER, notices.codingFailures, timezone),
+        ]),
     delivery.join("\n"),
   ];
   return `<turn_context>\n${sections.join("\n\n")}\n</turn_context>\n\n`;
 }
 
-/** The newest results, each its own words in the envelope a tool result has, and a count of the rest. */
-function formatSkillResults({ latest, older }: UnshownSkillResults, timezone: string): string {
-  return [
-    SKILL_RESULTS_HEADER,
+/**
+ * The newest notices of a kind, each its own words in the envelope a tool
+ * result has, and a count of the rest; nothing when there are none.
+ */
+function formatNotices(
+  header: string,
+  { latest, older }: UnshownNotices,
+  timezone: string,
+): string[] {
+  if (latest.length === 0) return [];
+  const section = [
+    header,
     ...(older.length > 0 ? [`${older.length} earlier ones aren't shown here.`] : []),
     ...latest.map(
-      ({ skillName, text, delivered, createdAt }) =>
-        `${skillName}, ${formatTime(createdAt, timezone)}, ${
-          delivered ? "sent to the user" : "the user may not have received it"
-        }:\n${externalContent(fitTo(text, SKILL_RESULT_CHARS))}`,
+      ({ subject, text, status, createdAt }) =>
+        `${subject}, ${formatTime(createdAt, timezone)}, ${deliveryOf(status)}:\n${externalContent(fitTo(text, NOTICE_CHARS))}`,
     ),
-  ].join("\n");
+  ];
+  return [section.join("\n")];
+}
+
+function deliveryOf(status: ToldNotice["status"]): string {
+  return match(status)
+    .with("sent", () => "sent to the user")
+    .with("failed", () => "the user may not have received it")
+    .with("unposted", () => "not sent to the user, who may have seen it in the task's progress")
+    .exhaustive();
 }
 
 /** The line naming a turn the user didn't start and the tools it is refused; none for a user turn. */

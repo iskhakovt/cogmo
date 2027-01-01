@@ -396,8 +396,9 @@ export interface TranscriptStore {
 
   /**
    * When the conversation last moved: its newest message of any role or, when
-   * later, the newest scheduled skill's result in it, which the user may be
-   * about to answer. `undefined` when it has no messages, whatever results it holds.
+   * later, the newest notice in it that a chat was sent and the agent is
+   * told of, which the user may be about to answer. `undefined` when it has no
+   * messages, whatever notices it holds.
    */
   getLastMessageTime(tx: Transaction, conversationId: string): Promise<Date | undefined>;
 
@@ -978,7 +979,9 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .where(
         and(
           inArray(notices.conversationId, [...conversationIds]),
-          eq(notices.kind, "skill_result"),
+          // What the user reads as a message, and the next turn is told of.
+          inArray(notices.kind, ["skill_result", "coding_failure"]),
+          ne(notices.status, "unposted"),
         ),
       )
       .groupBy(notices.conversationId);

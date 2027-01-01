@@ -113,7 +113,7 @@ async function seedRepo(): Promise<CodingRepoRow> {
 }
 
 /** Real conversation (user → profile → conversation) for the task FK. */
-async function seedConversation(): Promise<string> {
+async function seedConversation(): Promise<{ conversationId: string; profileId: string }> {
   const user = await tx((trx) => agentStore.createUser(trx));
   const profile = await tx((trx) =>
     agentStore
@@ -129,7 +129,7 @@ async function seedConversation(): Promise<string> {
   const conv = await tx((trx) =>
     agentStore.createConversation(trx, { userId: user.id, profileId: profile.id, isPrivate: true }),
   );
-  return conv.id;
+  return { conversationId: conv.id, profileId: profile.id };
 }
 
 afterAll(async () => {
@@ -374,7 +374,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     // ── Setup ──────────────────────────────────────────────────────────
     await seedRepo();
 
-    const conversationId = await seedConversation();
+    const { conversationId, profileId } = await seedConversation();
     const ownerUserId = "user-owner";
 
     const { sandbox, createCalls, stopCalls, liveContainerDockerIds } = fakeSandbox();
@@ -386,7 +386,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     // the plan run is driven directly below.
     const service = createCodingService(
       { runInTx: tx, codingStore: store, owedEvents, relay, sandboxAvailable: true },
-      conversationId,
+      { conversationId, profileId, spokenOrigin: async () => ({ kind: "unclassed" }) },
     );
 
     const submitResult = await service.delegate({
@@ -583,7 +583,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
   it("approve from a different user is rejected; task stays awaiting_approval, no event emitted", async () => {
     const repo = await seedRepo();
 
-    const conversationId = await seedConversation();
+    const { conversationId } = await seedConversation();
     const task = await tx((trx) =>
       store.insertTask(trx, {
         repoId: repo.id,
@@ -693,7 +693,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     // Revise and Cancel end the task at `awaiting_approval`, after the plan
     // run has returned, so no stream event says the task ended.
     const repo = await seedRepo();
-    const conversationId = await seedConversation();
+    const { conversationId } = await seedConversation();
     const task = await tx((trx) =>
       store.insertTask(trx, {
         repoId: repo.id,

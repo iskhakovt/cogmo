@@ -24,6 +24,7 @@ function setup() {
     postNotice({ runInTx: fakeRunInTx, agentStore, transportStore, channelActions }, NOTICE, {
       conversationId: "conv-1",
       text: "the text",
+      about: null,
       actionFor: (platformAddress) => ({
         kind: "post_notice",
         platformAddress,

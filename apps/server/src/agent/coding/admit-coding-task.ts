@@ -15,6 +15,7 @@ import {
   refusedOf,
 } from "../../temporal/store/index.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import { fitFindings } from "./presubmit-findings.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow, InsertTaskParams } from "./store/index.js";
 import type { TaskSeed } from "./types.js";
@@ -34,7 +35,7 @@ interface SeedRequest {
 /** Who asks for the task, with the idempotency key a skill draft must bring. */
 type AdmitSource =
   | {
-      source: { kind: "user"; conversationId: string };
+      source: { kind: "user"; conversationId: string; profileId: string; origin: MemoryOrigin };
       idempotencyKey: string | undefined;
     }
   | {
@@ -116,14 +117,19 @@ export async function admitCodingTask(
 
 type SourceValues = Pick<
   InsertTaskParams,
-  "triggerSource" | "triggerRef" | "conversationId" | "seed"
+  "triggerSource" | "triggerRef" | "conversationId" | "profileId" | "origin" | "seed"
 >;
 
 /** The columns that say where a task came from. A draft's task has no conversation: the draft posts for it. */
 function sourceValues(source: AdmitSource["source"]): SourceValues {
   return match(source)
     .returnType<SourceValues>()
-    .with({ kind: "user" }, ({ conversationId }) => ({ triggerSource: "user", conversationId }))
+    .with({ kind: "user" }, ({ conversationId, profileId, origin }) => ({
+      triggerSource: "user",
+      conversationId,
+      profileId,
+      origin,
+    }))
     .with({ kind: "skill_draft" }, ({ draftId, seed }) => ({
       triggerSource: "skill_draft",
       triggerRef: draftId,

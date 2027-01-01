@@ -3,10 +3,9 @@ import { match } from "ts-pattern";
 import { extractText, isHarnessPrompt } from "../../llm/content.js";
 import type { TextBlock } from "../../llm/types.js";
 import { skillResultMessage } from "../../skills/skill-result-message.js";
-import type { ChatHistoryAttachment, ChatHistoryMessage } from "../store/index.js";
+import type { ChatHistoryAttachment, ChatHistoryMessage, PlacedResult } from "../store/index.js";
 import type { TurnRequest } from "../store/turns.js";
 import type { StoredContentBlock, StoredMessage } from "../stored-content.js";
-import type { SkillResult } from "../turn-context.js";
 
 /**
  * Project a conversation's stored messages onto the history a chat surface
@@ -80,7 +79,7 @@ function displayed(content: StoredMessage["content"]): {
  */
 export function withSkillResults(
   history: ReadonlyArray<ChatHistoryMessage>,
-  results: ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>,
+  results: ReadonlyArray<PlacedResult>,
 ): ChatHistoryMessage[] {
   const placed = results.map(
     (result): ChatHistoryMessage => ({

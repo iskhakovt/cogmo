@@ -4,7 +4,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { createCodingService } from "./service.js";
+import { createCodingService, type DelegatingTurn } from "./service.js";
 import { DrizzleCodingStore } from "./store/index.js";
 
 let db: Database;
@@ -22,6 +22,7 @@ beforeAll(async () => {
 // A real conversation per test for `coding_tasks.conversation_id`'s FK —
 // reset because afterEach truncates everything.
 let conversationId: string;
+let profileId: string;
 beforeEach(async () => {
   const user = await tx((trx) => agentStore.createUser(trx));
   const profile = await tx((trx) =>
@@ -39,6 +40,7 @@ beforeEach(async () => {
     agentStore.createConversation(trx, { userId: user.id, profileId: profile.id, isPrivate: true }),
   );
   conversationId = conv.id;
+  profileId = profile.id;
 });
 
 afterEach(async () => {
@@ -55,10 +57,19 @@ function fakeRelay() {
   return { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) };
 }
 
+/** The turn that delegates, holding words of the class `work`. */
+function turn(): DelegatingTurn {
+  return {
+    conversationId,
+    profileId,
+    spokenOrigin: async () => ({ kind: "class", name: "work" }),
+  };
+}
+
 function service(relay = fakeRelay(), sandboxAvailable = true) {
   return createCodingService(
     { runInTx: tx, codingStore: store, owedEvents, relay, sandboxAvailable },
-    conversationId,
+    turn(),
   );
 }
 
@@ -102,6 +113,15 @@ async function seedRepo(name = "cogmo", maxConcurrentTasks = 1): Promise<string>
 }
 
 describe("createCodingService", () => {
+  it("keeps the profile that delegated, and whose words the goal holds", async () => {
+    await seedRepo("cogmo");
+
+    await service().delegate({ goal: "x".repeat(20), repoName: "cogmo" });
+
+    const tasks = await tx((trx) => store.listTasksForConversation(trx, conversationId));
+    expect(tasks).toEqual([expect.objectContaining({ profileId, origin: "profile_class:work" })]);
+  });
+
   it("inserts a queued task with its start owed, and wakes the relay", async () => {
     const repoId = await seedRepo("cogmo");
     const relay = fakeRelay();
@@ -185,7 +205,7 @@ describe("createCodingService", () => {
         relay: fakeRelay(),
         sandboxAvailable: true,
       },
-      conversationId,
+      turn(),
     );
 
     await expect(svc.delegate({ goal: "x".repeat(20), repoName: "cogmo" })).rejects.toThrow(

@@ -58,7 +58,7 @@ export type Landing = Exclude<Destination, { kind: "none" }>;
  * that is inside the idle timeout or the conversation is empty, moving nothing;
  * otherwise every chat in reach, rotated onto a fresh conversation. Active
  * counts from the later of the session's opening and the conversation's last
- * message or scheduled skill's result, as the idle check on an inbound does
+ * message or posted notice, as the idle check on an inbound does
  * (`transport/sessions/resolve-session.ts`).
  */
 export async function readDestination(

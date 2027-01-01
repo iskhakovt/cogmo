@@ -7,8 +7,8 @@
  * row inside the activity, so neither reaches history.
  */
 
+import { codingFailureNotice } from "../agent/coding/failure-notice.js";
 import type { CodingStore } from "../agent/coding/store/index.js";
-import { describeTaskFailure } from "../agent/coding/task-failure.js";
 import type { CodingTaskFailureNoticeData } from "../temporal/events.js";
 import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
 import type { SessionAction } from "./perform-on-sessions.js";
@@ -31,7 +31,7 @@ export interface CodingFailureNoticeActivities {
 }
 
 export interface CodingFailureNoticeDeps extends PostNoticeDeps {
-  codingStore: Pick<CodingStore, "getTask">;
+  codingStore: Pick<CodingStore, "getTask" | "getRepoById">;
 }
 
 export function createCodingFailureNoticeActivities(
@@ -39,34 +39,29 @@ export function createCodingFailureNoticeActivities(
 ): CodingFailureNoticeActivities {
   return {
     async postCodingFailureNotice({ conversationId, taskId, reason }) {
-      const task = await deps.runInTx((tx) => deps.codingStore.getTask(tx, taskId));
-      // The announcer read both before it sent the event, and task rows stay.
-      if (!task?.worktreeAssignment) {
+      const { task, repo } = await deps.runInTx(async (tx) => {
+        const task = await deps.codingStore.getTask(tx, taskId);
+        return { task, repo: task && (await deps.codingStore.getRepoById(tx, task.repoId)) };
+      });
+      // The announcer read them before it sent the event, and their rows stay.
+      if (!task?.worktreeAssignment || !repo) {
         throw new Error(`coding task ${taskId} has no row or no branch to announce`);
       }
-      // A suite that never passed published nothing. A row pushed by a release
-      // without `published_commit` holds the verdict its pre-submit then wrote.
-      const pushed = task.publishedCommit !== null || task.presubmitVerdict !== null;
-      const branch = pushed ? task.worktreeAssignment.branch : null;
-      const failure = describeTaskFailure({ reason, detail: task.failureDetail ?? "" });
-      const text = branch === null ? failure : `${failure}\nBranch: ${branch}`;
-      return postNotice(
-        deps,
-        { kind: "coding_failure", key: `coding-failure:${taskId}` },
-        {
-          conversationId,
-          text,
-          actionFor: (platformAddress): PostCodingFailure => ({
-            kind: "post_coding_failure",
-            platformAddress,
-            taskId,
-            reason,
-            detail: task.failureDetail,
-            branch,
-          }),
-          ids: { taskId },
-        },
-      );
+      const { identity, text, branch, about } = codingFailureNotice(task, repo, reason);
+      return postNotice(deps, identity, {
+        conversationId,
+        text,
+        about,
+        actionFor: (platformAddress): PostCodingFailure => ({
+          kind: "post_coding_failure",
+          platformAddress,
+          taskId,
+          reason,
+          detail: task.failureDetail,
+          branch,
+        }),
+        ids: { taskId },
+      });
     },
   };
 }

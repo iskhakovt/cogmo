@@ -12,7 +12,7 @@ import {
   type CodingLeafActivities,
   createCodingLeafActivities,
 } from "../agent/coding/leaf-activities.js";
-import { createCodingService } from "../agent/coding/service.js";
+import { createCodingService, type DelegatingTurn } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import {
   type CodingTaskStoreActivities,
@@ -43,7 +43,7 @@ export function createCodingRuntime(
       findEndedCodingTasks({ runInTx: core.runInTx, store: core.codingStore }, taskIds),
     sweepIntervalMs: 10 * 60 * 1000,
   });
-  const codingServiceFactory = (conversationId: string) =>
+  const codingServiceFactory = (turn: DelegatingTurn) =>
     createCodingService(
       {
         runInTx: core.runInTx,
@@ -52,7 +52,7 @@ export function createCodingRuntime(
         relay: owedRelay,
         sandboxAvailable: sandbox.codingSandbox !== null,
       },
-      conversationId,
+      turn,
     );
 
   // Register the coding runs' sandbox activities only when a sandbox is
@@ -151,6 +151,11 @@ export function codingLeafActivities(
         ),
       skillsRepoPath: env.COGMO_SKILLS_PATH,
     },
-    announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
+    announce: {
+      runInTx: core.runInTx,
+      store: core.codingStore,
+      agentStore: core.agentStore,
+      publisher,
+    },
   });
 }

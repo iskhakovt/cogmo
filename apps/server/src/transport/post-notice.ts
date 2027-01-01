@@ -1,4 +1,4 @@
-import type { NoticeIdentity, NoticeOutcome } from "../agent/store/index.js";
+import type { NoticeAbout, NoticeIdentity, NoticeOutcome } from "../agent/store/index.js";
 import type { ChannelActionResult } from "./channel-actions.js";
 import {
   type PerformOnSessionsDeps,
@@ -27,7 +27,7 @@ export type PostNoticeDeps = PerformOnSessionsDeps & SendNoticeDeps;
 export async function postNotice<A extends NoticeAction>(
   deps: PostNoticeDeps,
   identity: NoticeIdentity,
-  args: SessionActionArgs<A> & { conversationId: string; text: string },
+  args: SessionActionArgs<A> & { conversationId: string; text: string; about: NoticeAbout | null },
 ): Promise<SessionAction<A>[]> {
   let posts: SessionAction<A>[] = [];
   await sendNotice(deps, identity, async (tx) => {
@@ -42,7 +42,7 @@ export async function postNotice<A extends NoticeAction>(
         status: "sending",
         conversationId: args.conversationId,
         text: args.text,
-        about: null,
+        about: args.about,
       },
       send: async () => {
         posts = await performOnEach(deps, sessions, args);

@@ -109,6 +109,7 @@ beforeAll(async () => {
     }),
     codingStore: {
       getTask: async (_tx, taskId) => (missing.has(taskId) ? undefined : taskRow(taskId)),
+      getRepoById: async () => codingRepoRow({ name: "skills" }),
     },
     channelActions: createChannelActions(
       new Map([
@@ -146,6 +147,7 @@ function announce(taskId: string) {
     {
       runInTx: fakeRunInTx,
       store: codingStore,
+      agentStore: fakeNoticeStore(),
       publisher: createPublisher({ dispatcher: flow.dispatcher }),
     },
     { taskId, reason: "presubmit_refused" },

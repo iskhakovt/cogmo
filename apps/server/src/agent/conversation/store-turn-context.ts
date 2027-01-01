@@ -7,17 +7,19 @@ import {
   type TurnContext,
   type TurnContextAuthority,
   type TurnContextInput,
+  type TurnNotices,
+  type UnshownNotices,
 } from "../turn-context.js";
 
 export interface StoreTurnContextDeps {
   runInTx: Transactor;
-  agentStore: TranscriptStore & Pick<NoticeStore, "markSkillResultsShown">;
+  agentStore: TranscriptStore & Pick<NoticeStore, "markNoticesShown">;
 }
 
 /**
  * Render and store a turn's context, recording each block
  * `coreMemoryUpdates` announces with the version it shows; returns the stored
- * row's text (see `insertOrRecoverTurnContext`). The skill results a new
+ * row's text (see `insertOrRecoverTurnContext`). The notices a new
  * context shows or counts are marked shown with it, so no later turn repeats one.
  */
 export async function storeTurnContext(
@@ -27,20 +29,26 @@ export async function storeTurnContext(
     messageId: string;
     context: Omit<
       TurnContext,
-      "announcedCoreMemoryBlocks" | "skillResultIds" | "olderSkillResults"
+      | "announcedCoreMemoryBlocks"
+      | "skillResultIds"
+      | "olderSkillResults"
+      | "codingFailureIds"
+      | "olderCodingFailures"
     > & {
       authority: TurnContextAuthority;
     };
     coreMemoryUpdates: { scope: CoreMemoryScope; blocks: ReadonlyArray<CoreMemoryChange> };
   },
 ): Promise<string> {
-  const { skillResults } = args;
-  const [firstResult, ...otherResults] = skillResults?.latest ?? [];
+  const { skillResults, codingFailures } = args.notices ?? NO_NOTICES;
+  const skillResultIds = idsOf(skillResults.latest);
+  const codingFailureIds = idsOf(codingFailures.latest);
   const context: TurnContext = {
     ...args.context,
-    ...(firstResult && { skillResultIds: [firstResult.id, ...otherResults.map((r) => r.id)] }),
-    ...(skillResults &&
-      skillResults.older.length > 0 && { olderSkillResults: skillResults.older.length }),
+    ...(skillResultIds && { skillResultIds }),
+    ...(skillResults.older.length > 0 && { olderSkillResults: skillResults.older.length }),
+    ...(codingFailureIds && { codingFailureIds }),
+    ...(codingFailures.older.length > 0 && { olderCodingFailures: codingFailures.older.length }),
     announcedCoreMemoryBlocks: args.coreMemoryUpdates.blocks.map(
       ({ profileClass, key, updatedAt }) => ({ profileClass, key, updatedAt }),
     ),
@@ -51,14 +59,28 @@ export async function storeTurnContext(
       rendered: renderTurnContext({ ...args, context }),
       context,
     });
-    // A recovered context's results were marked in the transaction that stored it.
-    if (kind === "new" && skillResults !== undefined && skillResults.latest.length > 0) {
-      await deps.agentStore.markSkillResultsShown(tx, {
+    const shown = [skillResults, codingFailures].flatMap(({ older, latest }) => [
+      ...older,
+      ...latest.map(({ id }) => id),
+    ]);
+    // A recovered context's notices were marked in the transaction that stored it.
+    if (kind === "new" && shown.length > 0) {
+      await deps.agentStore.markNoticesShown(tx, {
         messageId: args.messageId,
-        ids: [...skillResults.older, ...skillResults.latest.map((result) => result.id)],
+        ids: shown,
       });
     }
     return row;
   });
   return stored.rendered;
+}
+
+const NO_NOTICES: TurnNotices = {
+  skillResults: { latest: [], older: [] },
+  codingFailures: { latest: [], older: [] },
+};
+
+function idsOf(latest: UnshownNotices["latest"]): [string, ...string[]] | undefined {
+  const [first, ...others] = latest;
+  return first && [first.id, ...others.map(({ id }) => id)];
 }

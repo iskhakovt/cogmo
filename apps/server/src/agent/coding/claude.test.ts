@@ -113,6 +113,8 @@ const task: CodingTaskRow = {
   id: "t",
   repoId: "r",
   conversationId: null,
+  profileId: null,
+  origin: null,
   goal: "add a foo function",
   triggerSource: "user",
   triggerRef: null,
