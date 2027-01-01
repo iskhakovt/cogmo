@@ -66,7 +66,10 @@ export function createFeatureServices(
       questionReached(
         await postQuestion(
           { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
-          { ...args, ids: { question: "pipeline_activation" } },
+          {
+            ...args,
+            ids: { question: "pipeline_activation", conversationId: args.conversationId },
+          },
         ),
       ),
   };
