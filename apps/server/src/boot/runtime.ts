@@ -22,7 +22,7 @@ import { createDebounceRouterActivities, debounceRouterFunction } from "../agent
 import { observerFunctions } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
-import { loadGatePrompt } from "../agent/pipeline/load-gate-prompt.js";
+import { loadGateQuestion } from "../agent/pipeline/gate-question.js";
 import { pipelineStageFunctions } from "../agent/pipeline/stage-functions.js";
 import { tellNarrowedStages } from "../agent/pipeline/tell-narrowed-stages.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
@@ -483,8 +483,8 @@ export async function bootstrapRuntime(
         runInTx: core.runInTx,
         transportStore: core.transportStore,
         channelActions: transport.channelActions,
-        loadGatePrompt: (args) =>
-          loadGatePrompt({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
+        loadGateQuestion: (args) =>
+          loadGateQuestion({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
       }),
     ),
   ];

@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { match } from "ts-pattern";
 import { pipelineGateKey } from "../../temporal/events.js";
 import { UUID_PATTERN } from "../../util/uuid.js";
+import type { QuestionButton } from "../question.js";
 
 /**
- * Inline-keyboard helper for a pipeline gate checkpoint. Pure: produces the
- * JSON shape Telegram expects on `reply_markup`, with no grammY dependency.
+ * The buttons of a pipeline gate checkpoint.
  *
  * Approve / Cancel only. "Revise" means re-running the prior stage with the
  * user's feedback, which is a back-edge — it arrives with loop execution.
@@ -14,16 +14,16 @@ import { UUID_PATTERN } from "../../util/uuid.js";
  * Telegram's 64-byte `callback_data` and lets the tap handler refuse buttons
  * left over from an earlier gate of the same run instead of applying them to
  * whichever gate the run is parked on now. Its prefix says which key the token
- * is of: `pipe2:` the gate's own key (`pipelineGateKey`), which every keyboard
- * posted carries; `pipe:` the key that names the stage by slug, which 2.x
- * keyboards still on screen carry. A token is compared only with its own form.
+ * is of, and whether the message showed the gate whole:
+ *
+ * - `pipe3:` the gate's own key (`pipelineGateKey`), under the whole text;
+ * - `pipe2:` the same key, from 3.x to 4.1, whose long texts were cut;
+ * - `pipe:` the key that names the stage by slug, from 2.x, cut likewise.
+ *
+ * A token is compared only with its own form.
  */
 
 export type PipelineGateAction = "approve" | "cancel";
-
-export interface PipelineGateInlineKeyboardMarkup {
-  inline_keyboard: { text: string; callback_data: string }[][];
-}
 
 /** First 8 hex chars of SHA-256 over the gate key — identifies one checkpoint within a run. */
 export function gateToken(gateKey: string): string {
@@ -53,22 +53,12 @@ export function namesCurrentGate(
   return gateToken(gateKey) === callback.token;
 }
 
-export function buildPipelineGateKeyboard(
-  runId: string,
-  gateKey: string,
-): PipelineGateInlineKeyboardMarkup {
+export function gateButtons(runId: string, gateKey: string): QuestionButton[] {
   const token = gateToken(gateKey);
-  return {
-    inline_keyboard: [
-      [
-        { text: "✅ Approve", callback_data: encodePipelineGateCallback(runId, "approve", token) },
-        {
-          text: "❌ Cancel run",
-          callback_data: encodePipelineGateCallback(runId, "cancel", token),
-        },
-      ],
-    ],
-  };
+  return [
+    { label: "✅ Approve", code: encodePipelineGateCallback(runId, "approve", token) },
+    { label: "❌ Cancel run", code: encodePipelineGateCallback(runId, "cancel", token) },
+  ];
 }
 
 export function encodePipelineGateCallback(
@@ -76,14 +66,16 @@ export function encodePipelineGateCallback(
   action: PipelineGateAction,
   token: string,
 ): string {
-  // `pipe2:` (6) + UUID (36) + `:` (1) + `approve` (7) + `:` (1) + token (8) = 59 bytes.
-  return `pipe2:${runId}:${action}:${token}`;
+  // `pipe3:` (6) + UUID (36) + `:` (1) + `approve` (7) + `:` (1) + token (8) = 59 bytes.
+  return `pipe3:${runId}:${action}:${token}`;
 }
 
-const PARSE_REGEX = new RegExp(`^(pipe2?):(${UUID_PATTERN}):(approve|cancel):([0-9a-f]{8})$`);
+const PARSE_REGEX = new RegExp(`^(pipe[23]?):(${UUID_PATTERN}):(approve|cancel):([0-9a-f]{8})$`);
 
 export interface ParsedPipelineGateCallback {
   form: PipelineGateTokenForm;
+  /** Whether its message showed the gate's text whole, however long. */
+  whole: boolean;
   runId: string;
   action: PipelineGateAction;
   token: string;
@@ -97,5 +89,12 @@ export function parsePipelineGateCallback(data: string): ParsedPipelineGateCallb
   const token = m?.[4];
   if (runId === undefined || token === undefined) return null;
   if (action !== "approve" && action !== "cancel") return null;
-  return { form: m?.[1] === "pipe2" ? "index" : "slug", runId, action, token };
+  const prefix = m?.[1];
+  return {
+    form: prefix === "pipe" ? "slug" : "index",
+    whole: prefix === "pipe3",
+    runId,
+    action,
+    token,
+  };
 }

@@ -31,6 +31,8 @@ const RUN_ID = "019d0000-0000-7000-8000-0000000000aa";
 // keyboards already in a chat carry these bytes.
 const APPROVE = `pipe2:${RUN_ID}:approve:c4762cd0`;
 const CANCEL = `pipe2:${RUN_ID}:cancel:c4762cd0`;
+/** The same gate's Approve, under its whole text. */
+const APPROVE_WHOLE = `pipe3:${RUN_ID}:approve:c4762cd0`;
 const APPROVE_BY_SLUG = `pipe:${RUN_ID}:approve:2e18a2f5`;
 
 function loaded(overrides: Partial<PipelineRunRow> = {}): PipelineRunWithDefinition {
@@ -78,6 +80,12 @@ describe("a gate's buttons", () => {
       "cancelled",
       "Cancelling",
       '❌ Cancellation sent for checkpoint "plan-gate" of pipeline "issue-to-pr".',
+    ],
+    [
+      APPROVE_WHOLE,
+      "approved",
+      "Approved",
+      '✅ Approval sent for checkpoint "plan-gate" of pipeline "issue-to-pr".',
     ],
     [
       APPROVE_BY_SLUG,
@@ -137,6 +145,41 @@ describe("a gate's buttons", () => {
       question: { kind: "replace", text },
     });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  describe("whose text passes what one message held", () => {
+    function long() {
+      const at = loaded();
+      const gate = expectDefined(at.definition.compiled.stages[PLAN_GATE.index], "gate");
+      gate.instructions = "x".repeat(4_000);
+      at.definition.name = "p".repeat(64);
+      return setup(at);
+    }
+
+    it.each([APPROVE, APPROVE_BY_SLUG])("asks again, whole, for an older %s", async (code) => {
+      const { answer, send } = long();
+
+      const { question } = expectDefined(await answer(code, OWNER_ID), "outcome");
+
+      expect(send).not.toHaveBeenCalled();
+      expect(question).toMatchObject({
+        kind: "ask",
+        asked: { text: expect.stringContaining("x".repeat(4_000)) },
+      });
+      const again = question.kind === "ask" ? question.asked.buttons[0]?.code : undefined;
+      expect(again).toBe(APPROVE_WHOLE);
+    });
+
+    it("takes the Approve under its whole text, and an older Cancel", async () => {
+      const { answer, send } = long();
+      expect(await answer(APPROVE_WHOLE, OWNER_ID)).toMatchObject({ toast: "Approved" });
+      expect(await answer(CANCEL, OWNER_ID)).toMatchObject({ toast: "Cancelling" });
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks nobody but the owner", async () => {
+      expect(await long().answer(APPROVE, OTHER_ID)).toEqual(NOT_AUTHORIZED);
+    });
   });
 
   it("refuses another user, and leaves the owner their buttons", async () => {

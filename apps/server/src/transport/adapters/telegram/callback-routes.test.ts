@@ -192,7 +192,8 @@ describe("registerCallbackQueries", () => {
     it.each([
       ["a plan's", `plan:${TASK_ID}:approve`],
       ["a draft card's", `draft:${TASK_ID}:approve:2`],
-      ["a gate's", `pipe2:${TASK_ID}:approve:0a1b2c3d`],
+      ["a gate's", `pipe3:${TASK_ID}:approve:0a1b2c3d`],
+      ["a gate's of 4.1.0", `pipe2:${TASK_ID}:approve:0a1b2c3d`],
       ["a gate's in the slug form", `pipe:${TASK_ID}:cancel:0a1b2c3d`],
       ["an activation's", `pipeact:${TASK_ID}:0123456789abcdef`],
       ["one no feature reads", "gone:1"],
@@ -233,6 +234,65 @@ describe("registerCallbackQueries", () => {
       expect(ctx.editMessageReplyMarkup.mock.calls).toEqual(shown.clears ? [[cleared]] : []);
       expect(ctx.reply.mock.calls).toEqual(shown.reply === undefined ? [] : [[shown.reply]]);
       expect(ctx.answerCallbackQuery).toHaveBeenCalledExactlyOnceWith({ text: "Toast" });
+    });
+
+    describe("a question asked again", () => {
+      const asked = { text: "x".repeat(5_000), buttons: [{ label: "Yes", code: "pipe3:y" }] };
+      async function tapCut(reply: ReturnType<typeof vi.fn>) {
+        const { transport } = await createAdapter();
+        vi.mocked(transport.questions.answer).mockResolvedValue({
+          toast: "Cut short",
+          question: { kind: "ask", text: "It follows in full.", asked },
+        });
+        const ctx = { ...makeCallbackCtx("pipe2:x"), reply };
+        return { ctx, tapped: handlers.get("on:callback_query:data")(ctx) };
+      }
+
+      it("is posted whole, its buttons last, before the old message gives way", async () => {
+        const reply = vi.fn().mockResolvedValue(undefined);
+        const { ctx, tapped } = await tapCut(reply);
+        await tapped;
+
+        expect(reply.mock.calls.map(([text]) => text).join("")).toBe(asked.text);
+        expect(reply.mock.calls.map(([, opts]) => opts !== undefined)).toEqual([false, true]);
+        expect(ctx.editMessageText).toHaveBeenCalledExactlyOnceWith("It follows in full.", {
+          reply_markup: { inline_keyboard: [] },
+        });
+        expect(ctx.answerCallbackQuery).toHaveBeenCalledExactlyOnceWith({ text: "Cut short" });
+      });
+
+      it("leaves the old message as it was when it can't be posted whole", async () => {
+        const reply = vi
+          .fn()
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("x"));
+        const { ctx, tapped } = await tapCut(reply);
+        await expect(tapped).rejects.toThrow("x");
+        expect(ctx.answerCallbackQuery).toHaveBeenCalledExactlyOnceWith({ text: "Cut short" });
+        expect(ctx.editMessageText).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each<[string, QuestionOutcome["question"], string[]]>([
+      ["an activation's", { kind: "follow", text: "Active." }, ["Active."]],
+      [
+        "a cut question's",
+        { kind: "ask", text: "It follows.", asked: { text: "All of it.", buttons: [] } },
+        ["All of it."],
+      ],
+    ])("shows %s answer though Telegram finds the tap too old", async (_what, question, sent) => {
+      const { transport } = await createAdapter();
+      vi.mocked(transport.questions.answer).mockResolvedValue({ toast: "Toast", question });
+      const ctx = makeCallbackCtx("pipe2:x");
+      ctx.answerCallbackQuery = vi
+        .fn()
+        .mockRejectedValueOnce(botApiError("answerCallbackQuery", 400, "query is too old"));
+
+      await handlers.get("on:callback_query:data")(ctx);
+
+      expect(ctx.reply.mock.calls.map(([text]) => text)).toEqual(sent);
+      const edits = [...ctx.editMessageText.mock.calls, ...ctx.editMessageReplyMarkup.mock.calls];
+      expect(edits).toHaveLength(1);
     });
 
     it("ignores that the message already reads so, as after a double tap", async () => {

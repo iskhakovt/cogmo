@@ -14,6 +14,7 @@ import { handleMcpToolTap, handleSkillsDeployCallback } from "./commands/keyboar
 import { toCmdCtx } from "./commands/reply.js";
 import { handleResumeCallback } from "./commands/sessions.js";
 import { fitTelegramToast } from "./message-limit.js";
+import { sendQuestion } from "./question-poster.js";
 
 /**
  * Regex matched against `callback_data` for boundary prompt taps. UUIDv7
@@ -56,9 +57,15 @@ async function editTappedMessage(edit: () => Promise<unknown>, what: string): Pr
 /**
  * Answer the tap with `text` as its toast, cut to Telegram's cap: an answer
  * over it fails, and a refusal that keeps the keyboard has no other feedback.
+ * Telegram refuses the answer to an old tap too, which is logged and must not
+ * block the rest of the tap's outcome.
  */
 async function answerTap(ctx: Pick<Context, "answerCallbackQuery">, text: string): Promise<void> {
-  await ctx.answerCallbackQuery({ text: fitTelegramToast(text) });
+  try {
+    await ctx.answerCallbackQuery({ text: fitTelegramToast(text) });
+  } catch (err: unknown) {
+    logger.warn({ err: loggableError(err) }, "telegram: failed to answer a tap");
+  }
 }
 
 export function registerCallbackQueries(bot: Bot, transport: Transport): void {
@@ -153,6 +160,8 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
       ctx.callbackQuery.data,
       String(ctx.from.id),
     );
+    // First, so that a message that can't be shown leaves no tap unanswered.
+    await answerTap(ctx, toast);
     await match(question)
       .with({ kind: "keep" }, async () => {})
       .with({ kind: "replace" }, async ({ text, followUp }) => {
@@ -169,7 +178,14 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
         );
         await ctx.reply(text);
       })
+      .with({ kind: "ask" }, async ({ text, asked }) => {
+        // Asked first: until it is, the old message stays as it was.
+        await sendQuestion((part, opts) => ctx.reply(part, opts), asked);
+        await editTappedMessage(
+          () => ctx.editMessageText(text, { reply_markup: clearedKeyboard() }),
+          "edit a question asked again",
+        );
+      })
       .exhaustive();
-    await answerTap(ctx, toast);
   });
 }

@@ -1,7 +1,7 @@
 import { match } from "ts-pattern";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
+import type { Question } from "../question.js";
 import type { FeatureTurn } from "../turn-service.js";
-import type { PipelineActivationRequest } from "./activation-request.js";
 import {
   createPipelinesService,
   type PipelinesService,
@@ -17,7 +17,7 @@ export interface TurnPipelinesDeps extends StartPipelineRunDeps {
   /** Shows a conversation's chats the preview `activate_pipeline` asks about. */
   postActivation: (args: {
     conversationId: string;
-    request: PipelineActivationRequest;
+    question: Question;
   }) => ReturnType<PostActivation>;
 }
 
@@ -42,8 +42,8 @@ export function turnPipelines(
           availableTools: stageToolsOf(turn.tools, turn.liveTools),
           knownEventSources: [],
         },
-        postActivation: (request) =>
-          deps.postActivation({ conversationId: turn.conversationId, request }),
+        postActivation: (question) =>
+          deps.postActivation({ conversationId: turn.conversationId, question }),
         run: { deps, profileId: turn.profileId },
       }),
     )

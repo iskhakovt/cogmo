@@ -104,5 +104,5 @@ export const telegramModule = {
   channelType,
   setup,
   renderOutput: renderTelegramHtml,
-  pipelineGates: true,
+  questions: true,
 } satisfies AdapterModule;

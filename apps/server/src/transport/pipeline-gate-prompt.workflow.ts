@@ -2,7 +2,8 @@
 
 import { proxyActivities } from "@temporalio/workflow";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import type { GatePromptPost, PipelineGatePromptActivities } from "./pipeline-gate-prompt.js";
+import type { PipelineGatePromptActivities } from "./pipeline-gate-prompt.js";
+import type { QuestionPost } from "./post-question.js";
 
 const { postPipelineGatePrompt } = proxyActivities<PipelineGatePromptActivities>({
   startToCloseTimeout: "1m",
@@ -11,6 +12,6 @@ const { postPipelineGatePrompt } = proxyActivities<PipelineGatePromptActivities>
 
 export async function pipelineGatePromptWorkflow(
   event: FlowEventOf<"pipeline/gate.pending">,
-): Promise<GatePromptPost[]> {
+): Promise<QuestionPost[]> {
   return postPipelineGatePrompt(event.data);
 }

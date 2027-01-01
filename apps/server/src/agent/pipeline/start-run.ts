@@ -43,7 +43,7 @@ export interface StartPipelineRunDeps {
   isSomeoneThere: IsSomeoneThere;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
-  /** Channel types whose adapter posts gate keyboards (`AdapterModule.pipelineGates`). */
+  /** Channel types whose adapter asks questions (`AdapterModule.questions`). */
   gateChannelTypes: ReadonlySet<string>;
 }
 

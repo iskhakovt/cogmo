@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { GatePrompt } from "../agent/pipeline/load-gate-prompt.js";
+import type { Question } from "../agent/question.js";
 import type { PipelineGatePendingData } from "../temporal/events.js";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
 import type { ChannelActions } from "./channel-actions.js";
@@ -18,17 +18,16 @@ const GATE: PipelineGatePendingData = {
   onTimeout: { kind: "abort" },
 };
 
-const PROMPT: GatePrompt = {
-  pipelineName: "issue-to-pr",
-  stageId: "approve",
-  prompt: "Approve the plan?",
+const QUESTION: Question = {
+  text: "Approve the plan?",
+  buttons: [{ label: "✅ Approve", code: "pipe3:run-1:approve" }],
 };
 
 function setup(
   sessions: Array<{ channelId: string; platformAddress: string }>,
-  prompt: GatePrompt | null = PROMPT,
+  question: Question | null = QUESTION,
 ) {
-  const loadGatePrompt = vi.fn().mockResolvedValue(prompt);
+  const loadGateQuestion = vi.fn().mockResolvedValue(question);
   const transportStore = mockTransportStore({
     getActiveSessionsForConversation: vi.fn().mockResolvedValue(sessions),
   });
@@ -37,9 +36,9 @@ function setup(
     runInTx: fakeRunInTx,
     transportStore,
     channelActions,
-    loadGatePrompt,
+    loadGateQuestion,
   });
-  return { activities, transportStore, channelActions, loadGatePrompt };
+  return { activities, transportStore, channelActions, loadGateQuestion };
 }
 
 describe("pipelineGatePromptFunction", () => {
@@ -65,18 +64,18 @@ describe("pipelineGatePromptFunction", () => {
 });
 
 describe("postPipelineGatePrompt", () => {
-  it("posts the gate, with the pinned definition's instructions, to every active session on the run's conversation", async () => {
-    const { activities, transportStore, channelActions, loadGatePrompt } = setup([
+  it("asks the gate's question in every active session on the run's conversation", async () => {
+    const { activities, transportStore, channelActions, loadGateQuestion } = setup([
       { channelId: "tg", platformAddress: "4242" },
       { channelId: "web", platformAddress: "web-1" },
     ]);
     channelActions.perform
-      .mockResolvedValueOnce({ kind: "performed", action: "post_pipeline_gate", outcome: "posted" })
+      .mockResolvedValueOnce({ kind: "performed", action: "post_question", outcome: "posted" })
       .mockResolvedValueOnce({ kind: "unsupported" });
 
     const posts = await activities.postPipelineGatePrompt(GATE);
 
-    expect(loadGatePrompt).toHaveBeenCalledWith({ runId: "run-1", gateKey: "run-1:1:0" });
+    expect(loadGateQuestion).toHaveBeenCalledWith({ runId: "run-1", gateKey: "run-1:1:0" });
     expect(transportStore.getActiveSessionsForConversation).toHaveBeenCalledWith(
       expect.anything(),
       "conv-1",
@@ -85,22 +84,17 @@ describe("postPipelineGatePrompt", () => {
       [
         "tg",
         {
-          kind: "post_pipeline_gate",
+          kind: "post_question",
           platformAddress: "4242",
-          runId: "run-1",
-          gateKey: "run-1:1:0",
-          pipelineName: "issue-to-pr",
-          stageId: "approve",
-          prompt: "Approve the plan?",
-          timeoutMs: 3_600_000,
+          question: QUESTION,
         },
       ],
-      ["web", expect.objectContaining({ kind: "post_pipeline_gate", platformAddress: "web-1" })],
+      ["web", expect.objectContaining({ kind: "post_question", platformAddress: "web-1" })],
     ]);
     expect(posts).toEqual([
       {
         channelId: "tg",
-        result: { kind: "performed", action: "post_pipeline_gate", outcome: "posted" },
+        result: { kind: "performed", action: "post_question", outcome: "posted" },
       },
       { channelId: "web", result: { kind: "unsupported" } },
     ]);

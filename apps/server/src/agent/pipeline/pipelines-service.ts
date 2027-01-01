@@ -13,10 +13,11 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
+import type { Question } from "../question.js";
 import {
+  activationQuestion,
   activationRequest,
   loadPipelineStanding,
-  type PipelineActivationRequest,
 } from "./activation-request.js";
 import { type CompileError, compilePipeline } from "./compile.js";
 import { renderPipelinePreview } from "./preview.js";
@@ -115,7 +116,7 @@ export interface PipelinesService {
 
 /** `no_channel`: none of the conversation's chats can show the button. */
 export type PostActivation = (
-  request: PipelineActivationRequest,
+  question: Question,
 ) => Promise<"posted" | "no_channel" | "post_failed">;
 
 export interface PipelinesServiceDeps {
@@ -235,7 +236,7 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
       const { row, standing } = found;
       const { name, version } = row;
       if (row.active) return ok({ name, version, status: "already_active" as const });
-      const post = await deps.postActivation(activationRequest(row, standing));
+      const post = await deps.postActivation(activationQuestion(activationRequest(row, standing)));
       return match(post)
         .with("posted", () => ok({ name, version, status: "requested" as const }))
         .with("no_channel", "post_failed", (reason) =>

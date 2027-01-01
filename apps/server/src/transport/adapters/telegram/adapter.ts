@@ -31,8 +31,6 @@ import { postCodingFailure } from "./coding-failure-notice-poster.js";
 import type { CodingProgressFollower } from "./coding-progress-follower.js";
 import { postDraftCardMessage } from "./draft-card-poster.js";
 import { postNotice } from "./notice-poster.js";
-import { postPipelineActivationPreview } from "./pipeline-activation-poster.js";
-import { postPipelineGateKeyboard } from "./pipeline-gate-poster.js";
 import {
   classifyRejection,
   conflictBackoffMs,
@@ -42,6 +40,7 @@ import {
   type PollingState,
   projectLiveness,
 } from "./polling-state.js";
+import { postQuestionMessage } from "./question-poster.js";
 import {
   channelError,
   failureOutcome,
@@ -389,18 +388,10 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
             this.#bot.api.editMessageText(chatId, messageId, text, opts),
         }),
       }))
-      .with({ kind: "post_pipeline_gate" }, async (post) => ({
+      .with({ kind: "post_question" }, async (post) => ({
         kind: "performed" as const,
         action: post.kind,
-        outcome: await postPipelineGateKeyboard({
-          action: post,
-          sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
-        }),
-      }))
-      .with({ kind: "post_pipeline_activation" }, async (post) => ({
-        kind: "performed" as const,
-        action: post.kind,
-        outcome: await postPipelineActivationPreview({
+        outcome: await postQuestionMessage({
           action: post,
           sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
         }),

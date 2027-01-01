@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Transaction } from "../../db/index.js";
 import { UUID_PATTERN } from "../../util/uuid.js";
+import type { Question } from "../question.js";
 import { renderPipelinePreview } from "./preview.js";
 import type { PipelineDefinitionRow, PipelineStore } from "./store/index.js";
 
@@ -8,11 +9,6 @@ import type { PipelineDefinitionRow, PipelineStore } from "./store/index.js";
  * The Activate button under a pipeline's preview, and the token that ties it to
  * what the preview showed (design/pipelines.md → Definition Lifecycle).
  */
-
-/** Mutable arrays match grammY's Bot API types. */
-export interface PipelineActivationInlineKeyboardMarkup {
-  inline_keyboard: { text: string; callback_data: string }[][];
-}
 
 export interface PipelineActivationTap {
   definitionId: string;
@@ -60,13 +56,19 @@ export function activationRequest(
   return { definitionId: row.id, token, name: row.name, version: row.version, preview };
 }
 
-export function buildPipelineActivationKeyboard({
+/** The whole preview, and the button that activates that version. */
+export function activationQuestion({
   definitionId,
   token,
-}: PipelineActivationTap): PipelineActivationInlineKeyboardMarkup {
-  // `pipeact:` (8) + UUID (36) + `:` (1) + token (16) = 61 of Telegram's 64 bytes.
-  const data = `pipeact:${definitionId}:${token}`;
-  return { inline_keyboard: [[{ text: "✅ Activate this version", callback_data: data }]] };
+  name,
+  version,
+  preview,
+}: PipelineActivationRequest): Question {
+  return {
+    text: `${preview}\n\nThis is version ${version} of "${name}". Activate it?`,
+    // `pipeact:` (8) + UUID (36) + `:` (1) + token (16) = 61 of Telegram's 64 bytes.
+    buttons: [{ label: "✅ Activate this version", code: `pipeact:${definitionId}:${token}` }],
+  };
 }
 
 const ACTIVATION_CODE = new RegExp(`^pipeact:(${UUID_PATTERN}):([0-9a-f]{16})$`);

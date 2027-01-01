@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildPipelineGateKeyboard,
   encodePipelineGateCallback,
+  gateButtons,
   gateToken,
   namesCurrentGate,
   parsePipelineGateCallback,
@@ -48,14 +48,11 @@ describe("namesCurrentGate", () => {
   });
 });
 
-describe("pipeline gate keyboard", () => {
+describe("a gate's buttons", () => {
   it("builds Approve / Cancel buttons carrying the run id and the gate's token", () => {
-    const keyboard = buildPipelineGateKeyboard(RUN_ID, GATE_KEY);
-    expect(keyboard.inline_keyboard).toEqual([
-      [
-        { text: "✅ Approve", callback_data: `pipe2:${RUN_ID}:approve:${TOKEN}` },
-        { text: "❌ Cancel run", callback_data: `pipe2:${RUN_ID}:cancel:${TOKEN}` },
-      ],
+    expect(gateButtons(RUN_ID, GATE_KEY)).toEqual([
+      { label: "✅ Approve", code: `pipe3:${RUN_ID}:approve:${TOKEN}` },
+      { label: "❌ Cancel run", code: `pipe3:${RUN_ID}:cancel:${TOKEN}` },
     ]);
   });
 
@@ -71,6 +68,7 @@ describe("pipeline gate keyboard", () => {
     for (const action of ["approve", "cancel"] as const) {
       expect(parsePipelineGateCallback(encodePipelineGateCallback(RUN_ID, action, TOKEN))).toEqual({
         form: "index",
+        whole: true,
         runId: RUN_ID,
         action,
         token: TOKEN,
@@ -78,9 +76,13 @@ describe("pipeline gate keyboard", () => {
     }
   });
 
-  it("parses a slug-form button as its own form", () => {
-    expect(parsePipelineGateCallback(`pipe:${RUN_ID}:cancel:${TOKEN}`)).toEqual({
-      form: "slug",
+  it.each([
+    ["pipe2", "index"],
+    ["pipe", "slug"],
+  ])("parses an older %s: button as its own form, under a text that may be cut", (prefix, form) => {
+    expect(parsePipelineGateCallback(`${prefix}:${RUN_ID}:cancel:${TOKEN}`)).toEqual({
+      form,
+      whole: false,
       runId: RUN_ID,
       action: "cancel",
       token: TOKEN,
@@ -88,7 +90,7 @@ describe("pipeline gate keyboard", () => {
   });
 
   it.each([
-    ["an unknown form", `pipe3:${RUN_ID}:approve:${TOKEN}`],
+    ["an unknown form", `pipe4:${RUN_ID}:approve:${TOKEN}`],
     ["a revise action", `pipe:${RUN_ID}:revise:${TOKEN}`],
     ["a non-uuid run id", `pipe:not-a-uuid:approve:${TOKEN}`],
     ["the coding plan prefix", `plan:${RUN_ID}:approve`],

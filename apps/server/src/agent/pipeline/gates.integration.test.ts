@@ -32,12 +32,13 @@ import {
   createPipelineGatePromptActivities,
   pipelineGatePromptFunction,
 } from "../../transport/pipeline-gate-prompt.js";
+import type { Question } from "../question.js";
 import {
   gatePendingEvent,
   type PipelineGateActivities,
   pipelineGateFunctions,
 } from "./gate-functions.js";
-import type { GatePrompt } from "./load-gate-prompt.js";
+import { gateButtons } from "./gate-keyboard.js";
 import type { NotifyGateArgs } from "./notify-gate.js";
 import type { ResolveGateArgs, ResolveGateOutcome } from "./resolve-gate.js";
 import type { Stage } from "./types.js";
@@ -57,11 +58,7 @@ const uncheckable = new Set<string>();
 const parkedChecks: Array<Parameters<PipelineGateActivities["isPipelineGateParked"]>[0]> = [];
 
 /** What the prompt's activity loads for itself; no history may hold it. */
-const PROMPT: GatePrompt = {
-  pipelineName: "planted-pipeline",
-  stageId: "planted-stage",
-  prompt: "planted instructions",
-};
+const INSTRUCTIONS = "planted instructions";
 
 const noticeKey = ({ runId, notice }: NotifyGateArgs) =>
   notice.kind === "reminder" ? `${runId}:reminder-${notice.index}` : `${runId}:${notice.kind}`;
@@ -97,7 +94,7 @@ const activities: PipelineGateActivities = {
 const channelActions = mock<ChannelActions>();
 channelActions.perform.mockResolvedValue({
   kind: "performed",
-  action: "post_pipeline_gate",
+  action: "post_question",
   outcome: "posted",
 });
 
@@ -109,7 +106,10 @@ const promptActivities = createPipelineGatePromptActivities({
       .mockResolvedValue([{ channelId: "tg", platformAddress: "4242" }]),
   }),
   channelActions,
-  loadGatePrompt: vi.fn().mockResolvedValue(PROMPT),
+  loadGateQuestion: async ({ runId, gateKey }): Promise<Question> => ({
+    text: INSTRUCTIONS,
+    buttons: gateButtons(runId, gateKey),
+  }),
 });
 
 beforeAll(async () => {
@@ -160,7 +160,7 @@ const noticesOf = (runId: string) => notices.filter((n) => n.runId === runId).ma
 async function recordContentFree(name: string, workflowId: string): Promise<void> {
   const history = await flow.temporal.client.workflow.getHandle(workflowId).fetchHistory();
   const text = readableHistory(history);
-  for (const content of [...Object.values(PROMPT), "Checkpoint timed out", "⏳"]) {
+  for (const content of [INSTRUCTIONS, "Checkpoint timed out", "⏳"]) {
     expect(text).not.toContain(content);
   }
   await recordHistory(flow, name, workflowId, null);
@@ -214,10 +214,12 @@ describe("pipeline-gate-waiter", () => {
     await resultOf(`pipeline-gate-prompt:${pending.id}`);
     expect(
       channelActions.perform.mock.calls.filter(
-        ([, action]) => action.kind === "post_pipeline_gate" && action.gateKey === gateKey,
+        ([, action]) =>
+          action.kind === "post_question" &&
+          action.question.buttons[0]?.code === gateButtons(runId, gateKey)[0]?.code,
       ),
     ).toEqual([
-      ["tg", expect.objectContaining({ kind: "post_pipeline_gate", platformAddress: "4242" })],
+      ["tg", expect.objectContaining({ kind: "post_question", platformAddress: "4242" })],
     ]);
     await recordContentFree("pipeline-gate-waiter-timeout", waiterId);
     await recordContentFree("pipeline-gate-resolver", resolverId(timeoutId));

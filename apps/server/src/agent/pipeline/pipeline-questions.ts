@@ -6,6 +6,7 @@ import { NOT_AUTHORIZED, type QuestionAnswerers, type QuestionOutcome } from "..
 import { activateShownVersion } from "./activate-shown-version.js";
 import { parsePipelineActivationTap } from "./activation-request.js";
 import { namesCurrentGate, parsePipelineGateCallback } from "./gate-keyboard.js";
+import { gateQuestion } from "./gate-question.js";
 import type { PipelineRunStatus, PipelineRunStore, PipelineStore } from "./store/index.js";
 
 export interface PipelineQuestionsDeps {
@@ -23,15 +24,19 @@ export function pipelineQuestions(deps: PipelineQuestionsDeps): QuestionAnswerer
   return new Map([
     ["pipe", (code, userId) => answerGate(deps, code, userId)],
     ["pipe2", (code, userId) => answerGate(deps, code, userId)],
+    ["pipe3", (code, userId) => answerGate(deps, code, userId)],
     ["pipeact", (code, userId) => answerActivation(deps, code, userId)],
   ]);
 }
+
+/** What one message held when a gate's text was cut to fit it. */
+const CUT_ABOVE = 4096;
 
 /**
  * Emit `pipeline/gate.resolved`, keyed on the gate and the decision, if the
  * button names the gate the run is parked on. The check is advisory: the
  * resolver's conditional flip decides races, so the text says the decision was
- * sent, not that it won.
+ * sent, not that it won. An Approve under a text that was cut asks again, whole.
  */
 async function answerGate(
   { runInTx, publisher, runStore }: PipelineQuestionsDeps,
@@ -46,6 +51,11 @@ async function answerGate(
   if (definition.userId !== userId) return NOT_AUTHORIZED;
   if (run.status !== "waiting_gate" || !namesCurrentGate(tap, run)) {
     return replacedBy(gateNotPendingMessage(run.status));
+  }
+  const asked = gateQuestion(loaded);
+  if (tap.action === "approve" && !tap.whole && asked.text.length > CUT_ABOVE) {
+    const text = "This checkpoint was cut short here, so nothing was sent. It follows in full.";
+    return { toast: text, question: { kind: "ask", text, asked } };
   }
   const { decision, toast, sent } = match(tap.action)
     .with("approve", () => ({

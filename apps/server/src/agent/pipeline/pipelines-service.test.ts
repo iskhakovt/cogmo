@@ -8,7 +8,7 @@ import { turnFixture } from "../../test/factories.js";
 import { someoneThere } from "../../test/someone-there.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
-import { activationRequest } from "./activation-request.js";
+import { activationQuestion, activationRequest } from "./activation-request.js";
 import { createPipelinesService, type PipelinesServiceDeps } from "./pipelines-service.js";
 import type { PipelineDefinitionRow, PipelineRunStore, PipelineStore } from "./store/index.js";
 import { FIXTURE_TOOLS, pipelineRunRow, validPipelineDefinition } from "./test-fixtures.js";
@@ -154,7 +154,7 @@ describe("pipelines service", () => {
         status: "requested",
       });
       expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(
-        activationRequest(stored, { latestVersion: 2, activeVersion: null }),
+        activationQuestion(activationRequest(stored, { latestVersion: 2, activeVersion: null })),
       );
       expect(deps.store.activateDefinition).not.toHaveBeenCalled();
     });
@@ -170,7 +170,7 @@ describe("pipelines service", () => {
       await createPipelinesService(deps).requestActivation({ name: "issue-to-pr", version: 1 });
 
       expect(deps.postActivation).toHaveBeenCalledExactlyOnceWith(
-        activationRequest(v1, { latestVersion: 2, activeVersion: 2 }),
+        activationQuestion(activationRequest(v1, { latestVersion: 2, activeVersion: 2 })),
       );
     });
 
