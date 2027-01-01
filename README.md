@@ -73,7 +73,7 @@ docker run --rm -it --network cogmo \
 It applies migrations, seeds the default user and profile, then walks you through:
 
 1. **LLM provider** (required) — Anthropic, OpenRouter, OpenAI, or any OpenAI-compatible endpoint, plus the models to route to it, picked from the provider's live list.
-2. **Telegram** — a `@BotFather` token (checked with `getMe`) and an allowlist of user IDs.
+2. **Telegram** — a `@BotFather` token (checked with `getMe`) and an allowlist of user IDs. Every account you admit to the bot acts as you, approvals included, since setup gives them all the same user.
 3. **Optional tools and outputs** — Tavily web search, fal.ai and other image providers, voice.
 4. **Coding delegation** — GitHub identity, Claude Code auth, skills repo remote.
 5. **Hindsight check** and a summary of what was configured.

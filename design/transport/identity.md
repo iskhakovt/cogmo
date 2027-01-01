@@ -49,7 +49,7 @@ user_identities (
 
 **It fails closed:** a database error during the check drops the update.
 
-**Transport methods that take a handle check it too:** an admitted user gets `access_denied` on someone else's conversation, and `identity_rejected` on someone else's coding task or pipeline run. The session path (`resolveSession`, `emit`, `boundary.append`, `boundary.resolve`) takes no sender. That is safe while Telegram serves private chats only, so no two users share an address; a group channel would have to check the sender there.
+**Transport methods that take a handle check it too:** an admitted user gets `access_denied` on someone else's conversation, and `identity_rejected` on someone else's coding task or pipeline run. Skills and MCP servers belong to the whole installation, so only its owner, the oldest `users` row, approves, denies, disables, enables or rolls back a skill's deploy and approves or rejects an MCP server or tool (`resolveOwner`); anyone else gets `access_denied`. The CLI acts as the owner. The session path (`resolveSession`, `emit`, `boundary.append`, `boundary.resolve`) takes no sender. That is safe while Telegram serves private chats only, so no two users share an address; a group channel would have to check the sender there.
 
 ## User Attribution
 

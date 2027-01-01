@@ -6,7 +6,7 @@
  * mocked.
  */
 
-import { err, ok } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { AgentStore } from "../../agent/store/index.js";
@@ -23,26 +23,35 @@ import type { SkillDeployRow, SkillRow, SkillStore } from "../../skills/store/in
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { liveRegisterResult } from "../../test/skills-fixtures.js";
 import type { ActiveSession, TransportStore } from "../store/index.js";
-import { createSkills } from "./skills.js";
+import type { TransportError } from "../transport-error.js";
+import { createSkills, type SkillsNamespace } from "./skills.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
 const KNOWN_HANDLE = "tg-987";
 const UNKNOWN_HANDLE = "tg-impostor";
+/** Another person the channel admits, as a user of their own. */
+const OTHER_HANDLE = "tg-other";
 const USER_ID = "019d0000-0000-7000-8000-000000000001";
 const IDENTITY_ID = "019d0000-0000-7000-8000-000000000011";
+const OTHER_USER_ID = "019d0000-0000-7000-8000-000000000002";
 /** The chat the approval keyboard was tapped in. */
 const CHAT = "chat-42";
 
 function makeTransportStore(): TransportStore {
   const ts = mockTransportStore();
-  // Allowlist `KNOWN_HANDLE` only; impostors fall through to `undefined`.
-  vi.mocked(ts.resolveUser).mockImplementation(async (_tx, _channelId, handle) =>
-    handle === KNOWN_HANDLE ? { userId: USER_ID } : undefined,
-  );
-  vi.mocked(ts.resolveIdentity).mockImplementation(async (_tx, _channelId, handle) =>
-    handle === KNOWN_HANDLE ? { identityId: IDENTITY_ID, userId: USER_ID } : undefined,
+  // Impostors fall through to `undefined`.
+  const identities: Record<string, { identityId: string; userId: string }> = {
+    [KNOWN_HANDLE]: { identityId: IDENTITY_ID, userId: USER_ID },
+    [OTHER_HANDLE]: { identityId: "identity-other", userId: OTHER_USER_ID },
+  };
+  vi.mocked(ts.resolveUser).mockImplementation(async (_tx, _channelId, handle) => {
+    const identity = identities[handle];
+    return identity && { userId: identity.userId };
+  });
+  vi.mocked(ts.resolveIdentity).mockImplementation(
+    async (_tx, _channelId, handle) => identities[handle],
   );
   return ts;
 }
@@ -71,6 +80,11 @@ function conversationOf(userId: string, profileId: string) {
   };
 }
 
+const OWNER_ONLY = {
+  code: "access_denied",
+  reason: "only the owner of this installation can decide this",
+};
+
 /** A chat that shows every deploy whole. */
 const shownWhole = () => true;
 
@@ -91,6 +105,7 @@ function makeSkills(opts: {
     draftStore,
     relay: { wake: opts.wake ?? (async () => {}) },
     channelId: "ch-1",
+    defaultUserId: USER_ID,
     runInTx: fakeRunInTx,
     transportStore: opts.transportStore ?? makeTransportStore(),
     agentStore: opts.agentStore ?? mockAgentStore(),
@@ -98,6 +113,35 @@ function makeSkills(opts: {
     skillStore: opts.store,
   });
 }
+
+describe("another user the channel admits", () => {
+  it.each<[string, (skills: SkillsNamespace) => Promise<Result<unknown, TransportError>>]>([
+    ["approve", (s) => s.approveDeploy("deploy-1", OTHER_HANDLE, CHAT, shownWhole)],
+    ["deny", (s) => s.denyDeploy("deploy-1", OTHER_HANDLE)],
+    ["disable by name", (s) => s.disable(OTHER_HANDLE, "echo")],
+    ["disable by id", (s) => s.disableById("skill-1", OTHER_HANDLE)],
+    ["roll back", (s) => s.rollbackDeploy("deploy-1", OTHER_HANDLE, CHAT)],
+    ["enable", (s) => s.enable(OTHER_HANDLE, "echo", CHAT)],
+  ])("can't %s: only the installation's owner decides", async (_what, decide) => {
+    const runner = mock<SkillRunner>();
+    const store = mock<SkillStore>();
+
+    const result = await decide(makeSkills({ runner, store }));
+
+    expect(result._unsafeUnwrapErr()).toEqual(OWNER_ONLY);
+    expect(runner.approveDeploy).not.toHaveBeenCalled();
+    expect(runner.denyDeploy).not.toHaveBeenCalled();
+    expect(runner.deregister).not.toHaveBeenCalled();
+    expect(runner.rollbackDeploy).not.toHaveBeenCalled();
+    expect(runner.enable).not.toHaveBeenCalled();
+  });
+
+  it("still lists the skills", async () => {
+    const runner = mock<SkillRunner>();
+    runner.listAll.mockResolvedValue([]);
+    expect((await makeSkills({ runner }).list(OTHER_HANDLE)).isOk()).toBe(true);
+  });
+});
 
 describe("Transport.skills.list", () => {
   it("returns enabled + disabled rows from runner.listAll", async () => {

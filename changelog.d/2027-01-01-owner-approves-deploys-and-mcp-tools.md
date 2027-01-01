@@ -1,0 +1,1 @@
+**Only the installation's owner decides what goes live.** Approving, denying, disabling, enabling or rolling back a skill, and approving or rejecting an MCP server or tool, from a chat takes the installation's owner. Anyone else the bot admits as a user of their own is told so, and the buttons stay for the owner.

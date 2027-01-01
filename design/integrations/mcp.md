@@ -214,6 +214,8 @@ OAuth 2.1 with PKCE and Dynamic Client Registration, with refresh tokens in `sec
 
 ## Approval
 
+In a chat only the installation's owner approves or rejects ([identity.md](../transport/identity.md#allowlist-enforcement-confirmed)).
+
 | Decision | When | How |
 |-|-|-|
 | **Server** (OK to run) | On add, and to take new pins | `/mcp approve <server>`: clears `unhealthy`, connects, pins the tools (a new or changed one as `pending`), approves the server |

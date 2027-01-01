@@ -78,6 +78,7 @@ export interface Transport extends TransportSessions {
 
 export interface TransportDeps {
   channelId: string;
+  /** The installation's owner: the one who may approve deploys and MCP tools. */
   defaultUserId: string;
   defaultProfileId: string;
   runInTx: Transactor;
@@ -217,6 +218,7 @@ export function createTransport(deps: TransportDeps): Transport {
     }),
     skills: createSkills({
       ...ctx,
+      defaultUserId: deps.defaultUserId,
       skillRunner: deps.skillRunner,
       skillStore: deps.skillStore,
       draftStore: deps.skillDraftStore,
@@ -232,7 +234,11 @@ export function createTransport(deps: TransportDeps): Transport {
       relay: deps.owedRelay,
     }),
     scheduling: createScheduling(ctx),
-    mcp: createMcp({ ...ctx, mcpRegistry: deps.mcpRegistry }),
+    mcp: createMcp({
+      defaultUserId: deps.defaultUserId,
+      ...ctx,
+      mcpRegistry: deps.mcpRegistry,
+    }),
     evolution: createEvolution({ ...ctx, triggerReflection: deps.triggerReflection }),
     directReplies: createDirectReplies({
       ...ctx,
