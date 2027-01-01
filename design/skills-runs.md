@@ -159,7 +159,7 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 | insert → `skipped: not_placed` | `settleSkillResult`, once `deliverSkillResult`'s attempts are out | no row yet | |
 | `sending` → `sent`, or `failed: no_open_chat` / `post_failed` | `deliverSkillResult`, after the send | `status = 'sending'` | |
 | `sending` → `failed: outcome_lost` | an attempt that finds the row `sending`, or `settleSkillResult` | `status = 'sending'` | neither sends |
-| shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown | `shown_message_id`, the turn's user row |
+| shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown, and the turn's profile may be told | `shown_message_id`, the turn's user row |
 
 ### Delivery
 
@@ -188,7 +188,7 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 | The chat refuses the message | `failed: post_failed` | logged, not tried again. With two chats, one that took it makes it `sent` |
 | The chat moves on between the insert and the send | `failed: no_open_chat` | `[residual]` no message; the conversation it was placed in is told at its next turn |
 | Two results are published out of order | both `sent` | `[residual]` the older arrives last |
-| A turn is prepared while the row is `sending` | not shown | the turn after shows it. `[residual]` a result older than the ones a turn counts, sent between its read and its mark, is marked shown uncounted |
+| A turn is prepared while the row is `sending` | not shown | the turn after shows it |
 | Preparation is retried after its commit | shown | the first attempt's stored context is kept |
 | Temporal's database is lost | no row, or `sending` | `[residual]` a published event is not published again |
 

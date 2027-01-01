@@ -177,4 +177,12 @@ describe("a scheduled skill's result", () => {
     expect(told).toContain("the other rate");
     expect(told).not.toContain(RESULT);
   });
+
+  it("of a private profile is told to that profile", async () => {
+    const { own, place, nextTurn } = await setup();
+    await place(RESULT, own);
+    await db.update(profiles).set({ private: true }).where(eq(profiles.id, own));
+
+    expect(await nextTurn()).toContain(RESULT);
+  });
 });
