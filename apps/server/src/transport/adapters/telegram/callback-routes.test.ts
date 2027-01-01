@@ -212,6 +212,10 @@ describe("registerCallbackQueries", () => {
         { edit: "Sent.", clears: false },
       ],
       [
+        { kind: "replace", text: "Revised.", followUp: "What should change?" },
+        { edit: "Revised.", clears: false, reply: "What should change?" },
+      ],
+      [
         { kind: "follow", text: "Active." },
         { clears: true, reply: "Active." },
       ],
