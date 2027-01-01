@@ -99,30 +99,44 @@ describe("a draft card's buttons", () => {
     },
   );
 
-  it("moves a draft once, however often its card is tapped", async () => {
-    const draft = await seed();
-    await answer(codeOf(draft, "approve"), owner);
+  it.each<[string, SkillDraftTarget[]]>([
+    ["approve", []],
+    ["retry", [UNCONFIGURED]],
+  ])("moves a draft once, however often %s is tapped", async (action, path) => {
+    const draft = await seed(...path);
+    await answer(codeOf(draft, action), owner);
     wake.mockClear();
 
     const text = "This card is out of date: the draft is being written.";
-    expect(await answer(codeOf(draft, "approve"), owner)).toEqual(replaced(text, text));
+    expect(await answer(codeOf(draft, action), owner)).toEqual(replaced(text, text));
     expect(await answer(codeOf(draft, "abandon"), owner)).toEqual(replaced(text, text));
 
     expect(await statusOf(draft)).toBe("authoring");
     expect(wake).not.toHaveBeenCalled();
   });
 
-  it.each(["approve", "abandon"])(
-    "refuses another user's %s, and leaves the owner their card",
-    async (action) => {
-      const draft = await seed();
-      expect(await answer(codeOf(draft, action), other)).toEqual({
-        toast: "Access denied — only whoever asked for this skill can decide on it.",
-        question: { kind: "keep" },
-      });
-      expect(await statusOf(draft)).toBe("specifying");
-    },
-  );
+  it.each<[string, SkillDraftTarget[], SkillDraftStatus]>([
+    ["approve", [], "specifying"],
+    ["abandon", [], "specifying"],
+    ["retry", [UNCONFIGURED], "blocked"],
+  ])("refuses another user's %s, and leaves the owner their card", async (action, path, status) => {
+    const draft = await seed(...path);
+    expect(await answer(codeOf(draft, action), other)).toEqual({
+      toast: "Access denied — only whoever asked for this skill can decide on it.",
+      question: { kind: "keep" },
+    });
+    expect(await statusOf(draft)).toBe(status);
+  });
+
+  it("refuses the Retry of an earlier card of a draft that is stopped again", async () => {
+    const draft = await seed(UNCONFIGURED);
+    const text = "This card is out of date: the draft is stopped.";
+    expect(await answer(`draft:${draft.id}:retry:${draft.parkSeq - 1}`, owner)).toEqual(
+      replaced(text, text),
+    );
+    expect(await statusOf(draft)).toBe("blocked");
+    expect(wake).not.toHaveBeenCalled();
+  });
 
   describe("whose spec passes what one message held", () => {
     const CUT = {
