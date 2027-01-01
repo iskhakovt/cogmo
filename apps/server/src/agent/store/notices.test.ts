@@ -190,9 +190,29 @@ describe("scheduled skills' results", () => {
     const messageId = await say();
     await mark(messageId, [shown]);
 
-    expect(await tx((trx) => store.listSkillResults(trx, conversationId))).toEqual([
+    expect(await tx((trx) => store.listPlacedNotices(trx, conversationId))).toEqual([
       { id: shown, skillName: "rates", text: "EUR 1.09" },
       { id: sending, skillName: "rates", text: "EUR 1.10" },
+    ]);
+  });
+
+  it("lists a pipeline gate's news there though no chat took it, and no other kind", async () => {
+    const { conversationId } = await setup();
+    const placeKind = (kind: NoticeIdentity["kind"]) =>
+      tx(async (trx) => {
+        const { id } = await store.insertNotice(
+          trx,
+          { kind, key: `${kind}-key` },
+          { status: "sending", conversationId, text: `${kind} text`, about: null },
+        );
+        await store.settleNotice(trx, id, { status: "failed", reason: "no_open_chat" });
+        return id;
+      });
+    const gate = await placeKind("pipeline_gate");
+    await placeKind("turn");
+
+    expect(await tx((trx) => store.listPlacedNotices(trx, conversationId))).toEqual([
+      { id: gate, skillName: null, text: "pipeline_gate text" },
     ]);
   });
 });

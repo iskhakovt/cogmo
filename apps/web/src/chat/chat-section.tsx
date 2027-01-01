@@ -57,10 +57,12 @@ function Chat({ conversationId, tab }: { conversationId: string; tab: string }) 
     (id: string) => void navigate({ to: "/chat/$conversationId", params: { conversationId: id } }),
     [navigate],
   );
-  const runtime = useChat(conversationId, tab, onMoved);
+  const [changes, setChanges] = useState(0);
+  const onChanged = useCallback(() => setChanges((count) => count + 1), []);
+  const runtime = useChat(conversationId, tab, onMoved, onChanged);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <Thread conversationId={conversationId} />
+      <Thread conversationId={conversationId} changes={changes} />
     </AssistantRuntimeProvider>
   );
 }

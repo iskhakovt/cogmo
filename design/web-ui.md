@@ -31,10 +31,10 @@ The turn reaches the Web UI only through the `DeliveryRouter`.
 
   | Frame | Data | Sent | The tab |
   |-|-|-|-|
-  | `ready` | `{ conversationId }` | first on each stream | reads history |
+  | `ready` | `{ conversationId }` | first on each stream | reads history and what waits for an answer |
   | `turn-start` | the turn's stream key | before the first event of a turn on a stream | shows the events after it as that turn's reply |
   | `turn-end`, `turn-abort` | `{}`, `{ message }` | the turn's stream ended | clears the running indicator |
-  | `history-changed` | the conversation id | a turn's exit committed (`persistTurn`, `failTurnAndArm`, `interruptTurn`), to every tab on the conversation (`DeliveryRouter.historyChanged`); or a scheduled skill's result was placed ([skills-runs.md → Scheduled results](skills-runs.md#scheduled-results-confirmed)) | reads history |
+  | `history-changed` | the conversation id | a turn's exit committed (`persistTurn`, `failTurnAndArm`, `interruptTurn`), to every tab on the conversation (`DeliveryRouter.historyChanged`); or a scheduled skill's result was placed ([skills-runs.md → Scheduled results](skills-runs.md#scheduled-results-confirmed)), a pipeline gate's news was, or a question was asked | reads history and what waits for an answer |
   | `moved` | the conversation id | something is written for the conversation a system move took the tab's session to, while its stream is on another ([sessions.md → Web UI Sessions](transport/sessions.md#web-ui-sessions)) | opens that conversation |
 
   `turn-start` and the last two carry a bare id, which isn't JSON: a client that doesn't know the name skips the frame.
@@ -55,7 +55,7 @@ The RPC router serves reads from eleven `Transport` namespaces to a signed-in se
 
 ## What waits for an answer `[confirmed]`
 
-A conversation's page lists the questions waiting in it, above the composer: each one whole, scrolled if it is long, over its buttons. `questions.waiting` reads them from the rows that wait, so nothing is stored for the browser and a question outlives a restart; it reads the signed-in owner's private conversations only, as history does. A press sends the button's code to `questions.answer`, the same call a Telegram tap makes ([transport/adapters.md](transport/adapters.md)), so the feature that asked checks who answers and for which version. What the page lists and what it may answer go by one condition, `findPageConversation`, which an answer checks where it checks the owner; a question the page doesn't list can't be answered from it. The page asks again every ten seconds, which also drops a question answered elsewhere; one decided here goes at once. Coding plans and pipeline checkpoints are listed. The Activate button of a pipeline isn't, since no row says which conversation asked; nor are a skill draft's cards, which belong to a private Telegram chat ([skill-drafts.md](skill-drafts.md)).
+A conversation's page lists the questions waiting in it, above the composer: each one whole, scrolled if it is long, over its buttons. `questions.waiting` reads them from the rows that wait, so nothing is stored for the browser and a question outlives a restart; it reads the signed-in owner's private conversations only, as history does. A press sends the button's code to `questions.answer`, the same call a Telegram tap makes ([transport/adapters.md](transport/adapters.md)), so the feature that asked checks who answers and for which version. What the page lists and what it may answer go by one condition, `findPageConversation`, which an answer checks where it checks the owner (a checkpoint's, before its tap is sent on); a question the page doesn't list can't be answered from it. The page asks again when it is told of a question, and every ten seconds, which also drops a question answered elsewhere; one decided here goes at once. A checkpoint's answer is applied after the page has acknowledged it, so what became of it, as of a timeout, stands in the conversation's history ([notices.md](transport/notices.md)). Coding plans and pipeline checkpoints are listed. The Activate button of a pipeline isn't, since no row says which conversation asked; nor are a skill draft's cards, which belong to a private Telegram chat ([skill-drafts.md](skill-drafts.md)).
 
 ## Auth and bind
 

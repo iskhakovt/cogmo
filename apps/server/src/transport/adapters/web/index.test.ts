@@ -315,6 +315,13 @@ describe("WebUiAdapter asked to post a question", () => {
     expect(await setup().adapter.act(ask("c-1"))).toEqual(posted);
   });
 
+  it("tells an open tab to read what waits", async () => {
+    const { adapter, connect } = setup();
+    const frames = connect("tab-1");
+    expect(await adapter.act(ask("c-1"))).toEqual(posted);
+    expect(frames).toEqual([{ event: "history-changed", data: "c-1" }]);
+  });
+
   it("takes a tab that a system move brought to the conversation there", async () => {
     const { registry, adapter, resolveSession } = setup();
     const send = vi.fn().mockReturnValue(true);

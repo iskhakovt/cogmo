@@ -99,7 +99,7 @@ beforeAll(async () => {
   const gateActivities = createPipelineGateActivities({
     runInTx: tx,
     runStore,
-    deliveryRouter: { notifyConversation },
+    deliveryRouter: { notifyConversation, historyChanged: vi.fn() },
     owedEvents,
     relay: { wake: () => relay.wake() },
   });

@@ -59,6 +59,8 @@ export function useChat(
   tab: string,
   /** The server moved the tab to this conversation; a send to the old one would be refused. */
   onMoved: (conversationId: string) => void,
+  /** The conversation has something to read, or may have gained it while no stream was open. */
+  onChanged: () => void,
 ) {
   const [history, setHistory] = useState<readonly ChatHistoryMessage[]>([]);
   const [local, setLocal] = useState<Local>([]);
@@ -124,10 +126,12 @@ export function useChat(
           setStreaming(null);
           setSending(false);
           loadHistory();
+          onChanged();
           return;
         }
         if (msg.event === "history-changed") {
           loadHistory();
+          onChanged();
           return;
         }
         if (msg.event === "moved") {
@@ -162,7 +166,7 @@ export function useChat(
       cancelled = true;
       es.close();
     };
-  }, [conversationId, tab, onMoved]);
+  }, [conversationId, tab, onMoved, onChanged]);
 
   const onNew = useCallback(
     async (message: AppendMessage): Promise<void> => {

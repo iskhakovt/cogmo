@@ -105,7 +105,7 @@ describe("createPipelineGateActivities", () => {
     const activities = createPipelineGateActivities({
       runInTx: fakeRunInTx,
       runStore,
-      deliveryRouter: { notifyConversation },
+      deliveryRouter: { notifyConversation, historyChanged: vi.fn() },
       owedEvents,
       relay: { wake },
     });

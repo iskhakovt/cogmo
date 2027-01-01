@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { CompactConversationResult } from "../../agent/conversation/compact-conversation.js";
 import { findPrivateConversation } from "../../agent/conversation/find-private-conversation.js";
-import { toChatHistory, withSkillResults } from "../../agent/conversation/to-chat-history.js";
+import { toChatHistory, withPlacedNotices } from "../../agent/conversation/to-chat-history.js";
 import { admitsFirstParty } from "../../agent/core-memory/scope.js";
 import { mayBeShown } from "../../agent/memory-access.js";
 import { speakerOrigin } from "../../agent/memory-tags.js";
@@ -268,8 +268,8 @@ export function createConversations(
           await agentStore.listMessages(tx, conversationId),
           await agentStore.listTurnRequests(tx, conversationId),
         );
-        const results = await agentStore.listSkillResults(tx, conversationId);
-        return ok(withSkillResults(history, results));
+        const notices = await agentStore.listPlacedNotices(tx, conversationId);
+        return ok(withPlacedNotices(history, notices));
       });
     },
 

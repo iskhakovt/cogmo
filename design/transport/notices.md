@@ -24,7 +24,7 @@ notices (
 
 **`unposted`** is a failed coding task's row that no chat is sent: the task's progress showed the failure, or nothing did.
 
-`origin` is written with the row, a task's as it was delegated, so a profile that later changes its class doesn't change who may be told. The kinds no agent is told of have none, and nothing else reads their text.
+`origin` is written with the row, a task's as it was delegated, so a profile that later changes its class doesn't change who may be told. The kinds no agent is told of have none. A gate's text is also read in its conversation's history, by the owner alone.
 
 ```
 owed ──placed──▶ sending ──a chat has it──▶ sent
@@ -54,7 +54,7 @@ owed ──placed──▶ sending ──a chat has it──▶ sent
 | The send ends with an error: the chat refused it, or its answer was lost | `failed: post_failed` | logged. `[residual]` the chat may have it all the same, which nothing depends on: none sends it again, and an agent that is told hears that the user may not have it. With two chats, one that took it makes it `sent` |
 | The same for narrowed stages | `owed` again only once every chat refused it | `[residual]` where an answer was lost they stay `sent`, and the chat may not have it |
 | The router delivers a pipeline's or a turn's notice to a Direct address no client owns, or whose client was revoked meanwhile | `sent` | `[residual]` the adapter drops it with a log line, as it does a reply |
-| The conversation has no open chat, or none whose channel posts that kind, or its chat moved on before a skill's result was sent | `failed: no_open_chat` | `[residual]` no text there; the next turn of that conversation that may be told is |
+| The conversation has no open chat, or none whose channel posts that kind, or its chat moved on before a skill's result was sent | `failed: no_open_chat` | `[residual]` no text there; the next turn of that conversation that may be told is. A gate's news is in the conversation's history on its web page all the same, where a web tab, which no notice is sent to, reads it |
 | A failed task has no profile recorded, as one delegated before the column has | no `unposted` row, or one about nobody | `[residual]` the agent isn't told; the user is, as before |
 | `announceTaskFailure`'s attempts run out | no row | `[residual]` neither a chat nor the agent is told; logged, and the task's row keeps the reason |
 | A turn is prepared while the row is `sending` | not shown | the first turn after the send's end that may be told shows or counts it |
