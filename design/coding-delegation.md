@@ -591,7 +591,7 @@ A claim that commits meanwhile conflicts with the first (`40001`), and the retry
 
 `coding-progress` performs the channel action `follow_coding_task` ([transport/adapters.md → Channel actions](transport/adapters.md#channel-actions)) on every active session of the task's conversation. A channel that isn't running or doesn't support it is logged, and that chat gets no progress.
 
-The adapter keeps one subscriber per task and chat. It subscribes first and then renders a snapshot of the row, so a subscriber that starts after the plan finalized still shows it. The plan is posted once per task and chat, and its keyboard only while the row's gate is open. Goal and plan reach the adapter through its own loader, never through history.
+The adapter keeps one subscriber per task and chat. It subscribes first and then renders a snapshot of the row, so a subscriber that starts after the plan finalized still shows it. The plan is posted once per task and chat: while the row's gate is open, whole and as a question in messages of its own, with the buttons under the last; once approved, in the progress message, cut to fit. Goal and plan reach the adapter through its own loader, never through history.
 
 ### Cutover re-arm
 
@@ -600,7 +600,7 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 | Status | Re-arm |
 |-|-|
 | `queued` | `coding/task/start` |
-| `awaiting_approval`, unstamped, source `user` | `coding-progress` started again, which posts the keyboard from the row |
+| `awaiting_approval`, unstamped, source `user` | `coding-progress` started again, which asks about the plan from the row |
 | `awaiting_approval`, stamped, or of a source with no gate | approved if it wasn't, then `plan-approved` |
 | `pending_fix`, `pending_verify` | the task's containers and askpass directory removed, then the trigger at the row's pass |
 | `planning`, `executing` | `cutover_abandoned` |
@@ -641,7 +641,7 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 | A predecessor fails after its hand-off, or a late report arrives after its job id recurs | the successor's | the token matches only the reported execution |
 | An approval arrives twice | one execute run | [Approval idempotency](#plan-gate-confirmed) |
 | An approval arrives after a Cancel | `cancelled` | an unstamped task owes nothing; a stamped one's trigger loses its claim |
-| `followCodingTask` finds no channel, or the process restarts around `parkPlan` | an unstamped `user` plan with no keyboard | `[residual]` it holds the slot until `cogmo coding cancel` (`todo.md`) |
+| `followCodingTask` finds no channel, or the process restarts around `parkPlan` | an unstamped `user` plan nobody was asked about | `[residual]` it holds the slot until `cogmo coding cancel` (`todo.md`) |
 | A failure nobody renders: any of verify's, or one from the report, a cutover, or after a restart | `failed` | the announcer posts some of the skills repo's ([Announcing](#the-fix-pass)), and the agent is told of it where it may be ([notices.md](transport/notices.md)). `[residual]` for the rest, and on any other repo, the user learns by asking |
 
 ### Tests
@@ -1061,7 +1061,7 @@ The plan session runs with `--permission-mode plan`, and its text is stored in `
 
 | Source | Gate |
 |-|-|
-| `user` | the plan is posted to the chat with **Approve**, **Revise** (cancels the task and asks what should change; the next turn delegates anew) and **Cancel**. The channel hands over the button's code and who tapped ([transport/adapters.md](transport/adapters.md)), and `agent/coding/` decides (`plan-question.ts`, over `approve-plan.ts` and `cancel-coding-task.ts`): the tapper must be the Cogmo user who owns the conversation, checked in the transaction that records the answer, else it is refused and the buttons stay; a stranger's tap never reaches the handler. Setup maps every allowlisted Telegram id to one Cogmo user, so each of them can tap a keyboard they can see ([transport/identity.md](transport/identity.md)) |
+| `user` | the whole plan is posted to the chat with **Approve**, **Revise** (cancels the task and asks what should change; the next turn delegates anew) and **Cancel**. The channel hands over the button's code and who tapped ([transport/adapters.md](transport/adapters.md)), and `agent/coding/` decides (`plan-question.ts`, over `approve-plan.ts` and `cancel-coding-task.ts`): the tapper must be the Cogmo user who owns the conversation, checked in the transaction that records the answer, else it is refused and the buttons stay; Approve under a plan that 4.1 or before cut to fit its message approves nothing and asks again with all of it; a stranger's tap never reaches the handler. Setup maps every allowlisted Telegram id to one Cogmo user, so each of them can tap a keyboard they can see ([transport/identity.md](transport/identity.md)) |
 | `user`, with `profiles.coding_autoapprove_mode = 'on'` (default `off`, set by `/profile autoapprove <name> [on\|off]`) | the plan run clears it; the plan is still shown. A task with no conversation reads as `off`. The mode is read by the attempt that commits |
 | `evolution`, `signal_pipeline` | the plan run clears it: there is nobody to tap. The PR is the one human checkpoint, and a bad plan wastes only its own tokens |
 | `skill_draft` | the plan run clears it. The owner has approved the skill's spec card ([skill-drafts.md](skill-drafts.md)) |
@@ -1187,7 +1187,7 @@ The check command is stored as `verify_command`. Without one the column holds th
 
 ## Progress UX `[confirmed]`
 
-One message per task, edited in place: the plan with its keyboard, then the execute session's text and tool calls. It ends at execute, saying that verify is next or that nothing is checked: verify publishes nothing, and its outcome isn't rendered. `[proposed]` A status header with the repo, the branch, the step and the tokens. Diffs are never rendered; the PR is the place for them.
+One message per task, edited in place: the plan as it is written, then the execute session's text and tool calls. It ends at execute, saying that verify is next or that nothing is checked: verify publishes nothing, and its outcome isn't rendered. `[proposed]` A status header with the repo, the branch, the step and the tokens. Diffs are never rendered; the PR is the place for them.
 
 ### Progress stream `[confirmed]`
 
@@ -1203,7 +1203,7 @@ The registry holds a task only while something is subscribed, and the task's sta
 | Nothing: Revise or Cancel at the gate, `reconcileCodingRun` | a ten-minute sweep releases a task the database reports terminal or gone twice in a row. The second sweep is the grace the last event gets after its status write |
 
 - The sweep is an interval in the process that holds the streams, which a cron can't promise while two processes overlap in a rolling deploy.
-- A task awaiting approval keeps its stream, so execute edits the message the plan went to.
+- A task awaiting approval keeps its stream, so execute edits the same progress message.
 - Events aren't replayed. A listener that throws is logged, and one that hangs holds nothing. After a restart the task runs on and its message stops updating. `[residual]` When anyone but the publisher ends the task while its stream is live, what is published after the sweep's grace is dropped.
 
 ## Still to build `[proposed]`

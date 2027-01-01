@@ -1,34 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { expectDefined } from "../../test/assertions.js";
-import { buildPlanKeyboard, encodePlanCallback, parsePlanCallback } from "./plan-keyboard.js";
+import { parsePlanCallback, planQuestion } from "./plan-keyboard.js";
 
 const TASK_ID = "019d0000-0000-7000-8000-000000000001";
 
-describe("plan-keyboard encoding", () => {
-  it("buildPlanKeyboard returns Approve / Revise / Cancel in one row", () => {
-    const kb = buildPlanKeyboard(TASK_ID);
-    expect(kb.inline_keyboard).toHaveLength(1);
-    const row = expectDefined(kb.inline_keyboard[0], "first keyboard row");
-    expect(row).toHaveLength(3);
-    expect(row.map((b) => b.text)).toEqual(["✅ Approve", "✏️ Revise", "❌ Cancel"]);
-    expect(expectDefined(row[0], "approve").callback_data).toBe(`plan:${TASK_ID}:approve`);
-    expect(expectDefined(row[1], "revise").callback_data).toBe(`plan:${TASK_ID}:revise`);
-    expect(expectDefined(row[2], "cancel").callback_data).toBe(`plan:${TASK_ID}:cancel`);
-  });
-
-  it("encodePlanCallback stays within Telegram's 64-byte callback_data cap", () => {
-    // Worst case: longest action is "approve" (7).
-    const data = encodePlanCallback(TASK_ID, "approve");
-    expect(Buffer.byteLength(data, "utf8")).toBeLessThanOrEqual(64);
+describe("planQuestion", () => {
+  // Buttons stay on phones until their message is replaced, so these bytes are pinned.
+  it("shows the plan whole over Approve, Revise and Cancel", () => {
+    const plan = `1. ${"x".repeat(9_000)} END`;
+    const { text, buttons } = planQuestion(TASK_ID, plan);
+    expect(text).toBe(`The plan:\n\n${plan}`);
+    expect(buttons).toEqual([
+      { label: "✅ Approve", code: `plan2:${TASK_ID}:approve` },
+      { label: "✏️ Revise", code: `plan2:${TASK_ID}:revise` },
+      { label: "❌ Cancel", code: `plan2:${TASK_ID}:cancel` },
+    ]);
+    for (const { code } of buttons) expect(Buffer.byteLength(code)).toBeLessThanOrEqual(64);
   });
 });
 
 describe("plan-keyboard parsing", () => {
-  it("round-trips encode → parse for every action", () => {
-    for (const action of ["approve", "revise", "cancel"] as const) {
-      const data = encodePlanCallback(TASK_ID, action);
-      expect(parsePlanCallback(data)).toEqual({ taskId: TASK_ID, action });
-    }
+  it.each(["approve", "revise", "cancel"])("reads %s, and whether the plan was whole", (action) => {
+    expect(parsePlanCallback(`plan2:${TASK_ID}:${action}`)).toEqual({
+      taskId: TASK_ID,
+      action,
+      whole: true,
+    });
+    expect(parsePlanCallback(`plan:${TASK_ID}:${action}`)).toEqual({
+      taskId: TASK_ID,
+      action,
+      whole: false,
+    });
   });
 
   it("returns null for malformed input", () => {
@@ -71,24 +72,5 @@ describe("plan-keyboard parsing", () => {
     const oversized = `plan:${oversizedTaskId}:approve`;
     expect(Buffer.byteLength(oversized, "utf8")).toBeGreaterThan(64);
     expect(parsePlanCallback(oversized)).toBeNull();
-  });
-});
-
-describe("plan-keyboard wire format", () => {
-  // Pin the exact on-the-wire callback_data shape. Buttons issued by an old
-  // app version live on user phones until the message is replaced — a wire
-  // format change is a backwards-incompatible break and must be deliberate.
-  it("encoder produces the documented shape for every action", () => {
-    expect(encodePlanCallback(TASK_ID, "approve")).toBe(`plan:${TASK_ID}:approve`);
-    expect(encodePlanCallback(TASK_ID, "revise")).toBe(`plan:${TASK_ID}:revise`);
-    expect(encodePlanCallback(TASK_ID, "cancel")).toBe(`plan:${TASK_ID}:cancel`);
-  });
-
-  it("buildPlanKeyboard wires callback_data through encodePlanCallback verbatim", () => {
-    const kb = buildPlanKeyboard(TASK_ID);
-    const row = kb.inline_keyboard[0];
-    expect(row?.[0]?.callback_data).toBe(encodePlanCallback(TASK_ID, "approve"));
-    expect(row?.[1]?.callback_data).toBe(encodePlanCallback(TASK_ID, "revise"));
-    expect(row?.[2]?.callback_data).toBe(encodePlanCallback(TASK_ID, "cancel"));
   });
 });

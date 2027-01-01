@@ -1,45 +1,41 @@
 import { GrammyError } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "zod";
 import { expectDefined } from "../../test/assertions.js";
 import { captureLogLines } from "../../test/telegram/harness.js";
+import type { Question } from "../question.js";
 import type { CodingProgressSnapshot } from "./progress-snapshot.js";
 import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
 import { type ProgressBot, startCodingProgressSubscriber } from "./progress-subscriber.js";
 import { CodingStreamingRegistry } from "./streaming-registry.js";
 
-const InlineKeyboardSchema = z.object({
-  inline_keyboard: z.array(z.array(z.object({ callback_data: z.string() }).passthrough())),
-});
-
 const TASK_ID = "019d0000-0000-7000-8000-000000000001";
 
 interface FakeBotState {
   bot: ProgressBot;
-  sent: { chatId: number; text: string; replyMarkup?: unknown }[];
-  edits: { chatId: number; messageId: number; text: string; replyMarkup?: unknown }[];
+  sent: { chatId: number; text: string }[];
+  edits: { chatId: number; messageId: number; text: string }[];
+  asked: { chatId: number; question: Question }[];
 }
 
 function fakeBot(): FakeBotState {
-  const state: FakeBotState = { bot: undefined as unknown as ProgressBot, sent: [], edits: [] };
+  const state: FakeBotState = {
+    bot: undefined as unknown as ProgressBot,
+    sent: [],
+    edits: [],
+    asked: [],
+  };
   state.bot = {
-    sendMessage: vi.fn(async (chatId: number, text: string, opts) => {
-      state.sent.push({
-        chatId,
-        text,
-        ...(opts?.reply_markup && { replyMarkup: opts.reply_markup }),
-      });
+    sendMessage: vi.fn(async (chatId: number, text: string) => {
+      state.sent.push({ chatId, text });
       // Telegram returns sequential numeric message ids; tests use length as a proxy.
       return { message_id: 1000 + state.sent.length };
     }),
-    editMessageText: vi.fn(async (chatId: number, messageId: number, text: string, opts) => {
-      state.edits.push({
-        chatId,
-        messageId,
-        text,
-        ...(opts?.reply_markup && { replyMarkup: opts.reply_markup }),
-      });
+    editMessageText: vi.fn(async (chatId: number, messageId: number, text: string) => {
+      state.edits.push({ chatId, messageId, text });
       return {};
+    }),
+    ask: vi.fn(async (chatId: number, question: Question) => {
+      state.asked.push({ chatId, question });
     }),
   };
   return state;
@@ -106,7 +102,7 @@ describe("startCodingProgressSubscriber", () => {
     expect(sent0.chatId).toBe(42);
     expect(sent0.text).toContain("🧠 Planning");
     expect(sent0.text).toContain("Hello");
-    expect(sent0.replyMarkup).toBeUndefined();
+    expect(bot.asked).toEqual([]);
     expect(bot.edits).toHaveLength(0);
 
     await plan.appendText(" world");
@@ -169,59 +165,67 @@ describe("startCodingProgressSubscriber", () => {
     expect(text).not.toMatch(/awaiting verify|nothing is checked/);
   });
 
-  it("plan_finalized attaches the inline keyboard with Approve / Revise / Cancel", async () => {
-    const { plan, bot } = start();
-
-    await plan.finalize("## Plan\nbody");
-    await tick();
-
-    expect(bot.sent).toHaveLength(1);
-    const planSent = expectDefined(bot.sent[0], "plan sent");
-    expect(planSent.text).toContain("Plan ready");
-    expect(planSent.text).toContain("## Plan\nbody");
-
-    const markup = InlineKeyboardSchema.parse(planSent.replyMarkup);
-    expect(
-      expectDefined(markup.inline_keyboard[0], "first keyboard row").map((b) => b.callback_data),
-    ).toEqual([`plan:${TASK_ID}:approve`, `plan:${TASK_ID}:revise`, `plan:${TASK_ID}:cancel`]);
+  /** What the owner is asked about `body`, with the codes its buttons hand back. */
+  const askedAbout = (body: string) => ({
+    chatId: 42,
+    question: {
+      text: `The plan:\n\n${body}`,
+      buttons: [
+        { label: "✅ Approve", code: `plan2:${TASK_ID}:approve` },
+        { label: "✏️ Revise", code: `plan2:${TASK_ID}:revise` },
+        { label: "❌ Cancel", code: `plan2:${TASK_ID}:cancel` },
+      ],
+    },
   });
 
-  it("plan_finalized with autoApproved:true omits the inline keyboard", async () => {
-    // Suppression contract: when the plan orchestrator's autoapprove
-    // path is about to fire, the keyboard would either be misleading
-    // (Approve no-ops against an already-approved plan) or
-    // action-at-a-distance (a stray Cancel tap mid-execute). The
-    // subscriber renders the body text but no reply_markup, leaving
-    // execute_started to take over the message.
+  it("asks about a finished plan, all of it, below the progress message", async () => {
+    const { plan, bot } = start();
+    const long = `1. ${"x".repeat(9_000)} END`;
+
+    await plan.appendText("drafting");
+    await tick();
+    await plan.finalize(long);
+    await tick();
+
+    expect(bot.asked).toEqual([askedAbout(long)]);
+    expect(bot.edits.map((e) => e.text)).toEqual(["📋 Plan ready — do a thing"]);
+  });
+
+  it("goes on with the progress message when the question can't be posted", async () => {
+    const { plan, execute, bot } = start();
+    bot.bot.ask = vi.fn().mockRejectedValue(new Error("x"));
+
+    await plan.finalize("body");
+    await execute.started();
+    await tick();
+
+    expect(bot.edits.at(-1)?.text).toContain("Executing");
+  });
+
+  it("shows an auto-approved plan in the progress message, and asks nothing", async () => {
     const { plan, bot } = start();
 
     await plan.finalize("## Plan\nbody", { autoApproved: true });
     await tick();
 
     expect(bot.sent).toHaveLength(1);
-    const planSent = expectDefined(bot.sent[0], "plan sent");
-    expect(planSent.text).toContain("## Plan\nbody");
-    expect(planSent.replyMarkup).toBeUndefined();
+    expect(expectDefined(bot.sent[0], "plan sent").text).toContain("## Plan\nbody");
+    expect(bot.asked).toEqual([]);
   });
 
   describe("snapshot", () => {
-    it("posts a plan the row already holds, with its keyboard", async () => {
+    it("asks about a plan the row already holds", async () => {
       // A follower that starts after the plan finalized sees no plan_finalized event.
       const { bot } = start({
         snapshot: { ...PLANNING, status: "awaiting_approval", plan: "## Plan\nstored" },
       });
       await tick();
 
-      expect(bot.sent).toHaveLength(1);
-      const sent = expectDefined(bot.sent[0], "snapshot send");
-      expect(sent.text).toContain("## Plan\nstored");
-      const markup = InlineKeyboardSchema.parse(sent.replyMarkup);
-      expect(expectDefined(markup.inline_keyboard[0], "row").map((b) => b.callback_data)).toContain(
-        `plan:${TASK_ID}:approve`,
-      );
+      expect(bot.sent.map((m) => m.text)).toEqual(["📋 Plan ready — do a thing"]);
+      expect(bot.asked).toEqual([askedAbout("## Plan\nstored")]);
     });
 
-    it("omits the keyboard for a plan already approved", async () => {
+    it("asks nothing about a plan already approved", async () => {
       const { bot } = start({
         snapshot: {
           ...PLANNING,
@@ -232,7 +236,8 @@ describe("startCodingProgressSubscriber", () => {
       });
       await tick();
 
-      expect(expectDefined(bot.sent[0], "snapshot send").replyMarkup).toBeUndefined();
+      expect(expectDefined(bot.sent[0], "snapshot send").text).toContain("## Plan\nstored");
+      expect(bot.asked).toEqual([]);
     });
 
     it("renders a task that already failed", async () => {
@@ -292,12 +297,6 @@ describe("startCodingProgressSubscriber", () => {
   });
 
   describe("a late plan notice", () => {
-    function keyboards(bot: FakeBotState): unknown[] {
-      return [...bot.sent, ...bot.edits].flatMap((m) =>
-        m.replyMarkup === undefined ? [] : [m.replyMarkup],
-      );
-    }
-
     it("is ignored once execution started", async () => {
       // Auto-approve: execute's progress lands before the plan's notice.
       const { plan, execute, bot } = start();
@@ -306,7 +305,7 @@ describe("startCodingProgressSubscriber", () => {
       await plan.finalize("late plan", { autoApproved: false });
       await tick();
 
-      expect(keyboards(bot)).toEqual([]);
+      expect(bot.asked).toEqual([]);
       expect([...bot.sent, ...bot.edits].at(-1)?.text).toContain("Executing");
     });
 
@@ -320,6 +319,7 @@ describe("startCodingProgressSubscriber", () => {
 
       expect(bot.sent).toHaveLength(1);
       expect(bot.edits).toEqual([]);
+      expect(bot.asked).toHaveLength(1);
     });
 
     it.each(["executing", "pending_verify", "pr_open"] as const)(
@@ -337,7 +337,7 @@ describe("startCodingProgressSubscriber", () => {
       },
     );
 
-    it("shows no keyboard for a task the row has approved", async () => {
+    it("asks nothing for a task the row has approved", async () => {
       const { plan, bot } = start({
         snapshot: { ...PLANNING, status: "executing", plan: "p", planApproved: true },
       });
@@ -345,7 +345,7 @@ describe("startCodingProgressSubscriber", () => {
       await plan.finalize("p", { autoApproved: false });
       await tick();
 
-      expect(keyboards(bot)).toEqual([]);
+      expect(bot.asked).toEqual([]);
     });
   });
 
@@ -552,17 +552,14 @@ describe("startCodingProgressSubscriber", () => {
       expect(bot.edits).toHaveLength(0);
 
       // plan_finalized arrives while the throttle window is still open.
-      // Design contract: it must force-edit so the keyboard ships with the
-      // final plan body, not on a later throttled tick.
+      // It must force-edit, not wait for a later throttled tick.
       vi.setSystemTime(new Date(100));
       await plan.finalize("## Plan\nbody");
       await tick();
 
       expect(bot.edits).toHaveLength(1);
-      const planEdit = expectDefined(bot.edits[0], "plan edit");
-      expect(planEdit.text).toContain("Plan ready");
-      expect(planEdit.text).toContain("## Plan\nbody");
-      expect(planEdit.replyMarkup).toBeDefined();
+      expect(expectDefined(bot.edits[0], "plan edit").text).toContain("Plan ready");
+      expect(bot.asked).toHaveLength(1);
     });
 
     it("force-edits on terminal failed event regardless of throttle", async () => {

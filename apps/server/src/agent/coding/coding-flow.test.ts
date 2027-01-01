@@ -33,7 +33,8 @@ import { runExecuteSession } from "./execute-session.js";
 import { findEndedCodingTasks } from "./find-ended-coding-tasks.js";
 import { notifyCodingStream } from "./notify-coding-stream.js";
 import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
-import { planQuestion } from "./plan-question.js";
+import { planQuestion } from "./plan-keyboard.js";
+import { planQuestions } from "./plan-question.js";
 import { runPlanSession } from "./plan-session.js";
 import { loadCodingProgressSnapshot } from "./progress-snapshot.js";
 import {
@@ -445,7 +446,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     // Build a Transport with the right identity wiring. The tapper's
     // platform handle resolves to the conversation owner via mocked
     // resolveUser, so the identity check passes.
-    const answer = planQuestion({
+    const answer = planQuestions({
       runInTx: tx,
       codingStore: store,
       agentStore: mockAgentStore({
@@ -453,8 +454,8 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       }),
       owedEvents,
       relay,
-    }).get("plan");
-    const approved = await answer?.(`plan:${taskId}:approve`, ownerUserId);
+    }).get("plan2");
+    const approved = await answer?.(`plan2:${taskId}:approve`, ownerUserId);
     expect(approved?.toast).toBe("Approved");
     // The tap owes the execute run's trigger with its stamp.
     expect(await owedNames()).toEqual(["coding/task/start", "coding/task/plan-approved"]);
@@ -575,7 +576,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     );
     await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
 
-    const answer = planQuestion({
+    const answer = planQuestions({
       runInTx: tx,
       codingStore: store,
       agentStore: mockAgentStore({
@@ -583,8 +584,8 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       }),
       owedEvents,
       relay,
-    }).get("plan");
-    const refused = await answer?.(`plan:${task.id}:approve`, "different-user");
+    }).get("plan2");
+    const refused = await answer?.(`plan2:${task.id}:approve`, "different-user");
     expect(refused).toEqual(NOT_AUTHORIZED);
     expect(await owedNames()).toEqual([]);
 
@@ -595,8 +596,9 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
 
   it("startCodingProgressSubscriber renders the plan + execute message lifecycle from the same registry", async () => {
     const { registry } = sweptRegistry();
-    const sent: { text: string; replyMarkup?: unknown }[] = [];
-    const edits: { text: string; replyMarkup?: unknown }[] = [];
+    const sent: string[] = [];
+    const edits: string[] = [];
+    const ask = vi.fn(async () => undefined);
     const taskId = "019d0000-0000-7000-8000-000000000003";
 
     startCodingProgressSubscriber({
@@ -611,20 +613,15 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         checked: true,
       }),
       bot: {
-        sendMessage: vi.fn(async (_, text, opts) => {
-          sent.push({
-            text,
-            ...(opts?.reply_markup && { replyMarkup: opts.reply_markup }),
-          });
+        sendMessage: vi.fn(async (_, text) => {
+          sent.push(text);
           return { message_id: 7 };
         }),
-        editMessageText: vi.fn(async (_chat, _msg, text, opts) => {
-          edits.push({
-            text,
-            ...(opts?.reply_markup && { replyMarkup: opts.reply_markup }),
-          });
+        editMessageText: vi.fn(async (_chat, _msg, text) => {
+          edits.push(text);
           return {};
         }),
+        ask,
       },
       registry,
       editIntervalMs: 0,
@@ -646,10 +643,9 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
 
     expect(sent).toHaveLength(1); // single message, edited in place from then on
     const final = edits.at(-1);
-    expect(final?.text).toContain("Execute done");
-    expect(final?.text).toContain("120 tokens");
-    // The plan_finalized edit attached the keyboard.
-    expect(edits.some((e) => Boolean(e.replyMarkup))).toBe(true);
+    expect(final).toContain("Execute done");
+    expect(final).toContain("120 tokens");
+    expect(ask).toHaveBeenCalledExactlyOnceWith(100, planQuestion(taskId, "## Plan\nedit foo"));
   });
 
   it("a plan revised at the gate: the sweep releases its stream once the task is cancelled", async () => {
@@ -671,6 +667,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     const bot = {
       sendMessage: vi.fn(async () => ({ message_id: 7 })),
       editMessageText: vi.fn(async () => ({})),
+      ask: vi.fn(async () => undefined),
     };
     startCodingProgressSubscriber({
       taskId: task.id,

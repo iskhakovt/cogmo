@@ -42,7 +42,7 @@ export interface ProgressFormatInput {
 
 const PHASE_HEADER: Record<ProgressPhase, string> = {
   planning: "🧠 Planning",
-  awaiting_approval: "📋 Plan ready — awaiting approval",
+  awaiting_approval: "📋 Plan ready",
   executing: "⚙️ Executing",
   // Claude has finished but verify hasn't run (slice 4 ships
   // verify+push+PR). Label avoids "done" / green-check imagery so the

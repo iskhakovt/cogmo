@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { planQuestion } from "../../../agent/coding/plan-keyboard.js";
 import type { CodingProgressSnapshot } from "../../../agent/coding/progress-snapshot.js";
 import { CodingStreamingRegistry } from "../../../agent/coding/streaming-registry.js";
 import { createCodingProgressFollower } from "./coding-progress-follower.js";
@@ -22,6 +23,7 @@ function harness() {
   const bot = {
     sendMessage: vi.fn(async () => ({ message_id: 1 })),
     editMessageText: vi.fn(async () => ({})),
+    ask: vi.fn(async () => undefined),
   };
   const follower = createCodingProgressFollower({ registry, snapshot }, bot);
   return { registry, subscribe, snapshot, bot, follower };
@@ -42,11 +44,7 @@ describe("createCodingProgressFollower", () => {
     expect(h.subscribe).toHaveBeenCalledTimes(1);
     expect(h.snapshot).toHaveBeenCalledWith("t1");
     expect(h.bot.sendMessage).toHaveBeenCalledTimes(1);
-    expect(h.bot.sendMessage).toHaveBeenCalledWith(
-      42,
-      expect.stringContaining("## Plan"),
-      expect.anything(),
-    );
+    expect(h.bot.ask).toHaveBeenCalledExactlyOnceWith(42, planQuestion("t1", "## Plan"));
     h.registry.close();
   });
 

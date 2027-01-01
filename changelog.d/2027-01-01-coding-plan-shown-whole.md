@@ -1,0 +1,1 @@
+**A coding plan is shown whole before it asks for approval.** It arrives in messages of its own below the progress message, over several if it is long, with Approve, Revise and Cancel under the last. Approve on a long plan that an earlier version showed only the end of approves nothing: it posts all of the plan with new buttons. Its Revise and Cancel work as before.

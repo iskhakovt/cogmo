@@ -11,7 +11,7 @@ import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockAgentStore } from "../../test/factories.js";
 import { NOT_AUTHORIZED } from "../question.js";
-import { planQuestion } from "./plan-question.js";
+import { planQuestions } from "./plan-question.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
 
 const fakeRunInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
@@ -23,19 +23,29 @@ const OWNER = "user-owner";
 const APPROVE = `plan:${TASK_ID}:approve`;
 const REVISE = `plan:${TASK_ID}:revise`;
 const CANCEL = `plan:${TASK_ID}:cancel`;
+const APPROVE_WHOLE = `plan2:${TASK_ID}:approve`;
 
 const store = mock<CodingStore>();
 const owedEvents = mock<Pick<OwedEventStore, "record">>();
 
+const parked = (plan: string) =>
+  mock<CodingTaskRow>({
+    id: TASK_ID,
+    conversationId: "conv-1",
+    status: "awaiting_approval",
+    plan,
+    planApprovedAt: null,
+  });
+
 beforeEach(() => {
-  store.getTask.mockResolvedValue(mock<CodingTaskRow>({ id: TASK_ID, conversationId: "conv-1" }));
+  store.getTask.mockResolvedValue(parked("1. Edit foo.ts"));
   store.approvePlanIfPending.mockResolvedValue({ kind: "approved", conversationId: "conv-1" });
   store.cancelTaskIfActive.mockResolvedValue({ kind: "cancelled", conversationId: "conv-1" });
   owedEvents.record.mockResolvedValue([]);
 });
 
 function answer(code: string, userId: string) {
-  const questions = planQuestion({
+  const questions = planQuestions({
     runInTx: fakeRunInTx,
     codingStore: store,
     agentStore: mockAgentStore({
@@ -44,14 +54,14 @@ function answer(code: string, userId: string) {
     owedEvents,
     relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
   });
-  return expectDefined(questions.get("plan"), "answerer")(code, userId);
+  return expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId);
 }
 
 const replaced = (text: string) => ({ toast: text, question: { kind: "replace", text } });
 
 describe("a plan's buttons", () => {
-  it("Approve approves the plan", async () => {
-    expect(await answer(APPROVE, OWNER)).toEqual({
+  it.each([APPROVE, APPROVE_WHOLE])("Approve approves the plan: %s", async (code) => {
+    expect(await answer(code, OWNER)).toEqual({
       toast: "Approved",
       question: { kind: "replace", text: "✅ Plan approved. Execution starting…" },
     });
@@ -122,13 +132,63 @@ describe("a plan's buttons", () => {
   );
 
   it("answers for a task that is gone, or that no conversation asked for", async () => {
-    store.getTask.mockResolvedValueOnce(undefined);
+    store.getTask.mockResolvedValue(undefined);
     expect(await answer(APPROVE, OWNER)).toEqual(replaced("Task 019d0000… not found."));
-    store.getTask.mockResolvedValueOnce(mock<CodingTaskRow>({ id: TASK_ID, conversationId: null }));
+    store.getTask.mockResolvedValue(mock<CodingTaskRow>({ id: TASK_ID, conversationId: null }));
     expect(await answer(CANCEL, OWNER)).toEqual(replaced("Operation not permitted."));
   });
 
+  describe("under a plan of more than 4.1.0 showed", () => {
+    const LONG = "x".repeat(3_501);
+    beforeEach(() => {
+      store.getTask.mockResolvedValue(parked(LONG));
+    });
+
+    it("approves nothing by an older Approve, and asks again with all of it", async () => {
+      const text = "This plan was cut short here, so it wasn't approved. It follows in full.";
+      expect(await answer(APPROVE, OWNER)).toEqual({
+        toast: text,
+        question: {
+          kind: "ask",
+          text,
+          asked: {
+            text: `The plan:\n\n${LONG}`,
+            buttons: expect.arrayContaining([{ label: "✅ Approve", code: APPROVE_WHOLE }]),
+          },
+        },
+      });
+      expect(store.approvePlanIfPending).not.toHaveBeenCalled();
+      expect(owedEvents.record).not.toHaveBeenCalled();
+    });
+
+    it("approves by the Approve under all of it", async () => {
+      expect((await answer(APPROVE_WHOLE, OWNER))?.toast).toBe("Approved");
+    });
+
+    it("cancels by an older Cancel", async () => {
+      expect((await answer(CANCEL, OWNER))?.toast).toBe("Cancelled");
+    });
+
+    it("shows it to nobody but the owner", async () => {
+      expect(await answer(APPROVE, "user-other")).toEqual(NOT_AUTHORIZED);
+    });
+
+    it("owes the event again for an older Approve that was already in", async () => {
+      const approvedAt = new Date("2026-09-23T09:00:00.000Z");
+      store.getTask.mockResolvedValue({ ...parked(LONG), planApprovedAt: approvedAt });
+      store.approvePlanIfPending.mockResolvedValue({ kind: "already_approved", approvedAt });
+
+      expect((await answer(APPROVE, OWNER))?.toast).toContain("already approved");
+      expect(owedEvents.record).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("approves a plan that an older message showed whole, to its last character", async () => {
+    store.getTask.mockResolvedValue(parked("x".repeat(3_500)));
+    expect((await answer(APPROVE, OWNER))?.toast).toBe("Approved");
+  });
+
   it("can't read a malformed code", async () => {
-    expect(await answer(`plan:${TASK_ID}:merge`, OWNER)).toBeNull();
+    expect(await answer(`plan2:${TASK_ID}:merge`, OWNER)).toBeNull();
   });
 });
