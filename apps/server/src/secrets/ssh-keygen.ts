@@ -1,6 +1,7 @@
 /**
  * Generation of the SSH key that signs the coding pipeline's commits
- * (`gpg.format=ssh`), for the GitHub identity bundle.
+ * (`gpg.format=ssh`), for the GitHub identity bundle. The encoding is written
+ * here because the app image's own `ssh-keygen` has no hybrid type.
  */
 
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
@@ -20,10 +21,14 @@ export const DEFAULT_SIGNING_KEY_TYPE: SigningKeyType = "ecdsa-p384";
 /** The hybrid's OpenSSH name, the first word of its public key. */
 export const MLDSA44_ED25519 = "ssh-mldsa44-ed25519";
 
-/** What the operator is told where a `mldsa44-ed25519` key is generated. */
-export const MLDSA44_ED25519_NOTICE =
+const MLDSA44_ED25519_NOTICE =
   "GitHub doesn't accept ssh-mldsa44-ed25519 keys yet, so commits signed with this one show as unverified until it does. " +
   "A repo with a task image of its own needs OpenSSH 10.6 or later in it.";
+
+/** What the operator is told of a type GitHub does not accept; null for one it does. */
+export function signingKeyNotice(type: SigningKeyType): string | null {
+  return type === "mldsa44-ed25519" ? MLDSA44_ED25519_NOTICE : null;
+}
 
 export interface SshKeyPair {
   /** OpenSSH-armored private key, ready to write to disk for `user.signingkey`. */

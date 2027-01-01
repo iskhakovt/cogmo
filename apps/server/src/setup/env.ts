@@ -72,7 +72,8 @@ export const NonInteractiveAnswersSchema = z
     tavilyApiKey: z.string().min(10).optional(),
     falApiKey: z.string().min(10).optional(),
     githubPat: z.string().min(20).optional(),
-    /** Type of the commit-signing key generated beside `githubPat`. */
+    /** Type of the commit-signing key generated beside `githubPat`. Defaults to
+     * the type the wizard preselects, so that a PAT alone is enough. */
     githubSigningKeyType: z.enum(SIGNING_KEY_TYPES).default(DEFAULT_SIGNING_KEY_TYPE),
     /** Pre-generated private key, refused beside `githubPat`: the runner
      * generates the keypair itself and prints the public key for the operator

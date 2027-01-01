@@ -227,13 +227,13 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
     ]);
   }, 120_000);
 
-  function deps(
-    identity: GitHubIdentity = {
-      ...FIXTURE_IDENTITY,
-      pat: PAT,
-      sshPrivateKey: generateSshKeyPair("ecdsa-p384", "test@example.com").privateKey,
-    },
-  ) {
+  const MARKED_IDENTITY: GitHubIdentity = {
+    ...FIXTURE_IDENTITY,
+    pat: PAT,
+    sshPrivateKey: generateSshKeyPair("ecdsa-p384", "test@example.com").privateKey,
+  };
+
+  function deps(identity: GitHubIdentity) {
     return {
       runInTx: tx,
       store,
@@ -310,7 +310,7 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
   ])(
     "shows the author's markers to no session that runs the code of a repo $repo",
     async ({ name, commands, changes }) => {
-      const d = deps();
+      const d = deps(MARKED_IDENTITY);
       const { taskId, worktree } = await executingTask(
         name,
         (dir) => writeFileSync(join(dir, "README.md"), "hello\n"),
@@ -366,7 +366,7 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
   );
 
   it("prepares a skill with a dependency and runs its suite with no network", async () => {
-    const d = deps();
+    const d = deps(MARKED_IDENTITY);
     const { taskId, worktree } = await executingTask(
       "skills",
       copyToolchain,
@@ -390,7 +390,7 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
   }, 600_000);
 
   it("waits for an index out of reach, and charges a dependency it lacks to the author", async () => {
-    const d = deps();
+    const d = deps(MARKED_IDENTITY);
     const refused = "export HTTPS_PROXY=http://127.0.0.1:9";
     const { taskId } = await executingTask(
       "unreachable",
@@ -422,7 +422,7 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
     expect(row?.verifyFindings?.output).toContain("the dependencies do not resolve to wheels");
   }, 600_000);
 
-  // `ed25519` is what setup generated before, and stored identities hold.
+  // A stored identity can hold an `ed25519` key, which setup does not generate.
   it.each([...SIGNING_KEY_TYPES, "ed25519"] as const)(
     "signs the published commit with a %s key, which verifies against no other key",
     async (type) => {

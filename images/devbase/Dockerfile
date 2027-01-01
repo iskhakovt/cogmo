@@ -40,7 +40,7 @@ FROM ghcr.io/pnpm/pnpm:${PNPM_VERSION}@${PNPM_DIGEST} AS pnpm
 # `ssh-keygen` for commit signing: Ubuntu 26.04's OpenSSH is 10.2, and the
 # `ssh-mldsa44-ed25519` key type takes 10.6. Debian's backport is built against
 # an older glibc and the same OpenSSL 3.5, so its binary runs on Ubuntu.
-FROM mirror.gcr.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS openssh
+FROM mirror.gcr.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS openssh
 RUN echo 'deb http://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/backports.list \
  && apt-get update \
  && apt-get install -y --no-install-recommends -t trixie-backports openssh-client

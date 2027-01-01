@@ -21,10 +21,9 @@ const CANNOT_SIGN: TaskFailure = {
 };
 
 /**
- * Only the hybrid is asked about: any OpenSSH that signs commits at all takes
- * the other types. `ssh-keygen` reads the public key alone, so no
- * credential enters a container that runs the task's code. A missing identity
- * is left to verify's credentials gate.
+ * Only the hybrid needs asking: any OpenSSH that signs commits takes the other
+ * types. Only the public key enters the container. A missing identity is left
+ * to verify's credentials gate.
  */
 export async function checkSigningSupport(
   deps: RepoIdentityDeps,

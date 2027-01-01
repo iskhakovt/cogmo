@@ -4,6 +4,7 @@
  */
 
 import * as p from "@clack/prompts";
+import { match } from "ts-pattern";
 import {
   DEFAULT_GITHUB_IDENTITY_NAME,
   type GitHubIdentity,
@@ -14,9 +15,9 @@ import {
 import {
   DEFAULT_SIGNING_KEY_TYPE,
   generateSshKeyPair,
-  MLDSA44_ED25519_NOTICE,
   type SigningKeyType,
   type SshKeyPair,
+  signingKeyNotice,
 } from "../../secrets/ssh-keygen.js";
 import { validateGitHubPat } from "../validate.js";
 import { cancelGuard, storeSecret, type WizardDeps } from "./step.js";
@@ -51,17 +52,20 @@ export async function stepConfigureGitHubIdentity(deps: WizardDeps): Promise<voi
         { value: "regenerate", label: "Replace PAT and generate a new signing key" },
       ],
     });
-    cancelGuard(action);
-    if (action === "keep") return;
-    if (action === "replace") {
-      await collectAndStorePat(deps, ident);
-      return;
-    }
-    if (action === "replace_key") {
-      await replaceSigningKey(deps, ident);
-      return;
-    }
-    // fall-through to full re-provision
+    const done = await match(cancelGuard(action))
+      .with("keep", async () => true)
+      .with("replace", async () => {
+        await collectAndStorePat(deps, ident);
+        return true;
+      })
+      .with("replace_key", async () => {
+        await replaceSigningKey(deps, ident);
+        return true;
+      })
+      // On to the full re-provision below.
+      .with("regenerate", async () => false)
+      .exhaustive();
+    if (done) return;
   } else if (existing.error.code !== "missing") {
     // Stored identity exists but doesn't parse — most likely a hand-edited
     // secrets row. Confirm before overwriting; the operator may want to
@@ -120,7 +124,7 @@ export async function stepConfigureGitHubIdentity(deps: WizardDeps): Promise<voi
   }
   s.stop(`PAT validated as @${login} (id ${userId}).`);
 
-  const keys = await generateSigningKey(login);
+  const { keys, notice } = await generateSigningKey(login);
 
   const identity: GitHubIdentity = {
     pat,
@@ -131,20 +135,24 @@ export async function stepConfigureGitHubIdentity(deps: WizardDeps): Promise<voi
   };
   await storeIdentity(deps, identity, true);
 
-  showPublicKey(keys);
+  showPublicKey(keys, notice);
 
-  cancelGuard(
-    await p.confirm({
-      message: "Press Enter once you've installed the signing key on github.com.",
-      initialValue: true,
-    }),
-  );
+  if (notice === null) {
+    cancelGuard(
+      await p.confirm({
+        message: "Press Enter once you've installed the signing key on github.com.",
+        initialValue: true,
+      }),
+    );
+  }
 
   p.log.success(`GitHub identity '${DEFAULT_GITHUB_IDENTITY_NAME}' stored.`);
 }
 
-/** Asks for the type and generates a key of it. */
-async function generateSigningKey(login: string): Promise<SshKeyPair> {
+/** Asks for the type and generates a key of it; `notice` is the type's {@link signingKeyNotice}. */
+async function generateSigningKey(
+  login: string,
+): Promise<{ keys: SshKeyPair; notice: string | null }> {
   const type = cancelGuard(
     await p.select({
       message: "Which type of key should sign the commits?",
@@ -152,38 +160,41 @@ async function generateSigningKey(login: string): Promise<SshKeyPair> {
       initialValue: DEFAULT_SIGNING_KEY_TYPE,
     }),
   );
-  if (type === "mldsa44-ed25519") p.log.warn(MLDSA44_ED25519_NOTICE);
-  return generateSshKeyPair(type, `cogmo-bot@${login}`);
+  const notice = signingKeyNotice(type);
+  if (notice !== null) p.log.warn(notice);
+  return { keys: generateSshKeyPair(type, `cogmo-bot@${login}`), notice };
 }
 
-function showPublicKey(keys: SshKeyPair): void {
+function showPublicKey(keys: SshKeyPair, notice: string | null): void {
   p.note(
     [
-      "Add the public key below as a *signing key* (not authentication) on the bot account:",
+      notice === null
+        ? "Add the public key below as a *signing key* (not authentication) on the bot account:"
+        : "Keep the public key below. Once GitHub accepts its type, add it as a *signing key* on the bot account:",
       "  https://github.com/settings/ssh/new",
       "",
       `Fingerprint: ${keys.fingerprint}`,
     ].join("\n"),
-    "Install the SSH signing key",
+    notice === null ? "Install the SSH signing key" : "The SSH signing key",
   );
   // Outside the box, whose wrapping would put its border inside a long key.
   process.stdout.write(`\n${keys.publicKey}\n\n`);
 }
 
-/**
- * A new signing key beside the stored PAT, which GitHub shows only once. The
- * stored key stays in use until the operator has installed the new one.
- */
+/** The stored key stays in use until the operator confirms the new one. */
 async function replaceSigningKey(deps: WizardDeps, existing: GitHubIdentity): Promise<void> {
-  const keys = await generateSigningKey(existing.login);
-  showPublicKey(keys);
-  const installed = cancelGuard(
+  const { keys, notice } = await generateSigningKey(existing.login);
+  showPublicKey(keys, notice);
+  const confirmed = cancelGuard(
     await p.confirm({
-      message: "Installed on github.com? Cogmo signs with the new key from here on.",
+      message:
+        notice === null
+          ? "Installed on github.com? Cogmo signs with the new key from here on."
+          : "Sign with the new key from here on, with commits unverified on GitHub?",
       initialValue: true,
     }),
   );
-  if (!installed) {
+  if (!confirmed) {
     p.log.warn("Keeping the previous signing key.");
     return;
   }
@@ -242,7 +253,7 @@ async function collectAndStorePat(deps: WizardDeps, existing: GitHubIdentity): P
   p.log.success("GitHub PAT rotated.");
 }
 
-/** Store the default identity; `patValidated` when `GET /user` just accepted its PAT. */
+/** Store the default identity; `patValidated` when `GET /user` just accepted its PAT, else its validation mark is cleared. */
 async function storeIdentity(
   deps: WizardDeps,
   identity: GitHubIdentity,

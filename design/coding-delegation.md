@@ -1127,9 +1127,10 @@ A fine-grained PAT and an SSH signing key on a dedicated bot GitHub account, sto
 | ML-DSA-44 + Ed25519 | `mldsa44-ed25519` | `ssh-mldsa44-ed25519` ([draft-ietf-sshm-composite-sigs](https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/)) | 10.6 or later |
 
 - **No plain Ed25519:** NIST [deprecated it](https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition) and disallows new signatures after 2027. A stored Ed25519 identity keeps signing; the type is read from the public key, and nothing else records it.
-- **The hybrid is unverified on GitHub,** which doesn't accept the type yet. Setup says so.
-- **Replacing the key keeps the PAT.** The wizard shows the new public key and stores the pair only once the operator says it is installed. The next publish signs with it.
-- **An image that can't sign with the hybrid fails the task before its CLI starts.** `checkSigningSupport` has the image's `ssh-keygen` read the public key at the start of each plan, execute and fix session, and fails the task `credentials_unavailable`, naming the key type and the OpenSSH version. The devbase image has an `ssh-keygen` that can ([Base Image](#base-image-confirmed)). `[residual]` A key replaced by a hybrid while a session or its verify runs isn't checked again: on an image that can't sign, the publish fails `push_failed` with nothing pushed, and the tree stays.
+- **The hybrid is unverified on GitHub,** which doesn't accept the type yet.
+- **Replacing the key keeps the PAT.** The wizard shows the new public key and stores the pair only once the operator confirms: that it is installed, or, for the hybrid, that commits may show as unverified. The next publish signs with it.
+- **An image that can't sign with the hybrid fails the task before its CLI starts.** `checkSigningSupport` has the image's `ssh-keygen` read the public key at the start of each plan, execute and fix session, and fails the task `credentials_unavailable`, naming the key type and the OpenSSH version.
+- `[residual]` A key replaced by a hybrid while a session or its verify runs isn't checked again: on an image that can't sign, the publish fails `push_failed` with nothing pushed, and the tree stays.
 
 ### Credential delivery
 

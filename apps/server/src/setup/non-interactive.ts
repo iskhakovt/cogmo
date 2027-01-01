@@ -30,7 +30,7 @@ import {
   serializeGitHubIdentity,
 } from "../secrets/github.js";
 import { FAL_SECRET, TAVILY_SECRET } from "../secrets/names.js";
-import { generateSshKeyPair, MLDSA44_ED25519_NOTICE } from "../secrets/ssh-keygen.js";
+import { generateSshKeyPair, signingKeyNotice } from "../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { TransportStore } from "../transport/store/index.js";
 import type { NonInteractiveAnswers } from "./env.js";
@@ -187,18 +187,19 @@ export async function persistNonInteractive(
   );
 
   if (generatedSshPublicKey) {
+    const notice = signingKeyNotice(answers.githubSigningKeyType);
     // Stdout, which `cogmo setup` leaves to its output (logs go to stderr), so
     // the operator's wrapper script can capture it between the delimiters.
     process.stdout.write(
       [
         "",
         "=== Cogmo: install the generated SSH signing key on github.com ===",
+        ...(notice === null ? [] : [notice, "Once it does:"]),
         "Add the following public key as a *signing key* (not authentication):",
         "  https://github.com/settings/ssh/new",
         "",
         generatedSshPublicKey,
         "===",
-        ...(answers.githubSigningKeyType === "mldsa44-ed25519" ? [MLDSA44_ED25519_NOTICE] : []),
         "",
       ].join("\n"),
     );
@@ -402,7 +403,7 @@ async function persistTelegram(
 
 /**
  * Persist a GitHub identity bundle: the validated PAT plus a freshly
- * generated Ed25519 signing keypair. Returns the public key so the caller
+ * generated signing keypair of the type asked for. Returns the public key so the caller
  * can print it for the operator to install on github.com.
  *
  * Operator-supplied keys (`COGMO_GITHUB_SSH_PRIVATE_KEY`) are accepted but

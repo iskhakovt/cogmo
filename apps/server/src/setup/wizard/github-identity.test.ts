@@ -124,6 +124,7 @@ describe("stepConfigureGitHubIdentity", () => {
         sshPrivateKey: "fake-private-rsa-4096",
         sshPublicKey: "fake-public-rsa-4096",
       });
+      expect(deps.secretsStore.markValidated).not.toHaveBeenCalled();
       expect(p.log.warn).not.toHaveBeenCalled();
     });
 
@@ -136,10 +137,34 @@ describe("stepConfigureGitHubIdentity", () => {
     });
 
     it("warns that GitHub shows the hybrid's commits as unverified", async () => {
-      await stepConfigureGitHubIdentity(replacing("mldsa44-ed25519", true));
+      const deps = replacing("mldsa44-ed25519", true);
+
+      await stepConfigureGitHubIdentity(deps);
 
       expect(p.log.warn).toHaveBeenCalledWith(expect.stringMatching(/unverified/));
+      // GitHub takes no such key, so the question is not whether it is installed.
+      const question = vi.mocked(p.confirm).mock.calls[0]?.[0].message;
+      expect(question).toMatch(/unverified/);
+      expect(question).not.toMatch(/installed/i);
+      expect(deps.secretsStore.putSecret).toHaveBeenCalled();
     });
+  });
+
+  it("asks for no installation of a new hybrid key, which GitHub refuses", async () => {
+    const deps = buildWizardDeps();
+    deps.secretsStore.getSecret.mockResolvedValue(undefined);
+    vi.mocked(p.confirm).mockResolvedValueOnce(true);
+    vi.mocked(p.password).mockResolvedValueOnce("ghp_new_pat_long_enough_to_pass_22");
+    validateGitHubPatSpy.mockResolvedValueOnce({
+      valid: true,
+      meta: { login: "cogmo-bot", id: "1234" },
+    });
+    vi.mocked(p.select).mockResolvedValueOnce("mldsa44-ed25519");
+
+    await stepConfigureGitHubIdentity(deps);
+
+    expect(p.confirm).toHaveBeenCalledTimes(1);
+    expect(deps.secretsStore.putSecret).toHaveBeenCalled();
   });
 
   it("bails when validateGitHubPat fails — no rows written", async () => {
