@@ -194,7 +194,7 @@ export async function persistNonInteractive(
       [
         "",
         "=== Cogmo: install the generated SSH signing key on github.com ===",
-        ...(notice === null ? [] : [notice, "Once it does:"]),
+        ...(notice === null ? [] : [notice, "Once GitHub accepts the type:"]),
         "Add the following public key as a *signing key* (not authentication):",
         "  https://github.com/settings/ssh/new",
         "",
