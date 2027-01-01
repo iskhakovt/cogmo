@@ -149,7 +149,7 @@ stateDiagram-v2
 | Deliveries for one client at once | Every entry, in commit order | The process queues them, one at a time per client; across processes the cursor row serializes them, and a third consecutive `40001` fails the write: a `reply` or `voice` activity retries; a `notice` is logged and dropped. |
 | A revoke overlaps a rotation of the client's active sessions | Every session closed | Both lock the sessions in `(channel_id, platform_address)` order, so neither deadlocks; the second to commit raises `40001` and retries. |
 | A revoke commits after a delivery read the client `active` | One entry for a revoked client | No token reads it; the sweep deletes it at retention. |
-| A revoke commits after a delivery read its session, before it read the client | No entry; the delivery recorded `delivered` | Residual: the adapter drops a refused append with a warning. |
+| A revoke commits after a delivery read its session, before it read the client | No entry; the delivery recorded `delivered`, a notice `sent` | Residual: the adapter drops a refused append with a warning. |
 | `add` or `rotate` commits, the process dies before printing | A token nobody holds | `revoke` and `add` again; `rotate` again. |
 | `deliverToSession` retried after its insert | One `reply` or `voice` entry | The existence check, which precedes the voice upload. An upload whose entry never committed is replaced under the same key by a fresh rendering of the same text. |
 | Two of a client's addresses rotated onto one conversation | An entry at each address | The key includes the address, and each address's clip has its own object. |

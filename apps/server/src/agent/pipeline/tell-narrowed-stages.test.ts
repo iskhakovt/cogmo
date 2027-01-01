@@ -118,6 +118,23 @@ describe("tellNarrowedStages", () => {
     expect(store.moveToolNotices).toHaveBeenCalledExactlyOnceWith(expect.anything(), ["a"], "sent");
   });
 
+  it("tells nobody again once a chat may have it", async () => {
+    const { run, store, channelActions } = setup(
+      [definition("a", "u1", [undefined])],
+      [chat("1", "2026-12-01T00:00:00Z"), chat("2", "2026-12-02T00:00:00Z")],
+    );
+    channelActions.perform.mockResolvedValue({
+      kind: "performed",
+      action: "post_notice",
+      outcome: "post_unknown",
+    });
+
+    await run();
+
+    expect(channelActions.perform).toHaveBeenCalledTimes(1);
+    expect(store.moveToolNotices).toHaveBeenCalledExactlyOnceWith(expect.anything(), ["a"], "sent");
+  });
+
   it("still owes a user no chat reaches, and says so in the log", async () => {
     const lines = captureLogLines();
     const { run, store } = setup([definition("a", "u1", [undefined])], []);

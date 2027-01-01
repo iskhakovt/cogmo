@@ -55,7 +55,7 @@ function warnUntold(userId: string, rows: ReadonlyArray<PipelineDefinitionRow>):
   );
 }
 
-/** Post to the first chat that takes it. */
+/** Post to the first chat that takes it, or may have: another could then be told twice. */
 async function postToOneChat(
   deps: TellNarrowedStagesDeps,
   chats: ReadonlyArray<ReachableChannel>,
@@ -67,7 +67,7 @@ async function postToOneChat(
       platformAddress,
       text,
     });
-    if (result.kind === "performed" && result.outcome === "posted") return true;
+    if (result.kind === "performed" && result.outcome !== "post_failed") return true;
   }
   return false;
 }

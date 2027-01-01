@@ -48,6 +48,7 @@ The price of sending once is a send whose outcome is lost: it isn't tried again,
 | `giveUpNotice`'s attempts run out too | no row, or `sending` | `[residual]` logged; no turn is told |
 | Two attempts run at once | one row | the second finds it: it settles a `sending` one as `outcome_lost`, which then stands over the first's outcome. `[residual]` a text that arrived is recorded as lost |
 | The chat refuses it | `failed: post_failed` | logged. With two chats, one that took it makes it `sent` |
+| Telegram's answer to a `post_notice` is lost, or only its first part was taken | `failed: outcome_lost`; narrowed stages stay marked `sent` | `[residual]` logged; the chat may not have it, or not all of it |
 | The conversation has no open chat, or its chat moved on before a skill's result was sent | `failed: no_open_chat` | `[residual]` no text there; the next turn of that conversation that may be told is |
 | A turn is prepared while the row is `sending` | not shown | the first turn after the send's end that may be told shows or counts it |
 | Preparation is retried after its commit | shown | the first attempt's stored context is kept |

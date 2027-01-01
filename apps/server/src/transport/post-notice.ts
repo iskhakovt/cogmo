@@ -53,7 +53,7 @@ export async function postNotice<A extends NoticeAction>(
   return posts;
 }
 
-/** `sent` once one chat has it. */
+/** `sent` once one chat has it; lost where one may. */
 export function noticeOutcome(
   results: ReadonlyArray<ChannelActionResult<NoticeAction["kind"]>>,
 ): NoticeOutcome {
@@ -61,6 +61,7 @@ export function noticeOutcome(
     result.kind === "performed" ? [result.outcome] : [],
   );
   if (performed.includes("posted")) return { status: "sent" };
+  if (performed.includes("post_unknown")) return { status: "failed", reason: "outcome_lost" };
   return {
     status: "failed",
     reason: performed.length === 0 ? "no_open_chat" : "post_failed",
