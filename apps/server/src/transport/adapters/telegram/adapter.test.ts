@@ -2371,6 +2371,7 @@ describe("TelegramAdapter", () => {
       const verdict = await act({
         kind: "post_question",
         platformAddress: "42",
+        listedIn: null,
         question: { text: "Approve the plan?", buttons: [{ label: "Yes", code: "pipe3:x" }] },
       });
 

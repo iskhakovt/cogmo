@@ -111,6 +111,7 @@ async function cardOf(
   const ask = (question: Question): PostQuestion => ({
     kind: "post_question",
     platformAddress,
+    listedIn: null,
     question,
   });
   return match(draft.state)

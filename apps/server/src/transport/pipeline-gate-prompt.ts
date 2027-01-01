@@ -41,7 +41,12 @@ export function createPipelineGatePromptActivities(
     async postPipelineGatePrompt({ conversationId, runId, gateKey }) {
       const question = await deps.loadGateQuestion({ runId, gateKey });
       if (question === null) return [];
-      return postQuestion(deps, { conversationId, question, ids: { runId, gateKey } });
+      return postQuestion(deps, {
+        conversationId,
+        question,
+        listed: true,
+        ids: { runId, gateKey },
+      });
     },
   };
 }

@@ -55,7 +55,7 @@ The RPC router serves reads from eleven `Transport` namespaces to a signed-in se
 
 ## What waits for an answer `[confirmed]`
 
-A conversation's page lists the questions waiting in it, above the composer: each one whole, scrolled if it is long, over its buttons. `questions.waiting` reads them from the rows that wait, so nothing is stored for the browser and a question outlives a restart; it reads the signed-in owner's private conversations only, as history does. A press sends the button's code to `questions.answer`, the same call a Telegram tap makes ([transport/adapters.md](transport/adapters.md)), so the feature that asked checks who answers and for which version. The page asks again every ten seconds, which also drops a question answered elsewhere. Coding plans are listed; the other questions aren't yet (`todo.md`).
+A conversation's page lists the questions waiting in it, above the composer: each one whole, scrolled if it is long, over its buttons. `questions.waiting` reads them from the rows that wait, so nothing is stored for the browser and a question outlives a restart; it reads the signed-in owner's private conversations only, as history does. A press sends the button's code to `questions.answer`, the same call a Telegram tap makes ([transport/adapters.md](transport/adapters.md)), so the feature that asked checks who answers and for which version. The page asks again every ten seconds, which also drops a question answered elsewhere. Coding plans and pipeline checkpoints are listed. The Activate button of a pipeline isn't, since no row says which conversation asked; nor are a skill draft's cards, which belong to a private Telegram chat ([skill-drafts.md](skill-drafts.md)).
 
 ## Auth and bind
 

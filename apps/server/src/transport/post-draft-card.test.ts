@@ -93,6 +93,7 @@ describe("postDraftCard", () => {
     expect(h.channelActions.perform).toHaveBeenCalledExactlyOnceWith("tg", {
       kind: "post_question",
       platformAddress: "1",
+      listedIn: null,
       question: specCard({ draftId: draft.id, parkSeq: 0, skillName: "tide-times" }, draft.spec, [
         "Runs in: the wasm tier",
         "Effects: none",

@@ -9,6 +9,7 @@ import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
+import { waitingGates } from "../agent/pipeline/gate-question.js";
 import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
 import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
@@ -147,7 +148,10 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         // Tabs watch the whole conversation, not just turns they sent.
         sessionReceive: "all",
         // The chat page lists what waits for an answer.
-        waitingQuestions: [waitingPlans({ codingStore: core.codingStore })],
+        waitingQuestions: [
+          waitingPlans({ codingStore: core.codingStore }),
+          waitingGates({ runStore: core.pipelineRunStore }),
+        ],
       })
     : null;
 

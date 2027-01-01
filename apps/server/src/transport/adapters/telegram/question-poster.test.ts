@@ -9,6 +9,7 @@ import { postQuestionMessage } from "./question-poster.js";
 const ask = (text: string): Extract<ChannelAction, { kind: "post_question" }> => ({
   kind: "post_question",
   platformAddress: "42",
+  listedIn: null,
   question: {
     text,
     buttons: [
