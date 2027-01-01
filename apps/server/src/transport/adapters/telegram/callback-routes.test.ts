@@ -273,6 +273,28 @@ describe("registerCallbackQueries", () => {
       });
     });
 
+    it.each<[string, QuestionOutcome["question"], string[]]>([
+      ["an activation's", { kind: "follow", text: "Active." }, ["Active."]],
+      [
+        "a cut question's",
+        { kind: "ask", text: "It follows.", asked: { text: "All of it.", buttons: [] } },
+        ["All of it."],
+      ],
+    ])("shows %s answer though Telegram finds the tap too old", async (_what, question, sent) => {
+      const { transport } = await createAdapter();
+      vi.mocked(transport.questions.answer).mockResolvedValue({ toast: "Toast", question });
+      const ctx = makeCallbackCtx("pipe2:x");
+      ctx.answerCallbackQuery = vi
+        .fn()
+        .mockRejectedValueOnce(botApiError("answerCallbackQuery", 400, "query is too old"));
+
+      await handlers.get("on:callback_query:data")(ctx);
+
+      expect(ctx.reply.mock.calls.map(([text]) => text)).toEqual(sent);
+      const edits = [...ctx.editMessageText.mock.calls, ...ctx.editMessageReplyMarkup.mock.calls];
+      expect(edits).toHaveLength(1);
+    });
+
     it("ignores that the message already reads so, as after a double tap", async () => {
       const { transport } = await createAdapter();
       vi.mocked(transport.questions.answer).mockResolvedValue(REPLACED);

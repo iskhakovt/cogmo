@@ -57,9 +57,15 @@ async function editTappedMessage(edit: () => Promise<unknown>, what: string): Pr
 /**
  * Answer the tap with `text` as its toast, cut to Telegram's cap: an answer
  * over it fails, and a refusal that keeps the keyboard has no other feedback.
+ * Telegram refuses the answer to an old tap too, which is logged and must not
+ * block the rest of the tap's outcome.
  */
 async function answerTap(ctx: Pick<Context, "answerCallbackQuery">, text: string): Promise<void> {
-  await ctx.answerCallbackQuery({ text: fitTelegramToast(text) });
+  try {
+    await ctx.answerCallbackQuery({ text: fitTelegramToast(text) });
+  } catch (err: unknown) {
+    logger.warn({ err: loggableError(err) }, "telegram: failed to answer a tap");
+  }
 }
 
 export function registerCallbackQueries(bot: Bot, transport: Transport): void {
