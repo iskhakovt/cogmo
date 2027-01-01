@@ -14,6 +14,7 @@ import { Context } from "@temporalio/activity";
 import type { Result } from "neverthrow";
 import { logger } from "../../logger.js";
 import { resultActivity } from "../../temporal/activity.js";
+import { activityKey } from "../../temporal/activity-key.js";
 import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { heartbeating } from "../../temporal/heartbeat.js";
 import { announceReply } from "./announce-reply.js";
@@ -131,8 +132,8 @@ export function createTurnActivities(deps: TurnActivityDeps): TurnActivities {
 
   return {
     admitTurn,
-    notifyInCooldown: (args) => notifyInCooldown(deps, args),
-    notifyTurnFailure: (args) => notifyTurnFailure(deps, args),
+    notifyInCooldown: (args) => notifyInCooldown(deps, args, activityKey()),
+    notifyTurnFailure: (args) => notifyTurnFailure(deps, args, activityKey()),
     prepareTurn: prepare,
     llmIteration: async ({ turnId, iteration, generation }) =>
       iterate({ turnId, iteration, lease: lease(generation) }),

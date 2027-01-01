@@ -5,8 +5,9 @@
  * Each decides from the rows it reads when it runs. A notice reaches every
  * active session of the conversation (`notifyConversation`); one about a turn
  * also follows the chats that asked, where a system move has taken them
- * (`notifyTurn`). Best-effort: the workflow goes on whether or not a notice
- * reached anyone. Log lines carry ids and kinds only.
+ * (`notifyTurn`). Each is sent once under its `key`, the running activity's
+ * own, whatever its attempts. Best-effort: the workflow goes on whether or not
+ * a notice reached anyone. Log lines carry ids and kinds only.
  */
 
 import { match } from "ts-pattern";
@@ -45,6 +46,7 @@ const TURN_PAUSED_NOTICE = "I can't reach the model right now; I'll answer when 
 export async function notifyInCooldown(
   deps: NotifyTurnDeps,
   args: NotifyInCooldownArgs,
+  key: string,
 ): Promise<void> {
   const log = logger.child({ conversationId: args.conversationId });
   const locked = await deps.runInTx((tx) =>
@@ -61,6 +63,7 @@ export async function notifyInCooldown(
     return;
   }
   await deps.deliveryRouter.notifyConversation(
+    { kind: "turn", key },
     args.conversationId,
     buildInCooldownReply(cooldown, locked.now),
   );
@@ -72,7 +75,11 @@ export async function notifyInCooldown(
  * The turn workflow sends it after the first pause, and routing for a
  * `user` wake deferred to a paused turn, each at the generation it read.
  */
-export async function notifyPaused(deps: NotifyTurnDeps, args: NotifyPausedArgs): Promise<void> {
+export async function notifyPaused(
+  deps: NotifyTurnDeps,
+  args: NotifyPausedArgs,
+  key: string,
+): Promise<void> {
   const { conversationId, turnId, generation } = args;
   const turn = await deps.runInTx((tx) => deps.agentStore.getTurn(tx, turnId));
   const paused = match(turn)
@@ -94,6 +101,7 @@ export async function notifyPaused(deps: NotifyTurnDeps, args: NotifyPausedArgs)
     return;
   }
   await deps.deliveryRouter.notifyTurn(
+    { kind: "turn", key },
     { conversationId, inboundIds: [...paused.inboundIds, ...paused.deferredIds] },
     TURN_PAUSED_NOTICE,
   );
@@ -109,6 +117,7 @@ export async function notifyPaused(deps: NotifyTurnDeps, args: NotifyPausedArgs)
 export async function notifyTurnFailure(
   deps: NotifyTurnDeps,
   args: NotifyTurnFailureArgs,
+  key: string,
 ): Promise<void> {
   const { turnId } = args;
   const log = logger.child({ conversationId: args.conversationId, turnId });
@@ -120,6 +129,7 @@ export async function notifyTurnFailure(
     return;
   }
   await deps.deliveryRouter.notifyTurn(
+    { kind: "turn", key },
     { conversationId: args.conversationId, inboundIds: turn?.inboundIds ?? [] },
     TURN_FAILURE_NOTICE,
   );

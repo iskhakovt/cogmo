@@ -67,15 +67,23 @@ describe("notifyGate", () => {
   ])("%o reaches the run's conversation, named by the gate's stage", async (notice, text) => {
     const { deps, notifyConversation } = setup(LOADED);
 
-    await notifyGate(deps, { runId: "run-1", gateKey: "run-1:1:0", notice });
+    await notifyGate(deps, { runId: "run-1", gateKey: "run-1:1:0", notice }, "notice-key");
 
-    expect(notifyConversation).toHaveBeenCalledExactlyOnceWith("conv-1", text);
+    expect(notifyConversation).toHaveBeenCalledExactlyOnceWith(
+      { kind: "pipeline_gate", key: "notice-key" },
+      "conv-1",
+      text,
+    );
   });
 
   it("tells no one about a run that doesn't exist", async () => {
     const { deps, notifyConversation } = setup(undefined);
 
-    await notifyGate(deps, { runId: "run-1", gateKey: "run-1:1:0", notice: { kind: "too_late" } });
+    await notifyGate(
+      deps,
+      { runId: "run-1", gateKey: "run-1:1:0", notice: { kind: "too_late" } },
+      "notice-key",
+    );
 
     expect(notifyConversation).not.toHaveBeenCalled();
   });

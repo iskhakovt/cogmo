@@ -1,3 +1,4 @@
+import { GrammyError, HttpError } from "grammy";
 import { describe, expect, it, vi } from "vitest";
 import { postNotice } from "./notice-poster.js";
 
@@ -13,8 +14,26 @@ describe("postNotice", () => {
     expect(parts.every((part) => part.length <= 4096)).toBe(true);
   });
 
-  it("answers post_failed when a send fails", async () => {
-    const sendMessage = vi.fn().mockRejectedValue(new Error("network"));
-    expect(await postNotice({ action: action("hello"), sendMessage })).toBe("post_failed");
+  const refusal = (error_code: number) =>
+    new GrammyError(
+      "refused",
+      { ok: false, error_code, description: "refused" },
+      "sendMessage",
+      {},
+    );
+
+  it.each([
+    ["Telegram refused it", refusal(403), "post_failed"],
+    ["Telegram broke down over it", refusal(502), "post_unknown"],
+    ["the answer was lost", new HttpError("lost", new Error("reset")), "post_unknown"],
+  ])("when %s", async (_case, error, outcome) => {
+    const sendMessage = vi.fn().mockRejectedValue(error);
+    expect(await postNotice({ action: action("hello"), sendMessage })).toBe(outcome);
+  });
+
+  it("doesn't know of a text whose later part was refused, since the chat has the first", async () => {
+    const sendMessage = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(refusal(429));
+    const text = "x".repeat(5_000);
+    expect(await postNotice({ action: action(text), sendMessage })).toBe("post_unknown");
   });
 });

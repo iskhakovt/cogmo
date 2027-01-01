@@ -108,6 +108,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
 
   const deliveryRouter = createDeliveryRouter({
     runInTx: core.runInTx,
+    agentStore: core.agentStore,
     adapters: adapterMap,
     transportStore: core.transportStore,
   });

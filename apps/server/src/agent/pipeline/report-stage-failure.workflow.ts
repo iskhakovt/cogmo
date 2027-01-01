@@ -5,7 +5,7 @@
  * would have, with the report's reason: a run nothing is opened on or whose
  * turn completed fails; a turn the job left held fails with the kind the
  * reason maps to, its run with it; a parked run, another job's turn and a run
- * elsewhere are left. A cancelled job sent its own notice, which this repeats.
+ * elsewhere are left. A cancelled job asks for the same notice, which is sent once.
  * The ending is non-cancellable, and a cancel requested meanwhile ends the
  * report cancelled after it.
  */

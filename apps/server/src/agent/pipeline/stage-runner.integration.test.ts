@@ -826,11 +826,11 @@ describe("a native cancel", { timeout: 60_000 }, () => {
   };
   const NOTICE = failedNotice("the stage failed (cancelled)");
 
-  /** The notices beside the stage's reply; the job's, and its report's repeat. */
+  /** The job and its report both ask for the notice, which is sent once. */
   async function cancelledOnce(run: Seeded, job: string): Promise<void> {
     await closed(job, "CANCELLED");
     expect(await readRun(run)).toMatchObject(CANCELLED);
-    expect(await sentTo(run)).toContain(NOTICE);
+    expect((await sentTo(run)).filter((text) => text === NOTICE)).toHaveLength(1);
     expect(await statusOf(jobId(buildPipelineStageDueEvent(cursorOf(run, 1)).id))).toBeNull();
   }
 
@@ -1317,7 +1317,7 @@ describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
     expect(model.calls.stream).toBe(2);
   });
 
-  it("completes the run once when both jobs convert the last stage's reply, each sending the notice", async () => {
+  it("completes the run once when both jobs convert the last stage's reply, and sends its notice once", async () => {
     const { run, due } = await restarted([agentic(FIRST, JSON_OK)]);
     const delivery = held();
     faults.set("deliverToSession", delivery.fault);
@@ -1347,7 +1347,7 @@ describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
 
     expect(await resultOf(jobId(due.id))).toBe("completed");
     expect(await readRun(run)).toEqual(completed);
-    expect(await sentTo(run)).toEqual([REPLY, COMPLETED_NOTICE, COMPLETED_NOTICE]);
+    expect(await sentTo(run)).toEqual([REPLY, COMPLETED_NOTICE]);
   });
 });
 

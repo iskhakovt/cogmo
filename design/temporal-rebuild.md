@@ -178,10 +178,9 @@ The counts are taken in the transaction that writes the row, under each step's n
 |-|-|
 | A chat answer or a stage's | The turn had streamed part or all of it: the user sees that, then a full one. Its model calls bill again, and tool calls whose effect their key doesn't save run again |
 | A reply | It landed and its delivery row still read `owed` |
-| A cooldown, run-failure or task-failure notice | The first was sent and its record lost, or a re-armed message meets the open cooldown |
+| A cooldown notice | A re-armed message meets the open cooldown |
 | A plan keyboard | Unapproved `user` tasks get a second; either tap approves once |
 | Gate reminders | From the first again, with the full timeout |
-| A pipeline's completion notice | The old and the new job finish the last stage at once |
 
 | Lost | Then |
 |-|-|

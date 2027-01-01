@@ -428,7 +428,7 @@ They are checked in under `packages/skills-runtime/toolchain/`, derived files wi
 | `pending_approval` | the same | Approve, Deny. None when the message had to be cut: it names `cogmo skills approve` instead |
 | `rejected` | the findings | — |
 
-- **A rejection** writes no row, so no event can name it. `register_skill`'s reaches the user through the model, and the auto-register posts its own.
+- **A rejection** writes no row, so no event can name it. `register_skill`'s reaches the user through the model, and the auto-register posts its own, a [notice](transport/notices.md).
 - **Residual:** nothing replays a lost emit or a failed post. `/skills` and `cogmo skills list` name every skill and pending deploy.
 - A draft posts its pending deploy's card itself and retries it ([skill-drafts.md](skill-drafts.md)).
 - `[proposed]` The owner gets the message when there is no conversation, a daily digest lists `auto` deploys, and a Details button opens the run view (S11, S12).

@@ -33,6 +33,7 @@ import { mockTransportStore } from "../../test/factories.js";
 import { HANDOVER_ID, handoverAfter } from "../../test/handovers.js";
 import { captureLogLines } from "../../test/telegram/harness.js";
 import type { ChannelActions } from "../../transport/channel-actions.js";
+import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import {
   createPipelineGatePromptActivities,
   pipelineGatePromptFunction,
@@ -62,7 +63,7 @@ let relay: OwedEventRelay;
 let owner: { userId: string; conversationId: string };
 const workerLines: string[] = [];
 const relayed: DefinedEvent[] = [];
-const notifyConversation = vi.fn(async (_conversationId: string, _text: string) => {});
+const notifyConversation = vi.fn<DeliveryRouter["notifyConversation"]>(async () => {});
 const channelActions = mock<ChannelActions>();
 
 /** Runs whose resolution fails before it commits, and those that commit and lose the result. */
@@ -381,7 +382,7 @@ describe("what a gate leaves behind", () => {
     expect(await resultOf(resolver)).toEqual({ kind: "failed" });
 
     // The user does hear the names: each activity loaded them for itself.
-    const heard = notifyConversation.mock.calls.map(([, text]) => text).join("\n");
+    const heard = notifyConversation.mock.calls.map(([, , text]) => text).join("\n");
     expect(heard).toContain('Reminder 1 of 1: pipeline "planted-pipeline"');
     const prompt = `pipeline-gate-prompt:pipeline-gate-pending-${gateKey}:w0`;
     expect(await statusOf(prompt)).not.toBeNull();

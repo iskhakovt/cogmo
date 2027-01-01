@@ -141,7 +141,12 @@ export function codingLeafActivities(
       publisher,
       postRejection: (rejection) =>
         postSkillRejection(
-          { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
+          {
+            runInTx: core.runInTx,
+            agentStore: core.agentStore,
+            transportStore: core.transportStore,
+            channelActions,
+          },
           rejection,
         ),
       skillsRepoPath: env.COGMO_SKILLS_PATH,

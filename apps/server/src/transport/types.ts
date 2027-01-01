@@ -218,7 +218,8 @@ export interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
   post_pipeline_gate: "posted" | "post_failed";
   post_pipeline_activation: "posted" | "post_failed";
-  post_notice: "posted" | "post_failed";
+  /** `post_unknown`: the chat may have it, or a part of it. */
+  post_notice: "posted" | "post_failed" | "post_unknown";
   follow_coding_task: "following" | "follow_failed";
   post_coding_failure: "posted" | "post_failed";
   post_skill_deploy_outcome: "posted" | "post_failed";

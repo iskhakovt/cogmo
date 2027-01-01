@@ -241,6 +241,7 @@ export async function bootstrapRuntime(
     tellWithdrawnApprovals(
       {
         runInTx: core.runInTx,
+        agentStore: core.agentStore,
         transportStore: core.transportStore,
         channelActions: transport.channelActions,
       },
@@ -278,6 +279,13 @@ export async function bootstrapRuntime(
   });
   // After the relay, which the plan run's owed writes wake.
   const coding = createCodingRuntime(core, sandbox, skillRunner, owedRelay, opts);
+
+  // Before anything here can send one: what is still being sent, a process that
+  // died was sending (design/transport/notices.md).
+  const lostNotices = await core.runInTx((tx) => core.agentStore.settleLostNotices(tx));
+  if (lostNotices > 0) {
+    logger.warn({ notices: lostNotices }, "the last process died sending notices; not sent again");
+  }
 
   const transport = await startTransport(core, {
     publisher,
@@ -423,6 +431,7 @@ export async function bootstrapRuntime(
       createCodingFailureNoticeActivities({
         runInTx: core.runInTx,
         transportStore: core.transportStore,
+        agentStore: core.agentStore,
         codingStore: core.codingStore,
         channelActions: transport.channelActions,
       }),

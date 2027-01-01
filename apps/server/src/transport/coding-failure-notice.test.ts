@@ -4,6 +4,7 @@ import type { CodingStore, CodingTaskRow } from "../agent/coding/store/index.js"
 import type { CodingTaskFailureNoticeData } from "../temporal/events.js";
 import { codingTaskRow } from "../test/coding-fixtures.js";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
+import { fakeNoticeStore } from "../test/notice-store.js";
 import { captureLogLines } from "../test/telegram/harness.js";
 import type { ChannelActions } from "./channel-actions.js";
 import {
@@ -38,6 +39,7 @@ function setup(
   channelActions.perform.mockResolvedValue(POSTED);
   const activities = createCodingFailureNoticeActivities({
     runInTx: fakeRunInTx,
+    agentStore: fakeNoticeStore(),
     transportStore,
     codingStore,
     channelActions,
@@ -159,6 +161,7 @@ describe("postCodingFailureNotice", () => {
     expect(lines.map((line) => JSON.parse(line))).toEqual([
       expect.objectContaining({ taskId: TASK_ID, channelId: "web", result: "unsupported" }),
       expect.objectContaining({ taskId: TASK_ID, channelId: "stopped", result: "no_channel" }),
+      expect.objectContaining({ notice: `coding-failure:${TASK_ID}`, reason: "post_failed" }),
     ]);
     expect(lines.join("")).not.toContain("PLANTED-DETAIL");
     expect(lines.join("")).not.toContain("cogmo/abc12345");
@@ -185,6 +188,15 @@ describe("postCodingFailureNotice", () => {
     );
     stuck.resolve(POSTED);
     await posts;
+  });
+
+  it("posts once when the activity runs again after its result was lost", async () => {
+    const { activities, channelActions } = setup([{ channelId: "tg", platformAddress: "42" }], ROW);
+
+    await activities.postCodingFailureNotice(NOTICE);
+
+    expect(await activities.postCodingFailureNotice(NOTICE)).toEqual([]);
+    expect(channelActions.perform).toHaveBeenCalledTimes(1);
   });
 
   it("posts nothing when the conversation has no active session", async () => {

@@ -1093,6 +1093,13 @@
       "when": 1798811110436,
       "tag": "0155_notices",
       "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1798811244720,
+      "tag": "0156_notice_kinds",
+      "breakpoints": true
     }
   ]
 }

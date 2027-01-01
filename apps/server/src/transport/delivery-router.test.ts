@@ -1,6 +1,7 @@
 import { GrammyError } from "grammy";
 import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import type { NoticeIdentity } from "../agent/store/index.js";
 import type { StreamEvent } from "../llm/types.js";
 import { logger } from "../logger.js";
 import { expectOk } from "../test/assertions.js";
@@ -12,6 +13,7 @@ import {
   mockStreamingAdapter,
   mockTransportStore,
 } from "../test/factories.js";
+import { fakeNoticeStore } from "../test/notice-store.js";
 import { captureLogLines } from "../test/telegram/harness.js";
 import { renderTelegramHtml } from "./adapters/telegram/render.js";
 import { type AdapterEntry, createDeliveryRouter, type RoutingContext } from "./delivery-router.js";
@@ -45,6 +47,8 @@ function ctx(overrides?: Partial<RoutingContext>): RoutingContext {
   };
 }
 
+const NOTICE: NoticeIdentity = { kind: "turn", key: "turn-notice" };
+
 describe("createDeliveryRouter", () => {
   describe("fenced streams", () => {
     function fencedRouter() {
@@ -52,6 +56,7 @@ describe("createDeliveryRouter", () => {
       const openStream = vi.fn().mockResolvedValue(handle);
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters: new Map([["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }]]),
         transportStore: mockTransportStore({
           getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-stream")]),
@@ -95,6 +100,7 @@ describe("createDeliveryRouter", () => {
       const historyChanged = vi.fn();
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters: new Map([
           ["ch-batch", { adapter: mockAdapter() }],
           ["ch-stream", { adapter: mockStreamingAdapter() }],
@@ -123,7 +129,12 @@ describe("createDeliveryRouter", () => {
       });
       const adapters = new Map([["ch-1", { adapter: mockAdapter() }]]);
       return {
-        router: createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore }),
+        router: createDeliveryRouter({
+          runInTx: fakeRunInTx,
+          agentStore: fakeNoticeStore(),
+          adapters,
+          transportStore,
+        }),
         transportStore,
       };
     }
@@ -144,7 +155,12 @@ describe("createDeliveryRouter", () => {
         getReceiveAllSessions: vi.fn().mockResolvedValue([session("s2", "ch-text", "all")]),
       });
 
-      const router = createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
+        adapters,
+        transportStore,
+      });
       const targets = await router.resolveReplyTargets(ctx());
 
       expect(targets).toEqual([
@@ -227,7 +243,12 @@ describe("createDeliveryRouter", () => {
       const transportStore = mockTransportStore({
         getReplySession: vi.fn().mockResolvedValue(found ?? undefined),
       });
-      return createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+      return createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
+        adapters,
+        transportStore,
+      });
     }
 
     it("sends the text and its media, rendered, through the session's batch deliver", async () => {
@@ -383,11 +404,16 @@ describe("createDeliveryRouter", () => {
       });
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters: new Map([["ch-1", { adapter }]]),
         transportStore,
       });
 
-      await router.notifyTurn({ conversationId: "conv-1", inboundIds: ["inb-1"] }, "notice");
+      await router.notifyTurn(
+        NOTICE,
+        { conversationId: "conv-1", inboundIds: ["inb-1"] },
+        "notice",
+      );
 
       expect(vi.mocked(adapter.deliver).mock.calls).toEqual([
         ["addr-s1", "notice"],
@@ -401,6 +427,39 @@ describe("createDeliveryRouter", () => {
   });
 
   describe("notifyConversation", () => {
+    it.each([
+      ["sent", vi.fn(async () => {}), ["ch-1"], { status: "sent", reason: null }],
+      [
+        "refused",
+        vi.fn().mockRejectedValue(new Error("refused")),
+        ["ch-1"],
+        { status: "failed", reason: "post_failed" },
+      ],
+      ["with no chat", vi.fn(), [], { status: "failed", reason: "no_open_chat" }],
+    ])("records a notice %s, and doesn't send it again", async (_case, deliver, chats, outcome) => {
+      const agentStore = fakeNoticeStore();
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        agentStore,
+        adapters: new Map([["ch-1", { adapter: mockAdapter({ deliver }) }]]),
+        transportStore: mockTransportStore({
+          getActiveSessionsForConversation: vi
+            .fn()
+            .mockResolvedValue(chats.map((channelId) => session("s1", channelId))),
+        }),
+      });
+
+      await router.notifyConversation(NOTICE, "conv-1", "the text");
+      await router.notifyConversation(NOTICE, "conv-1", "the text");
+
+      expect(agentStore.rows.get(NOTICE.key)).toMatchObject({
+        ...outcome,
+        conversationId: "conv-1",
+        text: "the text",
+      });
+      expect(deliver).toHaveBeenCalledTimes(chats.length);
+    });
+
     it("delivers to every active session on the conversation", async () => {
       const batch1 = mockAdapter();
       const batch2 = mockAdapter();
@@ -416,10 +475,11 @@ describe("createDeliveryRouter", () => {
 
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters,
         transportStore,
       });
-      await router.notifyConversation("conv-1", "we hit an error");
+      await router.notifyConversation(NOTICE, "conv-1", "we hit an error");
 
       expect(batch1.deliver).toHaveBeenCalledWith("addr-s1", "we hit an error");
       expect(batch2.deliver).toHaveBeenCalledWith("addr-s2", "we hit an error");
@@ -435,10 +495,11 @@ describe("createDeliveryRouter", () => {
 
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters,
         transportStore,
       });
-      await router.notifyConversation("conv-1", "**err**");
+      await router.notifyConversation(NOTICE, "conv-1", "**err**");
 
       expect(renderOutput).toHaveBeenCalledWith("**err**");
       expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
@@ -456,11 +517,12 @@ describe("createDeliveryRouter", () => {
 
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters,
         transportStore,
       });
       // Should not throw — streaming-only adapters are skipped.
-      await router.notifyConversation("conv-1", "we hit an error");
+      await router.notifyConversation(NOTICE, "conv-1", "we hit an error");
     });
 
     it("swallows per-adapter deliver errors so one bad session doesn't block the rest", async () => {
@@ -478,10 +540,11 @@ describe("createDeliveryRouter", () => {
 
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters,
         transportStore,
       });
-      await router.notifyConversation("conv-1", "we hit an error");
+      await router.notifyConversation(NOTICE, "conv-1", "we hit an error");
 
       expect(ok.deliver).toHaveBeenCalledWith("addr-s2", "we hit an error");
     });
@@ -498,11 +561,12 @@ describe("createDeliveryRouter", () => {
       });
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters: new Map([["ch-1", { adapter: failing }]]),
         transportStore,
       });
 
-      await router.notifyConversation("conv-1", "secret notice text");
+      await router.notifyConversation(NOTICE, "conv-1", "secret notice text");
 
       expect(error).toHaveBeenCalledExactlyOnceWith(
         {
@@ -529,6 +593,7 @@ describe("createDeliveryRouter", () => {
       );
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters: new Map([
           ["ch-1", { adapter: mockAdapter({ deliver: vi.fn().mockRejectedValue(refusal) }) }],
         ]),
@@ -537,16 +602,17 @@ describe("createDeliveryRouter", () => {
         }),
       });
 
-      await router.notifyConversation("conv-1", "PLANTED-TEXT");
+      await router.notifyConversation(NOTICE, "conv-1", "PLANTED-TEXT");
       vi.restoreAllMocks();
 
-      expect(lines).toHaveLength(1);
+      // The refusal, and the notice's outcome.
+      expect(lines).toHaveLength(2);
       expect(JSON.parse(lines[0] ?? "")).toMatchObject({
         err: { name: "GrammyError", code: 400 },
         conversationId: "conv-1",
         channelId: "ch-1",
       });
-      expect(lines[0]).not.toContain("PLANTED-TEXT");
+      expect(lines.join("")).not.toContain("PLANTED-TEXT");
     });
 
     it("is a no-op when there are no active sessions", async () => {
@@ -555,10 +621,11 @@ describe("createDeliveryRouter", () => {
       });
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
+        agentStore: fakeNoticeStore(),
         adapters: new Map(),
         transportStore,
       });
-      await router.notifyConversation("conv-1", "we hit an error");
+      await router.notifyConversation(NOTICE, "conv-1", "we hit an error");
     });
   });
 });

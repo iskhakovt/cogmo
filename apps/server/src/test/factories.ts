@@ -294,6 +294,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     findNotice: vi.fn().mockResolvedValue(undefined),
     insertNotice: vi.fn(),
     settleNotice: vi.fn(),
+    settleLostNotices: vi.fn().mockResolvedValue(0),
     listUnshownSkillResults: vi.fn().mockResolvedValue([]),
     getSkillResults: vi.fn().mockResolvedValue([]),
     markSkillResultsShown: vi.fn().mockResolvedValue(undefined),

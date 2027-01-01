@@ -95,8 +95,15 @@ export interface PipelineStore {
   /** Definitions whose user has yet to be told their stages have fewer tools, by user and name. */
   listOwedToolNotices(tx: Transaction): Promise<readonly PipelineDefinitionRow[]>;
 
-  /** Move the notices that are still `owed` to `sent`. */
-  markToolNoticesSent(tx: Transaction, ids: ReadonlyArray<string>): Promise<void>;
+  /**
+   * Move these notices `owed` → `sent`, ahead of their send, or back once no chat took it.
+   * Returns the ids it moved; the others were already there.
+   */
+  moveToolNotices(
+    tx: Transaction,
+    ids: ReadonlyArray<string>,
+    to: "sent" | "owed",
+  ): Promise<ReadonlyArray<string>>;
 }
 
 export class DrizzlePipelineStore implements PipelineStore {
@@ -257,13 +264,20 @@ export class DrizzlePipelineStore implements PipelineStore {
       );
   }
 
-  async markToolNoticesSent(tx: Transaction, ids: ReadonlyArray<string>): Promise<void> {
-    await tx
+  async moveToolNotices(
+    tx: Transaction,
+    ids: ReadonlyArray<string>,
+    to: "sent" | "owed",
+  ): Promise<ReadonlyArray<string>> {
+    const from = to === "sent" ? "owed" : "sent";
+    const moved = await tx
       .update(pipelineDefinitions)
-      .set({ toolsNotice: "sent" })
+      .set({ toolsNotice: to })
       .where(
-        and(inArray(pipelineDefinitions.id, [...ids]), eq(pipelineDefinitions.toolsNotice, "owed")),
-      );
+        and(inArray(pipelineDefinitions.id, [...ids]), eq(pipelineDefinitions.toolsNotice, from)),
+      )
+      .returning({ id: pipelineDefinitions.id });
+    return moved.map(({ id }) => id);
   }
 }
 

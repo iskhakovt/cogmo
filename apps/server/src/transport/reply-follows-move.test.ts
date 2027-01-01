@@ -92,6 +92,7 @@ async function askFromChat(opts: { address?: string; isPrivate?: boolean } = {})
   };
   const router = createDeliveryRouter({
     runInTx: tx,
+    agentStore,
     adapters: new Map([[channelId, { adapter }]]),
     transportStore,
   });

@@ -33,6 +33,8 @@ afterAll(async () => {
   await close();
 });
 
+const KEY = "notice-key";
+const NOTICE = { kind: "turn", key: KEY };
 const FAILURE_NOTICE =
   "I hit an error processing your last message and won't keep retrying. Please try again.";
 const PAUSED_NOTICE = "I can't reach the model right now; I'll answer when it's back.";
@@ -91,9 +93,9 @@ describe("notifyInCooldown", () => {
     const cooldown = await armCooldown(conversationId, 10, 600);
     const d = deps();
 
-    await notifyInCooldown(d, { conversationId, lastErroredAt: cooldown.lastErroredAt });
+    await notifyInCooldown(d, { conversationId, lastErroredAt: cooldown.lastErroredAt }, KEY);
 
-    const [sentTo, text] = expectDefined(d.notified.mock.calls[0], "notice");
+    const [, sentTo, text] = expectDefined(d.notified.mock.calls[0], "notice");
     expect(sentTo).toBe(conversationId);
     // The remaining time is the same at minute granularity, whichever clock built it.
     expect(text).toBe(buildInCooldownReply(cooldown, new Date()));
@@ -104,7 +106,7 @@ describe("notifyInCooldown", () => {
     const lapsed = await armCooldown(conversationId, 700, 600);
     const d = deps();
 
-    await notifyInCooldown(d, { conversationId, lastErroredAt: lapsed.lastErroredAt });
+    await notifyInCooldown(d, { conversationId, lastErroredAt: lapsed.lastErroredAt }, KEY);
 
     expect(d.notified).not.toHaveBeenCalled();
   });
@@ -115,7 +117,7 @@ describe("notifyInCooldown", () => {
     await armCooldown(conversationId, 5, 1200);
     const d = deps();
 
-    await notifyInCooldown(d, { conversationId, lastErroredAt: admitted.lastErroredAt });
+    await notifyInCooldown(d, { conversationId, lastErroredAt: admitted.lastErroredAt }, KEY);
 
     expect(d.notified).not.toHaveBeenCalled();
   });
@@ -125,8 +127,8 @@ describe("notifyInCooldown", () => {
     const d = deps();
     const lastErroredAt = new Date().toISOString();
 
-    await notifyInCooldown(d, { conversationId, lastErroredAt });
-    await notifyInCooldown(d, { conversationId: crypto.randomUUID(), lastErroredAt });
+    await notifyInCooldown(d, { conversationId, lastErroredAt }, KEY);
+    await notifyInCooldown(d, { conversationId: crypto.randomUUID(), lastErroredAt }, KEY);
 
     expect(d.notified).not.toHaveBeenCalled();
   });
@@ -155,9 +157,10 @@ describe("notifyTurnFailure", () => {
     const turnId = await failedTurn(conversationId, kind);
     const d = deps();
 
-    await notifyTurnFailure(d, { conversationId, turnId });
+    await notifyTurnFailure(d, { conversationId, turnId }, KEY);
 
     expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      NOTICE,
       { conversationId, inboundIds: await inboundIdsOf(turnId) },
       FAILURE_NOTICE,
     );
@@ -167,9 +170,10 @@ describe("notifyTurnFailure", () => {
     const { conversationId } = await seedConversation(tx);
     const d = deps();
 
-    await notifyTurnFailure(d, { conversationId, turnId: null });
+    await notifyTurnFailure(d, { conversationId, turnId: null }, KEY);
 
     expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      NOTICE,
       { conversationId, inboundIds: [] },
       FAILURE_NOTICE,
     );
@@ -182,7 +186,7 @@ describe("notifyTurnFailure", () => {
       const turnId = await failedTurn(conversationId, kind);
       const d = deps();
 
-      await notifyTurnFailure(d, { conversationId, turnId });
+      await notifyTurnFailure(d, { conversationId, turnId }, KEY);
 
       expect(d.turnNotified).not.toHaveBeenCalled();
     },
@@ -194,7 +198,7 @@ describe("notifyTurnFailure", () => {
     await makePipelineTurn(db, turnId);
     const d = deps();
 
-    await notifyTurnFailure(d, { conversationId, turnId });
+    await notifyTurnFailure(d, { conversationId, turnId }, KEY);
 
     expect(d.turnNotified).not.toHaveBeenCalled();
   });
@@ -204,7 +208,7 @@ describe("notifyTurnFailure", () => {
     const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
     const d = deps();
 
-    await notifyTurnFailure(d, { conversationId, turnId });
+    await notifyTurnFailure(d, { conversationId, turnId }, KEY);
 
     expect(d.turnNotified).not.toHaveBeenCalled();
   });
@@ -213,7 +217,7 @@ describe("notifyTurnFailure", () => {
     const { conversationId } = await seedConversation(tx);
 
     await expect(
-      notifyTurnFailure(deps(), { conversationId, turnId: crypto.randomUUID() }),
+      notifyTurnFailure(deps(), { conversationId, turnId: crypto.randomUUID() }, KEY),
     ).rejects.toThrow("no turn");
   });
 });
@@ -225,9 +229,10 @@ describe("notifyPaused", () => {
     await pause(conversationId, turnId, 1);
     const d = deps();
 
-    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+    await notifyPaused(d, { conversationId, turnId, generation: 1 }, KEY);
 
     expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      NOTICE,
       { conversationId, inboundIds: await inboundIdsOf(turnId) },
       PAUSED_NOTICE,
     );
@@ -247,9 +252,10 @@ describe("notifyPaused", () => {
     });
     const d = deps();
 
-    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+    await notifyPaused(d, { conversationId, turnId, generation: 1 }, KEY);
 
     expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      NOTICE,
       { conversationId, inboundIds: [...(await inboundIdsOf(turnId)), deferred] },
       PAUSED_NOTICE,
     );
@@ -262,7 +268,7 @@ describe("notifyPaused", () => {
     await resume(conversationId, turnId, 1);
     const d = deps();
 
-    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+    await notifyPaused(d, { conversationId, turnId, generation: 1 }, KEY);
 
     expect(d.turnNotified).not.toHaveBeenCalled();
   });
@@ -275,8 +281,8 @@ describe("notifyPaused", () => {
     await pause(conversationId, turnId, 2);
     const d = deps();
 
-    await notifyPaused(d, { conversationId, turnId, generation: 1 });
-    await notifyPaused(d, { conversationId, turnId, generation: 3 });
+    await notifyPaused(d, { conversationId, turnId, generation: 1 }, KEY);
+    await notifyPaused(d, { conversationId, turnId, generation: 3 }, KEY);
 
     expect(d.turnNotified).not.toHaveBeenCalled();
   });
@@ -295,8 +301,8 @@ describe("notifyPaused", () => {
     });
     const d = deps();
 
-    await notifyPaused(d, { conversationId, turnId, generation: 1 });
-    await notifyPaused(d, { conversationId, turnId: crypto.randomUUID(), generation: 1 });
+    await notifyPaused(d, { conversationId, turnId, generation: 1 }, KEY);
+    await notifyPaused(d, { conversationId, turnId: crypto.randomUUID(), generation: 1 }, KEY);
 
     expect(d.turnNotified).not.toHaveBeenCalled();
   });

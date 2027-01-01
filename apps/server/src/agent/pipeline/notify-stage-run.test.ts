@@ -36,6 +36,8 @@ const FAILURES: Partial<Record<StageState, unknown>> = {
   ),
 };
 
+const noticeOf = (runId: string) => ({ kind: "pipeline_run", key: `pipeline-run:${runId}` });
+
 describe("notifyStageRun", () => {
   it("tells the run's conversation that it completed", async () => {
     const run = await h.seedState("completed");
@@ -45,7 +47,7 @@ describe("notifyStageRun", () => {
       { runId: run.cursor.runId, notice: "completed" },
     );
     expect(notifyConversation.mock.calls).toEqual([
-      [run.conversationId, '✅ Pipeline "issue-to-pr" completed.'],
+      [noticeOf(run.cursor.runId), run.conversationId, '✅ Pipeline "issue-to-pr" completed.'],
     ]);
   });
 
@@ -58,7 +60,7 @@ describe("notifyStageRun", () => {
     );
     const text = FAILURES[state];
     expect(notifyConversation.mock.calls).toEqual(
-      text === undefined ? [] : [[run.conversationId, text]],
+      text === undefined ? [] : [[noticeOf(run.cursor.runId), run.conversationId, text]],
     );
   });
 });

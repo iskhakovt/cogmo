@@ -30,6 +30,7 @@ import type { Transaction, Transactor } from "../../db/index.js";
 import type { TurnBusyPolicy } from "../../env.js";
 import { logger } from "../../logger.js";
 import { resultActivity } from "../../temporal/activity.js";
+import { activityKey } from "../../temporal/activity-key.js";
 import { buildTurnWakeEvent, type InboundReadyData } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
@@ -273,6 +274,6 @@ export function createRouteWakeActivities(
     routeWake: resultActivity((args: RouteWakeArgs) => routeWake(deps, args), {
       conversation_not_found: "outcome",
     }),
-    notifyPaused: (args) => notifyPaused(deps, args),
+    notifyPaused: (args) => notifyPaused(deps, args, activityKey()),
   };
 }

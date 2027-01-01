@@ -16,6 +16,7 @@ export interface NotifyStageRunDeps {
 /**
  * `notifyStageRun`: tell the run's conversation how the run ended, from the
  * run's rows, so neither the pipeline's name nor the stage's reaches history.
+ * A run ends once, so it has one notice, whichever path asks for it.
  */
 export async function notifyStageRun(
   deps: NotifyStageRunDeps,
@@ -30,7 +31,11 @@ export async function notifyStageRun(
     );
     return;
   }
-  await deps.deliveryRouter.notifyConversation(loaded.run.conversationId, text);
+  await deps.deliveryRouter.notifyConversation(
+    { kind: "pipeline_run", key: `pipeline-run:${runId}` },
+    loaded.run.conversationId,
+    text,
+  );
 }
 
 function noticeText(

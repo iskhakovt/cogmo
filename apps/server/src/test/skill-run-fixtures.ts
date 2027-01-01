@@ -64,12 +64,13 @@ export async function seedSkillResult(
     name?: string;
   },
 ): Promise<string> {
-  const { outcome, name, ...placed } = args;
+  const { outcome, name, profileId, conversationId, text } = args;
   return tx(async (trx) => {
     const { id } = await agentStore.insertNotice(trx, skillResultNotice(randomUUID()), {
       status: "sending",
-      subject: name ?? "rates",
-      ...placed,
+      conversationId,
+      text,
+      about: { subject: name ?? "rates", profileId },
     });
     if (outcome !== null) await agentStore.settleNotice(trx, id, outcome);
     return id;

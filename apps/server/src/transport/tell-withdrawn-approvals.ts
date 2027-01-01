@@ -5,21 +5,29 @@
  * answer, which is otherwise the only place that says so.
  */
 
+import { randomUUID } from "node:crypto";
 import type { ToolApprovalsWithdrawn } from "../mcp/tool-definitions.js";
-import { type PerformOnSessionsDeps, performOnSessions } from "./perform-on-sessions.js";
+import { type PostNoticeDeps, postNotice } from "./post-notice.js";
 
 export async function tellWithdrawnApprovals(
-  deps: PerformOnSessionsDeps,
+  deps: PostNoticeDeps,
   withdrawn: ToolApprovalsWithdrawn,
 ): Promise<void> {
   const { conversationId } = withdrawn;
   if (conversationId === undefined) return;
   const text = withdrawnApprovalsNotice(withdrawn);
-  await performOnSessions(deps, {
-    conversationId,
-    actionFor: (platformAddress) => ({ kind: "post_notice" as const, platformAddress, text }),
-    ids: { conversationId },
-  });
+  // A key of this call's own: an approval is lost once, and nothing tells of it again.
+  const key = `approvals-withdrawn:${randomUUID()}`;
+  await postNotice(
+    deps,
+    { kind: "approvals_withdrawn", key },
+    {
+      conversationId,
+      text,
+      actionFor: (platformAddress) => ({ kind: "post_notice" as const, platformAddress, text }),
+      ids: { conversationId },
+    },
+  );
 }
 
 /** It names the tools as the owner approved them, and quotes nothing the server says now. */

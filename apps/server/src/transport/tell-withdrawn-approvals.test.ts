@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
+import { fakeNoticeStore } from "../test/notice-store.js";
 import type { ChannelActions } from "./channel-actions.js";
 import { tellWithdrawnApprovals } from "./tell-withdrawn-approvals.js";
 
@@ -17,7 +18,7 @@ function setup() {
       .mockResolvedValue([{ channelId: "ch-1", platformAddress: "42" }]),
   });
   return {
-    deps: { runInTx: fakeRunInTx, transportStore, channelActions },
+    deps: { runInTx: fakeRunInTx, agentStore: fakeNoticeStore(), transportStore, channelActions },
     transportStore,
     channelActions,
   };
@@ -47,6 +48,17 @@ describe("tellWithdrawnApprovals", () => {
         "The server's other tools still work.",
       ].join("\n"),
     });
+  });
+
+  it("records a notice for each withdrawal", async () => {
+    const { deps } = setup();
+    const call = { serverName: "github", tools: ["create_issue"], conversationId: "c-1" };
+
+    await tellWithdrawnApprovals(deps, call);
+    await tellWithdrawnApprovals(deps, call);
+
+    const sent = expect.objectContaining({ kind: "approvals_withdrawn", status: "sent" });
+    expect([...deps.agentStore.rows.values()]).toEqual([sent, sent]);
   });
 
   it("posts nothing for a call with no conversation", async () => {
