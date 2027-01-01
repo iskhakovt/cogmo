@@ -7,7 +7,7 @@ import {
   type McpServerStatus,
   type McpToolPin,
 } from "../../mcp/config.js";
-import type { McpRegistry } from "../../mcp/registry.js";
+import type { McpRegistry, ShowsToolChangeWhole } from "../../mcp/registry.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
 
@@ -48,10 +48,14 @@ export interface McpNamespace {
     serverId: string,
     toolName: string,
   ): Promise<Result<McpToolPin, TransportError>>;
-  /** `revision` is the start of the approved definition's hash. */
+  /**
+   * `revision` is the start of the approved definition's hash. A change the
+   * channel can't show whole, by `showsWhole`, is `mcp_tool_change_too_long`.
+   */
   approveTool(
     platformUserHandle: string,
     tool: { pinId: string; revision: string },
+    showsWhole: ShowsToolChangeWhole,
   ): Promise<Result<{ toolName: string }, TransportError>>;
   rejectTool(
     platformUserHandle: string,
@@ -159,17 +163,20 @@ export function createMcp(
       return ok(pin);
     },
 
-    async approveTool(platformUserHandle, tool) {
+    async approveTool(platformUserHandle, tool, showsWhole) {
       const identity = await runInTx((tx) =>
         transportStore.resolveUser(tx, channelId, platformUserHandle),
       );
       if (!identity) return err({ code: "identity_rejected" as const });
       if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
-      return match(await mcpRegistry.approveTool(tool))
+      return match(await mcpRegistry.approveTool(tool, showsWhole))
         .returnType<Result<{ toolName: string }, TransportError>>()
         .with({ kind: "approved" }, ({ toolName }) => ok({ toolName }))
         .with({ kind: "stale" }, ({ toolName }) => err({ code: "mcp_tool_changed", toolName }))
         .with({ kind: "not_found" }, () => err({ code: "mcp_tool_removed" }))
+        .with({ kind: "too_long" }, ({ serverName, toolName }) =>
+          err({ code: "mcp_tool_change_too_long", serverName, toolName }),
+        )
         .exhaustive();
     },
 

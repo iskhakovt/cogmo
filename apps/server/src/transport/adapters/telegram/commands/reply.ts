@@ -2,9 +2,11 @@
 
 import { CORE_COMPARTMENTS } from "../../../../agent/evolution/memory-extraction-schema.js";
 import { describeUntrustedStdio } from "../../../../mcp/errors.js";
+import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
 import { describeDraftStatus } from "../../../../skills/draft/describe-status.js";
 import type { TransportError } from "../../../transport.js";
 import type { InlineButton } from "../sessions-ux.js";
+import { tooLongToApprove } from "../skills-deploy-outcome-poster.js";
 
 /**
  * Minimal Telegram context shape used by the commands. Modelled after grammY's `Context` but
@@ -25,6 +27,20 @@ export interface ReplyOptions {
 }
 
 export const CORE_LIST = CORE_COMPARTMENTS.join(", ");
+
+/** The most messages a tool's change is shown in. */
+export const MAX_CHANGE_MESSAGES = 5;
+
+/** The longest command a reply has room for whole, beside the text around it and the tool's name. */
+const MAX_COMMAND_LENGTH = 1_500;
+
+/** Where to approve a tool whose change is more than a chat shows. */
+export function toolChangeTooLong(tool: { serverName: string; toolName: string }): string {
+  const command = reviewToolChangeCommand(tool);
+  return command.length > MAX_COMMAND_LENGTH
+    ? `This tool changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. Its name is too long to show here too: on the server, \`cogmo mcp approve\` takes it.`
+    : `Tool "${tool.serverName}.${tool.toolName}" changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${command}`;
+}
 
 export function errorMessage(err: TransportError): string {
   switch (err.code) {
@@ -106,6 +122,8 @@ export function errorMessage(err: TransportError): string {
       return `This deploy can't be acted on (status: ${err.status}).`;
     case "skill_deploy_register_failed":
       return `Approve failed: ${err.reason}`;
+    case "skill_deploy_too_long":
+      return tooLongToApprove(err);
     case "skill_deploy_superseded":
       return "A later deploy or rollback replaced this version; roll back with `cogmo skills rollback`, or from the newer deploy's message.";
     case "skill_rollback_failed":
@@ -132,6 +150,8 @@ export function errorMessage(err: TransportError): string {
       return `Tool "${err.toolName}" not found on server ${shortenId(err.serverId)}.`;
     case "mcp_tool_changed":
       return `Tool "${err.toolName}" changed again after this message. See what changed with /mcp approve <server> ${err.toolName}.`;
+    case "mcp_tool_change_too_long":
+      return toolChangeTooLong(err);
     case "mcp_tool_removed":
       return "This tool's server was removed, or no longer lists it.";
     case "mcp_untrusted_stdio":

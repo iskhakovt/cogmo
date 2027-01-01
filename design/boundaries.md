@@ -1,6 +1,6 @@
 # Boundaries
 
-Which code may import which, which feature owns a rule, and the steps that get there. Steps A to H, I, L, M and the completion part of N are `[confirmed]`. J, K, the rest of N, and O to Q are `[proposed]`: the owner looks again after those four. `todo.md` lists what isn't built. Paths are relative to `apps/server/src/`.
+Which code may import which, which feature owns a rule, and the steps that get there. Steps A to J and L to N are `[confirmed]`. K and O to Q are `[proposed]`: the owner looks again after J. `todo.md` lists what isn't built. Paths are relative to `apps/server/src/`.
 
 ## The answer `[confirmed]`
 
@@ -72,26 +72,25 @@ None depends on another. Those that change a table land one after the other, eac
 | What a model call's outcome means for the turn is decided once for a first return and again for a retry that reads the stored row | One set of rules for both | call order, retry class, degradation or an activity's result changes, since open workflow histories replay over it |
 | Task-owned Docker networks and volumes have a table, a status enum and a store path each | One table with a kind. Uniqueness and clean-up rules stay per kind | keys collide, or crash recovery changes |
 
-## Steps I, L, M and N's completion `[confirmed]`
+## Steps I, J and L to N `[confirmed]`
 
-Only I changes what the owner notices: the agent hears that a coding task failed.
+Two change what the owner notices. After I, the agent hears that a coding task failed. After J, questions can be answered in the browser, and one too long for a single message arrives whole.
 
 | Step | What it means | Size | Needs | Stops if |
 |-|-|-|-|-|
 | **I. Notice** | A text Cogmo itself puts into a chat is one thing. It is claimed before it is sent, and an unknown outcome is recorded as lost and not resent. Only an agent that may see it is told, and coding failures then reach the agent, as skill results do. The warning about an unreadable schedule stays a prompt, because it asks the agent for a correction. Replies keep their retries and can still repeat after a crash. | medium | — | — |
+| **J. Decision** | A question to the owner is shown and answered one way in every channel, first with plan approval decided in coding, then in the browser per feature. Questions derive from existing rows, the exact version is rechecked before the effect, and a repeated tap still records the owed event with the first stamp. No decision is offered where the channel had to cut what is being approved. Trusting a program stays on the command line. | medium, then small each | I | a preview can't be rebuilt exactly |
 | **L. The network gate's query** | The query that decides whether a skill run may use the network lives in the store that owns runs, and the gate's store reads no run. It is asked once per request. | small | — | — |
 | **M. Tool sources** | Every source of tools offers them the same way, and the turn stops building other features' services. | medium | — | — |
-| **N, completion. A turn doesn't know who asked** | The turn offers one hook, called inside its commit, and the pipeline implements it. A retry after a lost result reads the committed stage verdict through the same hook and advances nothing. A cut-off or degraded answer fails the run. | medium | F, M | after it, a stage change still edits chat code; the rest of N then stays as it is |
+| **N. A turn doesn't know who asked when it ends** | The turn offers one hook, called inside its commit, and the pipeline implements it. A retry after a lost result reads the committed stage verdict through the same hook and advances nothing. A cut-off or degraded answer fails the run. Failing and preparing a turn get no hook: few lines and imports would go, and the one for failing would sit in the write that must always end. | medium | F, M | — |
 
 ## The steps after them `[proposed]`
 
 | Step | What it means | Size | Needs | Stops if |
 |-|-|-|-|-|
-| **J. Decision** | A question to the owner is shown and answered one way in every channel, first with plan approval decided in coding, then in the browser per feature. Questions derive from existing rows, the exact version is rechecked before the effect, and a repeated tap still records the owed event with the first stamp. No decision is offered where the channel had to cut what is being approved. Trusting a program stays on the command line. | medium, then small each | I | a preview can't be rebuilt exactly |
 | **K. Work tells whoever asked** | Coding tasks and skill approvals report to their asker. Coding loses its skill cases, and a draft no longer operates its task from inside. The asker keeps one check, on the pushed commit before the pull request opens, with refusal and repair. | large | J | — |
-| **N, failure and preparation** | The same hook for a turn that fails, then for one being prepared. The arrival states the stage's prompt and that it has no recall and no voice; the stored source stays, to limit tools. | 2 × medium | N, completion | — |
-| **O. Waiting and resending** | The turn owns whether an arrival still waits. Then a resend reads the stored reply. | 2 × medium | N | stored messages lose content that a replay rebuilds |
-| **P. Messages have one home** | Sessions, arrivals and delivery records leave the channels' store: first the files, then the behaviour. | medium, large | N, O | — |
-| **Q. The rest** | Each feature re-arms its own open work after a rebuild. Direct clients and connectors share one client registry, and the browser stops hosting Direct and health. A command is defined once, on the plan of [operator-facade.md](operator-facade.md), and so works on more surfaces, except the rebuild, which needs the server stopped. | medium, small, large | K, N, P | — |
+| **O. Waiting and resending** | The turn owns whether an arrival still waits. Then a resend reads the stored reply. | 2 × medium | — | stored messages lose content that a replay rebuilds |
+| **P. Messages have one home** | Sessions, arrivals and delivery records leave the channels' store: first the files, then the behaviour. | medium, large | O | — |
+| **Q. The rest** | Each feature re-arms its own open work after a rebuild. Direct clients and connectors share one client registry, and the browser stops hosting Direct and health. A command is defined once, on the plan of [operator-facade.md](operator-facade.md), and so works on more surfaces, except the rebuild, which needs the server stopped. | medium, small, large | K, P | — |
 
 Registering a provider account once for text, images and speech waits until one credential has to serve several kinds.

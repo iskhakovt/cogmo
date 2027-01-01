@@ -126,12 +126,23 @@ function shortSha(sha: string): string {
   return sha.slice(0, 7);
 }
 
-function tooLongToApprove({ skillName, gitSha, deployId }: DeployedOutcome): string {
+/** Where to decide a deploy whose facts are more than one message shows. */
+export function tooLongToApprove({
+  skillName,
+  gitSha,
+  deployId,
+}: Pick<DeployedOutcome, "skillName" | "gitSha" | "deployId">): string {
   return (
     "⚠️ This deploy asks for more than one message can show, so it has no Approve here. " +
     `Read skills/${skillName}/SKILL.md at ${shortSha(gitSha)}, then run ` +
     `\`cogmo skills approve ${deployId}\` or \`cogmo skills deny ${deployId}\`.`
   );
+}
+
+/** Whether its message shows a deploy whole, and so may offer its approval. */
+export function showsDeployWhole(outcome: SkillDeployOutcome): boolean {
+  const text = deployOutcomeText(outcome);
+  return fitTelegramMessage(text) === text;
 }
 
 function deployOutcomeKeyboard(
@@ -181,9 +192,8 @@ export async function postSkillDeployOutcome(args: {
 }): Promise<ChannelActionOutcomes["post_skill_deploy_outcome"]> {
   const { platformAddress, outcome } = args.action;
   const full = deployOutcomeText(outcome);
-  const isCut = fitTelegramMessage(full) !== full;
-  // Nobody approves permissions the message had to leave out.
-  const unapprovable = isCut && outcome.status === "pending_approval";
+  // Nobody approves permissions the message had to leave out; the approval checks it too.
+  const unapprovable = outcome.status === "pending_approval" && !showsDeployWhole(outcome);
   const text = fitTelegramMessage(unapprovable ? `${tooLongToApprove(outcome)}\n\n${full}` : full);
   const keyboard = unapprovable ? undefined : deployOutcomeKeyboard(outcome);
   try {

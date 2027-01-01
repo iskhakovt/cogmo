@@ -1,6 +1,10 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import { NON_FAST_FORWARD_AT_APPROVE } from "../../skills/deploy/approve.js";
+import {
+  MORE_THAN_SHOWN_AT_APPROVE,
+  NON_FAST_FORWARD_AT_APPROVE,
+  type ShowsDeployWhole,
+} from "../../skills/deploy/approve.js";
 import type { RolledBack } from "../../skills/deploy/rollback-deploy.js";
 import type { SkillDeployOrigin, SkillRunner, SkillsMirrorView } from "../../skills/runner.js";
 import type { SkillDraftStore } from "../../skills/store/drafts.js";
@@ -41,14 +45,16 @@ export interface SkillsNamespace {
    * `runner.approveDeploy`, which advances main and flips the row live. An
    * unknown id is `skill_deploy_not_found`; a row already resolved is
    * `skill_deploy_not_pending` with its status; any other rejection is
-   * `skill_deploy_register_failed` with the runner's reason. The tapper is
-   * the approver; the conversation in `platformAddress`, the chat the tap
+   * `skill_deploy_register_failed` with the runner's reason. A deploy the
+   * channel can't show whole, by `showsWhole`, is `skill_deploy_too_long`.
+   * The tapper is the approver; the conversation in `platformAddress`, the chat the tap
    * came from, is the approval's origin.
    */
   approveDeploy(
     pendingId: string,
     tapperPlatformHandle: string,
     platformAddress: string,
+    showsWhole: ShowsDeployWhole,
   ): Promise<Result<{ pendingId: string; skillName: string; gitSha: string }, TransportError>>;
   /**
    * Deny a pending-approval deploy. Resolves the row to `denied`; the
@@ -137,7 +143,7 @@ export function createSkills(
 ): SkillsNamespace {
   const { channelId, runInTx, transportStore, agentStore, skillRunner, skillStore, relay } = deps;
   return {
-    async approveDeploy(pendingId, tapperPlatformHandle, platformAddress) {
+    async approveDeploy(pendingId, tapperPlatformHandle, platformAddress, showsWhole) {
       if (!skillRunner || !skillStore) return err({ code: "skills_disabled" as const });
       const origin = await resolveSkillsActor(tapperPlatformHandle, platformAddress);
       if (!origin) return err({ code: "identity_rejected" as const });
@@ -156,7 +162,7 @@ export function createSkills(
       }
 
       const draftName = await draftAwaiting(pendingId);
-      const result = await skillRunner.approveDeploy({ pendingId, origin });
+      const result = await skillRunner.approveDeploy({ pendingId, origin, showsWhole });
       if (result.status === "live") {
         if (draftName !== null) void relay.wake();
         return ok({
@@ -168,6 +174,15 @@ export function createSkills(
       const reason =
         (result.status === "rejected" ? result.errors[0] : undefined) ??
         `unexpected status '${result.status}'`;
+      if (reason === MORE_THAN_SHOWN_AT_APPROVE) {
+        const { name: skillName, gitSha } = result;
+        return err({
+          code: "skill_deploy_too_long" as const,
+          deployId: pendingId,
+          skillName,
+          gitSha,
+        });
+      }
       // The runner's rejection is a string; the two codes the keyboard can
       // name are recovered by prefix until `ExecuteRegisterResult` carries a
       // tagged reason (todo.md → tag the deploy rejection).

@@ -75,11 +75,20 @@ export interface McpRegistry extends ToolProvider {
   approveServer(id: string): Promise<Result<void, McpApproveServerError>>;
   /** A server's tool as it is pinned. */
   getTool(serverId: string, toolName: string): Promise<McpToolPin | undefined>;
-  /** Approve the definition whose hash starts with `revision`, and no other. */
-  approveTool(params: { pinId: string; revision: string }): Promise<ToolApproval>;
+  /**
+   * Approve the definition whose hash starts with `revision`, and no other,
+   * unless the surface it is approved on can't show its change whole.
+   */
+  approveTool(
+    params: { pinId: string; revision: string },
+    showsWhole: ShowsToolChangeWhole,
+  ): Promise<ToolApproval | { kind: "too_long"; serverName: string; toolName: string }>;
   /** Returns `false` if the server has no such tool. */
   rejectTool(serverId: string, toolName: string): Promise<boolean>;
 }
+
+/** Whether a surface shows all that changed in a tool since it was approved. */
+export type ShowsToolChangeWhole = (serverName: string, pin: McpToolPin) => boolean;
 
 /** The most a page of an approval's listing may take. */
 const LIST_TIMEOUT_MS = 60_000;
@@ -292,8 +301,20 @@ export class McpRegistryImpl implements McpRegistry {
     return this.#runInTx((tx) => this.#store.getToolPin(tx, serverId, toolName));
   }
 
-  async approveTool(params: { pinId: string; revision: string }): Promise<ToolApproval> {
-    return this.#runInTx((tx) => this.#store.approveTool(tx, params));
+  async approveTool(
+    params: { pinId: string; revision: string },
+    showsWhole: ShowsToolChangeWhole,
+  ): Promise<ToolApproval | { kind: "too_long"; serverName: string; toolName: string }> {
+    return this.#runInTx(async (tx) => {
+      const found = await this.#store.getToolPinById(tx, params.pinId);
+      if (
+        found?.pin.schemaHash.startsWith(params.revision) &&
+        !showsWhole(found.serverName, found.pin)
+      ) {
+        return { kind: "too_long", serverName: found.serverName, toolName: found.pin.toolName };
+      }
+      return this.#store.approveTool(tx, params);
+    });
   }
 
   async rejectTool(serverId: string, toolName: string): Promise<boolean> {

@@ -5,7 +5,7 @@ import { expectDefined } from "../../../test/assertions.js";
 import { deployFactsFixture } from "../../../test/skills-fixtures.js";
 import { captureLogLines } from "../../../test/telegram/harness.js";
 import type { ChannelAction } from "../../types.js";
-import { postSkillDeployOutcome } from "./skills-deploy-outcome-poster.js";
+import { postSkillDeployOutcome, showsDeployWhole } from "./skills-deploy-outcome-poster.js";
 
 type PostSkillDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_outcome" }>;
 type Outcome = PostSkillDeployOutcome["outcome"];
@@ -230,6 +230,16 @@ describe("the buttons", () => {
     expect(opts).toEqual({});
     expect(text.length).toBeLessThanOrEqual(4_096);
     expect(text.split("\n")[0]).toContain(`cogmo skills approve ${DEPLOY_ID}`);
+  });
+
+  it("pending: offered up to the cap and no further, as the approval's own check says", async () => {
+    const room = 4_096 - (await textOf(deployed("pending_approval", { description: "" }))).length;
+    const fits = deployed("pending_approval", { description: "d".repeat(room) });
+    const over = deployed("pending_approval", { description: "d".repeat(room + 1) });
+
+    expect([showsDeployWhole(fits), await buttonsOf(fits)]).toEqual([true, expect.anything()]);
+    expect(showsDeployWhole(over)).toBe(false);
+    expect((await posted(over)).opts).toEqual({});
   });
 
   it("live, too long to show in full: Disable all the same", async () => {
