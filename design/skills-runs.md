@@ -159,7 +159,7 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 | insert → `skipped: not_placed` | `settleSkillResult`, once `deliverSkillResult`'s attempts are out | no row yet | |
 | `sending` → `sent`, or `failed: no_open_chat` / `post_failed` | `deliverSkillResult`, after the send | `status = 'sending'` | |
 | `sending` → `failed: outcome_lost` | an attempt that finds the row `sending`, or `settleSkillResult` | `status = 'sending'` | neither sends |
-| shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown | `shown_message_id`, the turn's user row |
+| shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown, and the turn's profile may be told | `shown_message_id`, the turn's user row |
 
 ### Delivery
 
@@ -175,7 +175,7 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 - **Length.** Cut at 20,000 characters, after masking; Telegram cuts to one message.
 - **Untrusted.** Every channel shows it as plain text, and no tap or command is read from it. A channel that makes `/command` tappable must break it up, as Telegram's adapter does with a word joiner, since a tap would send it as the user's message.
 
-**The next question.** The conversation's next chat turn carries the results not yet shown in its [turn context](prompt-caching.md#turn-context-confirmed): the skill, the time, whether it was sent or may not have arrived, and the text as [content from outside](agents.md#security-content-from-outside-confirmed). The ten newest are shown, each cut at 4,000 characters, with a count of the older ones, which are marked shown with them. A private profile's result is told only to a turn of that profile. A list of conversations previews a result by its skill's name, never its text. A placed result counts as activity on a conversation that has messages, so a skill that reports more often than the idle window keeps its conversation open. The Observer doesn't extract results into memory.
+**The next question.** The conversation's next chat turn carries the results not yet shown in its [turn context](prompt-caching.md#turn-context-confirmed): the skill, the time, whether it was sent or may not have arrived, and the text as [content from outside](agents.md#security-content-from-outside-confirmed). The ten newest are shown, each cut at 4,000 characters, with a count of the older ones, which are marked shown with them. A private profile's result is told only to a turn of that profile, and a restricted class's only to a turn cleared for it ([memory.md → Beyond memory](memory.md#beyond-memory-confirmed)); any other turn neither counts nor marks it. A list of conversations previews a result by its skill's name, never its text. A placed result counts as activity on a conversation that has messages, so a skill that reports more often than the idle window keeps its conversation open. The Observer doesn't extract results into memory.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -188,7 +188,7 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 | The chat refuses the message | `failed: post_failed` | logged, not tried again. With two chats, one that took it makes it `sent` |
 | The chat moves on between the insert and the send | `failed: no_open_chat` | `[residual]` no message; the conversation it was placed in is told at its next turn |
 | Two results are published out of order | both `sent` | `[residual]` the older arrives last |
-| A turn is prepared while the row is `sending` | not shown | the turn after shows it. `[residual]` a result older than the ones a turn counts, sent between its read and its mark, is marked shown uncounted |
+| A turn is prepared while the row is `sending` | not shown | the turn after shows it |
 | Preparation is retried after its commit | shown | the first attempt's stored context is kept |
 | Temporal's database is lost | no row, or `sending` | `[residual]` a published event is not published again |
 

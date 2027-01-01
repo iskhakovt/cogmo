@@ -3,16 +3,15 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { HARNESS_ROW_TAGS } from "../../llm/types.js";
 import { skillRunMessages } from "../../skills/store/schema.js";
-import { seedConversation, seedProfile } from "../../test/agent-store-fixtures.js";
+import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
-import { SKILL_RESULTS_SHOWN } from "../turn-context.js";
 import { DrizzleConversationStore } from "./conversations.js";
-import { conversationSummaries, messages, profiles, systemPromptSnapshots } from "./schema.js";
+import { conversationSummaries, messages, systemPromptSnapshots } from "./schema.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
 
 let db: Database;
@@ -1978,131 +1977,57 @@ describe("scheduled skills' results", () => {
       ).id;
     const place = (text: string, outcome: Parameters<typeof seedSkillResult>[1]["outcome"]) =>
       seedSkillResult(tx, { userId, profileId, conversationId, text, outcome });
-    const unshown = (turnRowId: string) =>
-      tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId, profileId }));
-    const mark = (messageId: string, ids: ReadonlyArray<string>, older: boolean) =>
-      tx((trx) =>
-        store.markSkillResultsShown(trx, { conversationId, profileId, messageId, ids, older }),
+    const unshown = async (turnRowId: string) =>
+      (await tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId }))).map(
+        (result) => result.id,
       );
-    return { userId, conversationId, profileId, say, place, unshown, mark };
+    const mark = (messageId: string, ids: ReadonlyArray<string>) =>
+      tx((trx) => store.markSkillResultsShown(trx, { messageId, ids }));
+    return { conversationId, profileId, say, place, unshown, mark };
   }
 
-  it("lists what no turn has shown, oldest first, with whether a chat took it", async () => {
-    const { say, place, unshown } = await setup();
+  it("lists what no turn has shown, oldest first, with whom it ran as", async () => {
+    const { conversationId, profileId, say, place, unshown } = await setup();
     const sent = await place("EUR 1.09", SENT);
     const lost = await place("EUR 1.10", { status: "failed", reason: "outcome_lost" });
     await place("EUR 1.11", null);
+    const turnRowId = await say();
 
-    expect((await unshown(await say())).latest).toEqual([
-      {
-        id: sent,
-        skillName: "rates",
-        text: "EUR 1.09",
-        delivered: true,
-        createdAt: expect.any(Date),
-      },
-      {
-        id: lost,
-        skillName: "rates",
-        text: "EUR 1.10",
-        delivered: false,
-        createdAt: expect.any(Date),
-      },
+    expect(await unshown(turnRowId)).toEqual([sent, lost]);
+    const [first] = await tx((trx) =>
+      store.listUnshownSkillResults(trx, { conversationId, turnRowId }),
+    );
+    expect(first?.ranAs).toEqual({
+      id: profileId,
+      userId: null,
+      profileClass: null,
+      private: false,
+    });
+  });
+
+  it("reads results with their text and whether a chat took them", async () => {
+    const { place } = await setup();
+    const sent = await place("EUR 1.09", SENT);
+    const lost = await place("EUR 1.10", { status: "failed", reason: "outcome_lost" });
+
+    const result = { skillName: "rates", createdAt: expect.any(Date) };
+    expect(await tx((trx) => store.getSkillResults(trx, [lost, sent]))).toEqual([
+      { ...result, id: sent, text: "EUR 1.09", delivered: true },
+      { ...result, id: lost, text: "EUR 1.10", delivered: false },
     ]);
   });
 
   it("gives a result to one turn, and to that turn again", async () => {
     const { say, place, unshown, mark } = await setup();
     const id = await place("EUR 1.09", SENT);
+    const left = await place("EUR 1.10", SENT);
     const [first, second] = [await say(), await say()];
 
-    await mark(first, [id], false);
-    await mark(second, [id], false);
+    await mark(first, [id]);
+    await mark(second, [id]);
 
-    expect((await unshown(first)).latest.map((result) => result.id)).toEqual([id]);
-    expect((await unshown(second)).latest).toEqual([]);
-  });
-
-  it("reads the newest and counts the older ones, which marking them takes along", async () => {
-    const { say, place, unshown, mark } = await setup();
-    const placed: string[] = [];
-    for (let i = 0; i < SKILL_RESULTS_SHOWN + 2; i++) placed.push(await place(`EUR ${i}`, SENT));
-    const [first, second] = [await say(), await say()];
-
-    const { latest, older } = await unshown(first);
-    const ids = latest.map((result) => result.id);
-    expect(ids).toEqual(placed.slice(2));
-    expect(older).toBe(2);
-
-    await mark(first, ids, true);
-    expect(await unshown(second)).toMatchObject({ latest: [], older: 0 });
-    // The turn that has them reads the same again.
-    expect(await unshown(first)).toMatchObject({ latest, older });
-  });
-
-  it("marks a result whose profile turned private after the turn read it", async () => {
-    const { conversationId, profileId, say, place, unshown } = await setup();
-    const id = await place("EUR 1.09", SENT);
-    const messageId = await say();
-    await db.update(profiles).set({ name: "own", private: true }).where(eq(profiles.id, profileId));
-    const other = await seedProfile(tx);
-
-    await tx((trx) =>
-      store.markSkillResultsShown(trx, {
-        conversationId,
-        profileId: other,
-        messageId,
-        ids: [id],
-        older: false,
-      }),
-    );
-
-    expect((await unshown(await say())).latest).toEqual([]);
-  });
-
-  it("leaves an older result it didn't count, and a private profile's, for a later turn", async () => {
-    const { userId, conversationId, profileId, say, place, unshown, mark } = await setup();
-    const settledSince = await place("EUR 1.08", SENT);
-    const id = await place("EUR 1.09", SENT);
-    const messageId = await say();
-    await mark(messageId, [id], false);
-    expect((await unshown(await say())).latest.map((result) => result.id)).toEqual([settledSince]);
-
-    await db.update(profiles).set({ name: "own", private: true }).where(eq(profiles.id, profileId));
-    const other = await seedProfile(tx);
-    const newer = await seedSkillResult(tx, {
-      userId,
-      profileId: other,
-      conversationId,
-      text: "EUR 1.10",
-      outcome: SENT,
-    });
-    await tx((trx) =>
-      store.markSkillResultsShown(trx, {
-        conversationId,
-        profileId: other,
-        messageId,
-        ids: [newer],
-        older: true,
-      }),
-    );
-    expect((await unshown(await say())).latest.map((result) => result.id)).toEqual([settledSince]);
-  });
-
-  it("keeps a private profile's result from a turn of another profile", async () => {
-    const { conversationId, profileId, say, place, unshown } = await setup();
-    const turnRowId = await say();
-    await place("EUR 1.09", SENT);
-    const ofAnother = () =>
-      tx((trx) =>
-        store.listUnshownSkillResults(trx, { conversationId, turnRowId, profileId: turnRowId }),
-      );
-    expect((await ofAnother()).latest).toHaveLength(1);
-
-    await db.update(profiles).set({ private: true }).where(eq(profiles.id, profileId));
-
-    expect(await ofAnother()).toMatchObject({ latest: [], older: 0 });
-    expect((await unshown(turnRowId)).latest).toHaveLength(1);
+    expect(await unshown(first)).toEqual([id, left]);
+    expect(await unshown(second)).toEqual([left]);
   });
 
   it("lists every one for the conversation's history, being sent or shown alike", async () => {
@@ -2110,7 +2035,7 @@ describe("scheduled skills' results", () => {
     const shown = await place("EUR 1.09", SENT);
     const sending = await place("EUR 1.10", null);
     const messageId = await say();
-    await mark(messageId, [shown], false);
+    await mark(messageId, [shown]);
 
     expect(await tx((trx) => store.listSkillResults(trx, conversationId))).toEqual([
       { id: shown, skillName: "rates", text: "EUR 1.09" },
