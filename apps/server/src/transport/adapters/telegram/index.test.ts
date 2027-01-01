@@ -1,6 +1,5 @@
 import { err } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
 import { logger } from "../../../logger.js";
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockTransport, mockTransportDeep } from "../../../test/factories.js";
@@ -271,7 +270,6 @@ function strangerTransport(): Transport {
     senders: { admits: vi.fn().mockResolvedValue(false) },
     createConversation: rejected(),
     resumeConversation: rejected(),
-    coding: { approvePlan: rejected() },
   });
 }
 
@@ -305,11 +303,7 @@ describe("the sender gate", () => {
       () => makeDocumentCtx(STRANGER, { file_name: "notes.txt" }, undefined, STRANGER),
     ],
     ["a /sessions tap", "callbackQuery:^resume:(.+)$", () => tap("resume:work", ["", "work"])],
-    [
-      "a plan approval tap",
-      `callbackQuery:${PLAN_CALLBACK_REGEX.source}`,
-      () => tap(`plan:${TASK_ID}:approve`, []),
-    ],
+    ["a plan approval tap", "on:callback_query:data", () => tap(`plan:${TASK_ID}:approve`, [])],
   ])("answers %s from a sender the channel doesn't admit with nothing", async (_, key, ctx) => {
     const transport = strangerTransport();
     await setupOn(transport, { token: "fake" });

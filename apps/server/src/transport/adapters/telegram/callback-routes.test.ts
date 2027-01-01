@@ -1,6 +1,5 @@
 import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
 import type { QuestionOutcome } from "../../../agent/question.js";
 import { buildMcpToolKeyboard, MCP_TOOL_CALLBACK_REGEX } from "../../../mcp/tool-keyboard.js";
 import { DRAFT_CARD_CALLBACK_REGEX } from "../../../skills/draft/draft-keyboard.js";
@@ -21,7 +20,7 @@ describe("registerCallbackQueries", () => {
   });
 
   // Inline-keyboard callbackQuery handlers are wired with one regex per
-  // keyboard (plan / skill deploy), and every other button by one last route. The pure handler logic
+  // keyboard (skill deploy, draft, changed tool), and every other button by one last route. The pure handler logic
   // lives in commands/keyboard-callbacks.ts and is tested there; this block exercises the
   // adapter-side wiring — does the registered handler dispatch to the right
   // transport call, edit the original message, send the toast, and (where
@@ -32,6 +31,10 @@ describe("registerCallbackQueries", () => {
     const TASK_ID = "00000000-0000-0000-0000-000000000001";
     const PENDING_ID = "00000000-0000-0000-0000-000000000002";
     const SKILL_ID = "00000000-0000-0000-0000-000000000003";
+    const REPLACED: QuestionOutcome = {
+      toast: "Approved",
+      question: { kind: "replace", text: "Plan approved." },
+    };
 
     function makeCallbackCtx(data: string, fromId = 111) {
       return {
@@ -44,70 +47,6 @@ describe("registerCallbackQueries", () => {
         reply: vi.fn().mockResolvedValue({}),
       };
     }
-
-    it("plan: approve → coding.approvePlan, editMessageText clears keyboard, answers toast", async () => {
-      const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`plan:${TASK_ID}:approve`);
-
-      const handler = handlers.get(`callbackQuery:${PLAN_CALLBACK_REGEX.source}`);
-      await handler(ctx);
-
-      expect(transport.coding.approvePlan).toHaveBeenCalledWith(TASK_ID, "111");
-      expect(ctx.editMessageText).toHaveBeenCalledWith(expect.stringContaining("Plan approved"), {
-        reply_markup: { inline_keyboard: [] },
-      });
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
-    });
-
-    it("plan: revise → cancelTask + ctx.reply with the follow-up prompt", async () => {
-      const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`plan:${TASK_ID}:revise`);
-
-      const handler = handlers.get(`callbackQuery:${PLAN_CALLBACK_REGEX.source}`);
-      await handler(ctx);
-
-      expect(transport.coding.cancelTask).toHaveBeenCalledWith(
-        TASK_ID,
-        "111",
-        "user_requested_revisions",
-      );
-      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("what you'd like changed"));
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Revising" });
-    });
-
-    it("plan: editMessageText 'message is not modified' is swallowed (idempotent re-tap)", async () => {
-      // A user double-tapping hits the
-      // same message with the same body — Telegram returns 400 "message is
-      // not modified". The handler must not rethrow.
-      const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`plan:${TASK_ID}:approve`);
-      ctx.editMessageText = vi.fn().mockRejectedValueOnce(new Error("message is not modified"));
-
-      const handler = handlers.get(`callbackQuery:${PLAN_CALLBACK_REGEX.source}`);
-      await expect(handler(ctx)).resolves.not.toThrow();
-
-      expect(transport.coding.approvePlan).toHaveBeenCalled();
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
-    });
-
-    it("logs a failed edit's name and code, and none of the message it carried", async () => {
-      await createAdapter();
-      const ctx = makeCallbackCtx(`plan:${TASK_ID}:approve`);
-      ctx.editMessageText = vi
-        .fn()
-        .mockRejectedValueOnce(botApiError("editMessageText", 400, "PLANTED-TEXT"));
-      const lines = captureLogLines();
-
-      await handlers.get(`callbackQuery:${PLAN_CALLBACK_REGEX.source}`)(ctx);
-
-      const line = expectDefined(
-        lines.find((l) => l.includes("failed to edit plan message")),
-        "log line",
-      );
-      expect(JSON.parse(line)).toMatchObject({ err: { name: "GrammyError", code: 400 } });
-      expect(lines.join("")).not.toContain("PLANTED-TEXT");
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
-    });
 
     it("skill approval: approve → skills.approveDeploy, edit shows skill name + git sha", async () => {
       const { transport } = await createAdapter();
@@ -267,6 +206,7 @@ describe("registerCallbackQueries", () => {
     );
 
     it.each([
+      ["a plan's", `plan:${TASK_ID}:approve`],
       ["a gate's", `pipe2:${TASK_ID}:approve:0a1b2c3d`],
       ["a gate's in the slug form", `pipe:${TASK_ID}:cancel:0a1b2c3d`],
       ["an activation's", `pipeact:${TASK_ID}:0123456789abcdef`],
@@ -285,6 +225,10 @@ describe("registerCallbackQueries", () => {
       [
         { kind: "replace", text: "Sent." },
         { edit: "Sent.", clears: false },
+      ],
+      [
+        { kind: "replace", text: "Revised.", followUp: "What should change?" },
+        { edit: "Revised.", clears: false, reply: "What should change?" },
       ],
       [
         { kind: "follow", text: "Active." },
@@ -306,16 +250,37 @@ describe("registerCallbackQueries", () => {
       expect(ctx.answerCallbackQuery).toHaveBeenCalledExactlyOnceWith({ text: "Toast" });
     });
 
-    it("missing callbackQuery.data exits early without dispatching", async () => {
+    it("ignores that the message already reads so, as after a double tap", async () => {
       const { transport } = await createAdapter();
+      vi.mocked(transport.questions.answer).mockResolvedValue(REPLACED);
       const ctx = makeCallbackCtx(`plan:${TASK_ID}:approve`);
-      // Force the early-exit path by clearing data after the regex match.
-      ctx.callbackQuery = { data: "" };
+      ctx.editMessageText = vi.fn().mockRejectedValueOnce(new Error("message is not modified"));
+      const lines = captureLogLines();
 
-      const handler = handlers.get(`callbackQuery:${PLAN_CALLBACK_REGEX.source}`);
-      await handler(ctx);
+      await handlers.get("on:callback_query:data")(ctx);
 
-      expect(transport.coding.approvePlan).not.toHaveBeenCalled();
+      expect(lines.filter((l) => l.includes("failed to edit"))).toEqual([]);
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
+    });
+
+    it("logs a failed edit's name and code, and none of the message it carried", async () => {
+      const { transport } = await createAdapter();
+      vi.mocked(transport.questions.answer).mockResolvedValue(REPLACED);
+      const ctx = makeCallbackCtx(`plan:${TASK_ID}:approve`);
+      ctx.editMessageText = vi
+        .fn()
+        .mockRejectedValueOnce(botApiError("editMessageText", 400, "PLANTED-TEXT"));
+      const lines = captureLogLines();
+
+      await handlers.get("on:callback_query:data")(ctx);
+
+      const line = expectDefined(
+        lines.find((l) => l.includes("failed to edit an answered question")),
+        "log line",
+      );
+      expect(JSON.parse(line)).toMatchObject({ err: { name: "GrammyError", code: 400 } });
+      expect(lines.join("")).not.toContain("PLANTED-TEXT");
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
     });
   });
 

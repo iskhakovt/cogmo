@@ -1,0 +1,1 @@
+**A coding plan's buttons are answered by coding.** Approve, Revise and Cancel go the one way a question's tap is answered, so Telegram hands over the button's code and shows what comes back. Plans already in a chat keep their buttons. A tap by someone who may not decide leaves the buttons for the person who may.

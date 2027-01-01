@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type {
   ExecStreamingHandle,
@@ -14,16 +13,13 @@ import type {
   SandboxSessionState,
 } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
-import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { codingAuthSecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
-import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
+import { mockAgentStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { insertSandboxInstance } from "../../test/sandbox-instance.js";
-import { DirectAppendQueue } from "../../transport/direct/append-queue.js";
-import { DirectReplySignal } from "../../transport/direct/reply-signal.js";
-import { createTransport } from "../../transport/transport.js";
+import { NOT_AUTHORIZED } from "../question.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 import type { CodingBackend, CodingEvent } from "./backend.js";
@@ -37,6 +33,7 @@ import { runExecuteSession } from "./execute-session.js";
 import { findEndedCodingTasks } from "./find-ended-coding-tasks.js";
 import { notifyCodingStream } from "./notify-coding-stream.js";
 import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
+import { planQuestion } from "./plan-question.js";
 import { runPlanSession } from "./plan-session.js";
 import { loadCodingProgressSnapshot } from "./progress-snapshot.js";
 import {
@@ -444,38 +441,18 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     expect(afterPlan?.containerId).not.toBeNull();
     expect(createCalls).toEqual([taskId]);
 
-    // ── Step 3: approve via Transport.coding (same path as Telegram callback) ──
-    // Build a Transport with the right identity wiring. The tapper's
-    // platform handle resolves to the conversation owner via mocked
-    // resolveUser, so the identity check passes.
-    const transport = createTransport({
-      channelId: "ch-1",
-      directReplySignal: new DirectReplySignal(),
-      directAppendQueue: new DirectAppendQueue(),
-      defaultUserId: ownerUserId,
-      defaultProfileId: "profile-1",
+    // ── Step 3: the conversation's owner presses Approve ────────────────
+    const answer = planQuestion({
       runInTx: tx,
-      transportStore: mockTransportStore({
-        resolveUser: vi.fn().mockResolvedValue({ userId: ownerUserId }),
-      }),
-      agentStore: mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: conversationId,
-          userId: ownerUserId,
-          profileId: "p",
-          isPrivate: true,
-        }),
-      }),
       codingStore: store,
-      publisher: mock<EventPublisher>(),
+      agentStore: mockAgentStore({
+        getConversation: vi.fn().mockResolvedValue({ id: conversationId, userId: ownerUserId }),
+      }),
       owedEvents,
-      owedRelay: relay,
-      attachments: {} as any,
-      idleTimeoutMs: 0,
-    });
-
-    const approveResult = await transport.coding.approvePlan(taskId, "owner-tg-id");
-    expect(approveResult.isOk()).toBe(true);
+      relay,
+    }).get("plan");
+    const approved = await answer?.(`plan:${taskId}:approve`, ownerUserId);
+    expect(approved?.toast).toBe("Approved");
     // The tap owes the execute run's trigger with its stamp.
     expect(await owedNames()).toEqual(["coding/task/start", "coding/task/plan-approved"]);
 
@@ -595,34 +572,17 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     );
     await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
 
-    const transport = createTransport({
-      channelId: "ch-1",
-      directReplySignal: new DirectReplySignal(),
-      directAppendQueue: new DirectAppendQueue(),
-      defaultUserId: "owner",
-      defaultProfileId: "p",
+    const answer = planQuestion({
       runInTx: tx,
-      transportStore: mockTransportStore({
-        resolveUser: vi.fn().mockResolvedValue({ userId: "different-user" }),
-      }),
-      agentStore: mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: conversationId,
-          userId: "owner",
-          profileId: "p",
-          isPrivate: true,
-        }),
-      }),
       codingStore: store,
-      publisher: mock<EventPublisher>(),
+      agentStore: mockAgentStore({
+        getConversation: vi.fn().mockResolvedValue({ id: conversationId, userId: "owner" }),
+      }),
       owedEvents,
-      owedRelay: relay,
-      attachments: {} as any,
-      idleTimeoutMs: 0,
-    });
-
-    const result = await transport.coding.approvePlan(task.id, "stranger-tg-id");
-    expect(result._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
+      relay,
+    }).get("plan");
+    const refused = await answer?.(`plan:${task.id}:approve`, "different-user");
+    expect(refused).toEqual(NOT_AUTHORIZED);
     expect(await owedNames()).toEqual([]);
 
     const reloaded = await tx((trx) => store.getTask(trx, task.id));

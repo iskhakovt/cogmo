@@ -17,7 +17,6 @@ import type { DirectAppendQueue } from "./direct/append-queue.js";
 import type { DirectReplySignal } from "./direct/reply-signal.js";
 import { type BoundaryNamespace, createBoundary } from "./namespaces/boundary.js";
 import { type ChatsNamespace, createChats } from "./namespaces/chats.js";
-import { type CodingNamespace, createCoding } from "./namespaces/coding.js";
 import { type CompartmentsNamespace, createCompartments } from "./namespaces/compartments.js";
 import type { TransportContext } from "./namespaces/context.js";
 import { type ConversationsNamespace, createConversations } from "./namespaces/conversations.js";
@@ -68,7 +67,6 @@ export interface Transport extends TransportSessions {
   compartments: CompartmentsNamespace;
   models: ModelsNamespace;
   repos: ReposNamespace;
-  coding: CodingNamespace;
   questions: QuestionsNamespace;
   skills: SkillsNamespace;
   skillDrafts: SkillDraftsNamespace;
@@ -209,12 +207,6 @@ export function createTransport(deps: TransportDeps): Transport {
       codingStore: deps.codingStore,
       secretsStore: deps.secretsStore,
       reposDir: deps.reposDir,
-    }),
-    coding: createCoding({
-      ...ctx,
-      codingStore: deps.codingStore,
-      owedEvents: deps.owedEvents,
-      relay: deps.owedRelay,
     }),
     questions: createQuestions({ ...ctx, answerers: deps.questions ?? new Map() }),
     skills: createSkills({

@@ -100,14 +100,6 @@ export function errorMessage(err: TransportError): string {
       return `GitHub identity unavailable: ${err.reason}`;
     case "sandbox_disabled":
       return "Coding-delegation features are unavailable — set SANDBOX_RUNTIME and restart Cogmo.";
-    case "task_not_found":
-      return `Task ${shortenId(err.taskId)} not found.`;
-    case "task_already_approved":
-      return "This plan was already approved — execution is in progress.";
-    case "task_not_pending_approval":
-      return `This plan can't be approved (status: ${err.status}).`;
-    case "task_already_terminal":
-      return `Task already finished (status: ${err.status}).`;
     case "skills_disabled":
       return "Skills runtime is unavailable — bootstrap missing skillRunner wiring.";
     case "skill_not_found":

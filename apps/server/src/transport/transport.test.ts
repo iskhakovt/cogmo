@@ -70,9 +70,6 @@ describe("createTransport", () => {
     expect((await transport.repos.list())._unsafeUnwrapErr()).toEqual({
       code: "sandbox_disabled",
     });
-    expect((await transport.coding.approvePlan("t-1", "handle-1"))._unsafeUnwrapErr()).toEqual({
-      code: "sandbox_disabled",
-    });
     expect((await transport.skills.list("handle-1"))._unsafeUnwrapErr()).toEqual({
       code: "skills_disabled",
     });
@@ -98,19 +95,12 @@ describe("createTransport", () => {
     expect(res._unsafeUnwrapErr()).toMatchObject({ code: "github_identity_unavailable" });
   });
 
-  it("hands the coding store to repos and coding", async () => {
+  it("hands the coding store to repos", async () => {
     const codingStore = mock<CodingStore>();
     codingStore.listRepos.mockResolvedValue([]);
-    codingStore.getTask.mockResolvedValue(undefined);
     const { transport } = setup({ codingStore });
 
     expect((await transport.repos.list())._unsafeUnwrap()).toEqual([]);
-    expect(
-      (await transport.coding.cancelTask("t-1", "handle-1", "user_cancelled"))._unsafeUnwrapErr(),
-    ).toEqual({
-      code: "task_not_found",
-      taskId: "t-1",
-    });
   });
 
   it("wires the owed-event store and the relay into emit", async () => {

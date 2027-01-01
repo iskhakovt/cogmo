@@ -59,6 +59,3 @@ export function parsePlanCallback(data: string): ParsedPlanCallback | null {
   if (!m) return null;
   return { taskId: m[1] as string, action: m[2] as PlanCallbackAction };
 }
-
-/** Regex for grammY's `bot.callbackQuery(REGEX, ...)` registration. */
-export const PLAN_CALLBACK_REGEX = new RegExp(`^plan:${UUID_PATTERN}:(approve|revise|cancel)$`);

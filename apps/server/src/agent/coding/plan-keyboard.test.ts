@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
-import {
-  buildPlanKeyboard,
-  encodePlanCallback,
-  PLAN_CALLBACK_REGEX,
-  parsePlanCallback,
-} from "./plan-keyboard.js";
+import { buildPlanKeyboard, encodePlanCallback, parsePlanCallback } from "./plan-keyboard.js";
 
 const TASK_ID = "019d0000-0000-7000-8000-000000000001";
 
@@ -55,13 +50,6 @@ describe("plan-keyboard parsing", () => {
     expect(parsePlanCallback(`plan:${wrongLayout}:approve`)).toBeNull();
   });
 
-  it("PLAN_CALLBACK_REGEX matches what parsePlanCallback accepts", () => {
-    expect(PLAN_CALLBACK_REGEX.test(`plan:${TASK_ID}:approve`)).toBe(true);
-    expect(PLAN_CALLBACK_REGEX.test(`plan:${TASK_ID}:revise`)).toBe(true);
-    expect(PLAN_CALLBACK_REGEX.test(`plan:${TASK_ID}:cancel`)).toBe(true);
-    expect(PLAN_CALLBACK_REGEX.test("plan:bad:approve")).toBe(false);
-  });
-
   it("rejects payloads with an action but no taskId", () => {
     // A spoofed/clipped tap that has the prefix and a valid action code but
     // no UUID between them must not slip through — the handler relies on
@@ -83,13 +71,6 @@ describe("plan-keyboard parsing", () => {
     const oversized = `plan:${oversizedTaskId}:approve`;
     expect(Buffer.byteLength(oversized, "utf8")).toBeGreaterThan(64);
     expect(parsePlanCallback(oversized)).toBeNull();
-  });
-
-  it("PLAN_CALLBACK_REGEX rejects oversized payloads too", () => {
-    // The grammY callback dispatcher uses PLAN_CALLBACK_REGEX directly, so
-    // it must agree with parsePlanCallback on the rejection.
-    const oversizedTaskId = `${TASK_ID}-padding-padding-padding-padding`;
-    expect(PLAN_CALLBACK_REGEX.test(`plan:${oversizedTaskId}:approve`)).toBe(false);
   });
 });
 

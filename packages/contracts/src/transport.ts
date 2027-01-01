@@ -64,10 +64,6 @@ export type TransportError =
   | { code: "repo_local_path_exists"; path: string }
   | { code: "github_identity_unavailable"; reason: string }
   | { code: "sandbox_disabled" }
-  | { code: "task_not_found"; taskId: string }
-  | { code: "task_already_approved"; taskId: string }
-  | { code: "task_not_pending_approval"; taskId: string; status: string }
-  | { code: "task_already_terminal"; taskId: string; status: string }
   | { code: "skills_disabled" }
   | { code: "skill_not_found"; name: string }
   | { code: "skill_id_not_found"; skillId: string }

@@ -11,8 +11,8 @@ export interface QuestionOutcome {
   readonly question: Readonly<
     /** Still open, or not the tapper's: the message and its buttons stay. */
     | { kind: "keep" }
-    /** `text` takes the message's place, and the buttons go. */
-    | { kind: "replace"; text: string }
+    /** `text` takes the message's place, and the buttons go. `followUp` is a message after it. */
+    | { kind: "replace"; text: string; followUp?: string }
     /** The buttons go, the message stays, and `text` follows it. */
     | { kind: "follow"; text: string }
   >;
