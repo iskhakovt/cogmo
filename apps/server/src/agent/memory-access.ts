@@ -49,8 +49,9 @@ function deniedClasses(
 
 /**
  * Whether a reader may be shown words of this origin outside memory: a
- * conversation it would take over, or a scheduled task. Words of an unknown
- * origin, or of a class deleted since, may be any restricted class's.
+ * conversation it would take over, a scheduled task, or a scheduled skill's
+ * result. Words of an unknown origin, or of a class deleted since, may be any
+ * restricted class's.
  */
 export function mayBeShown(
   reader: MemoryReader,

@@ -1,0 +1,1 @@
+A scheduled skill's result is told to a profile cleared for its class. The next turn's context shows or counts a result only when the turn's profile may be shown words of the class of the profile the skill ran as, the rule scheduled tasks follow; any other result waits for a turn that may be told.

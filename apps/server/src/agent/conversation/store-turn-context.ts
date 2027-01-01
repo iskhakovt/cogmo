@@ -39,7 +39,8 @@ export async function storeTurnContext(
   const context: TurnContext = {
     ...args.context,
     ...(firstResult && { skillResultIds: [firstResult.id, ...otherResults.map((r) => r.id)] }),
-    ...(skillResults && skillResults.older > 0 && { olderSkillResults: skillResults.older }),
+    ...(skillResults &&
+      skillResults.older.length > 0 && { olderSkillResults: skillResults.older.length }),
     announcedCoreMemoryBlocks: args.coreMemoryUpdates.blocks.map(
       ({ profileClass, key, updatedAt }) => ({ profileClass, key, updatedAt }),
     ),
@@ -53,11 +54,8 @@ export async function storeTurnContext(
     // A recovered context's results were marked in the transaction that stored it.
     if (kind === "new" && skillResults !== undefined && skillResults.latest.length > 0) {
       await deps.agentStore.markSkillResultsShown(tx, {
-        conversationId: skillResults.conversationId,
-        profileId: skillResults.profileId,
         messageId: args.messageId,
-        ids: skillResults.latest.map((result) => result.id),
-        older: skillResults.older > 0,
+        ids: [...skillResults.older, ...skillResults.latest.map((result) => result.id)],
       });
     }
     return row;

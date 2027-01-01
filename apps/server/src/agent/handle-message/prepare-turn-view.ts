@@ -3,6 +3,7 @@ import type { RoutingContext } from "../../transport/delivery-router.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import type { InboundContent } from "../conversation/inbound-content.js";
+import { loadUnshownSkillResults } from "../conversation/load-unshown-skill-results.js";
 import type { Service } from "../service.js";
 import type { TurnBatchSource } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
@@ -125,13 +126,13 @@ export async function prepareTurnView(
   });
 
   // Read ahead of compaction, which counts them.
-  const skillResults = await deps.runInTx((tx) =>
-    deps.agentStore.listUnshownSkillResults(tx, {
-      conversationId,
-      turnRowId: transcript.turn.id,
-      profileId,
-    }),
-  );
+  const skillResults = await loadUnshownSkillResults(deps, {
+    conversationId,
+    userId,
+    turnRowId: transcript.turn.id,
+    profileId,
+    profile,
+  });
 
   const context = await assembleTurnContext(service, {
     userId,
