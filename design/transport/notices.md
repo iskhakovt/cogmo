@@ -22,7 +22,7 @@ notices (
 
 **Keys.** A notice about a row is keyed by it: `skill-result:<run id>`, `coding-failure:<task id>`, `skill-rejection:<task id>`, `pipeline-run:<run id>` (a run ends once). A gate's or a turn's is keyed by the activity that sends it (`activityKey`, the same for all its attempts), since each can owe several. Withdrawn approvals have a key of their own each time: the withdrawal commits before, and nothing repeats it.
 
-`origin` is written with the row, so a profile that later changes its class doesn't change who may be told.
+`origin` is written with the row, so a profile that later changes its class doesn't change who may be told. Only a skill's result has one: no agent is told of the other kinds, and nothing else reads their text.
 
 ```
 owed ──placed──▶ sending ──a chat has it──▶ sent
@@ -33,7 +33,7 @@ owed ──placed──▶ sending ──a chat has it──▶ sent
 | Transition | By | Guard | Writes |
 |-|-|-|-|
 | insert → `sending` | `sendNotice`, in the transaction that decides where it goes | no row under the key | the conversation, the text, for whom it is |
-| insert → `skipped` | `sendNotice` where there is no chat (`no_reachable_channel`), `giveUpNotice` once the sender's attempts are out (`not_placed`) | no row under the key | |
+| insert → `skipped` | `sendNotice` for a skill's result no chat can take (`no_reachable_channel`), `giveUpNotice` once its attempts are out (`not_placed`) | no row under the key | |
 | `sending` → `sent`, or `failed: no_open_chat` / `post_failed` | `sendNotice`, after the send | `status = 'sending'` | |
 | `sending` → `failed: outcome_lost` | an attempt that finds the row `sending`, `giveUpNotice`, or `settleLostNotices` at start, before anything can send | `status = 'sending'` | none sends |
 | shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown, and the turn's profile may be told | `shown_message_id` |
@@ -48,7 +48,7 @@ The price of sending once is a send whose outcome is lost: it isn't tried again,
 | `giveUpNotice`'s attempts run out too | no row, or `sending` | `[residual]` logged; no turn is told |
 | Two attempts run at once | one row | the second finds it: it settles a `sending` one as `outcome_lost`, which then stands over the first's outcome. `[residual]` a text that arrived is recorded as lost |
 | The chat refuses it | `failed: post_failed` | logged. With two chats, one that took it makes it `sent` |
-| The chat moves on between the insert and the send | `failed: no_open_chat` | `[residual]` no text there; the next turn of the conversation it was placed in that may be told is |
+| The conversation has no open chat, or its chat moved on before a skill's result was sent | `failed: no_open_chat` | `[residual]` no text there; the next turn of that conversation that may be told is |
 | A turn is prepared while the row is `sending` | not shown | the first turn after the send's end that may be told shows or counts it |
 | Preparation is retried after its commit | shown | the first attempt's stored context is kept |
 

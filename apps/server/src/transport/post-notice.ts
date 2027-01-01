@@ -2,8 +2,9 @@ import type { NoticeIdentity, NoticeOutcome } from "../agent/store/index.js";
 import type { ChannelActionResult } from "./channel-actions.js";
 import {
   type PerformOnSessionsDeps,
-  performOnSessions,
+  performOnEach,
   type SessionAction,
+  type SessionActionArgs,
 } from "./perform-on-sessions.js";
 import { type SendNoticeDeps, sendNotice } from "./send-notice.js";
 import type { ChannelAction } from "./types.js";
@@ -26,22 +27,29 @@ export type PostNoticeDeps = PerformOnSessionsDeps & SendNoticeDeps;
 export async function postNotice<A extends NoticeAction>(
   deps: PostNoticeDeps,
   identity: NoticeIdentity,
-  args: Parameters<typeof performOnSessions<A>>[1] & { text: string },
+  args: SessionActionArgs<A> & { conversationId: string; text: string },
 ): Promise<SessionAction<A>[]> {
   let posts: SessionAction<A>[] = [];
-  await sendNotice(deps, identity, async () => ({
-    kind: "send",
-    notice: {
-      status: "sending",
-      conversationId: args.conversationId,
-      text: args.text,
-      about: null,
-    },
-    send: async () => {
-      posts = await performOnSessions(deps, args);
-      return noticeOutcome(posts.map(({ result }) => result));
-    },
-  }));
+  await sendNotice(deps, identity, async (tx) => {
+    // Read ahead of the claim: a read that fails leaves nothing placed, and is tried again.
+    const sessions = await deps.transportStore.getActiveSessionsForConversation(
+      tx,
+      args.conversationId,
+    );
+    return {
+      kind: "send",
+      notice: {
+        status: "sending",
+        conversationId: args.conversationId,
+        text: args.text,
+        about: null,
+      },
+      send: async () => {
+        posts = await performOnEach(deps, sessions, args);
+        return noticeOutcome(posts.map(({ result }) => result));
+      },
+    };
+  });
   return posts;
 }
 

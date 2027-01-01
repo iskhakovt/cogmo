@@ -75,7 +75,7 @@ describe("DrizzlePipelineStore", () => {
     expect(pinned?.version).toBe(1);
   });
 
-  it("lists the notices owed and settles each once", async () => {
+  it("lists the notices owed, and moves each once and back", async () => {
     const userId = await createUser();
     const [owed] = [await insertDefinition(userId), await insertDefinition(userId, "other")];
     await db.execute(
@@ -85,8 +85,13 @@ describe("DrizzlePipelineStore", () => {
       (await tx((trx) => store.listOwedToolNotices(trx))).map(({ id }) => id);
     expect(await listed()).toEqual([owed.id]);
 
-    await tx((trx) => store.moveToolNotices(trx, [owed.id], "sent"));
+    const move = (to: "sent" | "owed") => tx((trx) => store.moveToolNotices(trx, [owed.id], to));
+    expect(await move("sent")).toEqual([owed.id]);
     expect(await listed()).toEqual([]);
+    expect(await move("sent")).toEqual([]);
+
+    expect(await move("owed")).toEqual([owed.id]);
+    expect(await listed()).toEqual([owed.id]);
   });
 
   it("getActiveDefinition returns only the active version", async () => {

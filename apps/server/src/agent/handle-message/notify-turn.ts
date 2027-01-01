@@ -5,8 +5,9 @@
  * Each decides from the rows it reads when it runs. A notice reaches every
  * active session of the conversation (`notifyConversation`); one about a turn
  * also follows the chats that asked, where a system move has taken them
- * (`notifyTurn`). Each is sent once under its `key`, the running activity's own, whatever its
- * attempts. Best-effort: the workflow goes on whether or not a notice reached anyone. Log lines carry ids and kinds only.
+ * (`notifyTurn`). Each is sent once under its `key`, the running activity's
+ * own, whatever its attempts. Best-effort: the workflow goes on whether or not
+ * a notice reached anyone. Log lines carry ids and kinds only.
  */
 
 import { match } from "ts-pattern";

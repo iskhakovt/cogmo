@@ -95,8 +95,15 @@ export interface PipelineStore {
   /** Definitions whose user has yet to be told their stages have fewer tools, by user and name. */
   listOwedToolNotices(tx: Transaction): Promise<readonly PipelineDefinitionRow[]>;
 
-  /** Move these notices `owed` → `sent`, ahead of their send, or back once no chat took it. */
-  moveToolNotices(tx: Transaction, ids: ReadonlyArray<string>, to: "sent" | "owed"): Promise<void>;
+  /**
+   * Move these notices `owed` → `sent`, ahead of their send, or back once no chat took it.
+   * Returns the ids it moved; the others were already there.
+   */
+  moveToolNotices(
+    tx: Transaction,
+    ids: ReadonlyArray<string>,
+    to: "sent" | "owed",
+  ): Promise<ReadonlyArray<string>>;
 }
 
 export class DrizzlePipelineStore implements PipelineStore {
@@ -261,14 +268,16 @@ export class DrizzlePipelineStore implements PipelineStore {
     tx: Transaction,
     ids: ReadonlyArray<string>,
     to: "sent" | "owed",
-  ): Promise<void> {
+  ): Promise<ReadonlyArray<string>> {
     const from = to === "sent" ? "owed" : "sent";
-    await tx
+    const moved = await tx
       .update(pipelineDefinitions)
       .set({ toolsNotice: to })
       .where(
         and(inArray(pipelineDefinitions.id, [...ids]), eq(pipelineDefinitions.toolsNotice, from)),
-      );
+      )
+      .returning({ id: pipelineDefinitions.id });
+    return moved.map(({ id }) => id);
   }
 }
 

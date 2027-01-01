@@ -117,9 +117,9 @@ The web UI gets every event as SSE and draws tool cards and streaming text. Dire
 | `closeStream(streamKey, ending)` | `finishStream` | Finishes or aborts every handle and reports what each session was shown |
 | `resolveReplyTargets(ctx)` | the activity of that name, and the freezing of the turn's inputs | The sessions the reply goes to, and whether each takes voice and batch sends |
 | `sendToSession(sessionId, outbound, context)` | `deliverToSession` | Renders one text or voice part for the session's channel and sends it. A session whose chat the user has left ([sessions.md](sessions.md#replies-follow-a-move-confirmed)), or one whose adapter isn't running or lacks the capability, is `refused`, a part with no content is `nothing_to_send`, and an adapter's failure rejects, for the activity's retry |
-| `notifyConversation(conversationId, text)` | cooldown and pipeline notices | Sends a one-shot text to every active session with a batch `deliver`; a session's failure is logged |
+| `notifyConversation(identity, conversationId, text)` | cooldown and pipeline notices | Sends a [notice](notices.md) to every active session with a batch `deliver`; a session's failure is logged |
 | `historyChanged(conversationId)` | whatever writes a conversation's history outside a stream | Tells the clients that show it to read history again |
-| `notifyTurn(turn, text)` | the turn's failure and pause notices | `notifyConversation`, and the chats that asked for the turn where a system move has taken them; each session once |
+| `notifyTurn(identity, turn, text)` | the turn's failure and pause notices | `notifyConversation`, and the chats that asked for the turn where a system move has taken them; each session once |
 
 `ctx` is the turn's `RoutingContext`: the conversation, its privacy, the stream key, the routing and the `StreamOpts`. Every prepare resolves the target sessions again, and so does the ending ([response-routing.md](response-routing.md)).
 

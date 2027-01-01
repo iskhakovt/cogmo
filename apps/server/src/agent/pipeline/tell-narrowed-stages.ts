@@ -32,17 +32,27 @@ export interface TellNarrowedStagesDeps {
 export async function tellNarrowedStages(deps: TellNarrowedStagesDeps): Promise<void> {
   const owed = await deps.runInTx((tx) => deps.store.listOwedToolNotices(tx));
   for (const [userId, rows] of Object.entries(R.groupBy(owed, R.prop("userId")))) {
-    const ids = rows.map(({ id }) => id);
     const chats = await privateChatsOf(deps, userId);
-    if (chats.length > 0) await deps.runInTx((tx) => deps.store.moveToolNotices(tx, ids, "sent"));
-    if (!(await postToOneChat(deps, chats, narrowedStagesNotice(rows)))) {
-      await deps.runInTx((tx) => deps.store.moveToolNotices(tx, ids, "owed"));
-      logger.warn(
-        { userId, definitionIds: ids },
-        "pipelines with fewer stage tools than before; no chat could be told, trying again at the next start",
-      );
+    if (chats.length === 0) {
+      warnUntold(userId, rows);
+      continue;
+    }
+    const ids = rows.map(({ id }) => id);
+    const moved = await deps.runInTx((tx) => deps.store.moveToolNotices(tx, ids, "sent"));
+    const claimed = rows.filter(({ id }) => moved.includes(id));
+    if (claimed.length === 0) continue;
+    if (!(await postToOneChat(deps, chats, narrowedStagesNotice(claimed)))) {
+      await deps.runInTx((tx) => deps.store.moveToolNotices(tx, moved, "owed"));
+      warnUntold(userId, claimed);
     }
   }
+}
+
+function warnUntold(userId: string, rows: ReadonlyArray<PipelineDefinitionRow>): void {
+  logger.warn(
+    { userId, definitionIds: rows.map(({ id }) => id) },
+    "pipelines with fewer stage tools than before; no chat could be told, trying again at the next start",
+  );
 }
 
 /** Post to the first chat that takes it. */

@@ -44,6 +44,7 @@ const chat = (platformAddress: string, openedAt: string): ReachableChannel => ({
 function setup(owed: PipelineDefinitionRow[], chats: ReachableChannel[]) {
   const store = mock<PipelineStore>();
   store.listOwedToolNotices.mockResolvedValue(owed);
+  store.moveToolNotices.mockImplementation(async (_tx, ids) => ids);
   const agentStore = mock<AgentStore>();
   agentStore.listProfiles.mockResolvedValue([
     mock<Profile>({ id: "p1" }),
@@ -123,7 +124,7 @@ describe("tellNarrowedStages", () => {
 
     await run();
 
-    expect(store.moveToolNotices).not.toHaveBeenCalledWith(expect.anything(), ["a"], "sent");
+    expect(store.moveToolNotices).not.toHaveBeenCalled();
     expect(lines.some((line) => line.includes("no chat could be told"))).toBe(true);
   });
 
@@ -137,6 +138,23 @@ describe("tellNarrowedStages", () => {
     await run();
 
     expect(store.moveToolNotices.mock.calls.map(([, , to]) => to)).toEqual(["sent", "owed"]);
+  });
+
+  it("tells only what it claimed", async () => {
+    const { run, store, channelActions } = setup(
+      [definition("a", "u1", [undefined]), definition("b", "u1", [undefined])],
+      [chat("1", "2026-12-01T00:00:00Z")],
+    );
+    store.moveToolNotices.mockResolvedValueOnce(["b"]);
+    channelActions.perform.mockResolvedValue({ kind: "unsupported" });
+
+    await run();
+
+    const [, action] = expectDefined(channelActions.perform.mock.calls[0], "post");
+    const text = "text" in action ? action.text : "";
+    expect(text).toContain("pipeline-b");
+    expect(text).not.toContain("pipeline-a");
+    expect(store.moveToolNotices).toHaveBeenLastCalledWith(expect.anything(), ["b"], "owed");
   });
 
   it("leaves the mark when it dies in the send, so the next start doesn't tell them twice", async () => {

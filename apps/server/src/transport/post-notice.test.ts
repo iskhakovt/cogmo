@@ -31,7 +31,7 @@ function setup() {
       }),
       ids: {},
     });
-  return { agentStore, channelActions, post };
+  return { agentStore, transportStore, channelActions, post };
 }
 
 const DIED = new Error("the process died");
@@ -43,6 +43,16 @@ describe("postNotice", () => {
 
     await expect(post()).rejects.toThrow(DIED);
     expect(channelActions.perform).not.toHaveBeenCalled();
+
+    expect(await post()).toHaveLength(1);
+    expect(agentStore.rows.get(NOTICE.key)).toMatchObject({ status: "sent" });
+  });
+
+  it("sends again after its chats couldn't be read", async () => {
+    const { agentStore, transportStore, post } = setup();
+    vi.mocked(transportStore.getActiveSessionsForConversation).mockRejectedValueOnce(DIED);
+
+    await expect(post()).rejects.toThrow(DIED);
 
     expect(await post()).toHaveLength(1);
     expect(agentStore.rows.get(NOTICE.key)).toMatchObject({ status: "sent" });
