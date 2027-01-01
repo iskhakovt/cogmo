@@ -2,7 +2,6 @@ import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuestionOutcome } from "../../../agent/question.js";
 import { buildMcpToolKeyboard, MCP_TOOL_CALLBACK_REGEX } from "../../../mcp/tool-keyboard.js";
-import { DRAFT_CARD_CALLBACK_REGEX } from "../../../skills/draft/draft-keyboard.js";
 import { SKILLS_DEPLOY_CALLBACK_REGEX } from "../../../skills/skills-keyboard.js";
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
@@ -20,7 +19,7 @@ describe("registerCallbackQueries", () => {
   });
 
   // Inline-keyboard callbackQuery handlers are wired with one regex per
-  // keyboard (skill deploy, draft, changed tool), and every other button by one last route. The pure handler logic
+  // keyboard (skill deploy, changed tool), and every other button by one last route. The pure handler logic
   // lives in commands/keyboard-callbacks.ts and is tested there; this block exercises the
   // adapter-side wiring — does the registered handler dispatch to the right
   // transport call, edit the original message, send the toast, and (where
@@ -84,21 +83,6 @@ describe("registerCallbackQueries", () => {
       expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({
         text: "You're not authorized on this bot.",
       });
-    });
-
-    it("skill draft: a tap reaches skillDrafts.tap, and the card gives way to the answer", async () => {
-      const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`draft:${PENDING_ID}:approve:2`);
-
-      const handler = handlers.get(`callbackQuery:${DRAFT_CARD_CALLBACK_REGEX.source}`);
-      await handler(ctx);
-
-      expect(transport.skillDrafts.tap).toHaveBeenCalledWith(
-        { draftId: PENDING_ID, parkSeq: 2, action: "approve" },
-        "111",
-      );
-      expect(ctx.editMessageText.mock.calls[0]?.[0]).toContain("echo is being written");
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
     });
 
     it("changed MCP tool: a tap approves that version, and the change stays readable", async () => {
@@ -207,6 +191,7 @@ describe("registerCallbackQueries", () => {
 
     it.each([
       ["a plan's", `plan:${TASK_ID}:approve`],
+      ["a draft card's", `draft:${TASK_ID}:approve:2`],
       ["a gate's", `pipe2:${TASK_ID}:approve:0a1b2c3d`],
       ["a gate's in the slug form", `pipe:${TASK_ID}:cancel:0a1b2c3d`],
       ["an activation's", `pipeact:${TASK_ID}:0123456789abcdef`],

@@ -1,0 +1,1 @@
+**A skill draft's cards are answered by the draft.** Approve, Retry and Abandon go the one way a question's tap is answered, so Telegram hands over the button's code and shows what comes back. The cards, their texts and the cards already in a chat work as before.

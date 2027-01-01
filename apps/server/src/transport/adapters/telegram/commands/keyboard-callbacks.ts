@@ -1,9 +1,8 @@
-/** Taps on the skill deploy, skill draft and changed-tool keyboards, as what the adapter writes back. */
+/** Taps on the skill deploy and changed-tool keyboards, as what the adapter writes back. */
 
 import { match, P } from "ts-pattern";
 import type { McpToolTap } from "../../../../mcp/tool-keyboard.js";
 import type { RolledBack } from "../../../../skills/deploy/rollback-deploy.js";
-import type { DraftCardTap } from "../../../../skills/draft/draft-keyboard.js";
 import type { ParsedSkillsDeployCallback } from "../../../../skills/skills-keyboard.js";
 import type { Transport } from "../../../transport.js";
 import type { TransportError } from "../../../transport-error.js";
@@ -157,44 +156,6 @@ export async function handleSkillsDeployCallback(
       };
     })
     .exhaustive();
-}
-
-/** Taps on a skill draft's cards; `editText` replaces the card where the keyboard goes. */
-export async function handleDraftCardTap(
-  transport: Transport,
-  tap: DraftCardTap,
-  tapperPlatformHandle: string,
-): Promise<SkillsDeployCallbackOutcome> {
-  const res = await transport.skillDrafts.tap(tap, tapperPlatformHandle);
-  if (res.isErr()) {
-    const text = errorMessage(res.error);
-    return { editText: text, toast: text, clearKeyboard: !keepsDraftKeyboard(res.error) };
-  }
-  const { skillName } = res.value;
-  return match(tap.action)
-    .with("approve", () => ({
-      editText: `✍️ Skill ${skillName} is being written. The next message comes when it is ready or stuck; /skills shows where it is.`,
-      toast: "Approved",
-      clearKeyboard: true,
-    }))
-    .with("retry", () => ({
-      editText: `🔁 Skill ${skillName}: trying again. /skills shows where it is.`,
-      toast: "Trying again",
-      clearKeyboard: true,
-    }))
-    .with("abandon", () => ({
-      editText: `🗑️ Draft of ${skillName} abandoned.`,
-      toast: "Abandoned",
-      clearKeyboard: true,
-    }))
-    .exhaustive();
-}
-
-/** Whether the card's buttons still work after `error`: someone else's tap, or drafts not wired. */
-function keepsDraftKeyboard(error: TransportError): boolean {
-  return match(error)
-    .with({ code: P.union("identity_rejected", "access_denied", "skills_disabled") }, () => true)
-    .otherwise(() => false);
 }
 
 /** A tap on Approve under what changed in an MCP tool. The message keeps the change it showed. */

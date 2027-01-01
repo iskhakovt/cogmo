@@ -78,9 +78,8 @@ export type TransportError =
   | { code: "skill_rollback_failed"; deployId: string; reason: string }
   | { code: "skill_draft_not_found"; draftId: string }
   | { code: "skill_draft_none_open"; name: string }
-  /** The card is of a park the draft has left. */
+  /** The draft has ended. */
   | { code: "skill_draft_moved_on"; status: SkillDraftStatus }
-  | { code: "skill_draft_no_retry" }
   | { code: "skill_draft_deploy_pending" }
   | { code: "mcp_disabled" }
   | { code: "mcp_server_not_found"; serverId: string }

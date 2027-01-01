@@ -1,24 +1,16 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, the skill deploy, skill draft and changed-tool keyboards, and every other question by its code. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, the skill deploy and changed-tool keyboards, and every other question by its code. */
 
 import type { Bot, Context } from "grammy";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
 import { MCP_TOOL_CALLBACK_REGEX, parseMcpToolTap } from "../../../mcp/tool-keyboard.js";
 import {
-  DRAFT_CARD_CALLBACK_REGEX,
-  parseDraftCardTap,
-} from "../../../skills/draft/draft-keyboard.js";
-import {
   parseSkillsDeployCallback,
   SKILLS_DEPLOY_CALLBACK_REGEX,
 } from "../../../skills/skills-keyboard.js";
 import { loggableError } from "../../../util/loggable-error.js";
 import type { Transport } from "../../transport.js";
-import {
-  handleDraftCardTap,
-  handleMcpToolTap,
-  handleSkillsDeployCallback,
-} from "./commands/keyboard-callbacks.js";
+import { handleMcpToolTap, handleSkillsDeployCallback } from "./commands/keyboard-callbacks.js";
 import { toCmdCtx } from "./commands/reply.js";
 import { handleResumeCallback } from "./commands/sessions.js";
 import { fitTelegramToast } from "./message-limit.js";
@@ -153,24 +145,6 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     }
     await answerTap(ctx, outcome.toast);
     if (outcome.clearKeyboard) await ctx.reply(outcome.toast);
-  });
-
-  // A skill draft's cards — callback_data = "draft:<draftId>:<approve|retry|abandon>:<parkSeq>"
-  bot.callbackQuery(DRAFT_CARD_CALLBACK_REGEX, async (ctx) => {
-    const data = ctx.callbackQuery?.data;
-    const fromId = ctx.from?.id;
-    if (!data || fromId === undefined) return;
-    const tap = parseDraftCardTap(data);
-    if (!tap) return;
-
-    const outcome = await handleDraftCardTap(transport, tap, String(fromId));
-    if (outcome.clearKeyboard) {
-      await editTappedMessage(
-        () => ctx.editMessageText(outcome.editText, { reply_markup: clearedKeyboard() }),
-        "edit skill draft card",
-      );
-    }
-    await answerTap(ctx, outcome.toast);
   });
 
   // Every button no route above takes. Last, so it answers what they leave.

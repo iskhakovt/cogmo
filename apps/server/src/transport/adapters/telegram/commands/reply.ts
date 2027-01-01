@@ -3,7 +3,7 @@
 import { CORE_COMPARTMENTS } from "../../../../agent/evolution/memory-extraction-schema.js";
 import { describeUntrustedStdio } from "../../../../mcp/errors.js";
 import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
-import { describeDraftStatus } from "../../../../skills/draft/describe-status.js";
+import { describeDraftRefusal } from "../../../../skills/draft/describe-status.js";
 import type { TransportError } from "../../../transport.js";
 import type { InlineButton } from "../sessions-ux.js";
 import { tooLongToApprove } from "../skills-deploy-outcome-poster.js";
@@ -121,15 +121,13 @@ export function errorMessage(err: TransportError): string {
     case "skill_rollback_failed":
       return `Roll back failed: ${err.reason}`;
     case "skill_draft_not_found":
-      return "This draft no longer exists.";
+      return describeDraftRefusal({ kind: "not_found" });
     case "skill_draft_none_open":
       return `No open draft named "${err.name}". Use /skills to list.`;
     case "skill_draft_moved_on":
-      return `This card is out of date: the draft is ${describeDraftStatus(err.status)}.`;
-    case "skill_draft_no_retry":
-      return "Trying again can't help this draft. Abandon it.";
+      return describeDraftRefusal({ kind: "stale", status: err.status });
     case "skill_draft_deploy_pending":
-      return "The finished skill waits for your approval. Deny it first, then abandon the draft.";
+      return describeDraftRefusal({ kind: "awaiting_approval" });
     case "mcp_disabled":
       return "MCP integrations are unavailable in this deployment.";
     case "mcp_server_not_found":
