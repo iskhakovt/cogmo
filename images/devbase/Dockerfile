@@ -15,6 +15,7 @@
 # register time, and `.cogmo/verify` runs the checks):
 #   - Node 26 + pnpm + git + fd + jq + curl
 #   - @anthropic-ai/claude-code (pinned)
+#   - ssh-keygen 10.6 or later, from Debian's backports
 #   - Python 3.14 (Ubuntu's, no pip) + uv (pinned to match cogmo-skills)
 #   - Non-root user `vscode` (UID 1000) inherited from the devcontainers base.
 #
@@ -35,6 +36,14 @@ ARG PNPM_VERSION
 ARG PNPM_DIGEST
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_DIGEST} AS uv
 FROM ghcr.io/pnpm/pnpm:${PNPM_VERSION}@${PNPM_DIGEST} AS pnpm
+
+# `ssh-keygen` for commit signing: Ubuntu 26.04's OpenSSH is 10.2, and the
+# `ssh-mldsa44-ed25519` key type takes 10.6. Debian's backport is built against
+# an older glibc and the same OpenSSL 3.5, so its binary runs on Ubuntu.
+FROM mirror.gcr.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS openssh
+RUN echo 'deb http://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/backports.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends -t trixie-backports openssh-client
 
 # The full version, so Dependabot offers newer ones. A tag that never
 # changes gets only digest PRs, and closing one blocks the rest until it is
@@ -108,6 +117,12 @@ RUN npm install -g --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/clau
 # uv — shared pin with cogmo-skills so `.cogmo/prepare` writes
 # lockfiles byte-identical to what cogmo-skills re-resolves at register time.
 COPY --from=uv /uv /uvx /usr/local/bin/
+
+# Ahead of Ubuntu's on PATH, and the one program git signs with. The build
+# fails here if the binary stops running on this base.
+COPY --from=openssh /usr/bin/ssh-keygen /usr/local/bin/ssh-keygen
+RUN ssh-keygen -q -t mldsa44-ed25519 -N '' -f /tmp/probe \
+ && rm /tmp/probe /tmp/probe.pub
 
 # Drop privileges. Cogmo's supervisor mounts the worktree at /workspace and
 # always overrides Entrypoint/Cmd at create-container time, so we leave the

@@ -289,7 +289,7 @@ beforeAll(async () => {
   gitea = await initGitea(giteaContainer);
   giteaPat = gitea.token;
   await createGiteaRepo(gitea, { name: GITEA_REPO, autoInit: true, defaultBranch: "main" });
-  const keys = generateSshKeyPair("cogmo-test@integration");
+  const keys = generateSshKeyPair("ecdsa-p384", "cogmo-test@integration");
   const identity: GitHubIdentity = {
     pat: giteaPat,
     sshPrivateKey: keys.privateKey,

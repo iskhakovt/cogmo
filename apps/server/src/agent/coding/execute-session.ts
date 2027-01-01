@@ -24,7 +24,9 @@ import {
 } from "./fail-owned-task.js";
 import { loadFixContext } from "./fix-pass.js";
 import type { ExecuteStreamHandle } from "./progress-stream.js";
+import type { RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
+import { checkSigningSupport } from "./signing-support.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import { sessionFailure } from "./task-failure.js";
 import { CONTAINER_NOT_LIVE, liveRunContainer } from "./task-sandbox.js";
@@ -33,7 +35,7 @@ import type { SessionUsage, TaskFailure } from "./types.js";
 
 const log = logger.child({ component: "coding.execute-session" });
 
-export interface ExecuteSessionDeps extends OwnedWriteDeps {
+export interface ExecuteSessionDeps extends OwnedWriteDeps, RepoIdentityDeps {
   sandbox: Pick<SandboxClient, "tryResumeByTaskId">;
   backend: CodingBackend;
   /** The task's execute progress, from the streaming registry. */
@@ -81,6 +83,9 @@ export async function runExecuteSession(
     async (signal): Promise<Streamed> => {
       const container = await liveRunContainer(deps.sandbox, args.taskId, args.state);
       if (container === null) return { kind: "not_live" };
+      // Again after the plan's: the key can be replaced while a plan awaits approval.
+      const signing = await checkSigningSupport(deps, repo, container, signal);
+      if (signing.isErr()) return signing.error;
       await stream.started();
       const events = await sessionEvents(deps, { args, task, repo, container, signal });
       return streamExecute(events, stream);

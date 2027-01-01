@@ -148,6 +148,32 @@ describe("parseNonInteractiveEnv", () => {
     expect(r.value.githubPat).toBe("ghp_test_xxxxxxxxxxxxxxxxxxxx");
   });
 
+  it.each([
+    { given: undefined, type: "ecdsa-p384" },
+    { given: "ecdsa-p521", type: "ecdsa-p521" },
+    { given: "rsa-4096", type: "rsa-4096" },
+    { given: "mldsa44-ed25519", type: "mldsa44-ed25519" },
+  ])("reads COGMO_GITHUB_SIGNING_KEY_TYPE=$given as $type", ({ given, type }) => {
+    const r = parseNonInteractiveEnv({
+      COGMO_LLM_PROVIDER_TYPE: "anthropic",
+      COGMO_LLM_API_KEY: "sk-ant-0123456789",
+      COGMO_GITHUB_SIGNING_KEY_TYPE: given,
+    });
+    if (r.isErr()) throw r.error;
+    expect(r.value.githubSigningKeyType).toBe(type);
+  });
+
+  it("refuses ed25519 as COGMO_GITHUB_SIGNING_KEY_TYPE, naming the variable", () => {
+    const r = parseNonInteractiveEnv({
+      COGMO_LLM_PROVIDER_TYPE: "anthropic",
+      COGMO_LLM_API_KEY: "sk-ant-0123456789",
+      COGMO_GITHUB_SIGNING_KEY_TYPE: "ed25519",
+    });
+    expect(r._unsafeUnwrapErr().issues.join("\n")).toMatch(
+      /COGMO_GITHUB_SIGNING_KEY_TYPE.*ecdsa-p384/,
+    );
+  });
+
   it("reads COGMO_GITHUB_PAT from the _FILE variant", () => {
     const path = tempFile("ghp_from_file_xxxxxxxxxxxxxxx");
     const r = parseNonInteractiveEnv({

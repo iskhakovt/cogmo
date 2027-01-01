@@ -4,6 +4,7 @@
  */
 
 import * as p from "@clack/prompts";
+import { match } from "ts-pattern";
 import {
   DEFAULT_GITHUB_IDENTITY_NAME,
   type GitHubIdentity,
@@ -11,9 +12,26 @@ import {
   resolveGitHubIdentity,
   serializeGitHubIdentity,
 } from "../../secrets/github.js";
-import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
+import {
+  DEFAULT_SIGNING_KEY_TYPE,
+  generateSshKeyPair,
+  type SigningKeyType,
+  type SshKeyPair,
+  signingKeyNotice,
+} from "../../secrets/ssh-keygen.js";
 import { validateGitHubPat } from "../validate.js";
 import { cancelGuard, storeSecret, type WizardDeps } from "./step.js";
+
+const SIGNING_KEY_OPTIONS: Array<{ value: SigningKeyType; label: string; hint?: string }> = [
+  { value: "ecdsa-p384", label: "ECDSA P-384", hint: "recommended" },
+  { value: "ecdsa-p521", label: "ECDSA P-521" },
+  { value: "rsa-4096", label: "RSA-4096" },
+  {
+    value: "mldsa44-ed25519",
+    label: "ML-DSA-44 + Ed25519 (post-quantum hybrid)",
+    hint: "unverified on GitHub until it accepts the type",
+  },
+];
 
 export async function stepConfigureGitHubIdentity(deps: WizardDeps): Promise<void> {
   const existing = await deps.runInTx((tx) =>
@@ -27,16 +45,27 @@ export async function stepConfigureGitHubIdentity(deps: WizardDeps): Promise<voi
       options: [
         { value: "keep", label: "Keep current configuration" },
         { value: "replace", label: "Replace PAT (re-uses existing signing key)" },
+        {
+          value: "replace_key",
+          label: "Replace the signing key (keeps the stored PAT)",
+        },
         { value: "regenerate", label: "Replace PAT and generate a new signing key" },
       ],
     });
-    cancelGuard(action);
-    if (action === "keep") return;
-    if (action === "replace") {
-      await collectAndStorePat(deps, ident);
-      return;
-    }
-    // fall-through to full re-provision
+    const done = await match(cancelGuard(action))
+      .with("keep", async () => true)
+      .with("replace", async () => {
+        await collectAndStorePat(deps, ident);
+        return true;
+      })
+      .with("replace_key", async () => {
+        await replaceSigningKey(deps, ident);
+        return true;
+      })
+      // On to the full re-provision below.
+      .with("regenerate", async () => false)
+      .exhaustive();
+    if (done) return;
   } else if (existing.error.code !== "missing") {
     // Stored identity exists but doesn't parse — most likely a hand-edited
     // secrets row. Confirm before overwriting; the operator may want to
@@ -95,7 +124,7 @@ export async function stepConfigureGitHubIdentity(deps: WizardDeps): Promise<voi
   }
   s.stop(`PAT validated as @${login} (id ${userId}).`);
 
-  const keys = generateSshKeyPair(`cogmo-bot@${login}`);
+  const { keys, notice } = await generateSigningKey(login);
 
   const identity: GitHubIdentity = {
     pat,
@@ -104,27 +133,77 @@ export async function stepConfigureGitHubIdentity(deps: WizardDeps): Promise<voi
     login,
     id: userId,
   };
-  await storeIdentity(deps, identity);
+  await storeIdentity(deps, identity, true);
 
+  showPublicKey(keys, notice);
+
+  if (notice === null) {
+    cancelGuard(
+      await p.confirm({
+        message: "Press Enter once you've installed the signing key on github.com.",
+        initialValue: true,
+      }),
+    );
+  }
+
+  p.log.success(`GitHub identity '${DEFAULT_GITHUB_IDENTITY_NAME}' stored.`);
+}
+
+/** Asks for the type and generates a key of it; `notice` is the type's {@link signingKeyNotice}. */
+async function generateSigningKey(
+  login: string,
+): Promise<{ keys: SshKeyPair; notice: string | null }> {
+  const type = cancelGuard(
+    await p.select({
+      message: "Which type of key should sign the commits?",
+      options: SIGNING_KEY_OPTIONS,
+      initialValue: DEFAULT_SIGNING_KEY_TYPE,
+    }),
+  );
+  const notice = signingKeyNotice(type);
+  if (notice !== null) p.log.warn(notice);
+  return { keys: generateSshKeyPair(type, `cogmo-bot@${login}`), notice };
+}
+
+function showPublicKey(keys: SshKeyPair, notice: string | null): void {
   p.note(
     [
-      "Add this as a *signing key* (not authentication) on the bot account:",
+      notice === null
+        ? "Add the public key below as a *signing key* (not authentication) on the bot account:"
+        : "Keep the public key below. Once GitHub accepts its type, add it as a *signing key* on the bot account:",
       "  https://github.com/settings/ssh/new",
       "",
-      `Public key (${keys.fingerprint}):`,
-      keys.publicKey,
+      `Fingerprint: ${keys.fingerprint}`,
     ].join("\n"),
-    "Install the SSH signing key",
+    notice === null ? "Install the SSH signing key" : "The SSH signing key",
   );
+  // Outside the box, whose wrapping would put its border inside a long key.
+  process.stdout.write(`\n${keys.publicKey}\n\n`);
+}
 
-  cancelGuard(
+/** The stored key stays in use until the operator confirms the new one. */
+async function replaceSigningKey(deps: WizardDeps, existing: GitHubIdentity): Promise<void> {
+  const { keys, notice } = await generateSigningKey(existing.login);
+  showPublicKey(keys, notice);
+  const confirmed = cancelGuard(
     await p.confirm({
-      message: "Press Enter once you've installed the signing key on github.com.",
+      message:
+        notice === null
+          ? "Installed on github.com? Cogmo signs with the new key from here on."
+          : "Sign with the new key from here on, with commits unverified on GitHub?",
       initialValue: true,
     }),
   );
-
-  p.log.success(`GitHub identity '${DEFAULT_GITHUB_IDENTITY_NAME}' stored.`);
+  if (!confirmed) {
+    p.log.warn("Keeping the previous signing key.");
+    return;
+  }
+  await storeIdentity(
+    deps,
+    { ...existing, sshPrivateKey: keys.privateKey, sshPublicKey: keys.publicKey },
+    false,
+  );
+  p.log.success("Signing key replaced. The PAT is unchanged.");
 }
 
 async function collectAndStorePat(deps: WizardDeps, existing: GitHubIdentity): Promise<void> {
@@ -154,10 +233,10 @@ async function collectAndStorePat(deps: WizardDeps, existing: GitHubIdentity): P
   }
   // Reject a PAT that authenticates as a different account — the existing
   // signing key wouldn't match, so commit signatures would show "Unverified"
-  // on github.com. The operator should pick "Regenerate" instead.
+  // on github.com. The operator should replace both instead.
   if (existing.login !== login) {
     s.stop(
-      `New PAT authenticates as @${login}, but the stored signing key is for @${existing.login}. Run "Regenerate" to rotate both together.`,
+      `New PAT authenticates as @${login}, but the stored signing key is for @${existing.login}. Choose "Replace PAT and generate a new signing key" to rotate both together.`,
     );
     return;
   }
@@ -170,12 +249,16 @@ async function collectAndStorePat(deps: WizardDeps, existing: GitHubIdentity): P
     login,
     id: userId,
   };
-  await storeIdentity(deps, identity);
+  await storeIdentity(deps, identity, true);
   p.log.success("GitHub PAT rotated.");
 }
 
-/** Store the default identity, its PAT already validated against `GET /user`. */
-async function storeIdentity(deps: WizardDeps, identity: GitHubIdentity): Promise<void> {
+/** Store the default identity; `patValidated` when `GET /user` just accepted its PAT, else its validation mark is cleared. */
+async function storeIdentity(
+  deps: WizardDeps,
+  identity: GitHubIdentity,
+  patValidated: boolean,
+): Promise<void> {
   await storeSecret(
     deps,
     {
@@ -183,6 +266,6 @@ async function storeIdentity(deps: WizardDeps, identity: GitHubIdentity): Promis
       plaintext: serializeGitHubIdentity(identity),
       description: `GitHub identity (@${identity.login})`,
     },
-    true,
+    patValidated,
   );
 }

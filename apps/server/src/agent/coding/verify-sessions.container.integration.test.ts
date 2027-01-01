@@ -39,7 +39,8 @@ import {
 } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
-import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
+import type { GitHubIdentity } from "../../secrets/github.js";
+import { generateSshKeyPair, SIGNING_KEY_TYPES } from "../../secrets/ssh-keygen.js";
 import {
   findSkillsRuntimeDir,
   SKILLS_INSTALL_COMMAND,
@@ -58,6 +59,8 @@ import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import { buildTaskImage, DEVBASE_IMAGE } from "../../test/task-image.js";
 import { runTeardown } from "../../test/teardown.js";
 import { createTaskSandbox } from "./create-task-sandbox.js";
+import { publishStaged } from "./publish-tree.js";
+import { checkSigningSupport } from "./signing-support.js";
 import { stageTree } from "./stage-tree.js";
 import { DrizzleCodingStore } from "./store/index.js";
 import { codingRepos, codingTasks } from "./store/schema.js";
@@ -224,17 +227,19 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
     ]);
   }, 120_000);
 
-  function deps() {
+  const MARKED_IDENTITY: GitHubIdentity = {
+    ...FIXTURE_IDENTITY,
+    pat: PAT,
+    sshPrivateKey: generateSshKeyPair("ecdsa-p384", "test@example.com").privateKey,
+  };
+
+  function deps(identity: GitHubIdentity) {
     return {
       runInTx: tx,
       store,
       owedEvents: new DrizzleOwedEventStore(),
       relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
-      secretsStore: identitySecrets({
-        ...FIXTURE_IDENTITY,
-        pat: PAT,
-        sshPrivateKey: generateSshKeyPair("test@example.com").privateKey,
-      }),
+      secretsStore: identitySecrets(identity),
       loadCodingSandboxEnv: async () => ok({ CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN }),
       sandbox,
       devbaseImage: TASK_IMAGE,
@@ -305,7 +310,7 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
   ])(
     "shows the author's markers to no session that runs the code of a repo $repo",
     async ({ name, commands, changes }) => {
-      const d = deps();
+      const d = deps(MARKED_IDENTITY);
       const { taskId, worktree } = await executingTask(
         name,
         (dir) => writeFileSync(join(dir, "README.md"), "hello\n"),
@@ -361,7 +366,7 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
   );
 
   it("prepares a skill with a dependency and runs its suite with no network", async () => {
-    const d = deps();
+    const d = deps(MARKED_IDENTITY);
     const { taskId, worktree } = await executingTask(
       "skills",
       copyToolchain,
@@ -385,7 +390,7 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
   }, 600_000);
 
   it("waits for an index out of reach, and charges a dependency it lacks to the author", async () => {
-    const d = deps();
+    const d = deps(MARKED_IDENTITY);
     const refused = "export HTTPS_PROXY=http://127.0.0.1:9";
     const { taskId } = await executingTask(
       "unreachable",
@@ -416,6 +421,72 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(row?.verifyFindings?.output).toContain("the dependencies do not resolve to wheels");
   }, 600_000);
+
+  // A stored identity can hold an `ed25519` key, which setup does not generate.
+  it.each([...SIGNING_KEY_TYPES, "ed25519"] as const)(
+    "signs the published commit with a %s key, which verifies against no other key",
+    async (type) => {
+      const keyPair = async (comment: string) => {
+        if (type !== "ed25519") return generateSshKeyPair(type, comment);
+        const path = join(root, `ed25519-${comment}`);
+        await execFileP("ssh-keygen", ["-q", "-t", type, "-N", "", "-C", comment, "-f", path]);
+        return {
+          privateKey: readFileSync(path, "utf8"),
+          publicKey: readFileSync(`${path}.pub`, "utf8").trim(),
+        };
+      };
+      const [key, other] = [await keyPair("signer"), await keyPair("other")];
+      const d = deps({
+        ...FIXTURE_IDENTITY,
+        sshPrivateKey: key.privateKey,
+        sshPublicKey: key.publicKey,
+      });
+      const { taskId, worktree } = await executingTask(
+        `signed-${type}`,
+        (dir) => writeFileSync(join(dir, "README.md"), "hello\n"),
+        {},
+        PLAIN.commands,
+      );
+      const stagedSha = (
+        await execFileP("git", ["-C", worktree, "rev-parse", "HEAD"])
+      ).stdout.trim();
+      await toVerifying(taskId);
+      expectOk(await createTaskSandbox(d, { taskId, token: TOKEN, phase: "publish" }, LIVE));
+      const container = await live(taskId);
+      expectOk(await checkSigningSupport(d, { identityName: "default" }, container, LIVE));
+      const remote = "/tmp/remote.git";
+      expect((await sh(container, `git init --quiet --bare ${remote}`)).exitCode).toBe(0);
+
+      const askpass = askpassMaterialsFor(d.askpassBaseDir, taskId);
+      const published = await publishStaged({
+        container,
+        worktreeDir: "/workspace",
+        scratchGitDir: "/tmp/publish.git",
+        remoteUrl: remote,
+        branch: "cogmo/t",
+        stagedSha,
+        parent: { kind: "unrecorded" },
+        message: "signed",
+        author: { name: "cogmo-bot", email: "bot@example.com" },
+        signingKeyPath: askpass.signingKeyPath,
+        askpassEnv: askpass.env,
+        signal: LIVE,
+      });
+
+      expect(published).toMatchObject({ kind: "pushed" });
+      const verify = (publicKey: string) =>
+        sh(
+          container,
+          `echo 'bot@example.com ${publicKey}' > /tmp/signers && ` +
+            `git -C ${remote} -c gpg.ssh.allowedSignersFile=/tmp/signers verify-commit cogmo/t`,
+        );
+      const verified = await verify(key.publicKey);
+      expect(verified.stderr).toContain('Good "git" signature for bot@example.com');
+      expect(verified.exitCode).toBe(0);
+      expect((await verify(other.publicKey)).exitCode).not.toBe(0);
+    },
+    120_000,
+  );
 
   /** Runs the task's verify command in its suite session and expects it to pass. */
   async function suitePasses(

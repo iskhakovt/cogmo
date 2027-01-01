@@ -5,8 +5,8 @@
  *   ${baseDir}/<rootTaskId>/
  *     helper       0700 — `#!/bin/sh; exec cat ${baseDir}/.../pat`
  *     pat          0600 — the bot account's fine-grained PAT
- *     signing-key  0600 — OpenSSH-armored Ed25519 signing key
- *     signing-key.pub  0644 — `ssh-ed25519 ... <comment>`
+ *     signing-key  0600 — OpenSSH-armored signing key
+ *     signing-key.pub  0644 — `<type> ... <comment>`
  *
  * Each file's host path is bind-mounted read-only into the container at
  * `/tmp/cogmo-askpass/`, so the in-container view is:

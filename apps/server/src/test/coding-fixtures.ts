@@ -130,6 +130,12 @@ export const FIXTURE_IDENTITY: GitHubIdentity = {
   id: "12345",
 };
 
+/** An identity whose key type takes OpenSSH 10.6. */
+export const HYBRID_IDENTITY: GitHubIdentity = {
+  ...FIXTURE_IDENTITY,
+  sshPublicKey: "ssh-mldsa44-ed25519 AAAA",
+};
+
 /** Secrets store holding the Claude Code token and the default GitHub identity. */
 export function identitySecrets(
   identity: GitHubIdentity = FIXTURE_IDENTITY,
