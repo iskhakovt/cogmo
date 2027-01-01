@@ -131,29 +131,20 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     promptMessageId: z.string(),
     reason: z.enum(boundaryResolvedReason),
   }),
-  /** Post a parked pipeline gate's Approve / Cancel keyboard to a session. */
+  /**
+   * Ask the owner in a session: the text whole, as plain text, and the buttons
+   * only once all of it is there. A tap's code goes to `questions.answer`.
+   */
   z.object({
-    kind: z.literal("post_pipeline_gate"),
+    kind: z.literal("post_question"),
     platformAddress: z.string(),
-    runId: z.string(),
-    gateKey: z.string(),
-    pipelineName: z.string(),
-    stageId: z.string(),
-    /** The gate's prose instructions, rendered above the keyboard. */
-    prompt: z.string(),
-    timeoutMs: z.number().int().positive(),
-  }),
-  /** Post a pipeline definition's preview to a session, with the button that activates that version. */
-  z.object({
-    kind: z.literal("post_pipeline_activation"),
-    platformAddress: z.string(),
-    definitionId: z.string(),
-    /** What ties the button to the preview, `activationRequest`'s. */
-    token: z.string(),
-    name: z.string(),
-    version: z.number().int().positive(),
-    /** Shown whole, as plain text. */
-    preview: z.string(),
+    question: z.object({
+      text: z.string().min(1),
+      buttons: z
+        .array(z.object({ label: z.string(), code: z.string().min(1) }))
+        .min(1)
+        .readonly(),
+    }),
   }),
   /** Post a notice of Cogmo's own to a session, shown whole as plain text. */
   z.object({
@@ -216,8 +207,7 @@ export type ChannelActionKind = ChannelAction["kind"];
 /** Each kind of action's own outcomes. A failed action is an outcome the adapter logs, never a throw. */
 export interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
-  post_pipeline_gate: "posted" | "post_failed";
-  post_pipeline_activation: "posted" | "post_failed";
+  post_question: "posted" | "post_failed";
   /** `post_unknown`: the chat may have it, or a part of it. */
   post_notice: "posted" | "post_failed" | "post_unknown";
   follow_coding_task: "following" | "follow_failed";

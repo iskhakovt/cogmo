@@ -15,7 +15,7 @@ import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { adapterModules } from "../transport/adapters/index.js";
 import type { ChannelActions } from "../transport/channel-actions.js";
-import { postPipelineActivation } from "../transport/post-pipeline-activation.js";
+import { postQuestion, questionReached } from "../transport/post-question.js";
 import type { IsSomeoneThere } from "../transport/someone-there.js";
 import type { CoreDeps } from "./stages.js";
 
@@ -59,13 +59,15 @@ export function createFeatureServices(
     resolveProvider: core.resolveProvider,
     gateChannelTypes: new Set(
       adapterModules
-        .filter((module) => module.pipelineGates === true)
+        .filter((module) => module.questions === true)
         .map((module) => module.channelType),
     ),
-    postActivation: (args) =>
-      postPipelineActivation(
-        { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
-        args,
+    postActivation: async (args) =>
+      questionReached(
+        await postQuestion(
+          { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
+          { ...args, ids: { question: "pipeline_activation" } },
+        ),
       ),
   };
 

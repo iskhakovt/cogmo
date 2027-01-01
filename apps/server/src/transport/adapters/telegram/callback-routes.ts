@@ -14,6 +14,7 @@ import { handleMcpToolTap, handleSkillsDeployCallback } from "./commands/keyboar
 import { toCmdCtx } from "./commands/reply.js";
 import { handleResumeCallback } from "./commands/sessions.js";
 import { fitTelegramToast } from "./message-limit.js";
+import { sendQuestion } from "./question-poster.js";
 
 /**
  * Regex matched against `callback_data` for boundary prompt taps. UUIDv7
@@ -153,6 +154,8 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
       ctx.callbackQuery.data,
       String(ctx.from.id),
     );
+    // First, so that a message that can't be shown leaves no tap unanswered.
+    await answerTap(ctx, toast);
     await match(question)
       .with({ kind: "keep" }, async () => {})
       .with({ kind: "replace" }, async ({ text, followUp }) => {
@@ -169,7 +172,14 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
         );
         await ctx.reply(text);
       })
+      .with({ kind: "ask" }, async ({ text, asked }) => {
+        // Asked first: until it is, the old message stays as it was.
+        await sendQuestion((part, opts) => ctx.reply(part, opts), asked);
+        await editTappedMessage(
+          () => ctx.editMessageText(text, { reply_markup: clearedKeyboard() }),
+          "edit a question asked again",
+        );
+      })
       .exhaustive();
-    await answerTap(ctx, toast);
   });
 }

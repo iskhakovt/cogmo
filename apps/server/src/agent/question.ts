@@ -1,8 +1,21 @@
 /**
- * How a tap on a question's button is answered (design/boundaries.md → step J).
- * The feature that asked reads its own codes, checks who answers and which
- * version, and says what happened; a channel shows that and knows no feature.
+ * A question to the owner, and how a tap on its button is answered
+ * (design/boundaries.md → step J). The feature that asks writes the words and
+ * the buttons, reads its own codes, checks who answers and which version, and
+ * says what happened; a channel shows that and knows no feature.
  */
+
+export interface QuestionButton {
+  label: string;
+  /** What a tap hands back: the feature's prefix and ids, 64 bytes at most, as Telegram allows. */
+  code: string;
+}
+
+/** A channel shows `text` whole before it offers the buttons, or offers none. */
+export interface Question {
+  text: string;
+  buttons: readonly QuestionButton[];
+}
 
 /** What an answer did, as the channel shows it where the question stands. */
 export interface QuestionOutcome {
@@ -15,6 +28,8 @@ export interface QuestionOutcome {
     | { kind: "replace"; text: string; followUp?: string }
     /** The buttons go, the message stays, and `text` follows it. */
     | { kind: "follow"; text: string }
+    /** Nothing was decided: `asked` is posted, and then `text` takes this message's place. */
+    | { kind: "ask"; text: string; asked: Question }
   >;
 }
 

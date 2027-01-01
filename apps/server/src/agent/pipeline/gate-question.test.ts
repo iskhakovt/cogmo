@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { pipelineGateKey } from "../../temporal/events.js";
 import { fakeRunInTx } from "../../test/factories.js";
-import { loadGatePrompt } from "./load-gate-prompt.js";
+import { gateButtons } from "./gate-keyboard.js";
+import { formatGateTimeout, loadGateQuestion } from "./gate-question.js";
 import type {
   PipelineRunRow,
   PipelineRunStore,
@@ -13,12 +14,13 @@ import { parkedAt, pipelineRunRow } from "./test-fixtures.js";
 import type { Stage } from "./types.js";
 
 const APPROVE: StagePosition = { id: "approve", index: 0 };
-const gate: NonNullable<Stage["gate"]> = { timeout: "1h", onTimeout: { kind: "abort" } };
+const gate: NonNullable<Stage["gate"]> = { timeout: "3d", onTimeout: { kind: "abort" } };
 const approve: Stage = { id: "approve", kind: "gate", instructions: "Approve the plan?", gate };
+const GATE_KEY = pipelineGateKey("run-1", 0, 0);
 
 function pinned(run: Partial<PipelineRunRow>, stages: Stage[]): PipelineRunWithDefinition {
   return {
-    run: pipelineRunRow(run),
+    run: pipelineRunRow({ id: "run-1", ...run }),
     definition: {
       id: "def-1",
       userId: "user-1",
@@ -35,27 +37,35 @@ function pinned(run: Partial<PipelineRunRow>, stages: Stage[]): PipelineRunWithD
 function load(loaded: PipelineRunWithDefinition | undefined) {
   const runStore = mock<Pick<PipelineRunStore, "getRunWithDefinition">>();
   runStore.getRunWithDefinition.mockResolvedValue(loaded);
-  return loadGatePrompt(
+  return loadGateQuestion(
     { runInTx: fakeRunInTx, runStore },
-    { runId: "run-1", gateKey: pipelineGateKey("run-1", 0, 0) },
+    { runId: "run-1", gateKey: GATE_KEY },
   );
 }
 
-describe("loadGatePrompt", () => {
+const textOf = (instructions: string) =>
+  `🚦 Pipeline "issue-to-pr" — checkpoint "approve"\n\n${instructions}\n\nWaiting up to 3d for your decision.`;
+
+describe("loadGateQuestion", () => {
   it.each([0, 3])(
-    "reads the gate's names and instructions while the run is parked on it, at waiter %i",
+    "asks with the gate's names, instructions and deadline while the run is parked on it, at waiter %i",
     async (waiter) => {
       expect(await load(pinned(parkedAt(APPROVE, waiter), [approve]))).toEqual({
-        pipelineName: "issue-to-pr",
-        stageId: "approve",
-        prompt: "Approve the plan?",
+        text: textOf("Approve the plan?"),
+        buttons: gateButtons("run-1", GATE_KEY),
       });
     },
   );
 
-  it("reads a gate with no instructions as empty", async () => {
+  it("leaves nothing out of the longest instructions", async () => {
+    const instructions = "x".repeat(4_000);
+    const question = await load(pinned(parkedAt(APPROVE, 0), [{ ...approve, instructions }]));
+    expect(question?.text).toBe(textOf(instructions));
+  });
+
+  it("asks at a gate with no instructions", async () => {
     const bare: Stage = { id: "approve", kind: "gate", gate };
-    expect(await load(pinned(parkedAt(APPROVE, 0), [bare]))).toMatchObject({ prompt: "" });
+    expect((await load(pinned(parkedAt(APPROVE, 0), [bare])))?.text).toBe(textOf(""));
   });
 
   it("is null once the run has left the gate, or parked on another", async () => {
@@ -65,5 +75,19 @@ describe("loadGatePrompt", () => {
       await load(pinned(parkedAt({ id: "sign-off", index: 1 }, 0), [approve, later])),
     ).toBeNull();
     expect(await load(undefined)).toBeNull();
+  });
+});
+
+describe("formatGateTimeout", () => {
+  it.each([
+    [2 * 604_800_000, "2w"],
+    [3 * 86_400_000, "3d"],
+    [36 * 3_600_000, "36h"],
+    [90 * 60_000, "90m"],
+    [30_000, "0.5m"],
+    [12_000, "0.2m"],
+    [246_000, "4.1m"],
+  ])("%i ms → %s", (ms, expected) => {
+    expect(formatGateTimeout(ms)).toBe(expected);
   });
 });

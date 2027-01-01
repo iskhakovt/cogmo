@@ -45,7 +45,8 @@ import {
   type PipelineGateActivities,
   pipelineGateFunctions,
 } from "./gate-functions.js";
-import { loadGatePrompt } from "./load-gate-prompt.js";
+import { gateToken } from "./gate-keyboard.js";
+import { loadGateQuestion } from "./gate-question.js";
 import { resumePipelineRun } from "./resume-run.js";
 import { DrizzlePipelineRunStore, DrizzlePipelineStore } from "./store/index.js";
 import type { PipelineDefinition, Stage } from "./types.js";
@@ -92,7 +93,7 @@ beforeAll(async () => {
   owner = await seedConversation(tx);
   channelActions.perform.mockResolvedValue({
     kind: "performed",
-    action: "post_pipeline_gate",
+    action: "post_question",
     outcome: "posted",
   });
   const gateActivities = createPipelineGateActivities({
@@ -110,7 +111,7 @@ beforeAll(async () => {
         .mockResolvedValue([{ channelId: "tg", platformAddress: "4242" }]),
     }),
     channelActions,
-    loadGatePrompt: (args) => loadGatePrompt({ runInTx: tx, runStore }, args),
+    loadGateQuestion: (args) => loadGateQuestion({ runInTx: tx, runStore }, args),
   });
   const workerLogger = createLogger({ write: (line: string) => workerLines.push(line) });
   workerLogger.level = "info";
@@ -220,7 +221,9 @@ const readRun = async (runId: string) =>
 
 const keyboards = (gateKey: string) =>
   channelActions.perform.mock.calls.filter(
-    ([, action]) => action.kind === "post_pipeline_gate" && action.gateKey === gateKey,
+    ([, action]) =>
+      action.kind === "post_question" &&
+      action.question.buttons[0]?.code.endsWith(`:${gateToken(gateKey)}`),
   );
 
 const settlements = (gateKey: string) =>

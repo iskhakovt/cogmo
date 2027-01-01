@@ -19,7 +19,7 @@ An adapter does platform IO, and reads and writes conversations through a `Trans
 | `resumeConversation(address, handle, { alias } \| { conversationId })` | Puts the address on an existing conversation of the user's |
 | `emit(sessionId, content, platformTs)` | Stores the message and owes its event. The adapter has normalized it |
 | `closeSession(id)`, `closeActiveSession(address)` | Stops delivery there |
-| `questions.answer(code, handle)` | Hands a tapped button's code to the feature its prefix names (`agent/question.ts`), which checks who answers and which version. Returns the toast and what becomes of the message: it stays, is replaced, or keeps its text and gets a line under it. A code nothing reads is out of date. A refused tap leaves the buttons to whoever may answer |
+| `questions.answer(code, handle)` | Hands a tapped button's code to the feature its prefix names (`agent/question.ts`), which checks who answers and which version. Returns the toast and what becomes of the message: it stays, is replaced, keeps its text and gets a line under it, or gives way to the question asked again in full. A code nothing reads is out of date. A refused tap leaves the buttons to whoever may answer |
 | `conversations`, `profiles`, `models` | The admin operations behind `/sessions`, `/name`, `/profile`, `/model` |
 
 Also: uploads, Direct's keyed acceptance, and the `boundary`, `skills`, `skillDrafts`, `scheduling` and `mcp` namespaces, among others.
@@ -97,8 +97,7 @@ interface ChannelActions {
 | Kind | Does | Owner |
 |-|-|-|
 | `edit_boundary_prompt` | Rewrites a resolved boundary prompt | [sessions.md](sessions.md#prompt-cleanup-on-resolution-confirmed) |
-| `post_pipeline_gate` | Posts a parked gate's keyboard. A module that performs it declares `pipelineGates`, which `start_pipeline` checks a run's channels against | [pipelines.md](../pipelines.md) |
-| `post_pipeline_activation` | Posts a pipeline's whole preview, over several messages if need be, the last with its Activate button | [pipelines.md](../pipelines.md#definition-lifecycle-confirmed) |
+| `post_question` | Asks the owner: the text whole, over several messages if need be, and the buttons under the last, so none is offered under a part. What it says and its buttons' codes are the asking feature's (`agent/question.ts`). A module that performs it declares `questions`, which `start_pipeline` checks a run's channels against | [pipelines.md](../pipelines.md) |
 | `post_notice` | Posts a notice of Cogmo's own, whole, as plain text | [mcp.md](../integrations/mcp.md#schema-pins), [pipelines.md](../pipelines.md#safety-proposed) |
 | `follow_coding_task` | Subscribes the chat to a task's progress once, and renders its current state | [coding-delegation.md](../coding-delegation.md#telegram-coding-progress) |
 | `post_coding_failure` | Posts a coding task's failure | [coding-delegation.md](../coding-delegation.md) |
@@ -109,7 +108,7 @@ interface ChannelActions {
 - **Actions and verdicts are plain data**, so an adapter in another process could take them over RPC. The port parses an action before the adapter sees it.
 - **The answer** is `performed` with the kind and its outcome, `unsupported` (also for an adapter with no `act`), or `no_channel` when none runs for the id. An answer for another kind is a bug, and the port throws.
 - **A failed action is an outcome, never a throw.** The adapter logs it with ids and `loggableError`, since a channel library's error can hold the message. The edit of a resolved boundary prompt logs the raw error; the only text it sends is the prompt's fixed outcome.
-- **`performOnSessions`** acts on every active session of a conversation at once, so a send that hangs holds up no other chat. The changed tools' notice, the pipeline preview, the coding failure, the deploy outcome, the scheduled result and the auto-register's rejection use it; the gate prompt and the coding progress take their sessions in turn.
+- **`performOnSessions`** acts on every active session of a conversation at once, so a send that hangs holds up no other chat. The changed tools' notice, a question, the coding failure, the deploy outcome, the scheduled result and the auto-register's rejection use it; the coding progress takes its sessions in turn.
 - **A new kind** adds a variant, its outcomes, and each adapter's handling. A function that acts on a channel depends on `ChannelActions` alone.
 
 ## Response Rendering `[confirmed]`

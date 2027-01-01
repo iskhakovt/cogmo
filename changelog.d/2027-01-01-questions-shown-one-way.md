@@ -1,0 +1,1 @@
+**A pipeline's checkpoint is shown whole.** Instructions too long for one Telegram message arrive over several, with Approve and Cancel under the last. A checkpoint that an earlier version posted cut short asks again in full before it can be approved; its Cancel works as before. Checkpoints and pipeline previews are posted by one action, which any feature can ask the owner with.

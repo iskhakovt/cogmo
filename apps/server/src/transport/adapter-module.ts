@@ -146,10 +146,10 @@ export interface AdapterModule {
   /** Convert canonical markdown to channel-specific format. Undefined = identity (raw markdown). */
   renderOutput?: (markdown: string) => RenderedMessage;
   /**
-   * The adapter performs the `post_pipeline_gate` channel action, so a run
-   * with checkpoints can reach the user through a channel of this type.
+   * The adapter performs the `post_question` channel action, so a question to
+   * the owner can be answered through a channel of this type.
    */
-  pipelineGates?: true;
+  questions?: true;
   /**
    * Whether someone can read what is sent to the address now. `streams` are
    * the Web UI connections this process holds. Undefined = always.

@@ -2364,60 +2364,21 @@ describe("TelegramAdapter", () => {
       expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "EUR 1.09");
     });
 
-    it("posts a parked pipeline gate's keyboard to the session's chat through the bot", async () => {
-      // The message and keyboard are covered in pipeline-gate-poster.test.ts;
-      // this pins the dispatch and the numeric chat id.
+    it("asks a question in the session's chat through the bot", async () => {
+      // The splitting is covered in question-poster.test.ts.
       const { adapter } = await createAdapter();
       const act = expectDefined(adapter.act, "act").bind(adapter);
 
       const verdict = await act({
-        kind: "post_pipeline_gate",
+        kind: "post_question",
         platformAddress: "42",
-        runId: "run-1",
-        gateKey: "run-1:1:0",
-        pipelineName: "issue-to-pr",
-        stageId: "approve",
-        prompt: "Approve the plan?",
-        timeoutMs: 3_600_000,
+        question: { text: "Approve the plan?", buttons: [{ label: "Yes", code: "pipe3:x" }] },
       });
 
-      expect(verdict).toEqual({
-        kind: "performed",
-        action: "post_pipeline_gate",
-        outcome: "posted",
+      expect(verdict).toEqual({ kind: "performed", action: "post_question", outcome: "posted" });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "Approve the plan?", {
+        reply_markup: { inline_keyboard: [[{ text: "Yes", callback_data: "pipe3:x" }]] },
       });
-      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
-        42,
-        expect.stringContaining("Approve the plan?"),
-        { reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }) },
-      );
-    });
-
-    it("posts a pipeline's preview to the session's chat with a button for that version", async () => {
-      // The splitting is covered in pipeline-activation-poster.test.ts.
-      const { adapter } = await createAdapter();
-      const act = expectDefined(adapter.act, "act").bind(adapter);
-
-      const verdict = await act({
-        kind: "post_pipeline_activation",
-        platformAddress: "42",
-        definitionId: "01936e11-0000-7000-8000-000000000001",
-        token: "0123456789abcdef",
-        name: "issue-to-pr",
-        version: 3,
-        preview: "Pipeline: issue-to-pr",
-      });
-
-      expect(verdict).toEqual({
-        kind: "performed",
-        action: "post_pipeline_activation",
-        outcome: "posted",
-      });
-      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
-        42,
-        expect.stringContaining("Pipeline: issue-to-pr"),
-        { reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }) },
-      );
     });
 
     it("posts a notice to the session's chat through the bot", async () => {
