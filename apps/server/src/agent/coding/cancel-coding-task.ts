@@ -1,7 +1,8 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import type { CodingStore, CodingTaskStatus } from "./store/index.js";
+import { checkTaskOwner, type TaskOwnerError, type TaskOwnerStores } from "./task-owner.js";
 import type { CodingTaskCancelReason } from "./types.js";
 
 export interface CancelCodingTaskDeps {
@@ -23,11 +24,26 @@ export async function cancelCodingTask(
   deps: CancelCodingTaskDeps,
   args: { taskId: string; reason: CodingTaskCancelReason },
 ): Promise<Result<void, CancelCodingTaskError>> {
-  const { taskId, reason } = args;
-  const result = await deps.runInTx((tx) =>
-    deps.codingStore.cancelTaskIfActive(tx, taskId, reason),
-  );
-  return match(result)
+  return deps.runInTx((tx) => cancelTask(tx, deps.codingStore, args));
+}
+
+/** {@link cancelCodingTask} for a user, who cancels only a task of their own. */
+export async function cancelOwnCodingTask(
+  deps: TaskOwnerStores & CancelCodingTaskDeps,
+  args: { taskId: string; userId: string; reason: CodingTaskCancelReason },
+): Promise<Result<void, CancelCodingTaskError | TaskOwnerError>> {
+  return deps.runInTx(async (tx) => {
+    const owner = await checkTaskOwner(tx, deps, args);
+    return owner.isErr() ? err(owner.error) : cancelTask(tx, deps.codingStore, args);
+  });
+}
+
+async function cancelTask(
+  tx: Transaction,
+  codingStore: Pick<CodingStore, "cancelTaskIfActive">,
+  { taskId, reason }: { taskId: string; reason: CodingTaskCancelReason },
+): Promise<Result<void, CancelCodingTaskError>> {
+  return match(await codingStore.cancelTaskIfActive(tx, taskId, reason))
     .returnType<Result<void, CancelCodingTaskError>>()
     .with({ kind: "cancelled" }, () => ok(undefined))
     .with({ kind: "already_terminal" }, ({ status }) => err({ kind: "already_terminal", status }))
