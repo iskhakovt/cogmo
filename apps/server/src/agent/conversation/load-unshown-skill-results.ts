@@ -9,8 +9,8 @@ import { loadReaders } from "../turn-service.js";
  * the newest {@link SKILL_RESULTS_SHOWN}, and the older ones it counts. A
  * private profile's is for that profile alone, since the conversation can
  * change its profile while a turn of another is prepared; any other follows the
- * rule of a scheduled task, by the class the profile its skill ran as had when it was written. One
- * the turn isn't told of is not counted either, and waits for a turn that is.
+ * rule of a scheduled task, by the class recorded with it. One the turn isn't
+ * told of is not counted either, and waits for a turn that is.
  */
 export async function loadUnshownSkillResults(
   deps: { runInTx: Transactor; agentStore: AgentStore },

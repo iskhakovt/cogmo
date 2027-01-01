@@ -61,6 +61,11 @@ export const notices = pgTable(
       "chk_notices_placed",
       sql`(${t.status} = 'skipped') = (${t.conversationId} IS NULL) AND (${t.status} = 'skipped') = (${t.text} IS NULL)`,
     ),
+    // Every turn that reads a placed result needs both.
+    check(
+      "chk_notices_about",
+      sql`(${t.subject} IS NULL) = (${t.profileId} IS NULL) AND (${t.status} <> 'skipped' OR ${t.subject} IS NULL) AND (${t.kind} <> 'skill_result' OR ${t.status} = 'skipped' OR ${t.subject} IS NOT NULL)`,
+    ),
     check(
       "chk_notices_shown",
       sql`${t.shownMessageId} IS NULL OR ${t.status} IN ('sent', 'failed')`,

@@ -35,7 +35,8 @@ async function setup() {
     return { status: "sent" } as const;
   });
   const place = vi.fn(
-    async (): Promise<Placement | "again"> => ({
+    async (): Promise<Placement> => ({
+      kind: "send",
       notice: {
         status: "sending",
         conversationId,
@@ -96,7 +97,7 @@ describe("sendNotice", () => {
 
   it("places again what the placement asks to decide again, having written nothing", async () => {
     const { chat, place, deps } = await setup();
-    place.mockResolvedValueOnce("again");
+    place.mockResolvedValueOnce({ kind: "again" });
 
     expect(await sendNotice(deps, NOTICE, place)).toEqual(SENT);
 

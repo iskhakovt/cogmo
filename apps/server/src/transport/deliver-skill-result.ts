@@ -54,47 +54,41 @@ export async function deliverSkillResult(
   if (found !== undefined) return found;
 
   const result = await deps.skillRunner.loadRunResult(runId);
-  return sendNotice(deps, identity, async (tx): Promise<Placement | "again"> => {
+  return sendNotice(deps, identity, async (tx): Promise<Placement> => {
     const destination = (await readDestination(tx, deps, result))(deps.clock());
     return match(destination)
-      .with(
-        { kind: "none" },
-        (): Placement => ({
-          notice: { status: "skipped", reason: "no_reachable_channel" },
-        }),
-      )
-      .with(
-        { kind: "reuse" },
-        { kind: "rotate" },
-        async (landing): Promise<Placement | "again"> => {
-          if ((await holdDestination(tx, deps, result, landing)) === "tab_closed") return "again";
-          const conversationId = await landingConversation(tx, deps, result, landing);
-          const { profileId, skillName, text } = result;
-          return {
-            notice: {
-              status: "sending",
+      .with({ kind: "none" }, (): Placement => ({ kind: "skip", reason: "no_reachable_channel" }))
+      .with({ kind: "reuse" }, { kind: "rotate" }, async (landing): Promise<Placement> => {
+        if ((await holdDestination(tx, deps, result, landing)) === "tab_closed") {
+          return { kind: "again" };
+        }
+        const conversationId = await landingConversation(tx, deps, result, landing);
+        const { profileId, skillName, text } = result;
+        return {
+          kind: "send",
+          notice: {
+            status: "sending",
+            conversationId,
+            profileId,
+            subject: skillName,
+            text,
+          },
+          send: async ({ id }) => {
+            const posts = await performOnSessions(deps, {
               conversationId,
-              profileId,
-              subject: skillName,
-              text,
-            },
-            send: async ({ id }) => {
-              const posts = await performOnSessions(deps, {
+              actionFor: (platformAddress): PostSkillResult => ({
+                kind: "post_skill_result",
+                platformAddress,
+                messageId: id,
                 conversationId,
-                actionFor: (platformAddress): PostSkillResult => ({
-                  kind: "post_skill_result",
-                  platformAddress,
-                  messageId: id,
-                  conversationId,
-                  text: skillResultMessage(result),
-                }),
-                ids: { runId },
-              });
-              return outcomeOf(posts, landing.chats.length === 0);
-            },
-          };
-        },
-      )
+                text: skillResultMessage(result),
+              }),
+              ids: { runId },
+            });
+            return outcomeOf(posts, landing.chats.length === 0);
+          },
+        };
+      })
       .exhaustive();
   });
 }

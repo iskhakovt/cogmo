@@ -38,7 +38,7 @@ owed ──placed──▶ sending ──a chat has it──▶ sent
 | `sending` → `failed: outcome_lost` | an attempt that finds the row `sending`, or `giveUpNotice` | `status = 'sending'` | neither sends |
 | shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown, and the turn's profile may be told | `shown_message_id` |
 
-The row is committed as `sending` before the send, and only the attempt that inserted it sends. The price is a send whose outcome is lost: it isn't tried again, since the chat may have it.
+The price of sending once is a send whose outcome is lost: it isn't tried again, since the chat may have it.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|

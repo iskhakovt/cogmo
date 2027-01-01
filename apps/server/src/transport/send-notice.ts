@@ -7,12 +7,13 @@
 import { match } from "ts-pattern";
 import type {
   AgentStore,
-  NewNotice,
   NoticeIdentity,
   NoticeOutcome,
   NoticeReason,
   NoticeRow,
   NoticeStatus,
+  SendingNotice,
+  SkippedReason,
 } from "../agent/store/index.js";
 import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
@@ -28,13 +29,11 @@ export interface NoticeVerdict {
   reason: NoticeReason | null;
 }
 
-/** What to record, and how to send it once that is committed. */
+/** What to record, and how to send it once that is committed; `again` decides in a new transaction. */
 export type Placement =
-  | { notice: Extract<NewNotice, { status: "skipped" }> }
-  | {
-      notice: Extract<NewNotice, { status: "sending" }>;
-      send: (row: NoticeRow) => Promise<NoticeOutcome>;
-    };
+  | { kind: "skip"; reason: SkippedReason }
+  | { kind: "send"; notice: SendingNotice; send: (row: NoticeRow) => Promise<NoticeOutcome> }
+  | { kind: "again" };
 
 /**
  * Place the notice and send it, or answer how it stands if it was placed
@@ -43,26 +42,32 @@ export type Placement =
 export async function sendNotice(
   deps: SendNoticeDeps,
   identity: NoticeIdentity,
-  place: (tx: Transaction) => Promise<Placement | "again">,
+  place: (tx: Transaction) => Promise<Placement>,
 ): Promise<NoticeVerdict> {
   type Placed =
     | { kind: "found" | "skipped"; row: NoticeRow }
-    | { kind: "placed"; row: NoticeRow; send: () => Promise<NoticeOutcome> };
-  let placed: Placed | "again";
-  do {
-    placed = await deps.runInTx(async (tx): Promise<Placed | "again"> => {
-      // In the snapshot the insert is made in: a notice committed since raises `40001`.
-      const existing = await deps.agentStore.findNotice(tx, identity.key);
-      if (existing !== undefined) return { kind: "found", row: existing };
-      const placement = await place(tx);
-      if (placement === "again") return placement;
-      const row = await deps.agentStore.insertNotice(tx, identity, placement.notice);
-      return "send" in placement
-        ? { kind: "placed", row, send: () => placement.send(row) }
-        : { kind: "skipped", row };
-    });
-  } while (placed === "again");
+    | { kind: "placed"; row: NoticeRow; send: () => Promise<NoticeOutcome> }
+    | { kind: "again" };
+  const placed = await deps.runInTx(async (tx): Promise<Placed> => {
+    // In the snapshot the insert is made in: a notice committed since raises `40001`.
+    const existing = await deps.agentStore.findNotice(tx, identity.key);
+    if (existing !== undefined) return { kind: "found", row: existing };
+    return match(await place(tx))
+      .returnType<Promise<Placed> | Placed>()
+      .with({ kind: "again" }, (again) => again)
+      .with({ kind: "skip" }, async ({ reason }) => ({
+        kind: "skipped",
+        row: await deps.agentStore.insertNotice(tx, identity, { status: "skipped", reason }),
+      }))
+      .with({ kind: "send" }, async ({ notice, send }) => {
+        const row = await deps.agentStore.insertNotice(tx, identity, notice);
+        return { kind: "placed", row, send: () => send(row) };
+      })
+      .exhaustive();
+  });
   return match(placed)
+    .returnType<Promise<NoticeVerdict> | NoticeVerdict>()
+    .with({ kind: "again" }, () => sendNotice(deps, identity, place))
     .with({ kind: "found" }, ({ row }) => settleFound(deps, row))
     .with({ kind: "skipped" }, ({ row }) => {
       const level = row.reason === "not_placed" ? "error" : "warn";
@@ -90,9 +95,7 @@ export function giveUpNotice(
   deps: SendNoticeDeps,
   identity: NoticeIdentity,
 ): Promise<NoticeVerdict> {
-  return sendNotice(deps, identity, async () => ({
-    notice: { status: "skipped", reason: "not_placed" },
-  }));
+  return sendNotice(deps, identity, async () => ({ kind: "skip", reason: "not_placed" }));
 }
 
 /** A notice another attempt placed: one still `sending` lost its outcome, and is not sent again. */
@@ -106,8 +109,8 @@ async function settle(
   { id }: NoticeRow,
   outcome: NoticeOutcome,
 ): Promise<NoticeVerdict> {
-  // `stale` is an outcome another attempt recorded first, which stands.
-  const { row } = await deps.runInTx((tx) => deps.agentStore.settleNotice(tx, id, outcome));
+  // An outcome another attempt recorded first stands.
+  const row = await deps.runInTx((tx) => deps.agentStore.settleNotice(tx, id, outcome));
   if (row.status === "failed") {
     logger.warn({ notice: row.key, reason: row.reason }, "a notice may not have arrived");
   }

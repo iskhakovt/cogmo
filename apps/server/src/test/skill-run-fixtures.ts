@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DrizzleAgentStore, type NoticeOutcome } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { DrizzleSkillStore } from "../skills/store/index.js";
+import { skillResultNotice } from "../transport/deliver-skill-result.js";
 
 const store = new DrizzleSkillStore();
 const agentStore = new DrizzleAgentStore();
@@ -65,11 +66,11 @@ export async function seedSkillResult(
 ): Promise<string> {
   const { outcome, name, ...placed } = args;
   return tx(async (trx) => {
-    const { id } = await agentStore.insertNotice(
-      trx,
-      { kind: "skill_result", key: `skill-result:${randomUUID()}` },
-      { status: "sending", subject: name ?? "rates", ...placed },
-    );
+    const { id } = await agentStore.insertNotice(trx, skillResultNotice(randomUUID()), {
+      status: "sending",
+      subject: name ?? "rates",
+      ...placed,
+    });
     if (outcome !== null) await agentStore.settleNotice(trx, id, outcome);
     return id;
   });

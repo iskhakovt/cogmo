@@ -17,6 +17,7 @@ CREATE TABLE "notices" (
 	CONSTRAINT "uq_notices_key" UNIQUE("key"),
 	CONSTRAINT "chk_notices_reason" CHECK (CASE "notices"."status" WHEN 'skipped' THEN ("notices"."reason" IN ('no_reachable_channel', 'not_placed')) IS TRUE WHEN 'failed' THEN ("notices"."reason" IN ('no_open_chat', 'post_failed', 'outcome_lost')) IS TRUE ELSE "notices"."reason" IS NULL END),
 	CONSTRAINT "chk_notices_placed" CHECK (("notices"."status" = 'skipped') = ("notices"."conversation_id" IS NULL) AND ("notices"."status" = 'skipped') = ("notices"."text" IS NULL)),
+	CONSTRAINT "chk_notices_about" CHECK (("notices"."subject" IS NULL) = ("notices"."profile_id" IS NULL) AND ("notices"."status" <> 'skipped' OR "notices"."subject" IS NULL) AND ("notices"."kind" <> 'skill_result' OR "notices"."status" = 'skipped' OR "notices"."subject" IS NOT NULL)),
 	CONSTRAINT "chk_notices_shown" CHECK ("notices"."shown_message_id" IS NULL OR "notices"."status" IN ('sent', 'failed'))
 );
 --> statement-breakpoint

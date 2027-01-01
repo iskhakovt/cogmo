@@ -45,12 +45,6 @@ export interface SendingNotice {
 /** What a notice starts as. */
 export type NewNotice = SendingNotice | { status: "skipped"; reason: SkippedReason };
 
-/** `stale` is a notice that had its outcome, which stands. */
-export interface NoticeSettlement {
-  kind: "transitioned" | "stale";
-  row: NoticeRow;
-}
-
 /** A result no turn has shown, whose words it holds, and the profile it was made for. */
 export interface UnshownSkillResult {
   id: string;
@@ -69,8 +63,8 @@ export interface NoticeStore {
    */
   insertNotice(tx: Transaction, identity: NoticeIdentity, notice: NewNotice): Promise<NoticeRow>;
 
-  /** `sending` → its outcome. */
-  settleNotice(tx: Transaction, id: string, outcome: NoticeOutcome): Promise<NoticeSettlement>;
+  /** `sending` → its outcome. Returns the row as it stands: an outcome it had stays. */
+  settleNotice(tx: Transaction, id: string, outcome: NoticeOutcome): Promise<NoticeRow>;
 
   /**
    * The scheduled skills' results in the conversation that no turn has shown,
@@ -124,11 +118,7 @@ export class DrizzleNoticeStore implements NoticeStore {
     );
   }
 
-  async settleNotice(
-    tx: Transaction,
-    id: string,
-    outcome: NoticeOutcome,
-  ): Promise<NoticeSettlement> {
+  async settleNotice(tx: Transaction, id: string, outcome: NoticeOutcome): Promise<NoticeRow> {
     const reason = match(outcome)
       .with({ status: "sent" }, () => null)
       .with({ status: "failed" }, (failed) => failed.reason)
@@ -138,11 +128,7 @@ export class DrizzleNoticeStore implements NoticeStore {
       .set({ status: outcome.status, reason })
       .where(and(eq(notices.id, id), eq(notices.status, "sending")))
       .returning();
-    if (updated !== undefined) return { kind: "transitioned", row: updated };
-    return {
-      kind: "stale",
-      row: single(await tx.select().from(notices).where(eq(notices.id, id))),
-    };
+    return updated ?? single(await tx.select().from(notices).where(eq(notices.id, id)));
   }
 
   async listUnshownSkillResults(
@@ -223,6 +209,7 @@ function placedResult({
   subject,
   text,
 }: NoticeRow): Pick<SkillResult, "id" | "skillName" | "text"> {
-  if (subject === null || text === null) throw new Error(`notice ${id} is placed with no text`);
+  if (subject === null || text === null)
+    throw new Error(`notice ${id} is placed with no text or subject`);
   return { id, skillName: subject, text };
 }

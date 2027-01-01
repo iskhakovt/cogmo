@@ -1,5 +1,5 @@
 {
-  "id": "d2f54a3d-d792-4bbb-a614-6f09ca605f82",
+  "id": "27a263e6-46d6-4e5f-bca3-b03fc0a644ee",
   "prevId": "bdd1666d-01ac-4a06-aa8c-198b0b479c35",
   "version": "7",
   "dialect": "postgresql",
@@ -1732,6 +1732,10 @@
         "chk_notices_placed": {
           "name": "chk_notices_placed",
           "value": "(\"notices\".\"status\" = 'skipped') = (\"notices\".\"conversation_id\" IS NULL) AND (\"notices\".\"status\" = 'skipped') = (\"notices\".\"text\" IS NULL)"
+        },
+        "chk_notices_about": {
+          "name": "chk_notices_about",
+          "value": "(\"notices\".\"subject\" IS NULL) = (\"notices\".\"profile_id\" IS NULL) AND (\"notices\".\"status\" <> 'skipped' OR \"notices\".\"subject\" IS NULL) AND (\"notices\".\"kind\" <> 'skill_result' OR \"notices\".\"status\" = 'skipped' OR \"notices\".\"subject\" IS NOT NULL)"
         },
         "chk_notices_shown": {
           "name": "chk_notices_shown",

@@ -50,10 +50,10 @@ describe("DrizzleNoticeStore", () => {
 
     expect(
       await tx((trx) => store.settleNotice(trx, id, { status: "failed", reason: "post_failed" })),
-    ).toMatchObject({ kind: "transitioned", row: { id, status: "failed" } });
+    ).toMatchObject({ id, status: "failed" });
     expect(await tx((trx) => store.settleNotice(trx, id, { status: "sent" }))).toMatchObject({
-      kind: "stale",
-      row: { status: "failed" },
+      status: "failed",
+      reason: "post_failed",
     });
     expect(await tx((trx) => store.findNotice(trx, RESULT.key))).toMatchObject({
       status: "failed",
@@ -62,11 +62,15 @@ describe("DrizzleNoticeStore", () => {
   });
 
   it("refuses a row whose data doesn't fit its status", async () => {
-    const { status: _, ...placed } = await sendingNotice();
+    const { status: _, conversationId, text, ...about } = await sendingNotice();
+    const placed = { conversationId, text, ...about };
 
     for (const [row, constraint] of [
-      [{ status: "sent" }, "chk_notices_placed"],
-      [{ ...placed, status: "skipped", reason: "not_placed" }, "chk_notices_placed"],
+      [{ ...about, status: "sent" }, "chk_notices_placed"],
+      [{ conversationId, text, status: "skipped", reason: "not_placed" }, "chk_notices_placed"],
+      [{ conversationId, text, status: "sent" }, "chk_notices_about"],
+      [{ ...placed, subject: null, status: "sent" }, "chk_notices_about"],
+      [{ ...about, status: "skipped", reason: "not_placed" }, "chk_notices_about"],
       [{ ...placed, status: "failed" }, "chk_notices_reason"],
     ] as const) {
       const refused = await db
