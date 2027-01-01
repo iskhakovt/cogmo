@@ -1,0 +1,122 @@
+import { match } from "ts-pattern";
+import type { Transactor } from "../../db/index.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import { buildPipelineGateTapEvent, pipelineGateKey } from "../../temporal/events.js";
+import { NOT_AUTHORIZED, type QuestionAnswerers, type QuestionOutcome } from "../question.js";
+import { activateShownVersion } from "./activate-shown-version.js";
+import { parsePipelineActivationTap } from "./activation-request.js";
+import { namesCurrentGate, parsePipelineGateCallback } from "./gate-keyboard.js";
+import type { PipelineRunStatus, PipelineRunStore, PipelineStore } from "./store/index.js";
+
+export interface PipelineQuestionsDeps {
+  runInTx: Transactor;
+  publisher: Pick<EventPublisher, "send">;
+  runStore: Pick<PipelineRunStore, "getRunWithDefinition">;
+  store: PipelineStore;
+}
+
+/**
+ * What a pipeline's owner decides by a tap: Approve or Cancel on a run parked
+ * at a gate, and Activate under a definition's preview.
+ */
+export function pipelineQuestions(deps: PipelineQuestionsDeps): QuestionAnswerers {
+  return new Map([
+    ["pipe", (code, userId) => answerGate(deps, code, userId)],
+    ["pipe2", (code, userId) => answerGate(deps, code, userId)],
+    ["pipeact", (code, userId) => answerActivation(deps, code, userId)],
+  ]);
+}
+
+/**
+ * Emit `pipeline/gate.resolved`, keyed on the gate and the decision, if the
+ * button names the gate the run is parked on. The check is advisory: the
+ * resolver's conditional flip decides races, so the text says the decision was
+ * sent, not that it won.
+ */
+async function answerGate(
+  { runInTx, publisher, runStore }: PipelineQuestionsDeps,
+  code: string,
+  userId: string,
+): Promise<QuestionOutcome | null> {
+  const tap = parsePipelineGateCallback(code);
+  if (tap === null) return null;
+  const loaded = await runInTx((tx) => runStore.getRunWithDefinition(tx, tap.runId));
+  if (!loaded) return replacedBy(`No pipeline run with id "${tap.runId.slice(0, 8)}…".`);
+  const { run, definition } = loaded;
+  if (definition.userId !== userId) return NOT_AUTHORIZED;
+  if (run.status !== "waiting_gate" || !namesCurrentGate(tap, run)) {
+    return replacedBy(gateNotPendingMessage(run.status));
+  }
+  const { decision, toast, sent } = match(tap.action)
+    .with("approve", () => ({
+      decision: "approved" as const,
+      toast: "Approved",
+      sent: "✅ Approval sent",
+    }))
+    .with("cancel", () => ({
+      decision: "cancelled" as const,
+      toast: "Cancelling",
+      sent: "❌ Cancellation sent",
+    }))
+    .exhaustive();
+  await publisher.send(
+    buildPipelineGateTapEvent({
+      runId: run.id,
+      gateKey: pipelineGateKey(run.id, run.stageIndex, run.iteration),
+      decision,
+    }),
+  );
+  const text = `${sent} for checkpoint "${run.currentStage}" of pipeline "${definition.name}".`;
+  return { toast, question: { kind: "replace", text } };
+}
+
+/**
+ * Activate the version whose preview carried the button. The message holds the
+ * end of that preview, so it stays. Someone else's pipeline reads as gone.
+ */
+async function answerActivation(
+  { runInTx, store }: PipelineQuestionsDeps,
+  code: string,
+  userId: string,
+): Promise<QuestionOutcome | null> {
+  const tap = parsePipelineActivationTap(code);
+  if (tap === null) return null;
+  const activated = await activateShownVersion({ runInTx, store }, { ...tap, userId });
+  const text = activated.match(
+    ({ name, version }) => `✅ Pipeline "${name}" version ${version} is active.`,
+    (error) =>
+      match(error)
+        .with({ kind: "not_found" }, () => "This pipeline no longer exists.")
+        .with(
+          { kind: "outdated_preview" },
+          ({ name }) =>
+            `This preview of pipeline "${name}" is out of date, so nothing was activated. Ask for it again.`,
+        )
+        .exhaustive(),
+  );
+  return { toast: text, question: { kind: "follow", text } };
+}
+
+/** A gate that can't be decided any more: its message says why, and its buttons go. */
+function replacedBy(text: string): QuestionOutcome {
+  return { toast: text, question: { kind: "replace", text } };
+}
+
+/** Why a gate button can't act, told from where the run is. */
+function gateNotPendingMessage(status: PipelineRunStatus): string {
+  return match(status)
+    .with(
+      "waiting_gate",
+      () => "This button is from an earlier checkpoint. Use the buttons on the latest one.",
+    )
+    .with(
+      "running",
+      "queued",
+      "waiting_event",
+      () => "This checkpoint was already decided, and the pipeline has moved on.",
+    )
+    .with("completed", () => "This pipeline run has already finished.")
+    .with("cancelled", () => "This pipeline run was cancelled.")
+    .with("failed", () => "This pipeline run stopped after a failure.")
+    .exhaustive();
+}

@@ -1,8 +1,6 @@
 /** What every command handler replies through, and the text it replies with for a `TransportError`. */
 
-import { match } from "ts-pattern";
 import { CORE_COMPARTMENTS } from "../../../../agent/evolution/memory-extraction-schema.js";
-import type { PipelineRunStatus } from "../../../../agent/pipeline/store/index.js";
 import { describeUntrustedStdio } from "../../../../mcp/errors.js";
 import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
 import { describeDraftStatus } from "../../../../skills/draft/describe-status.js";
@@ -29,25 +27,6 @@ export interface ReplyOptions {
 }
 
 export const CORE_LIST = CORE_COMPARTMENTS.join(", ");
-
-/** Why a gate button can't act, told from where the run is. */
-function gateNotPendingMessage(status: PipelineRunStatus): string {
-  return match(status)
-    .with(
-      "waiting_gate",
-      () => "This button is from an earlier checkpoint. Use the buttons on the latest one.",
-    )
-    .with(
-      "running",
-      "queued",
-      "waiting_event",
-      () => "This checkpoint was already decided, and the pipeline has moved on.",
-    )
-    .with("completed", () => "This pipeline run has already finished.")
-    .with("cancelled", () => "This pipeline run was cancelled.")
-    .with("failed", () => "This pipeline run stopped after a failure.")
-    .exhaustive();
-}
 
 /** The most messages a tool's change is shown in. */
 export const MAX_CHANGE_MESSAGES = 5;
@@ -141,16 +120,6 @@ export function errorMessage(err: TransportError): string {
       return `Skill deploy ${shortenId(err.pendingId)} not found.`;
     case "skill_deploy_not_pending":
       return `This deploy can't be acted on (status: ${err.status}).`;
-    case "pipelines_disabled":
-      return "Pipelines aren't wired in this deployment.";
-    case "pipeline_not_found":
-      return "This pipeline no longer exists.";
-    case "pipeline_preview_outdated":
-      return `This preview of pipeline "${err.name}" is out of date, so nothing was activated. Ask for it again.`;
-    case "pipeline_run_not_found":
-      return `No pipeline run with id "${shortenId(err.runId)}".`;
-    case "pipeline_gate_not_pending":
-      return gateNotPendingMessage(err.status);
     case "skill_deploy_register_failed":
       return `Approve failed: ${err.reason}`;
     case "skill_deploy_too_long":

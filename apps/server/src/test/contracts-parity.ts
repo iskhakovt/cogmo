@@ -14,7 +14,6 @@ import type {
   ObserverPhase,
 } from "../agent/evolution/event-schema.js";
 import type { MemoryTrust } from "../agent/evolution/memory-extraction-schema.js";
-import type { PipelineRunStatus } from "../agent/pipeline/store/index.js";
 import type { AutoRecallMode } from "../agent/recall-gate.js";
 import type { ScheduledTaskSummary } from "../agent/scheduling/scheduling-service.js";
 import type {
@@ -66,7 +65,6 @@ assertParity<Mutual<TransportError, C.TransportError>>();
 
 // --- enums / closed value sets ---
 assertParity<Mutual<AutoRecallMode, C.AutoRecallMode>>();
-assertParity<Mutual<PipelineRunStatus, C.PipelineRunStatus>>();
 assertParity<Mutual<SkillDraftStatus, C.SkillDraftStatus>>();
 assertParity<Mutual<VoiceMode, C.VoiceMode>>();
 assertParity<Mutual<CodingAutoapproveMode, C.CodingAutoapproveMode>>();

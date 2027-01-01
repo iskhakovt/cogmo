@@ -69,13 +69,10 @@ export function buildPipelineActivationKeyboard({
   return { inline_keyboard: [[{ text: "✅ Activate this version", callback_data: data }]] };
 }
 
-/** Regex for grammY's `bot.callbackQuery(REGEX, ...)` registration. */
-export const PIPELINE_ACTIVATION_CALLBACK_REGEX = new RegExp(
-  `^pipeact:(${UUID_PATTERN}):([0-9a-f]{16})$`,
-);
+const ACTIVATION_CODE = new RegExp(`^pipeact:(${UUID_PATTERN}):([0-9a-f]{16})$`);
 
 /** Null for data that isn't such a button's. */
 export function parsePipelineActivationTap(data: string): PipelineActivationTap | null {
-  const [, definitionId, token] = PIPELINE_ACTIVATION_CALLBACK_REGEX.exec(data) ?? [];
+  const [, definitionId, token] = ACTIVATION_CODE.exec(data) ?? [];
   return definitionId === undefined || token === undefined ? null : { definitionId, token };
 }

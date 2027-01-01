@@ -1,15 +1,8 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, and the plan, pipeline activation, pipeline-gate, skill deploy, skill draft and changed-tool keyboards. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, the plan, skill deploy, skill draft and changed-tool keyboards, and every other question by its code. */
 
 import type { Bot, Context } from "grammy";
+import { match } from "ts-pattern";
 import { PLAN_CALLBACK_REGEX, parsePlanCallback } from "../../../agent/coding/plan-keyboard.js";
-import {
-  PIPELINE_ACTIVATION_CALLBACK_REGEX,
-  parsePipelineActivationTap,
-} from "../../../agent/pipeline/activation-request.js";
-import {
-  PIPELINE_GATE_CALLBACK_REGEX,
-  parsePipelineGateCallback,
-} from "../../../agent/pipeline/gate-keyboard.js";
 import { logger } from "../../../logger.js";
 import { MCP_TOOL_CALLBACK_REGEX, parseMcpToolTap } from "../../../mcp/tool-keyboard.js";
 import {
@@ -25,8 +18,6 @@ import type { Transport } from "../../transport.js";
 import {
   handleDraftCardTap,
   handleMcpToolTap,
-  handlePipelineActivationTap,
-  handlePipelineGateCallback,
   handlePlanCallback,
   handleSkillsDeployCallback,
 } from "./commands/keyboard-callbacks.js";
@@ -141,45 +132,6 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     await answerTap(ctx, outcome.toast);
   });
 
-  // Pipeline gate keyboard: Approve / Cancel — callback_data = "pipe2:<runId>:<action>:<token>",
-  // or "pipe:" on a keyboard whose token names its stage by slug
-  bot.callbackQuery(PIPELINE_GATE_CALLBACK_REGEX, async (ctx) => {
-    const data = ctx.callbackQuery?.data;
-    const fromId = ctx.from?.id;
-    if (!data || fromId === undefined) return;
-    const parsed = parsePipelineGateCallback(data);
-    if (!parsed) return;
-
-    const outcome = await handlePipelineGateCallback(transport, parsed, String(fromId));
-    if (outcome.clearKeyboard) {
-      await editTappedMessage(
-        () => ctx.editMessageText(outcome.editText, { reply_markup: clearedKeyboard() }),
-        "edit pipeline gate message",
-      );
-    }
-    await answerTap(ctx, outcome.toast);
-  });
-
-  // Activate, under a pipeline's preview — callback_data = "pipeact:<definitionId>:<token>"
-  bot.callbackQuery(PIPELINE_ACTIVATION_CALLBACK_REGEX, async (ctx) => {
-    const data = ctx.callbackQuery?.data;
-    const fromId = ctx.from?.id;
-    if (!data || fromId === undefined) return;
-    const tap = parsePipelineActivationTap(data);
-    if (!tap) return;
-
-    const outcome = await handlePipelineActivationTap(transport, tap, String(fromId));
-    if (outcome.clearKeyboard) {
-      // The button alone goes: the message holds the end of the preview.
-      await editTappedMessage(
-        () => ctx.editMessageReplyMarkup({ reply_markup: clearedKeyboard() }),
-        "clear pipeline activation button",
-      );
-      await ctx.reply(outcome.text);
-    }
-    await answerTap(ctx, outcome.text);
-  });
-
   // Skill deploy keyboards: Approve / Deny on a pending deploy, Disable and
   // Roll back on a live one — callback_data = "skill:<pendingId>:<approve|deny>",
   // "skill:<skillId>:disable" or "skill:<deployId>:rollback"
@@ -243,5 +195,30 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
       );
     }
     await answerTap(ctx, outcome.toast);
+  });
+
+  // Every button no route above takes. Last, so it answers what they leave.
+  bot.on("callback_query:data", async (ctx) => {
+    const { toast, question } = await transport.questions.answer(
+      ctx.callbackQuery.data,
+      String(ctx.from.id),
+    );
+    await match(question)
+      .with({ kind: "keep" }, async () => {})
+      .with({ kind: "replace" }, ({ text }) =>
+        editTappedMessage(
+          () => ctx.editMessageText(text, { reply_markup: clearedKeyboard() }),
+          "edit an answered question",
+        ),
+      )
+      .with({ kind: "follow" }, async ({ text }) => {
+        await editTappedMessage(
+          () => ctx.editMessageReplyMarkup({ reply_markup: clearedKeyboard() }),
+          "clear an answered question's buttons",
+        );
+        await ctx.reply(text);
+      })
+      .exhaustive();
+    await answerTap(ctx, toast);
   });
 }

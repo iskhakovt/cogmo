@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PIPELINE_RUN_STATUSES, SKILL_DRAFT_STATUSES } from "./enums.js";
+import { SKILL_DRAFT_STATUSES } from "./enums.js";
 import type { TransportError } from "./transport.js";
 
 /**
@@ -91,15 +91,6 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("skill_draft_moved_on"), status: z.enum(SKILL_DRAFT_STATUSES) }),
   z.object({ code: z.literal("skill_draft_no_retry") }),
   z.object({ code: z.literal("skill_draft_deploy_pending") }),
-  z.object({ code: z.literal("pipelines_disabled") }),
-  z.object({ code: z.literal("pipeline_not_found") }),
-  z.object({ code: z.literal("pipeline_preview_outdated"), name: z.string() }),
-  z.object({ code: z.literal("pipeline_run_not_found"), runId: z.string() }),
-  z.object({
-    code: z.literal("pipeline_gate_not_pending"),
-    runId: z.string(),
-    status: z.enum(PIPELINE_RUN_STATUSES),
-  }),
   z.object({ code: z.literal("mcp_disabled") }),
   z.object({ code: z.literal("mcp_server_not_found"), serverId: z.string() }),
   z.object({ code: z.literal("mcp_server_name_taken"), name: z.string() }),

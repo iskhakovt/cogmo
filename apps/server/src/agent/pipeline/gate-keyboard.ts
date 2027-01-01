@@ -80,11 +80,6 @@ export function encodePipelineGateCallback(
   return `pipe2:${runId}:${action}:${token}`;
 }
 
-/** Regex for grammY's `bot.callbackQuery(REGEX, ...)` registration. */
-export const PIPELINE_GATE_CALLBACK_REGEX = new RegExp(
-  `^pipe2?:${UUID_PATTERN}:(approve|cancel):[0-9a-f]{8}$`,
-);
-
 const PARSE_REGEX = new RegExp(`^(pipe2?):(${UUID_PATTERN}):(approve|cancel):([0-9a-f]{8})$`);
 
 export interface ParsedPipelineGateCallback {

@@ -8,6 +8,7 @@ import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
+import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
 import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
@@ -80,6 +81,12 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
+    questions: pipelineQuestions({
+      runInTx: core.runInTx,
+      publisher: wiring.publisher,
+      runStore: core.pipelineRunStore,
+      store: core.pipelineStore,
+    }),
     publisher: wiring.publisher,
     owedEvents: core.owedEventStore,
     owedRelay: wiring.owedRelay,
@@ -98,8 +105,6 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     publisher: wiring.publisher,
     webStream: webStreamRegistry,
     codingStreamingRegistry: wiring.codingStreamingRegistry,
-    pipelineRunStore: core.pipelineRunStore,
-    pipelineStore: core.pipelineStore,
     boundary: {
       promptTimeoutMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 1000,
       minUserTurns: env.BOUNDARY_PROMPT_MIN_USER_TURNS,

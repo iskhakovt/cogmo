@@ -76,14 +76,9 @@ describe("createTransport", () => {
     expect((await transport.skills.list("handle-1"))._unsafeUnwrapErr()).toEqual({
       code: "skills_disabled",
     });
-    expect(
-      (
-        await transport.pipelines.resolveGate(
-          { form: "index", runId: "r-1", action: "approve", token: "tok" },
-          "handle-1",
-        )
-      )._unsafeUnwrapErr(),
-    ).toEqual({ code: "pipelines_disabled" });
+    expect(await transport.questions.answer("pipe2:r-1:approve:tok", "handle-1")).toMatchObject({
+      question: { kind: "keep" },
+    });
     expect((await transport.mcp.listServers("handle-1"))._unsafeUnwrapErr()).toEqual({
       code: "mcp_disabled",
     });

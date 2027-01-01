@@ -18,7 +18,6 @@ import type {
   FollowUpKind,
   McpServerApprovalStatus,
   McpTransportKind,
-  PipelineRunStatus,
   SkillDraftStatus,
   SkillRiskTier,
   SkillTier,
@@ -87,12 +86,6 @@ export type TransportError =
   | { code: "skill_draft_moved_on"; status: SkillDraftStatus }
   | { code: "skill_draft_no_retry" }
   | { code: "skill_draft_deploy_pending" }
-  | { code: "pipelines_disabled" }
-  | { code: "pipeline_not_found" }
-  /** Another version was defined since the preview, or it would read differently now. */
-  | { code: "pipeline_preview_outdated"; name: string }
-  | { code: "pipeline_run_not_found"; runId: string }
-  | { code: "pipeline_gate_not_pending"; runId: string; status: PipelineRunStatus }
   | { code: "mcp_disabled" }
   | { code: "mcp_server_not_found"; serverId: string }
   | { code: "mcp_server_name_taken"; name: string }

@@ -830,7 +830,7 @@ export function mockTransportDeep(overrides: DeepPartial<Transport> = {}): Trans
     coding: { ...base.coding, ...(overrides.coding ?? {}) },
     skills: { ...base.skills, ...(overrides.skills ?? {}) },
     skillDrafts: { ...base.skillDrafts, ...(overrides.skillDrafts ?? {}) },
-    pipelines: { ...base.pipelines, ...(overrides.pipelines ?? {}) },
+    questions: { ...base.questions, ...(overrides.questions ?? {}) },
     scheduling: { ...base.scheduling, ...(overrides.scheduling ?? {}) },
     mcp: { ...base.mcp, ...(overrides.mcp ?? {}) },
     evolution: { ...base.evolution, ...(overrides.evolution ?? {}) },
@@ -1030,11 +1030,8 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       abandon: vi.fn().mockResolvedValue(ok({ skillName: "echo" })),
       list: vi.fn().mockResolvedValue(ok([])),
     },
-    pipelines: {
-      resolveGate: vi
-        .fn()
-        .mockResolvedValue(ok({ runId: "run-1", pipelineName: "issue-to-pr", stageId: "approve" })),
-      activate: vi.fn().mockResolvedValue(ok({ name: "issue-to-pr", version: 1 })),
+    questions: {
+      answer: vi.fn().mockResolvedValue({ toast: "Done", question: { kind: "keep" } }),
     },
     scheduling: {
       list: vi.fn().mockResolvedValue(ok([])),
