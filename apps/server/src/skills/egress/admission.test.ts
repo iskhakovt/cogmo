@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
-import type { EgressRegisterSession, EgressRun } from "../store/egress.js";
+import type { EgressRegisterSession } from "../store/egress.js";
+import type { EgressRun } from "../store/index.js";
 import { admitEgress } from "./admission.js";
 import type { EgressSubject } from "./credential.js";
 import type { SkillEgressPolicy } from "./load-skill-egress.js";
@@ -25,7 +26,12 @@ function admit(
 ) {
   const getEgressRun = vi.fn(async () => run);
   const getEgressRegisterSession = vi.fn(async (): Promise<EgressRegisterSession> => session);
-  const deps = { runInTx, store: { getEgressRun, getEgressRegisterSession }, loadPolicy };
+  const deps = {
+    runInTx,
+    runs: { getEgressRun },
+    registerSessions: { getEgressRegisterSession },
+    loadPolicy,
+  };
   return {
     getEgressRun,
     getEgressRegisterSession,

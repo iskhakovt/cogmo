@@ -1,10 +1,8 @@
 import { and, asc, eq, gt, inArray, lt, max, ne, sql } from "drizzle-orm";
 import * as R from "remeda";
-import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { EgressBindings } from "../egress/secret-placement.js";
-import { STARTED_RUN_BOUND_MS } from "../wall-clock.js";
 import {
   egressCaGenerations,
   type egressCaStatus,
@@ -13,8 +11,6 @@ import {
   type skillEgressFailureReason,
   type skillRegisterPhase,
   skillRegisterSessions,
-  skillRuns,
-  skills,
 } from "./schema.js";
 
 type EgressCaStatus = (typeof egressCaStatus.enumValues)[number];
@@ -46,12 +42,6 @@ export type EgressEnd =
       status: number | null;
       responseBytes: number;
     };
-
-/** Whether a credential's run is where its class is admitted. */
-export type EgressRun =
-  | { kind: "missing" }
-  | { kind: "not_admitted" }
-  | { kind: "admitted"; skillName: string; gitSha: string; shadow: boolean };
 
 /** Whether a register's session row is where a credential's class is admitted. */
 export type EgressRegisterSession =
@@ -90,18 +80,8 @@ function phaseEnd(phase: LiveRegisterPhase) {
   return sql`now() + make_interval(mins => ${REGISTER_PHASE_BOUND_MINUTES[phase]})`;
 }
 
-/** `skill_egress`, `egress_ca_generations`, and the runs and register sessions the proxy admits. */
+/** `skill_egress`, `egress_ca_generations` and the register sessions the proxy admits. */
 export interface SkillEgressStore {
-  /**
-   * The run a credential names, admitted for `run` while it is `dispatched`
-   * and before its deadline, and for `populate` while it is `started` and
-   * younger than {@link STARTED_RUN_BOUND_MS}, by the database's clock.
-   */
-  getEgressRun(
-    tx: Transaction,
-    subject: { class: "run" | "populate"; runId: string },
-  ): Promise<EgressRun>;
-
   /** Insert a register's session at `register_install`; returns its id. */
   insertRegisterSession(
     tx: Transaction,
@@ -154,40 +134,6 @@ export interface SkillEgressStore {
 }
 
 export class DrizzleSkillEgressStore implements SkillEgressStore {
-  async getEgressRun(
-    tx: Transaction,
-    subject: { class: "run" | "populate"; runId: string },
-  ): Promise<EgressRun> {
-    const admitted = match(subject.class)
-      .with("run", () =>
-        and(eq(skillRuns.recoveryPoint, "dispatched"), gt(skillRuns.deadlineAt, sql`now()`)),
-      )
-      .with("populate", () =>
-        and(
-          eq(skillRuns.recoveryPoint, "started"),
-          gt(
-            skillRuns.createdAt,
-            sql`now() - make_interval(secs => ${STARTED_RUN_BOUND_MS / 1000})`,
-          ),
-        ),
-      )
-      .exhaustive();
-    const [row] = await tx
-      .select({
-        skillName: skills.name,
-        gitSha: skillRuns.gitSha,
-        shadow: skillRuns.shadow,
-        admitted: sql<boolean>`${admitted}`,
-      })
-      .from(skillRuns)
-      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
-      .where(eq(skillRuns.id, subject.runId));
-    if (row === undefined) return { kind: "missing" };
-    const { gitSha, skillName, shadow } = row;
-    if (!row.admitted || gitSha === null) return { kind: "not_admitted" };
-    return { kind: "admitted", skillName, gitSha, shadow };
-  }
-
   async insertRegisterSession(
     tx: Transaction,
     session: { skillName: string; tipSha: string },

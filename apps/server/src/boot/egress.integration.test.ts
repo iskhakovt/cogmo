@@ -16,6 +16,7 @@ import { DrizzleServeStore } from "../serve/store/index.js";
 import type { EgressListener } from "../skills/egress/listener.js";
 import { EGRESS_PROXY_LOCK_KEY } from "../skills/egress/proxy-lock.js";
 import { DrizzleSkillEgressStore } from "../skills/store/egress.js";
+import { DrizzleSkillStore } from "../skills/store/index.js";
 import { skillEgress, skillRuns, skills } from "../skills/store/schema.js";
 import { expectDefined } from "../test/assertions.js";
 import { fileDefaultUserId } from "../test/integration-file.js";
@@ -111,6 +112,7 @@ beforeAll(async () => {
         serveStore,
         skillEgressKey: new Uint8Array(32).fill(1),
         skillEgressStore: new DrizzleSkillEgressStore(),
+        skillStore: new DrizzleSkillStore(),
       },
       skillsRepoAt(repoPath, layout),
       join(repoPath, ".egress"),

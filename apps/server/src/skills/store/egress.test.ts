@@ -48,7 +48,7 @@ beforeEach(async () => {
     })
     .returning({ id: skills.id });
   skillId = expectDefined(skill, "skill").id;
-  runId = await insertRun({ deadline: "1 minute" });
+  runId = await insertRun();
 });
 
 afterEach(async () => {
@@ -59,12 +59,7 @@ afterAll(async () => {
   await close();
 });
 
-async function insertRun(run: {
-  deadline: string | null;
-  /** False for a row from before runs recorded their sha. */
-  audited?: boolean;
-  shadow?: boolean;
-}): Promise<string> {
+async function insertRun(): Promise<string> {
   const [row] = await db
     .insert(skillRuns)
     .values({
@@ -72,10 +67,11 @@ async function insertRun(run: {
       trigger: "cron",
       status: "running",
       inputs: {},
-      ...(run.audited !== false && { gitSha: SHA, ...runAs }),
-      shadow: run.shadow ?? false,
-      recoveryPoint: run.deadline === null ? "started" : "dispatched",
-      deadlineAt: run.deadline === null ? null : sql`now() + ${run.deadline}::interval`,
+      gitSha: SHA,
+      ...runAs,
+      shadow: false,
+      recoveryPoint: "dispatched",
+      deadlineAt: sql`now() + interval '1 minute'`,
     })
     .returning({ id: skillRuns.id });
   return expectDefined(row, "run").id;
@@ -101,72 +97,6 @@ function rejected(query: PromiseLike<unknown>): Promise<unknown> {
     (e: unknown) => e,
   );
 }
-
-describe("getEgressRun", () => {
-  const readAs = (subject: { class: "run" | "populate"; runId: string }) =>
-    tx((trx) => store.getEgressRun(trx, subject));
-  const read = (id: string) => readAs({ class: "run", runId: id });
-  const readPopulate = (id: string) => readAs({ class: "populate", runId: id });
-
-  it("reads a dispatched run's skill, sha and shadow flag", async () => {
-    const shadow = await insertRun({ deadline: "1 minute", shadow: true });
-
-    expect(await read(runId)).toEqual({
-      kind: "admitted",
-      skillName: "weather",
-      gitSha: SHA,
-      shadow: false,
-    });
-    expect(await read(shadow)).toMatchObject({ kind: "admitted", shadow: true });
-  });
-
-  it.each([
-    ["not yet dispatched", { deadline: null }],
-    ["past its deadline", { deadline: "-1 second" }],
-    ["without a sha", { deadline: "1 minute", audited: false }],
-  ])("reads a run %s as not admitted", async (_name, run) => {
-    expect(await read(await insertRun(run))).toEqual({ kind: "not_admitted" });
-  });
-
-  it("reads a run that ended as not admitted", async () => {
-    await db
-      .update(skillRuns)
-      .set({
-        recoveryPoint: "executed",
-        output: {},
-        resourceUsage: { wallClockMs: 1, peakMemoryBytes: null },
-        finishedAt: new Date(),
-      })
-      .where(eq(skillRuns.id, runId));
-
-    expect(await read(runId)).toEqual({ kind: "not_admitted" });
-  });
-
-  it("admits a populate only before its run is dispatched", async () => {
-    const started = await insertRun({ deadline: null });
-
-    expect(await readPopulate(started)).toMatchObject({ kind: "admitted", gitSha: SHA });
-    expect(await readPopulate(runId)).toEqual({ kind: "not_admitted" });
-    expect(await read(started)).toEqual({ kind: "not_admitted" });
-  });
-
-  it.each([
-    ["14 minutes 50 seconds", "admitted"],
-    ["15 minutes 10 seconds", "not_admitted"],
-  ])("reads a populate whose run started %s ago as %s", async (age, kind) => {
-    const started = await insertRun({ deadline: null });
-    await db
-      .update(skillRuns)
-      .set({ createdAt: sql`now() - ${age}::interval` })
-      .where(eq(skillRuns.id, started));
-
-    expect(await readPopulate(started)).toMatchObject({ kind });
-  });
-
-  it("knows no run by an id without one", async () => {
-    expect(await read(skillId)).toEqual({ kind: "missing" });
-  });
-});
 
 describe("skill_register_sessions", () => {
   const insert = () =>
@@ -475,7 +405,7 @@ describe("listUnavailableSecrets", () => {
           { outcome: "denied", failureReason, status: null, responseBytes: 0 },
         ),
       );
-    const other = await insertRun({ deadline: "1 minute" });
+    const other = await insertRun();
     await refuse([{ name: "b", use: "unavailable" }], "credential_unavailable");
     await refuse(
       [
