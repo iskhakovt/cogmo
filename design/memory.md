@@ -172,7 +172,7 @@ What a profile only heard doesn't become its own:
 
 ### Beyond memory `[confirmed]`
 
-A conversation's history and a scheduled task's prompt hold the same words as the facts made from them. So a **restricted** class also decides which profile is shown those (`mayBeShown`, `src/agent/memory-access.ts`):
+A conversation's history, a scheduled task's prompt and a scheduled skill's result can hold the same words as the facts made from them. So a **restricted** class also decides which profile is shown those (`mayBeShown`, `src/agent/memory-access.ts`):
 
 | Words of | Shown to |
 |-|-|
@@ -182,6 +182,7 @@ A conversation's history and a scheduled task's prompt hold the same words as th
 
 - **Switching.** `/profile switch` checks the target against every origin the conversation's messages recorded, and, while a turn is held or a message waits, against the class of its present profile. A refusal says why and points to `/new <profile>`.
 - **Scheduled tasks.** `scheduled_tasks.origin` keeps the origin of the turn that made the task. `list_tasks` leaves out a task the profile may not be shown, and `remove_task` answers as for an id that doesn't exist. `/schedules` and the web UI's System page, which only the owner reads, list every task.
+- **Scheduled skills' results.** A turn is told of a result only when its profile may be shown words of the class of the profile the skill ran as (`loadUnshownSkillResults`). One it isn't told of is not counted either, and waits for a turn that may be told.
 
 **Residuals.** Messages and tasks from before the record are unknown. A profile moved out of a restricted class keeps its conversations, with what was said there. Two copies made for it before the move are labelled as its present class's once a turn reads them: a scheduled task's prompt when it fires, and a scheduled skill's result still waiting to be told. What a cleared profile read of the class, its memories and its tasks alike, stays in that conversation under the profile's own label. Two switches during one turn check only the second one's present profile, and a tool call uses the grants it was loaded with.
 

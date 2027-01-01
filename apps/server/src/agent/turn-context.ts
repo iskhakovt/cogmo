@@ -78,14 +78,12 @@ export interface SkillResult {
   createdAt: Date;
 }
 
-/** What a turn on the conversation, of the profile, has to be told of. */
+/** What a turn has to be told of. */
 export interface UnshownSkillResults {
-  conversationId: string;
-  profileId: string;
   /** The newest, {@link SKILL_RESULTS_SHOWN} at most, oldest first. */
   latest: ReadonlyArray<SkillResult>;
-  /** How many came before them. */
-  older: number;
+  /** The ids of those before them, which the turn only counts. */
+  older: ReadonlyArray<string>;
 }
 
 /**
@@ -176,7 +174,7 @@ export function renderTurnContext({
 function formatSkillResults({ latest, older }: UnshownSkillResults, timezone: string): string {
   return [
     SKILL_RESULTS_HEADER,
-    ...(older > 0 ? [`${older} earlier ones aren't shown here.`] : []),
+    ...(older.length > 0 ? [`${older.length} earlier ones aren't shown here.`] : []),
     ...latest.map(
       ({ skillName, text, delivered, createdAt }) =>
         `${skillName}, ${formatTime(createdAt, timezone)}, ${

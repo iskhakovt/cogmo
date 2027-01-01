@@ -237,6 +237,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly listUnshownSkillResults = this.#transcript.listUnshownSkillResults.bind(
     this.#transcript,
   );
+  readonly getSkillResults = this.#transcript.getSkillResults.bind(this.#transcript);
   readonly markSkillResultsShown = this.#transcript.markSkillResultsShown.bind(this.#transcript);
   readonly listSkillResults = this.#transcript.listSkillResults.bind(this.#transcript);
   readonly getLastTokens = this.#transcript.getLastTokens.bind(this.#transcript);

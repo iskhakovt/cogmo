@@ -136,7 +136,7 @@ async function stagedOrigin(
  * since and made again. The registry is the conversation user's, not the
  * profile's, since an org profile speaks for that user.
  */
-async function loadReaders(
+export async function loadReaders(
   deps: Pick<TurnServiceDeps, "runInTx" | "agentStore">,
   userId: string,
   loaded: Profile | undefined,

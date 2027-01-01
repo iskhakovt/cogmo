@@ -23,12 +23,8 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import { type MemoryOrigin, originFrom, recordedOrigin, speakerOrigin } from "../memory-tags.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
-import {
-  SKILL_RESULTS_SHOWN,
-  type SkillResult,
-  type TurnContext,
-  type UnshownSkillResults,
-} from "../turn-context.js";
+import type { SkillResult, TurnContext } from "../turn-context.js";
+import type { Profile } from "./profiles.js";
 import {
   conversationSummaries,
   conversations,
@@ -50,6 +46,12 @@ import {
  *      recent **assistant** row, which always carries the real count.
  */
 const UNKNOWN_OUTPUT_TOKENS = -1;
+
+/** A result no turn has shown, and the profile its run acted for. */
+export interface UnshownSkillResult {
+  id: string;
+  ranAs: Pick<Profile, "id" | "userId" | "profileClass" | "private">;
+}
 
 /**
  * A row from `conversation_summaries` — the persisted output of the summarize
@@ -414,31 +416,25 @@ export interface TranscriptStore {
 
   /**
    * The scheduled skills' results in the conversation that no turn has shown,
-   * or that the turn of user row `turnRowId` has: the newest
-   * `SKILL_RESULTS_SHOWN`, and how many are older. One still being
-   * sent waits for a later turn, which knows how the send ended. A private
-   * profile's result is for a turn of that profile alone: the conversation can
-   * change its profile while a turn of another is prepared.
+   * or that the turn of user row `turnRowId` has, oldest first, each with the
+   * profile its run acted for: who may be told is the caller's to decide. One
+   * still being sent waits for a later turn, which knows how the send ended.
    */
   listUnshownSkillResults(
     tx: Transaction,
-    params: { conversationId: string; turnRowId: string; profileId: string },
-  ): Promise<UnshownSkillResults>;
+    params: { conversationId: string; turnRowId: string },
+  ): Promise<ReadonlyArray<UnshownSkillResult>>;
+
+  /** These results, oldest first. */
+  getSkillResults(tx: Transaction, ids: ReadonlyArray<string>): Promise<ReadonlyArray<SkillResult>>;
 
   /**
-   * Record that the turn of user row `messageId` shows these results, oldest
-   * first, and with `older` that it counts every one before them that
-   * `listUnshownSkillResults` lists; one another turn has stays its.
+   * Record that the turn of user row `messageId` shows or counts these
+   * results; one another turn has stays its.
    */
   markSkillResultsShown(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      profileId: string;
-      messageId: string;
-      ids: ReadonlyArray<string>;
-      older: boolean;
-    },
+    params: { messageId: string; ids: ReadonlyArray<string> },
   ): Promise<void>;
 
   /** Every scheduled skill's result in the conversation, oldest first. */
@@ -994,13 +990,38 @@ export class DrizzleTranscriptStore implements TranscriptStore {
 
   async listUnshownSkillResults(
     tx: Transaction,
-    params: { conversationId: string; turnRowId: string; profileId: string },
-  ): Promise<UnshownSkillResults> {
-    const { conversationId, turnRowId, profileId } = params;
-    const listed = and(
-      settledResultFor(tx, { conversationId, profileId }),
-      or(isNull(skillRunMessages.shownMessageId), eq(skillRunMessages.shownMessageId, turnRowId)),
-    );
+    { conversationId, turnRowId }: { conversationId: string; turnRowId: string },
+  ): Promise<ReadonlyArray<UnshownSkillResult>> {
+    return tx
+      .select({
+        id: skillRunMessages.id,
+        ranAs: {
+          id: profiles.id,
+          userId: profiles.userId,
+          profileClass: profiles.profileClass,
+          private: profiles.private,
+        },
+      })
+      .from(skillRunMessages)
+      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
+      .innerJoin(profiles, eq(profiles.id, skillRuns.runAsProfileId))
+      .where(
+        and(
+          eq(skillRunMessages.conversationId, conversationId),
+          inArray(skillRunMessages.status, ["sent", "failed"]),
+          or(
+            isNull(skillRunMessages.shownMessageId),
+            eq(skillRunMessages.shownMessageId, turnRowId),
+          ),
+        ),
+      )
+      .orderBy(asc(skillRunMessages.id));
+  }
+
+  async getSkillResults(
+    tx: Transaction,
+    ids: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<SkillResult>> {
     const rows = await tx
       .select({
         id: skillRunMessages.id,
@@ -1012,47 +1033,29 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .from(skillRunMessages)
       .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
       .innerJoin(skills, eq(skills.id, skillRuns.skillId))
-      .where(listed)
-      .orderBy(desc(skillRunMessages.id))
-      .limit(SKILL_RESULTS_SHOWN);
-    const total =
-      rows.length < SKILL_RESULTS_SHOWN ? rows.length : await tx.$count(skillRunMessages, listed);
-    return {
-      conversationId,
-      profileId,
-      latest: rows.reverse().map(({ status, text, ...row }) => ({
-        ...row,
-        text: placedText(row.id, text),
-        delivered: status === "sent",
-      })),
-      older: total - rows.length,
-    };
+      .where(inArray(skillRunMessages.id, [...ids]))
+      .orderBy(asc(skillRunMessages.id));
+    return rows.map(({ status, text, ...row }) => ({
+      ...row,
+      text: placedText(row.id, text),
+      delivered: status === "sent",
+    }));
   }
 
   async markSkillResultsShown(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      profileId: string;
-      messageId: string;
-      ids: ReadonlyArray<string>;
-      older: boolean;
-    },
+    { messageId, ids }: { messageId: string; ids: ReadonlyArray<string> },
   ): Promise<void> {
-    const [first] = params.ids;
-    // The shown ones by id alone: their profile may have turned private since they were read.
-    const shown = and(
-      inArray(skillRunMessages.id, [...params.ids]),
-      inArray(skillRunMessages.status, ["sent", "failed"]),
-    );
-    const told =
-      params.older && first !== undefined
-        ? or(shown, and(lt(skillRunMessages.id, first), settledResultFor(tx, params)))
-        : shown;
     await tx
       .update(skillRunMessages)
-      .set({ shownMessageId: params.messageId })
-      .where(and(told, isNull(skillRunMessages.shownMessageId)));
+      .set({ shownMessageId: messageId })
+      .where(
+        and(
+          inArray(skillRunMessages.id, [...ids]),
+          inArray(skillRunMessages.status, ["sent", "failed"]),
+          isNull(skillRunMessages.shownMessageId),
+        ),
+      );
   }
 
   async listSkillResults(
@@ -1128,28 +1131,6 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .limit(1);
     return rows[0];
   }
-}
-
-/**
- * A scheduled skill's result in the conversation whose send has ended and that
- * a turn of the profile may be told of: a private profile's, its own alone.
- */
-function settledResultFor(
-  tx: Transaction,
-  { conversationId, profileId }: { conversationId: string; profileId: string },
-) {
-  return and(
-    eq(skillRunMessages.conversationId, conversationId),
-    inArray(skillRunMessages.status, ["sent", "failed"]),
-    inArray(
-      skillRunMessages.runId,
-      tx
-        .select({ id: skillRuns.id })
-        .from(skillRuns)
-        .innerJoin(profiles, eq(profiles.id, skillRuns.runAsProfileId))
-        .where(or(eq(profiles.id, profileId), eq(profiles.private, false))),
-    ),
-  );
 }
 
 /** The text of a result that is in a conversation (`chk_skill_run_messages_placed`). */
