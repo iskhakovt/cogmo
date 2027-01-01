@@ -1,27 +1,29 @@
 /**
  * Assemble the scoped `Service` one agent turn's tools run against. Shared by
  * `handle-message` and the pipeline stage turn so the memory filter, the
- * core-memory scope and pending-memory staging have one definition; each
- * caller decides which optional namespaces (coding, skills, scheduling,
- * pipelines) its turn exposes.
+ * core-memory scope and pending-memory staging have one definition. The
+ * namespaces other features provide come from `TurnServiceArgs.features`.
  */
 
 import { ok } from "neverthrow";
 import * as R from "remeda";
 import type { Transaction, Transactor } from "../db/index.js";
 import type { MemoryProvider } from "../memory/provider.js";
-import type { SkillsService } from "../skills/skills-service.js";
-import type { CodingService } from "./coding/service.js";
 import { createCoreMemoryNamespace } from "./core-memory/core-memory-namespace.js";
 import type { CoreMemoryScope } from "./core-memory/scope.js";
 import type { FileWorkspace } from "./files.js";
 import { type ClassPolicy, type MemoryReader, mayBeShown } from "./memory-access.js";
 import { commonOrigin, type MemoryOrigin, speakerOrigin } from "./memory-tags.js";
-import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import { withoutSharedWrites } from "./profile/without-shared-writes.js";
-import type { SchedulingService, SchedulingServiceDeps } from "./scheduling/scheduling-service.js";
-import { createService, type Service, type StageRetainOptions } from "./service.js";
+import {
+  createService,
+  type FeatureServices,
+  type Service,
+  type StageRetainOptions,
+} from "./service.js";
 import type { AgentStore, PendingMemoryOrigin, Profile } from "./store/index.js";
+import type { TurnBatchSource } from "./store/turns.js";
+import type { ToolRegistry } from "./tools.js";
 
 export interface TurnServiceDeps {
   runInTx: Transactor;
@@ -46,7 +48,31 @@ export interface TurnServiceDeps {
  */
 export type RetainWriter = (write: (tx: Transaction) => Promise<void>) => Promise<void>;
 
-export type SchedulingAccess = Pick<SchedulingServiceDeps, "spokenOrigin" | "mayBeShown">;
+/** Whose words a turn holds, and what it may be shown. */
+export interface TurnAccess {
+  /** The origin of a row written now in the turn's words. */
+  spokenOrigin: (tx: Transaction) => Promise<MemoryOrigin>;
+  /** Whether words of an origin may be shown to the turn. */
+  mayBeShown: (origin: MemoryOrigin) => boolean;
+}
+
+/** What a feature scopes its service by: the turn whose tool call it serves. */
+export interface FeatureTurn extends TurnAccess {
+  conversationId: string;
+  userId: string;
+  profileId: string;
+  profile: Profile | undefined;
+  batchSource: TurnBatchSource;
+  /** The turn snapshot's model. */
+  model: string;
+  /** The turn's frozen tools. */
+  tools: ToolRegistry;
+  /** The tools as their sources offer them now. */
+  liveTools: ToolRegistry;
+}
+
+/** The features' services for one turn; boot lists the features. */
+export type FeatureServicesFor = (turn: FeatureTurn) => FeatureServices;
 
 export interface TurnServiceArgs {
   /**
@@ -61,11 +87,8 @@ export interface TurnServiceArgs {
   userMessageId: string | null;
   /** The turn's frozen core-memory scope (`loadCoreMemoryScope`). */
   coreMemoryScope: CoreMemoryScope;
-  coding: CodingService | undefined;
-  skills: SkillsService | undefined;
-  /** Made with whose words the turn holds and what it may be shown. */
-  scheduling: ((access: SchedulingAccess) => SchedulingService) | undefined;
-  pipelines: PipelinesService | undefined;
+  /** The features' namespaces; absent where no tool runs on them. */
+  features?: (access: TurnAccess) => FeatureServices;
   /** Where `memory.stageRetain` writes its row. */
   retainWriter: RetainWriter;
 }
@@ -100,13 +123,10 @@ export async function buildTurnService(
       });
       return ok(undefined);
     },
-    args.coding,
-    args.skills,
-    args.scheduling?.({
+    args.features?.({
       spokenOrigin: (tx) => stagedOrigin(deps, tx, args),
       mayBeShown: (origin) => readers.every((reader) => mayBeShown(reader, origin, classes)),
     }),
-    args.pipelines,
   );
   return profile?.private === true ? withoutSharedWrites(service) : service;
 }

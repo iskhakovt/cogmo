@@ -456,10 +456,8 @@ describe("SchedulingService — a task made under a restricted class", () => {
         profile: await tx((trx) => store.getProfile(trx, profileId)),
         userMessageId: null,
         coreMemoryScope: { kind: "unclassed" },
-        coding: undefined,
-        skills: undefined,
-        scheduling: (access) =>
-          createSchedulingService({
+        features: (access) => ({
+          scheduling: createSchedulingService({
             runInTx: tx,
             agentStore: store,
             userId,
@@ -468,7 +466,7 @@ describe("SchedulingService — a task made under a restricted class", () => {
             ...access,
             defaultTimezone: "UTC",
           }),
-        pipelines: undefined,
+        }),
         retainWriter: tx,
       },
     );

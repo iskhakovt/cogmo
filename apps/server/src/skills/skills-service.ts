@@ -40,8 +40,8 @@ export type RequestDraft = (
 
 /**
  * Conversation-scoped — `conversationId` is required so the outcome message
- * reaches the originating chat. Construct one per conversation turn (see
- * `agent/handle-message/chat-turn-service.ts`); the CLI calls
+ * reaches the originating chat. Construct one per tool call (see
+ * `boot/feature-services.ts`); the CLI calls
  * `runner.register` directly and skips this layer.
  */
 export interface SkillsServiceDeps {

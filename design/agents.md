@@ -12,6 +12,8 @@ Tools reach the user's data and Cogmo's own subsystems through a **`Service`** (
 
 **This is the ACL boundary for that data.** `buildTurnService` (`src/agent/turn-service.ts`) builds it per tool call, scoped to the turn's user and profile, so a tool can't choose whose data it reads. It calls `createService`, which fixes the user's bank and adds the profile's memory scope to every recall and reflect as a `tag_groups` filter. Writes aren't scoped: the Observer tags them when it drains. A private profile's `Service` is then wrapped by `withoutSharedWrites`.
 
+The turn makes `memory`, `files` and `coreMemory` itself. The other namespaces come from one function boot hands it, `featureServices(turn)` (`src/boot/feature-services.ts`), which gets the turn's conversation, user, profile, source, model and tools. The turn imports none of those features, and each decides from the turn what it gives: `turnPipelines` gives a pipeline stage's turn nothing.
+
 **What a tool may hold beside it.** Some tools hold a dependency injected when the catalog is built, and restricting `Service` doesn't restrict them. The rule for such a dependency:
 
 - **A stateless external provider** may be injected as it is, with its own credential: `web_search`'s and `generate_image`'s.

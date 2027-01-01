@@ -8,7 +8,6 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import { normalizeImage, screenImage } from "../agent/attachments/normalize-image.js";
 import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs, builtInTools } from "../agent/built-ins.js";
-import type { CodingService } from "../agent/coding/service.js";
 import { compactConversation } from "../agent/conversation/compact-conversation.js";
 import { createCooldownLapseWakeActivities } from "../agent/cooldown-lapse-wake.js";
 import { createDocumentTools } from "../agent/document-tools.js";
@@ -40,19 +39,14 @@ import { env } from "../env.js";
 import type { RecallCheck } from "../liveness/recall-check.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
-import { type RequestDraftArgs, requestDraft } from "../skills/draft/request-draft.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { skillTools } from "../skills/skill-tool-builder.js";
 import { activityGroups } from "../temporal/activity-groups.js";
 import type { TemporalConnection } from "../temporal/client.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
-import type { OwedEventRelay } from "../temporal/owed/relay.js";
-import { adapterModules } from "../transport/adapters/index.js";
-import type { ChannelActions } from "../transport/channel-actions.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
-import { postPipelineActivation } from "../transport/post-pipeline-activation.js";
-import type { IsSomeoneThere } from "../transport/someone-there.js";
 import { createDbVoiceResolver } from "../voice/resolver.js";
+import { createFeatureServices, type FeatureServicesWiring } from "./feature-services.js";
 import type { BootstrapOptions, CoreDeps } from "./stages.js";
 import type { SessionTiming } from "./transport.js";
 
@@ -121,21 +115,14 @@ export function createConversationTriggers(
   return { reflectionTrigger, compactionTrigger };
 }
 
-export interface AgentFunctionWiring {
-  publisher: EventPublisher;
+export interface AgentFunctionWiring extends FeatureServicesWiring {
   agentTools: AgentTools;
   timing: SessionTiming;
   deliveryRouter: DeliveryRouter;
-  channelActions: ChannelActions;
-  isSomeoneThere: IsSomeoneThere;
-  codingServiceFactory: (conversationId: string) => CodingService;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
-  owedRelay: Pick<OwedEventRelay, "wake">;
   /** Watches the turns' recalls, and says when auto-recall isn't worth trying. */
   recall: Pick<RecallCheck, "available" | "observe">;
-  /** Whether a skill draft's coding task has a sandbox to run in. */
-  codingSandboxConfigured: boolean;
   /**
    * What the turn reconciler and the retention sweep ask about a row's owner
    * workflow, and what `resume-paused-turn` sends a turn's workflow its update through.
@@ -153,14 +140,11 @@ export function createAgentFunctions(
     agentTools,
     timing,
     deliveryRouter,
-    channelActions,
     isSomeoneThere,
-    codingServiceFactory,
     skillRunner,
     mcpRegistry,
     owedRelay,
     recall,
-    codingSandboxConfigured,
     temporal,
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
@@ -192,24 +176,6 @@ export function createAgentFunctions(
     fileWorkspace: core.fileWorkspace,
     attachmentReader: agentTools.attachmentReader,
     deliveryRouter,
-    codingServiceFactory,
-    skillRunner,
-    requestSkillDraft: (args: RequestDraftArgs) =>
-      requestDraft(
-        {
-          runInTx: core.runInTx,
-          draftStore: core.skillDraftStore,
-          codingStore: core.codingStore,
-          agentStore: core.agentStore,
-          transportStore: core.transportStore,
-          owedEvents: core.owedEventStore,
-          relay: owedRelay,
-          ownerUserId: core.user.id,
-          sandboxConfigured: codingSandboxConfigured,
-          userTimezone: env.USER_TIMEZONE,
-        },
-        args,
-      ),
     userTimezone: env.USER_TIMEZONE,
     // An unexplained divergence opens an epoch and is counted; tests throw
     // (design/prompt-caching.md → Head check).
@@ -259,19 +225,8 @@ export function createAgentFunctions(
       attachments: core.attachmentStore,
       images: { screen: screenImage, normalize: normalizeImage },
       voiceResolver,
-      pipelineStore: core.pipelineStore,
-      pipelineRunStore: core.pipelineRunStore,
+      featureServices: createFeatureServices(core, wiring),
       stageRuns: core.stageRunStore,
-      pipelineGateChannelTypes: new Set(
-        adapterModules
-          .filter((module) => module.pipelineGates === true)
-          .map((module) => module.channelType),
-      ),
-      postPipelineActivation: (args) =>
-        postPipelineActivation(
-          { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
-          args,
-        ),
       admitTurn: (args) =>
         admitTurn(
           {

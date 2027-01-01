@@ -14,8 +14,6 @@ import type {
 import { loadCoreMemoryScope } from "../core-memory/load-core-memory-scope.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
 import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "../live-tool-catalog.js";
-import type { StageTool } from "../pipeline/stage-tool-list.js";
-import { stageToolsOf } from "../pipeline/stage-tools.js";
 import type { PromptSource } from "../prompt.js";
 import type { AgentStore, Profile, VoiceMode } from "../store/index.js";
 import { NO_PROFILE_TOOLS } from "../tool-matchers.js";
@@ -58,8 +56,6 @@ export interface FrozenTurnInputs {
   /** The frozen tool table bound to the live handlers. */
   turnTools: ToolRegistry;
   toolDefs: ToolDefinition[];
-  /** The turn's tools a pipeline stage may use, by name. */
-  stageTools: ReadonlyArray<StageTool>;
   systemPromptDeps: SystemPromptDeps;
   systemPromptArgs: TurnSystemPromptArgs;
   loadedSystemPrompt: LoadedSystemPrompt;
@@ -153,7 +149,6 @@ export async function freezeTurnInputs(
     voiceMode,
     turnTools,
     toolDefs,
-    stageTools: stageToolsOf(turnTools, liveTools),
     systemPromptDeps,
     systemPromptArgs,
     loadedSystemPrompt,

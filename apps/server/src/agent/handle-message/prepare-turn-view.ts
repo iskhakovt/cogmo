@@ -1,16 +1,17 @@
 import type { Logger } from "pino";
+import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { RoutingContext } from "../../transport/delivery-router.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import type { InboundContent } from "../conversation/inbound-content.js";
-import type { Service } from "../service.js";
+import type { AgentStore } from "../store/index.js";
 import type { TurnBatchSource } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
 import type { PrefixViolationPolicy } from "../transcript-head.js";
 import { refusalsOf, turnAuthorityOf } from "../turn-authority.js";
+import { buildTurnService, type TurnServiceDeps } from "../turn-service.js";
 import type { AdmittedConversation, TurnSnapshot } from "./admit-turn.js";
 import { assembleTurnContext } from "./assemble-turn-context.js";
-import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
 import { checkTurnHead } from "./check-turn-head.js";
 import { type CompactedTurn, type CompactTurnDeps, compactTurn } from "./compact-turn.js";
 import { type FinalizedTurnContext, finalizeTurnContext } from "./finalize-turn-context.js";
@@ -25,7 +26,10 @@ import { renderTurnView, type TurnView } from "./render-turn-view.js";
 import { requestClass } from "./request-class.js";
 import { resolveTurnModel, type TurnModel } from "./resolve-turn-model.js";
 
-export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServiceDeps {
+export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, TurnServiceDeps {
+  agentStore: AgentStore;
+  resolveProvider: LlmProviderResolver;
+  userTimezone: string;
   attachmentReader: AttachmentReader;
   /** Whether auto-recall is worth trying; false while recall is known to be down. */
   recallAvailable: () => boolean;
@@ -55,7 +59,6 @@ export interface PrepareTurnViewArgs {
 
 export interface PreparedTurnView {
   frozen: FrozenTurnInputs;
-  service: Service;
   turnModel: TurnModel;
   /** The loaded history as sent, before compaction. */
   view: TurnView;
@@ -94,15 +97,12 @@ export async function prepareTurnView(
   const { profile, coreMemoryScope, loadedSystemPrompt } = frozen;
   const authority = refusalsOf(turnAuthorityOf(args), frozen.turnTools);
 
-  const service = await buildChatTurnService(deps, {
-    batchSource: args.batchSource,
+  // Recalls under the filter the turn's tools read memory through.
+  const service = await buildTurnService(deps, {
     conversationId,
     userId,
-    profileId,
     profile,
     coreMemoryScope,
-    model: snapshot.model,
-    stageTools: frozen.stageTools,
     userMessageId: transcript.turn.id,
     retainWriter: deps.runInTx,
   });
@@ -190,7 +190,7 @@ export async function prepareTurnView(
       turnLogger,
     });
 
-  return { frozen, service, turnModel, view, compacted, finalize };
+  return { frozen, turnModel, view, compacted, finalize };
 }
 
 /** A stored row's size in characters, as the compaction estimate reads new content. */
