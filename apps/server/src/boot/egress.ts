@@ -92,6 +92,7 @@ type EgressCore = Pick<
   | "serveStore"
   | "skillEgressKey"
   | "skillEgressStore"
+  | "skillStore"
 >;
 
 /**
@@ -140,7 +141,10 @@ export async function createSkillEgress(
       const loadPolicy = skillEgressLoader(repo);
       const calls = new EgressCalls(MAX_CALLS);
       const admit = (subject: EgressSubject) =>
-        admitEgress({ runInTx, store, loadPolicy }, subject);
+        admitEgress(
+          { runInTx, runs: core.skillStore, registerSessions: store, loadPolicy },
+          subject,
+        );
       const { url, connection } = connectionTarget(env.DATABASE_URL);
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.

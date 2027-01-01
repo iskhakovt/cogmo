@@ -1,0 +1,1 @@
+**The store of skill runs says whether a run may use the network.** The query moved there from the egress proxy's store, which no longer reads runs or skills. It is still asked on every request, with the same answers.
