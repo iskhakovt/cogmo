@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { NON_FAST_FORWARD_AT_APPROVE } from "../../skills/deploy/approve.js";
+import type { DeployOutcome } from "../../skills/deploy/load-deploy-outcome.js";
 import type { RolledBack } from "../../skills/deploy/rollback-deploy.js";
 import type { SkillDeployOrigin, SkillRunner, SkillsMirrorView } from "../../skills/runner.js";
 import type { SkillDraftStore } from "../../skills/store/drafts.js";
@@ -41,7 +42,9 @@ export interface SkillsNamespace {
    * `runner.approveDeploy`, which advances main and flips the row live. An
    * unknown id is `skill_deploy_not_found`; a row already resolved is
    * `skill_deploy_not_pending` with its status; any other rejection is
-   * `skill_deploy_register_failed` with the runner's reason. The tapper is
+   * `skill_deploy_register_failed` with the runner's reason. A deploy the
+   * channel can't show whole, by `showsWhole`, is `skill_deploy_too_long`.
+   * The tapper is
    * the approver; the conversation in `platformAddress`, the chat the tap
    * came from, is the approval's origin.
    */
@@ -49,6 +52,7 @@ export interface SkillsNamespace {
     pendingId: string,
     tapperPlatformHandle: string,
     platformAddress: string,
+    showsWhole: (outcome: DeployOutcome) => boolean,
   ): Promise<Result<{ pendingId: string; skillName: string; gitSha: string }, TransportError>>;
   /**
    * Deny a pending-approval deploy. Resolves the row to `denied`; the
@@ -137,7 +141,7 @@ export function createSkills(
 ): SkillsNamespace {
   const { channelId, runInTx, transportStore, agentStore, skillRunner, skillStore, relay } = deps;
   return {
-    async approveDeploy(pendingId, tapperPlatformHandle, platformAddress) {
+    async approveDeploy(pendingId, tapperPlatformHandle, platformAddress, showsWhole) {
       if (!skillRunner || !skillStore) return err({ code: "skills_disabled" as const });
       const origin = await resolveSkillsActor(tapperPlatformHandle, platformAddress);
       if (!origin) return err({ code: "identity_rejected" as const });
@@ -152,6 +156,18 @@ export function createSkills(
           code: "skill_deploy_not_pending" as const,
           pendingId,
           status: deploy.status,
+        });
+      }
+
+      // What the deploy's message shows. Null for one resolved since, which the runner refuses.
+      const outcome = await skillRunner.loadDeployOutcome(pendingId);
+      if (outcome !== null && !showsWhole(outcome)) {
+        const { skillName, gitSha } = outcome;
+        return err({
+          code: "skill_deploy_too_long" as const,
+          deployId: pendingId,
+          skillName,
+          gitSha,
         });
       }
 

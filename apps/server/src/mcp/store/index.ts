@@ -101,6 +101,12 @@ export interface McpStore {
   /** The pin of a server's tool. */
   getToolPin(tx: Transaction, serverId: string, toolName: string): Promise<McpToolPin | undefined>;
 
+  /** The pin `pinId`, and the name of its server. */
+  getToolPinById(
+    tx: Transaction,
+    pinId: string,
+  ): Promise<{ serverName: string; pin: McpToolPin } | undefined>;
+
   /**
    * Approve the tool's definition whose hash starts with `revision`. Any other
    * is left as it is: the owner approved what they were shown.
@@ -329,6 +335,18 @@ export class DrizzleMcpStore implements McpStore {
       .from(mcpServerTools)
       .where(and(eq(mcpServerTools.serverId, serverId), eq(mcpServerTools.toolName, toolName)));
     return rows.map(rowToToolPin)[0];
+  }
+
+  async getToolPinById(
+    tx: Transaction,
+    pinId: string,
+  ): Promise<{ serverName: string; pin: McpToolPin } | undefined> {
+    const rows = await tx
+      .select({ serverName: mcpServers.name, pin: mcpServerTools })
+      .from(mcpServerTools)
+      .innerJoin(mcpServers, eq(mcpServers.id, mcpServerTools.serverId))
+      .where(eq(mcpServerTools.id, pinId));
+    return rows.map(({ serverName, pin }) => ({ serverName, pin: rowToToolPin(pin) }))[0];
   }
 
   async approveTool(

@@ -5,7 +5,7 @@ import { parseMcpToolTap } from "../../../../mcp/tool-keyboard.js";
 import { expectDefined } from "../../../../test/assertions.js";
 import { mkCtx, transportWith } from "../../../../test/telegram/command-fixtures.js";
 import type { TransportError } from "../../../transport-error.js";
-import { handleMcp } from "./mcp.js";
+import { handleMcp, showsToolChangeWhole } from "./mcp.js";
 
 describe("handleMcp", () => {
   function mcpServerStatus(overrides: {
@@ -186,10 +186,11 @@ describe("handleMcp", () => {
 
   it("approve <name> <tool> approves the definition it read", async () => {
     const { approve, reply } = await approveTool(ok(pinned({})));
-    expect(approve).toHaveBeenCalledWith("1", {
-      pinId: pinned({}).id,
-      revision: pinned({}).schemaHash,
-    });
+    expect(approve).toHaveBeenCalledWith(
+      "1",
+      { pinId: pinned({}).id, revision: pinned({}).schemaHash },
+      showsToolChangeWhole,
+    );
     expect(reply).toHaveBeenCalledWith(expect.stringMatching(/Tool "github\.create_pr" approved/));
   });
 
@@ -224,6 +225,25 @@ describe("handleMcp", () => {
     expect(sent.length).toBeGreaterThan(1);
     expect(sent.every((text) => text.length <= 4096)).toBe(true);
     expect(sent.join("")).toContain("_119");
+  });
+
+  it.each([
+    ["an unapproved tool", null, true],
+    ["a change of five messages", "x".repeat(15_000), true],
+    ["a change of more", "x".repeat(50_000), false],
+  ])("offers and allows the same: %s", async (_what, description, whole) => {
+    const tool = pinned(
+      description === null
+        ? {}
+        : {
+            schemaSnapshot: { description, inputSchema: {} },
+            approvedSnapshot: { description: "short", inputSchema: {} },
+          },
+    );
+    expect(showsToolChangeWhole("github", tool)).toBe(whole);
+    if (description === null) return;
+    const { reply } = await approveTool(ok(tool));
+    expect(reply.mock.calls.some(([, options]) => options !== undefined)).toBe(whole);
   });
 
   it("shows a long change whole, with the button under its last part", async () => {

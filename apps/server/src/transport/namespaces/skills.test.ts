@@ -20,7 +20,7 @@ import type {
 import type { SkillDraftRow, SkillDraftStore } from "../../skills/store/drafts.js";
 import type { SkillDeployRow, SkillRow, SkillStore } from "../../skills/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
-import { liveRegisterResult } from "../../test/skills-fixtures.js";
+import { deployFactsFixture, liveRegisterResult } from "../../test/skills-fixtures.js";
 import type { ActiveSession, TransportStore } from "../store/index.js";
 import { createSkills } from "./skills.js";
 
@@ -69,6 +69,9 @@ function conversationOf(userId: string, profileId: string) {
     voiceMode: null,
   };
 }
+
+/** A chat that shows every deploy whole. */
+const shownWhole = () => true;
 
 function makeSkills(opts: {
   runner?: SkillRunner;
@@ -443,7 +446,7 @@ describe("Transport.skills.approveDeploy", () => {
     store.getDeployById.mockResolvedValue(makeDeployRow());
     const skills = makeSkills({ runner, store });
 
-    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     expect(result._unsafeUnwrap()).toEqual({
       pendingId: PENDING_ID,
@@ -461,6 +464,41 @@ describe("Transport.skills.approveDeploy", () => {
         conversation: null,
       },
     });
+  });
+
+  it("approves nothing its chat could not show whole, and names the deploy to read instead", async () => {
+    const outcome = {
+      status: "pending_approval",
+      skillId: SKILL_ID,
+      deployId: PENDING_ID,
+      skillName: "echo",
+      riskTier: "approve",
+      gitSha: "abcdef0abcdef0abcdef0abcdef0abcdef0abcd0",
+      facts: deployFactsFixture({ description: "Says it back." }),
+    } as const;
+    const runner = mock<SkillRunner>();
+    runner.loadDeployOutcome.mockResolvedValue(outcome);
+    runner.approveDeploy.mockResolvedValue(liveRegisterResult({ riskTier: "approve" }));
+    const store = mock<SkillStore>();
+    store.getDeployById.mockResolvedValue(makeDeployRow());
+    const showsWhole = vi.fn().mockReturnValue(false);
+
+    const result = await makeSkills({ runner, store }).approveDeploy(
+      PENDING_ID,
+      KNOWN_HANDLE,
+      CHAT,
+      showsWhole,
+    );
+
+    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr()).toEqual({
+      code: "skill_deploy_too_long",
+      deployId: PENDING_ID,
+      skillName: "echo",
+      gitSha: outcome.gitSha,
+    });
+    expect(showsWhole).toHaveBeenCalledExactlyOnceWith(outcome);
+    expect(runner.approveDeploy).not.toHaveBeenCalled();
   });
 
   it("passes the conversation of the chat the tap came from as the approval's origin", async () => {
@@ -486,7 +524,7 @@ describe("Transport.skills.approveDeploy", () => {
     });
     const skills = makeSkills({ runner, store, transportStore, agentStore });
 
-    await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     expect(runner.approveDeploy).toHaveBeenCalledWith({
       pendingId: PENDING_ID,
@@ -500,7 +538,7 @@ describe("Transport.skills.approveDeploy", () => {
 
   it("returns skills_disabled when runner/store are unwired", async () => {
     const skills = makeSkills({});
-    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
     expect(result._unsafeUnwrapErr()).toEqual({ code: "skills_disabled" });
   });
 
@@ -509,7 +547,7 @@ describe("Transport.skills.approveDeploy", () => {
     const store = mock<SkillStore>();
     const skills = makeSkills({ runner, store });
 
-    const result = await skills.approveDeploy(PENDING_ID, UNKNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, UNKNOWN_HANDLE, CHAT, shownWhole);
 
     expect(result._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
     expect(store.getDeployById).not.toHaveBeenCalled();
@@ -522,7 +560,7 @@ describe("Transport.skills.approveDeploy", () => {
     store.getDeployById.mockResolvedValue(undefined);
     const skills = makeSkills({ runner, store });
 
-    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     expect(result._unsafeUnwrapErr()).toEqual({
       code: "skill_deploy_not_found",
@@ -537,7 +575,7 @@ describe("Transport.skills.approveDeploy", () => {
     store.getDeployById.mockResolvedValue(makeDeployRow({ status: "live" }));
     const skills = makeSkills({ runner, store });
 
-    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     expect(result._unsafeUnwrapErr()).toEqual({
       code: "skill_deploy_not_pending",
@@ -568,7 +606,7 @@ describe("Transport.skills.approveDeploy", () => {
     store.getDeployById.mockResolvedValue(makeDeployRow());
     const skills = makeSkills({ runner, store });
 
-    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     expect(result._unsafeUnwrapErr()).toEqual(expected);
   });
@@ -590,7 +628,7 @@ describe("Transport.skills.approveDeploy", () => {
     store.getDeployById.mockResolvedValue(makeDeployRow());
     const skills = makeSkills({ runner, store });
 
-    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     expect(result._unsafeUnwrapErr()).toEqual({
       code: "skill_deploy_register_failed",
@@ -614,7 +652,7 @@ describe("Transport.skills.approveDeploy", () => {
     store.getDeployById.mockResolvedValue(makeDeployRow());
     const skills = makeSkills({ runner, store });
 
-    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const result = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     const e = result._unsafeUnwrapErr();
     expect(e.code).toBe("skill_deploy_register_failed");
@@ -634,7 +672,9 @@ describe("a deploy a skill draft waits on", () => {
     const wake = vi.fn(async () => {});
     const skills = makeSkills({ runner, store, draftOf: "echo", wake });
 
-    expect((await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT)).isOk()).toBe(true);
+    expect((await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole)).isOk()).toBe(
+      true,
+    );
     expect(wake).toHaveBeenCalledTimes(1);
     expect((await skills.denyDeploy(PENDING_ID, KNOWN_HANDLE))._unsafeUnwrap()).toEqual({
       pendingId: PENDING_ID,
@@ -659,7 +699,7 @@ describe("a deploy a skill draft waits on", () => {
     store.getDeployById.mockResolvedValue(makeDeployRow());
     const skills = makeSkills({ runner, store, ...(draftOf !== undefined && { draftOf }) });
 
-    const refused = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+    const refused = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT, shownWhole);
 
     expect(refused._unsafeUnwrapErr()).toEqual({
       code: "skill_deploy_register_failed",
