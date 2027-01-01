@@ -1,78 +1,115 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
-import { PrivateExport } from "micro-key-producer/ssh.js";
-import { describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { createPublicKey, type webcrypto } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { expectDefined } from "../test/assertions.js";
 import { generateSshKeyPair, type SshKeyPair } from "./ssh-keygen.js";
 
-/**
- * Decode the OpenSSH-armored private-key block back into raw ed25519 bytes.
- *
- * `getKeys()` only hands us strings; pair-validity tests need the underlying
- * 32-byte secret seed and 32-byte public key. `PrivateExport` is the same
- * coder `micro-key-producer` uses internally to produce the armored text, so
- * decoding round-trips us back to the wire-format struct.
- */
-function extractRawKeyBytes(pair: SshKeyPair): { secretKey: Uint8Array; publicKey: Uint8Array } {
-  const decoded = PrivateExport.decode(pair.privateKey);
-  const entry = decoded.keys[0];
-  if (entry === undefined) {
-    throw new Error("PrivateExport produced no key entries");
-  }
-  // `privKey` in the OpenSSH wire format is a 64-byte concatenation
-  // [seed (32) || publicKey (32)]. ed25519 in @noble/curves takes the seed.
-  const seed = entry.privKey.privKey.slice(0, 32);
-  const publicKey = entry.pubKey.pubKey;
-  return { secretKey: seed, publicKey };
+const execFileP = promisify(execFile);
+const sshKeygen = async (...args: string[]) => (await execFileP("ssh-keygen", args)).stdout.trim();
+
+const blobOf = (pair: SshKeyPair) =>
+  Buffer.from(expectDefined(pair.publicKey.split(" ")[1], "the blob"), "base64");
+
+/** The length-prefixed fields of an SSH wire-format value. */
+function fields(bytes: Buffer): Buffer[] {
+  if (bytes.length === 0) return [];
+  const end = 4 + bytes.readUInt32BE(0);
+  return [bytes.subarray(4, end), ...fields(bytes.subarray(end))];
 }
 
+let dir: string;
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), "cogmo-ssh-keygen-"));
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
 describe("generateSshKeyPair", () => {
-  it("returns a complete OpenSSH-formatted keypair", () => {
-    const pair = generateSshKeyPair("cogmo-bot");
-    expect(pair.privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----")).toBe(true);
-    expect(pair.privateKey.trimEnd().endsWith("-----END OPENSSH PRIVATE KEY-----")).toBe(true);
-    expect(pair.publicKey.startsWith("ssh-ed25519 ")).toBe(true);
-    expect(pair.fingerprint.startsWith("SHA256:")).toBe(true);
+  it.each([
+    { type: "ecdsa-p384", name: "ecdsa-sha2-nistp384", reads: /^384 .*\(ECDSA\)$/ },
+    { type: "ecdsa-p521", name: "ecdsa-sha2-nistp521", reads: /^521 .*\(ECDSA\)$/ },
+    { type: "rsa-4096", name: "ssh-rsa", reads: /^4096 .*\(RSA\)$/ },
+  ] as const)("makes a $type key the real ssh-keygen reads", async ({ type, name, reads }) => {
+    const pair = generateSshKeyPair(type, "cogmo-bot@host");
+    const path = join(dir, type);
+    writeFileSync(path, pair.privateKey, { mode: 0o600 });
+    writeFileSync(`${path}.pub`, `${pair.publicKey}\n`);
+
+    expect(pair.publicKey.split(" ")).toEqual([name, expect.any(String), "cogmo-bot@host"]);
+    const listed = await sshKeygen("-l", "-f", `${path}.pub`);
+    expect(listed).toMatch(reads);
+    expect(listed.split(" ")[1]).toBe(pair.fingerprint);
+    // The private half alone yields the same public key.
+    expect((await sshKeygen("-y", "-f", path)).split(" ").slice(0, 2)).toEqual(
+      pair.publicKey.split(" ").slice(0, 2),
+    );
   });
 
-  it("renders the supplied comment on the public-key line", () => {
-    const pair = generateSshKeyPair("cogmo-bot@host");
-    expect(pair.publicKey.endsWith(" cogmo-bot@host")).toBe(true);
+  // The container suite gives one to an OpenSSH that knows the type
+  // (`verify-sessions.container.integration.test.ts`); a host's may not.
+  it("lays a mldsa44-ed25519 key out as the composite-signature draft says", () => {
+    const pair = generateSshKeyPair("mldsa44-ed25519", "cogmo-bot@host");
+    const file = Buffer.from(pair.privateKey.replace(/-----.*-----|\n/g, ""), "base64");
+    const magic = "openssh-key-v1\0";
+    expect(file.subarray(0, magic.length).toString()).toBe(magic);
+    // cipher, kdf, kdf options, then the key count.
+    const unencrypted = Buffer.from("\0\0\0\x04none\0\0\0\x04none\0\0\0\0\0\0\0\x01", "latin1");
+    const keysAt = magic.length + unencrypted.length;
+    expect(file.subarray(magic.length, keysAt)).toEqual(unencrypted);
+    const [blob, secret] = fields(file.subarray(keysAt));
+
+    expect(blob).toEqual(blobOf(pair));
+    const [name, publicKeys] = fields(blobOf(pair));
+    expect(name?.toString()).toBe("ssh-mldsa44-ed25519");
+    expect(publicKeys).toHaveLength(1312 + 32);
+
+    const body = expectDefined(secret, "the private section");
+    expect(body.length % 8).toBe(0);
+    expect(body.subarray(0, 4)).toEqual(body.subarray(4, 8));
+    const privateAt = 8 + blobOf(pair).length;
+    expect(body.subarray(8, privateAt)).toEqual(blobOf(pair));
+    expect(body.readUInt32BE(privateAt)).toBe(64);
+    const seeds = body.subarray(privateAt + 4, privateAt + 68);
+
+    const publicOf = (jwk: webcrypto.JsonWebKey & { pub?: string; priv?: string }) =>
+      createPublicKey({ key: jwk, format: "jwk" }).export({ format: "raw-public" });
+    const keys = expectDefined(publicKeys, "the public keys");
+    const b64 = (bytes: Buffer) => bytes.toString("base64url");
+    const mldsa = {
+      kty: "AKP",
+      alg: "ML-DSA-44",
+      pub: b64(keys.subarray(0, 1312)),
+      priv: b64(seeds.subarray(0, 32)),
+    };
+    const ed25519 = {
+      kty: "OKP",
+      crv: "Ed25519",
+      x: b64(keys.subarray(1312)),
+      d: b64(seeds.subarray(32)),
+    };
+    expect(publicOf(mldsa)).toEqual(keys.subarray(0, 1312));
+    expect(publicOf(ed25519)).toEqual(keys.subarray(1312));
   });
 
-  it("produces a fresh keypair on each call (random seed)", () => {
-    const a = generateSshKeyPair("cogmo-bot");
-    const b = generateSshKeyPair("cogmo-bot");
+  // Every other private number has its top bit set, and OpenSSH refuses one
+  // without the zero byte ahead of it.
+  it("encodes every private number as OpenSSH reads it", async () => {
+    for (const i of Array.from({ length: 8 }).keys()) {
+      const pair = generateSshKeyPair("ecdsa-p384", "c");
+      const path = join(dir, `number-${i}`);
+      writeFileSync(path, pair.privateKey, { mode: 0o600 });
+      expect((await sshKeygen("-y", "-f", path)).split(" ")[1]).toBe(pair.publicKey.split(" ")[1]);
+    }
+  });
+
+  it("makes a fresh key on each call", () => {
+    const a = generateSshKeyPair("ecdsa-p384", "c");
+    const b = generateSshKeyPair("ecdsa-p384", "c");
     expect(a.publicKey).not.toBe(b.publicKey);
     expect(a.privateKey).not.toBe(b.privateKey);
     expect(a.fingerprint).not.toBe(b.fingerprint);
-  });
-
-  it("emits a private/public pair that signs and verifies a message", () => {
-    const pair = generateSshKeyPair("cogmo-bot");
-    const { secretKey, publicKey } = extractRawKeyBytes(pair);
-
-    expect(secretKey).toHaveLength(32);
-    expect(publicKey).toHaveLength(32);
-    // The wire-format pubkey must match what ed25519 derives from the seed.
-    // A drift here would mean the OpenSSH armor is internally inconsistent.
-    expect(ed25519.getPublicKey(secretKey)).toEqual(publicKey);
-
-    const message = new TextEncoder().encode("cogmo-bot signing test");
-    const signature = ed25519.sign(message, secretKey);
-    expect(ed25519.verify(signature, message, publicKey)).toBe(true);
-  });
-
-  it("rejects a signature when verified against a different keypair's public key", () => {
-    const a = generateSshKeyPair("cogmo-bot");
-    const b = generateSshKeyPair("cogmo-bot");
-    const aBytes = extractRawKeyBytes(a);
-    const bBytes = extractRawKeyBytes(b);
-
-    const message = new TextEncoder().encode("cross-pair rejection");
-    const signatureFromA = ed25519.sign(message, aBytes.secretKey);
-
-    expect(ed25519.verify(signatureFromA, message, bBytes.publicKey)).toBe(false);
-    // Sanity: the signature still verifies under its own keypair's public key,
-    // so the rejection above is about pairing, not a malformed signature.
-    expect(ed25519.verify(signatureFromA, message, aBytes.publicKey)).toBe(true);
   });
 });

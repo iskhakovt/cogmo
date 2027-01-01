@@ -240,7 +240,7 @@ Each writer has its own label. The detail is masked (`redactSecretsInText`; a wr
 | `cli_exit_error` | a session ended with an error that no usage limit explains | the exit code, then the CLI's text, up to 500 characters |
 | `usage_limited` | the subscription's limit ended a session ([A usage limit](#a-usage-limit-confirmed)) | the reset, when credible, then the CLI's text |
 | `no_plan_produced` | a plan session ended cleanly without a plan | fixed |
-| `credentials_unavailable` | the Claude token, the GitHub identity or a parsable remote URL is missing, at the gate or when a later activity finds it gone | what the operator should do |
+| `credentials_unavailable` | the Claude token, the GitHub identity or a parsable remote URL is missing, at the gate or when a later activity finds it gone; or the task's image can't sign with the identity's key ([Signing key types](#signing-key-types)) | what the operator should do |
 | `stage_failed` | staging, the checkout or the copy failed | git's output |
 | `install_failed`, `install_unavailable` | the install command failed with no fix pass left or exited 78; it exited 75 with no wait left | the output's last 8,192 characters |
 | `verify_failed`, `verify_timed_out` | the suite failed with no fix pass left | the exit code and the output |
@@ -1113,9 +1113,23 @@ A task ends in a **ready-for-review PR**. Cogmo never merges and never pushes to
 
 ## Git Identity `[confirmed]`
 
-A fine-grained PAT and an Ed25519 SSH signing key on a dedicated bot GitHub account, stored encrypted as one secret, `github_identity:<name>` (`GitHubIdentitySchema`: `pat`, `sshPrivateKey`, `sshPublicKey`, `login`, `id`). A repo picks one through `coding_repos.identity_name`.
+A fine-grained PAT and an SSH signing key on a dedicated bot GitHub account, stored encrypted as one secret, `github_identity:<name>` (`GitHubIdentitySchema`: `pat`, `sshPrivateKey`, `sshPublicKey`, `login`, `id`). A repo picks one through `coding_repos.identity_name`.
 
-`cogmo setup` asks for the PAT (`COGMO_GITHUB_PAT` when non-interactive), checks it against GitHub's `/user`, generates the key and prints the public half, to be added to the account as a **signing key**, which is what makes commits show as verified. The private key never leaves the encrypted table except as below, and one can't be imported. Nothing scopes or expires the PAT: limit it to the registered repos and rotate it quarterly.
+`cogmo setup` asks for the PAT (`COGMO_GITHUB_PAT` when non-interactive), checks it against GitHub's `/user`, generates a key of the [type asked for](#signing-key-types) and prints the public half, to be added to the account as a **signing key**, which is what makes commits show as verified. The private key never leaves the encrypted table except as below, and one can't be imported. Nothing scopes or expires the PAT: limit it to the registered repos and rotate it quarterly.
+
+### Signing key types
+
+| `cogmo setup` | `COGMO_GITHUB_SIGNING_KEY_TYPE` | OpenSSH name | OpenSSH that signs with it |
+|-|-|-|-|
+| ECDSA P-384, the default | `ecdsa-p384` | `ecdsa-sha2-nistp384` | any that signs commits |
+| ECDSA P-521 | `ecdsa-p521` | `ecdsa-sha2-nistp521` | any |
+| RSA-4096 | `rsa-4096` | `ssh-rsa`, signing with `rsa-sha2-512` | any |
+| ML-DSA-44 + Ed25519 | `mldsa44-ed25519` | `ssh-mldsa44-ed25519` ([draft-ietf-sshm-composite-sigs](https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/)) | 10.6 or later |
+
+- **No plain Ed25519:** NIST [deprecated it](https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition) and disallows new signatures after 2027. A stored Ed25519 identity keeps signing; the type is read from the public key, and nothing else records it.
+- **The hybrid is unverified on GitHub,** which doesn't accept the type yet. Setup says so.
+- **Replacing the key keeps the PAT.** The wizard shows the new public key and stores the pair only once the operator says it is installed. The next publish signs with it.
+- **An image that can't sign with the hybrid fails the task before its CLI starts.** `checkSigningSupport` has the image's `ssh-keygen` read the public key at the start of each plan, execute and fix session, and fails the task `credentials_unavailable`, naming the key type and the OpenSSH version. The devbase image has an `ssh-keygen` that can ([Base Image](#base-image-confirmed)). `[residual]` A key replaced by a hybrid while a session or its verify runs isn't checked again: on an image that can't sign, the publish fails `push_failed` with nothing pushed, and the tree stays.
 
 ### Credential delivery
 
@@ -1162,7 +1176,7 @@ The check command is stored as `verify_command`. Without one the column holds th
 
 ## Base Image `[confirmed]`
 
-`cogmo/devbase` is the image of a task whose repo stores none, which is every repo `/repo add` registers (`COGMO_DEVBASE_IMAGE`; by default the release's published build, or `latest` outside a release image): Ubuntu 26.04 with Node 26 and pnpm, Python 3.14 and uv, git, fd, jq, curl, and the Claude Code CLI, run by the non-root user `vscode` (uid 1000). It has no Codex, Go or Rust.
+`cogmo/devbase` is the image of a task whose repo stores none, which is every repo `/repo add` registers (`COGMO_DEVBASE_IMAGE`; by default the release's published build, or `latest` outside a release image): Ubuntu 26.04 with Node 26 and pnpm, Python 3.14 and uv, git, fd, jq, curl, an `ssh-keygen` from Debian's backports (Ubuntu's has no `ssh-mldsa44-ed25519`), and the Claude Code CLI, run by the non-root user `vscode` (uid 1000). It has no Codex, Go or Rust.
 
 - A task can't install system packages: `no-new-privileges` blocks `sudo`. A deployment whose repos need more sets `COGMO_DEVBASE_IMAGE` to an image that has them.
 - The pins (`claude`, npm, pnpm, uv) live in `docker-bake.hcl` alone; the Dockerfile's ARGs have no defaults, and `docker-bake.integration.test.ts` holds the two together.

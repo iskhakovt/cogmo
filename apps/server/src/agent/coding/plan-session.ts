@@ -28,6 +28,7 @@ import {
 import type { PlanStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
 import { CLI_SESSION_TIMEOUT_MS, containerLifeMs } from "./session-budgets.js";
+import { checkSigningSupport } from "./signing-support.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import { sessionFailure } from "./task-failure.js";
 import { watchedWork } from "./task-watch.js";
@@ -66,6 +67,8 @@ export async function runPlanSession(
     async (signal): Promise<Streamed> => {
       const container = await attachContainer(deps, args, signal);
       if (container.isErr()) return { kind: "exit", exit: container.error };
+      const signing = await checkSigningSupport(deps, repo, container.value, signal);
+      if (signing.isErr()) return signing.error;
       return streamPlan(deps, {
         owner: args,
         task,

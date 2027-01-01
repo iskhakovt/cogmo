@@ -6,7 +6,12 @@ import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
-import { fakeCodingSandbox } from "../../test/coding-fixtures.js";
+import {
+  fakeCodingSandbox,
+  fakeExecHandle,
+  HYBRID_IDENTITY,
+  identitySecrets,
+} from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import type { CodingBackend, CodingEvent } from "./backend.js";
@@ -124,6 +129,28 @@ const PLANNED: CodingEvent[] = [
 ];
 
 describe("runPlanSession", () => {
+  it("fails before the CLI starts in an image that cannot sign with the identity's key", async () => {
+    const taskId = await planningTask();
+    const b = backend(PLANNED);
+    const plan = vi.spyOn(b, "plan");
+    const sandbox = fakeCodingSandbox(async () => fakeExecHandle({ exitCode: 255 }));
+    sandbox.setResumable(true);
+
+    const result = await runPlanSession(
+      { ...deps(b), sandbox: sandbox.sandbox, secretsStore: identitySecrets(HYBRID_IDENTITY) },
+      { taskId, token: TOKEN },
+      BOUNDS,
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: "recorded",
+      reason: "credentials_unavailable",
+    });
+    expect(plan).not.toHaveBeenCalled();
+    const row = await tx((trx) => store.getTask(trx, taskId));
+    expect(row?.failureDetail).toMatch(/ssh-mldsa44-ed25519.*OpenSSH 10\.6/);
+  });
+
   it("writes the session id and the plan under the token, streaming the text", async () => {
     const taskId = await planningTask();
     const appendText = vi.fn<PlanStreamHandle["appendText"]>().mockResolvedValue(undefined);

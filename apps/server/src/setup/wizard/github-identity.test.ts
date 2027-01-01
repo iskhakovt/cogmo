@@ -1,6 +1,7 @@
 import * as p from "@clack/prompts";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { runClackValidate } from "../../test/assertions.js";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { SIGNING_KEY_TYPES } from "../../secrets/ssh-keygen.js";
+import { expectDefined, runClackValidate } from "../../test/assertions.js";
 import { buildWizardDeps, FAKE_TX, resetClackPrompts } from "../../test/wizard.js";
 import { stepConfigureGitHubIdentity } from "./github-identity.js";
 
@@ -16,13 +17,17 @@ vi.mock("../validate.js", () => ({
   validateGitHubPat: validateGitHubPatSpy,
 }));
 
-vi.mock("../../secrets/ssh-keygen.js", () => ({
-  generateSshKeyPair: vi.fn(() => ({
-    privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nfake-priv\n-----END OPENSSH PRIVATE KEY-----",
-    publicKey: "ssh-ed25519 AAAAfake cogmo-bot",
+vi.mock("../../secrets/ssh-keygen.js", async (original) => ({
+  ...(await original<typeof import("../../secrets/ssh-keygen.js")>()),
+  generateSshKeyPair: vi.fn((type: string) => ({
+    privateKey: `fake-private-${type}`,
+    publicKey: `fake-public-${type}`,
     fingerprint: "SHA256:fake-fingerprint",
   })),
 }));
+
+const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+afterAll(() => stdout.mockRestore());
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -71,15 +76,70 @@ describe("stepConfigureGitHubIdentity", () => {
       valid: true,
       meta: { login: "cogmo-bot", id: "1234" },
     });
+    vi.mocked(p.select).mockResolvedValueOnce("ecdsa-p521");
     vi.mocked(p.confirm).mockResolvedValueOnce(true); // SSH key installed confirm
 
     await stepConfigureGitHubIdentity(deps);
 
     expect(deps.secretsStore.putSecret).toHaveBeenCalledWith(
       FAKE_TX,
-      expect.objectContaining({ name: IDENTITY_KEY }),
+      expect.objectContaining({
+        name: IDENTITY_KEY,
+        plaintext: expect.stringContaining("fake-private-ecdsa-p521"),
+      }),
     );
     expect(deps.secretsStore.markValidated).toHaveBeenCalledWith(FAKE_TX, IDENTITY_KEY);
+    const asked = vi.mocked(p.select).mock.calls[0]?.[0];
+    expect(asked?.options.map((o) => o.value)).toEqual([...SIGNING_KEY_TYPES]);
+    expect(asked?.initialValue).toBe("ecdsa-p384");
+    expect(stdout).toHaveBeenCalledWith(expect.stringContaining("\nfake-public-ecdsa-p521\n"));
+  });
+
+  describe("'replace_key'", () => {
+    const stored = {
+      pat: "ghp_existing_pat_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      sshPrivateKey: "old-private",
+      sshPublicKey: "ssh-ed25519 AAAA bot",
+      login: "cogmo-bot",
+      id: "1234",
+    };
+
+    function replacing(type: string, installed: boolean) {
+      const deps = buildWizardDeps();
+      deps.secretsStore.getSecret.mockResolvedValue(JSON.stringify(stored));
+      vi.mocked(p.select).mockResolvedValueOnce("replace_key").mockResolvedValueOnce(type);
+      vi.mocked(p.confirm).mockResolvedValueOnce(installed);
+      return deps;
+    }
+
+    it("replaces the key and keeps the stored PAT, asking for none", async () => {
+      const deps = replacing("rsa-4096", true);
+
+      await stepConfigureGitHubIdentity(deps);
+
+      expect(p.password).not.toHaveBeenCalled();
+      const put = expectDefined(deps.secretsStore.putSecret.mock.calls[0]?.[1], "the stored row");
+      expect(JSON.parse(put.plaintext)).toEqual({
+        ...stored,
+        sshPrivateKey: "fake-private-rsa-4096",
+        sshPublicKey: "fake-public-rsa-4096",
+      });
+      expect(p.log.warn).not.toHaveBeenCalled();
+    });
+
+    it("keeps the stored key until the new one is installed", async () => {
+      const deps = replacing("ecdsa-p384", false);
+
+      await stepConfigureGitHubIdentity(deps);
+
+      expect(deps.secretsStore.putSecret).not.toHaveBeenCalled();
+    });
+
+    it("warns that GitHub shows the hybrid's commits as unverified", async () => {
+      await stepConfigureGitHubIdentity(replacing("mldsa44-ed25519", true));
+
+      expect(p.log.warn).toHaveBeenCalledWith(expect.stringMatching(/unverified/));
+    });
   });
 
   it("bails when validateGitHubPat fails — no rows written", async () => {
@@ -170,6 +230,7 @@ describe("stepConfigureGitHubIdentity", () => {
       valid: true,
       meta: { login: "cogmo-bot", id: "1234" },
     });
+    vi.mocked(p.select).mockResolvedValueOnce("ecdsa-p384");
     vi.mocked(p.confirm).mockResolvedValueOnce(true); // SSH installed
 
     await stepConfigureGitHubIdentity(deps);
@@ -200,6 +261,7 @@ describe("stepConfigureGitHubIdentity", () => {
       valid: true,
       meta: { login: "u", id: "1" },
     });
+    vi.mocked(p.select).mockResolvedValueOnce("ecdsa-p384");
     vi.mocked(p.confirm).mockResolvedValueOnce(true);
 
     await stepConfigureGitHubIdentity(deps);

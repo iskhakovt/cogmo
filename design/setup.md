@@ -38,7 +38,7 @@ Before the first step, the wizard needs the master key and the environment `cogm
 | fal.ai key | No | None |
 | Image providers and models | No | None ([image-generation.md](image-generation.md#adding-a-provider-via-the-wizard)) |
 | Voice | No | One TTS call; STT isn't checked ([voice.md](voice.md#configuration-confirmed)) |
-| GitHub identity (PAT + SSH signing key) | For coding | `GET /user`; the SSH keypair is generated locally |
+| GitHub identity (PAT + SSH signing key) | For coding | `GET /user`; the SSH keypair is generated locally, of a [type the operator picks](coding-delegation.md#signing-key-types). Once stored, the PAT or the key can be replaced alone |
 | Claude Code token | For coding | Its shape and one request |
 | Skills repo remote | No | The transfer itself: the remote's `main` is adopted, or the local one published |
 | Hindsight | Warns only | `GET /health` |
@@ -91,6 +91,7 @@ For CI, IaC, or Docker entrypoint scripts. Reads from env vars with the `COGMO_`
 | `COGMO_TAVILY_API_KEY` (+ `_FILE`) | Tavily API key | Optional |
 | `COGMO_FAL_API_KEY` (+ `_FILE`) | fal.ai image generation key | Optional |
 | `COGMO_GITHUB_PAT` (+ `_FILE`) | GitHub identity bundle PAT (validated against `GET /user`); SSH keypair generated locally | Optional (required for coding) |
+| `COGMO_GITHUB_SIGNING_KEY_TYPE` | Type of that keypair: `ecdsa-p384` (default) \| `ecdsa-p521` \| `rsa-4096` \| `mldsa44-ed25519`, which GitHub shows as unverified ([coding-delegation.md](coding-delegation.md#signing-key-types)) | Optional |
 | `COGMO_GITHUB_SSH_PRIVATE_KEY` (+ `_FILE`) | Importing a signing key isn't supported (`todo.md`): refused beside a PAT, ignored without one | — |
 | `COGMO_CLAUDE_CODE_OAUTH_TOKEN` (+ `_FILE`) | Claude Code token for coding tasks | Optional |
 

@@ -11,6 +11,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { CacheDialectSchema } from "../llm/cache-dialect.js";
 import { resolveEnvFile } from "../secrets/env-file.js";
+import { DEFAULT_SIGNING_KEY_TYPE, SIGNING_KEY_TYPES } from "../secrets/ssh-keygen.js";
 import { PROVIDER_TYPES } from "./providers.js";
 
 const commaSeparated = z
@@ -71,9 +72,11 @@ export const NonInteractiveAnswersSchema = z
     tavilyApiKey: z.string().min(10).optional(),
     falApiKey: z.string().min(10).optional(),
     githubPat: z.string().min(20).optional(),
-    /** Pre-generated OpenSSH-armored Ed25519 private key. When omitted but
-     * `githubPat` is set, the runner generates a fresh keypair and prints
-     * the public key for the operator to install on github.com. */
+    /** Type of the commit-signing key generated beside `githubPat`. */
+    githubSigningKeyType: z.enum(SIGNING_KEY_TYPES).default(DEFAULT_SIGNING_KEY_TYPE),
+    /** Pre-generated private key, refused beside `githubPat`: the runner
+     * generates the keypair itself and prints the public key for the operator
+     * to install on github.com. */
     githubSshPrivateKey: z.string().min(1).optional(),
     /** Long-lived OAuth token from `claude setup-token`, injected into the
      * coding sandbox as `CLAUDE_CODE_OAUTH_TOKEN`. Optional — omit when
@@ -135,6 +138,7 @@ const PLAIN = [
   "COGMO_LLM_MAX_OUTPUT_TOKENS",
   "COGMO_LLM_CACHE_DIALECT",
   "COGMO_TELEGRAM_ALLOWED_USERS",
+  "COGMO_GITHUB_SIGNING_KEY_TYPE",
 ] as const;
 
 export class SetupEnvError extends Error {
@@ -192,6 +196,7 @@ export function parseNonInteractiveEnv(
     tavilyApiKey: resolved.COGMO_TAVILY_API_KEY,
     falApiKey: resolved.COGMO_FAL_API_KEY,
     githubPat: resolved.COGMO_GITHUB_PAT,
+    githubSigningKeyType: resolved.COGMO_GITHUB_SIGNING_KEY_TYPE,
     githubSshPrivateKey: resolved.COGMO_GITHUB_SSH_PRIVATE_KEY,
     claudeCodeOauthToken: resolved.COGMO_CLAUDE_CODE_OAUTH_TOKEN,
   });
@@ -217,6 +222,7 @@ const FIELD_TO_ENV: Record<string, string> = {
   tavilyApiKey: "COGMO_TAVILY_API_KEY",
   falApiKey: "COGMO_FAL_API_KEY",
   githubPat: "COGMO_GITHUB_PAT",
+  githubSigningKeyType: "COGMO_GITHUB_SIGNING_KEY_TYPE",
   githubSshPrivateKey: "COGMO_GITHUB_SSH_PRIVATE_KEY",
   claudeCodeOauthToken: "COGMO_CLAUDE_CODE_OAUTH_TOKEN",
 };

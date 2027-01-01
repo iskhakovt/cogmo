@@ -3,7 +3,14 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
-import { fakeCodingSandbox, parkCodingTaskAt, writeAsPlanRun } from "../../test/coding-fixtures.js";
+import {
+  fakeCodingSandbox,
+  fakeExecHandle,
+  HYBRID_IDENTITY,
+  identitySecrets,
+  parkCodingTaskAt,
+  writeAsPlanRun,
+} from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { CodingBackend, CodingEvent, FixContext } from "./backend.js";
 import { type RunExecuteSessionArgs, runExecuteSession } from "./execute-session.js";
@@ -90,8 +97,8 @@ function backend(events: CodingEvent[], before?: () => Promise<void>) {
   return { plan: async function* () {}, execute, fix } satisfies CodingBackend;
 }
 
-function deps(b: CodingBackend, opts: { resumable: boolean }) {
-  const fake = fakeCodingSandbox();
+function deps(b: CodingBackend, opts: { resumable: boolean; execExitCode?: number }) {
+  const fake = fakeCodingSandbox(async () => fakeExecHandle({ exitCode: opts.execExitCode ?? 0 }));
   fake.setResumable(opts.resumable);
   const stream = mock<ExecuteStreamHandle>();
   stream.started.mockResolvedValue(undefined);
@@ -104,6 +111,7 @@ function deps(b: CodingBackend, opts: { resumable: boolean }) {
       owedEvents,
       relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
       sandbox: fake.sandbox,
+      secretsStore: identitySecrets(),
       backend: b,
       executeStream: () => stream,
     },
@@ -155,6 +163,28 @@ describe("runExecuteSession", () => {
     expect(row?.sessionId).toBe("sess-plan");
     expect(row?.resourceUsage).toEqual({ tokens_input: 100, tokens_output: 20, cost_usd: 0.01 });
   });
+
+  it.each(["resume", "fix"] as const)(
+    "fails before a %s session in an image that cannot sign with the identity's key",
+    async (session) => {
+      const taskId = await approvedTask();
+      const b = backend(COMPLETED);
+      const d = deps(b, { resumable: true, execExitCode: 255 });
+
+      const result = await runExecuteSession(
+        { ...d.deps, secretsStore: identitySecrets(HYBRID_IDENTITY) },
+        args(taskId, { session }),
+        BOUNDS,
+      );
+
+      expect(result._unsafeUnwrapErr()).toEqual({
+        kind: "recorded",
+        reason: "credentials_unavailable",
+      });
+      expect(b.execute).not.toHaveBeenCalled();
+      expect(b.fix).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails sandbox_not_released, running no session, when the run's container is not this process's", async () => {
     const taskId = await approvedTask();

@@ -87,7 +87,7 @@ describe("publishStaged", () => {
     worktree = join(dir, "wt");
     bare = join(dir, "remote.git");
     signingKeyPath = join(dir, "signing-key");
-    writeFileSync(signingKeyPath, generateSshKeyPair("test@example.com").privateKey, {
+    writeFileSync(signingKeyPath, generateSshKeyPair("ecdsa-p384", "test@example.com").privateKey, {
       mode: 0o600,
     });
     publishes = 0;
@@ -152,6 +152,36 @@ describe("publishStaged", () => {
       "-----BEGIN SSH SIGNATURE-----",
     );
   });
+
+  // The hybrid, and the devbase image's own OpenSSH, are in
+  // `verify-sessions.container.integration.test.ts`.
+  it.each(["ecdsa-p384", "ecdsa-p521", "rsa-4096"] as const)(
+    "signs with a %s key, which verifies against no other key",
+    async (type) => {
+      const [key, other] = [generateSshKeyPair(type, "a"), generateSshKeyPair(type, "b")];
+      writeFileSync(signingKeyPath, key.privateKey, { mode: 0o600 });
+
+      assertKind(
+        await publish(await commitFile("a.ts", "1\n"), { kind: "base", sha: base }),
+        "pushed",
+      );
+
+      const verify = async (publicKey: string) => {
+        const signers = join(dir, "signers");
+        writeFileSync(signers, `bot@example.com ${publicKey}\n`);
+        return git(
+          "-C",
+          bare,
+          "-c",
+          `gpg.ssh.allowedSignersFile=${signers}`,
+          "verify-commit",
+          branch,
+        );
+      };
+      await expect(verify(key.publicKey)).resolves.toBeDefined();
+      await expect(verify(other.publicKey)).rejects.toThrow();
+    },
+  );
 
   it("descends from the published commit after the worktree's history was rewritten", async () => {
     const first = await publish(await commitFile("a.ts", "1\n"), { kind: "base", sha: base });

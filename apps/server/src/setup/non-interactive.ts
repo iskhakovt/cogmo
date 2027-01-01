@@ -30,7 +30,7 @@ import {
   serializeGitHubIdentity,
 } from "../secrets/github.js";
 import { FAL_SECRET, TAVILY_SECRET } from "../secrets/names.js";
-import { generateSshKeyPair } from "../secrets/ssh-keygen.js";
+import { generateSshKeyPair, MLDSA44_ED25519_NOTICE } from "../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { TransportStore } from "../transport/store/index.js";
 import type { NonInteractiveAnswers } from "./env.js";
@@ -198,6 +198,7 @@ export async function persistNonInteractive(
         "",
         generatedSshPublicKey,
         "===",
+        ...(answers.githubSigningKeyType === "mldsa44-ed25519" ? [MLDSA44_ED25519_NOTICE] : []),
         "",
       ].join("\n"),
     );
@@ -430,7 +431,7 @@ async function persistGitHubIdentity(
   // `githubSshPrivateKey` is rejected at the validation phase — by the time
   // we get here, the field is guaranteed to be undefined (or the run already
   // aborted). Always generate.
-  const keys = generateSshKeyPair(`cogmo-bot@${githubLogin}`);
+  const keys = generateSshKeyPair(answers.githubSigningKeyType, `cogmo-bot@${githubLogin}`);
 
   const identity: GitHubIdentity = {
     pat: answers.githubPat,

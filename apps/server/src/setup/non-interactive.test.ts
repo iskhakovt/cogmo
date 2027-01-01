@@ -350,14 +350,37 @@ describe("non-interactive setup", () => {
     expect(raw).not.toBeNull();
     const parsed = GitHubIdentitySchema.parse(JSON.parse(raw ?? "{}"));
     expect(parsed.pat).toBe("ghp_test_xxxxxxxxxxxxxxxxxxxx");
-    expect(parsed.sshPrivateKey).toMatch(/-----BEGIN OPENSSH PRIVATE KEY-----/);
-    expect(parsed.sshPublicKey).toMatch(/^ssh-ed25519 /);
+    expect(parsed.sshPrivateKey).toMatch(/^-----BEGIN OPENSSH PRIVATE KEY-----/);
+    expect(parsed.sshPublicKey).toMatch(/^ecdsa-sha2-nistp384 /);
     expect(parsed.login).toBe("cogmo-bot");
     expect(parsed.id).toBe("12345");
 
     const meta = await tx((trx) => secretsStore.getSecretMeta(trx, "github_identity:default"));
     expect(meta?.description).toBe("GitHub identity (@cogmo-bot)");
     expect(meta?.validatedAt).toBeInstanceOf(Date);
+  });
+
+  it("generates the signing key type asked for, and says GitHub won't verify the hybrid", async () => {
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await persist(
+        baseEnv({
+          COGMO_GITHUB_PAT: "ghp_test_xxxxxxxxxxxxxxxxxxxx",
+          COGMO_GITHUB_SIGNING_KEY_TYPE: "mldsa44-ed25519",
+        }),
+        validators(),
+      );
+      const printed = stdout.mock.calls.map(([text]) => String(text)).join("");
+      expect(printed).toMatch(/^ssh-mldsa44-ed25519 /m);
+      expect(printed).toMatch(/unverified/);
+      expect(printed).not.toContain("PRIVATE KEY");
+    } finally {
+      stdout.mockRestore();
+    }
+    const raw = await tx((trx) => secretsStore.getSecret(trx, "github_identity:default"));
+    expect(GitHubIdentitySchema.parse(JSON.parse(raw ?? "{}")).sshPublicKey).toMatch(
+      /^ssh-mldsa44-ed25519 /,
+    );
   });
 
   it("does not store a GitHub identity when no PAT is supplied", async () => {
