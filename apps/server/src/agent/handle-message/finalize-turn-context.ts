@@ -5,7 +5,7 @@ import { promptPrefixViolations } from "../../metrics.js";
 import type { LoadedSystemPrompt } from "../conversation/load-system-prompt.js";
 import { openSystemPromptEpoch } from "../conversation/open-system-prompt-epoch.js";
 import type { SystemPromptDeps } from "../conversation/render-system-prompt.js";
-import { storeTurnContext } from "../conversation/store-turn-context.js";
+import { type StoreTurnContextDeps, storeTurnContext } from "../conversation/store-turn-context.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
 import {
   type EpochSnapshot,
@@ -79,7 +79,7 @@ export interface FinalizedTurnContext {
  * and warns, once: only the attempt whose insert stored the snapshot does.
  */
 export async function finalizeTurnContext(
-  deps: SystemPromptDeps,
+  deps: SystemPromptDeps & StoreTurnContextDeps,
   args: FinalizeTurnContextArgs,
 ): Promise<FinalizedTurnContext> {
   const { transcript, continuing } = args;

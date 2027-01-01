@@ -18,24 +18,23 @@ import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { NOT_TURN_ROW_JSONPATH } from "../../llm/content.js";
-import { skillRunMessages, skillRuns, skills } from "../../skills/store/schema.js";
 import { inboundMessages } from "../../transport/store/schema.js";
-import { type MemoryOrigin, originFrom, recordedOrigin, speakerOrigin } from "../memory-tags.js";
+import { type MemoryOrigin, originFrom } from "../memory-tags.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
-import type { SkillResult, TurnContext } from "../turn-context.js";
-import type { Profile } from "./profiles.js";
+import type { TurnContext } from "../turn-context.js";
 import {
   conversationSummaries,
   conversations,
   type MessageRole,
   messages,
-  profiles,
+  notices,
   type SummarySourceValue,
   type SystemPromptEpochReason,
   systemPromptSnapshots,
   turnContexts,
 } from "./schema.js";
+import { writtenOrigin } from "./written-origin.js";
 
 /**
  * Sentinel for `messages.output_tokens` meaning "unknown — force a full token
@@ -46,12 +45,6 @@ import {
  *      recent **assistant** row, which always carries the real count.
  */
 const UNKNOWN_OUTPUT_TOKENS = -1;
-
-/** A result no turn has shown, and the profile its run acted for. */
-export interface UnshownSkillResult {
-  id: string;
-  ranAs: Pick<Profile, "id" | "userId" | "profileClass" | "private">;
-}
 
 /**
  * A row from `conversation_summaries` — the persisted output of the summarize
@@ -413,35 +406,6 @@ export interface TranscriptStore {
     tx: Transaction,
     conversationIds: ReadonlyArray<string>,
   ): Promise<ReadonlyMap<string, Date>>;
-
-  /**
-   * The scheduled skills' results in the conversation that no turn has shown,
-   * or that the turn of user row `turnRowId` has, oldest first, each with the
-   * profile its run acted for: who may be told is the caller's to decide. One
-   * still being sent waits for a later turn, which knows how the send ended.
-   */
-  listUnshownSkillResults(
-    tx: Transaction,
-    params: { conversationId: string; turnRowId: string },
-  ): Promise<ReadonlyArray<UnshownSkillResult>>;
-
-  /** These results, oldest first. */
-  getSkillResults(tx: Transaction, ids: ReadonlyArray<string>): Promise<ReadonlyArray<SkillResult>>;
-
-  /**
-   * Record that the turn of user row `messageId` shows or counts these
-   * results; one another turn has stays its.
-   */
-  markSkillResultsShown(
-    tx: Transaction,
-    params: { messageId: string; ids: ReadonlyArray<string> },
-  ): Promise<void>;
-
-  /** Every scheduled skill's result in the conversation, oldest first. */
-  listSkillResults(
-    tx: Transaction,
-    conversationId: string,
-  ): Promise<ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>>;
 
   /**
    * Get `{ inputTokens, outputTokens }` from the most recent assistant
@@ -988,97 +952,6 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return (await this.getLastMessageTimes(tx, [conversationId])).get(conversationId);
   }
 
-  async listUnshownSkillResults(
-    tx: Transaction,
-    { conversationId, turnRowId }: { conversationId: string; turnRowId: string },
-  ): Promise<ReadonlyArray<UnshownSkillResult>> {
-    return tx
-      .select({
-        id: skillRunMessages.id,
-        ranAs: {
-          id: profiles.id,
-          userId: profiles.userId,
-          profileClass: profiles.profileClass,
-          private: profiles.private,
-        },
-      })
-      .from(skillRunMessages)
-      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
-      .innerJoin(profiles, eq(profiles.id, skillRuns.runAsProfileId))
-      .where(
-        and(
-          eq(skillRunMessages.conversationId, conversationId),
-          inArray(skillRunMessages.status, ["sent", "failed"]),
-          or(
-            isNull(skillRunMessages.shownMessageId),
-            eq(skillRunMessages.shownMessageId, turnRowId),
-          ),
-        ),
-      )
-      .orderBy(asc(skillRunMessages.id));
-  }
-
-  async getSkillResults(
-    tx: Transaction,
-    ids: ReadonlyArray<string>,
-  ): Promise<ReadonlyArray<SkillResult>> {
-    const rows = await tx
-      .select({
-        id: skillRunMessages.id,
-        skillName: skills.name,
-        text: skillRunMessages.text,
-        status: skillRunMessages.status,
-        createdAt: skillRunMessages.createdAt,
-      })
-      .from(skillRunMessages)
-      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
-      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
-      .where(inArray(skillRunMessages.id, [...ids]))
-      .orderBy(asc(skillRunMessages.id));
-    return rows.map(({ status, text, ...row }) => ({
-      ...row,
-      text: placedText(row.id, text),
-      delivered: status === "sent",
-    }));
-  }
-
-  async markSkillResultsShown(
-    tx: Transaction,
-    { messageId, ids }: { messageId: string; ids: ReadonlyArray<string> },
-  ): Promise<void> {
-    // A statement takes at most 65,535 parameters, and nothing bounds the backlog.
-    for (const batch of R.chunk(ids, 10_000)) {
-      await tx
-        .update(skillRunMessages)
-        .set({ shownMessageId: messageId })
-        .where(
-          and(
-            inArray(skillRunMessages.id, batch),
-            inArray(skillRunMessages.status, ["sent", "failed"]),
-            isNull(skillRunMessages.shownMessageId),
-          ),
-        );
-    }
-  }
-
-  async listSkillResults(
-    tx: Transaction,
-    conversationId: string,
-  ): Promise<ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>> {
-    const rows = await tx
-      .select({
-        id: skillRunMessages.id,
-        skillName: skills.name,
-        text: skillRunMessages.text,
-      })
-      .from(skillRunMessages)
-      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
-      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
-      .where(eq(skillRunMessages.conversationId, conversationId))
-      .orderBy(asc(skillRunMessages.id));
-    return rows.map((row) => ({ ...row, text: placedText(row.id, row.text) }));
-  }
-
   async getLastMessageTimes(
     tx: Transaction,
     conversationIds: ReadonlyArray<string>,
@@ -1098,12 +971,17 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .where(inArray(conversations.id, [...conversationIds]));
     const results = await tx
       .select({
-        conversationId: skillRunMessages.conversationId,
-        createdAt: max(skillRunMessages.createdAt),
+        conversationId: notices.conversationId,
+        createdAt: max(notices.createdAt),
       })
-      .from(skillRunMessages)
-      .where(inArray(skillRunMessages.conversationId, [...conversationIds]))
-      .groupBy(skillRunMessages.conversationId);
+      .from(notices)
+      .where(
+        and(
+          inArray(notices.conversationId, [...conversationIds]),
+          eq(notices.kind, "skill_result"),
+        ),
+      )
+      .groupBy(notices.conversationId);
     const lastResult = new Map(results.map((row) => [row.conversationId, row.createdAt]));
     return new Map(
       rows.map(({ conversationId, createdAt }) => {
@@ -1134,29 +1012,4 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .limit(1);
     return rows[0];
   }
-}
-
-/** The text of a result that is in a conversation (`chk_skill_run_messages_placed`). */
-function placedText(id: string, text: string | null): string {
-  if (text === null) throw new Error(`skill run message ${id} is placed with no text`);
-  return text;
-}
-
-/** Whose words a row its profile writes now holds, as the row records it. */
-async function writtenOrigin(
-  tx: Transaction,
-  row: { conversationId: string; profileId: string },
-): Promise<string | null> {
-  const { conversationUserId, ...profile } = single(
-    await tx
-      .select({
-        conversationUserId: conversations.userId,
-        userId: profiles.userId,
-        profileClass: profiles.profileClass,
-      })
-      .from(conversations)
-      .innerJoin(profiles, eq(profiles.id, row.profileId))
-      .where(eq(conversations.id, row.conversationId)),
-  );
-  return recordedOrigin(speakerOrigin(profile, conversationUserId));
 }

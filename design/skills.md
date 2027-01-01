@@ -357,12 +357,6 @@ skill_runs (                      -- states: skills-runs.md → Per-state data
   shadow BOOLEAN,                 -- false until shadow fires exist
   finished_at
 )
-skill_run_messages (              -- skills-runs.md → Scheduled results
-  run_id UNIQUE, status,          -- sending | sent | failed | skipped
-  reason,                         -- nullable: set iff failed or skipped
-  conversation_id, text,          -- nullable: null iff skipped
-  shown_message_id                -- nullable: the user row whose turn context carried it
-)
 skill_context_calls (run_id, method,
   target,                         -- nullable: a secret's name, a path or an origin. Never a value
   ok, error)

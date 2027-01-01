@@ -65,7 +65,7 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
           .write(platformAddress, { kind: "notice", text })
           .catch((err: unknown) => {
             logger.warn(
-              { err: loggableError(err), skillRunMessageId: action.messageId },
+              { err: loggableError(err), noticeId: action.messageId },
               "direct: failed to write a scheduled skill's result",
             );
             return null;

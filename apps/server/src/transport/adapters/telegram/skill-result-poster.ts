@@ -32,7 +32,7 @@ export async function postSkillResult(args: {
     return "posted";
   } catch (err) {
     logger.warn(
-      { err: loggableError(err), skillRunMessageId: action.messageId },
+      { err: loggableError(err), noticeId: action.messageId },
       "telegram: failed to post a scheduled skill's result",
     );
     return "post_failed";

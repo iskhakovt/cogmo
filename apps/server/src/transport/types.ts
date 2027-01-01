@@ -202,7 +202,7 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("post_skill_result"),
     platformAddress: z.string(),
-    /** The `skill_run_messages` row. */
+    /** The `notices` row. */
     messageId: z.string(),
     conversationId: z.string(),
     text: z.string(),

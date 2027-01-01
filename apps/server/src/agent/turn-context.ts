@@ -22,7 +22,7 @@ import { TURN_SOURCES } from "./turn-authority.js";
  * refused at preparation (design/agents.md → Turn Authority), absent on a row
  * written before the field. `recallUnavailable` is present when the turn's
  * auto-recall failed, or was skipped because recall is known to be down.
- * `skillResultIds` are the scheduled skills' results (`skill_run_messages`) the
+ * `skillResultIds` are the scheduled skills' results (`notices`) the
  * block shows, oldest first, absent when there were none; `olderSkillResults`
  * how many before them it only counts, absent when it shows them all.
  */

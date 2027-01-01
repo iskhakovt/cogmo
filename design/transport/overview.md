@@ -9,6 +9,7 @@ How messages flow from a platform to the agent and back, across all channels.
 | When a burst of messages becomes a turn | [debounce.md](debounce.md) |
 | Which chats get the reply | [response-routing.md](response-routing.md), [streaming.md](streaming.md) |
 | What a channel implements | [adapters.md](adapters.md), [telegram.md](telegram.md), [direct-ingress.md](direct-ingress.md), [web-ui.md](../web-ui.md) |
+| What Cogmo says by itself | [notices.md](notices.md) |
 | Photos and files | [attachments.md](attachments.md) |
 
 ## Core Concepts
