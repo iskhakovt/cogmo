@@ -93,7 +93,7 @@ describe("noticeOutcome", () => {
 
   it.each([
     ["one chat of two has it", [performed("post_failed"), performed("posted")], "sent"],
-    ["one chat may have it", [performed("post_failed"), performed("post_unknown")], "outcome_lost"],
+    ["one chat may have it", [performed("post_failed"), performed("post_unknown")], "post_failed"],
     ["every chat refused it", [performed("post_failed")], "post_failed"],
     ["no channel can post it", [{ kind: "unsupported" } as const], "no_open_chat"],
     ["there is no chat", [], "no_open_chat"],

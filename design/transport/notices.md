@@ -38,7 +38,7 @@ owed ──placed──▶ sending ──a chat has it──▶ sent
 | `sending` → `failed: outcome_lost` | an attempt that finds the row `sending`, `giveUpNotice`, or `settleLostNotices` at start, before anything can send | `status = 'sending'` | none sends |
 | shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown, and the turn's profile may be told | `shown_message_id` |
 
-The price of sending once is a send whose outcome is lost: it isn't tried again, since the chat may have it.
+`post_failed` is a send that ended in an error, `outcome_lost` one whose end nobody recorded. The price of sending once is that neither is tried again, since the chat may have it.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -47,8 +47,9 @@ The price of sending once is a send whose outcome is lost: it isn't tried again,
 | Its attempts run out before the insert | `skipped: not_placed` for a skill's result, no row for the others | `[residual]` no text in any chat; logged |
 | `giveUpNotice`'s attempts run out too | no row, or `sending` | `[residual]` logged; no turn is told |
 | Two attempts run at once | one row | the second finds it: it settles a `sending` one as `outcome_lost`, which then stands over the first's outcome. `[residual]` a text that arrived is recorded as lost |
-| The chat refuses it | `failed: post_failed` | logged. With two chats, one that took it makes it `sent` |
-| Telegram's answer to a `post_notice` is lost, or only its first part was taken | `failed: outcome_lost`; narrowed stages stay marked `sent` | `[residual]` logged; the chat may not have it, or not all of it |
+| The send ends with an error: the chat refused it, or its answer was lost | `failed: post_failed` | logged. `[residual]` the chat may have it all the same, which nothing depends on: none sends it again, and an agent that is told hears that the user may not have it. With two chats, one that took it makes it `sent` |
+| The same for narrowed stages | `owed` again only once every chat refused it | `[residual]` where an answer was lost they stay `sent`, and the chat may not have it |
+| A Direct address no client owns, or whose client was revoked meanwhile | `sent` | `[residual]` the adapter drops it with a log line, as it does a reply |
 | The conversation has no open chat, or its chat moved on before a skill's result was sent | `failed: no_open_chat` | `[residual]` no text there; the next turn of that conversation that may be told is |
 | A turn is prepared while the row is `sending` | not shown | the first turn after the send's end that may be told shows or counts it |
 | Preparation is retried after its commit | shown | the first attempt's stored context is kept |
