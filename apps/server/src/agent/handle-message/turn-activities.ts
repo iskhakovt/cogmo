@@ -17,7 +17,6 @@
 import { z } from "zod";
 import type { ActivityOutcome } from "../../temporal/activity.js";
 import type { FailureReason } from "../../temporal/flow/types.js";
-import type { StageTurnEnded } from "../pipeline/end-stage-turn.js";
 import type { StageRunFailed } from "../pipeline/fail-stage-turn.js";
 import type {
   TurnDegradeReasonValue,
@@ -26,6 +25,7 @@ import type {
   TurnStatusValue,
 } from "../store/schema.js";
 import type { TurnTerminalStatus } from "../store/turns.js";
+import type { CompletionVerdict } from "../turn/complete-turn.js";
 import type { AnnounceOutcome } from "./announce-reply.js";
 import type { CompleteIterationVerdict } from "./complete-iteration.js";
 import type { DeliverToSessionOutcome } from "./deliver-to-session.js";
@@ -282,8 +282,9 @@ export interface PersistTurnArgs {
 
 /**
  * Complete's outcome. `persisted`: the reply row and its `reply_deliveries`
- * rows still `owed`, which the workflow delivers in order. `stage` is what the
- * Complete of a pipeline stage's turn did to its run, null for a chat turn's.
+ * rows still `owed`, which the workflow delivers in order. `stage` is the
+ * verdict of whoever asked for the turn (`TurnCompletionHook`), null for a chat
+ * turn's: that asker's workflow reads it, and recorded results fix its name.
  * `turn_failed`: the turn failed first, and nothing was written.
  */
 export type PersistTurnVerdict =
@@ -291,7 +292,7 @@ export type PersistTurnVerdict =
       kind: "persisted";
       replyMessageId: string;
       owedDeliveryIds: ReadonlyArray<string>;
-      stage: StageTurnEnded | null;
+      stage: CompletionVerdict | null;
     }
   | { kind: "turn_failed" };
 

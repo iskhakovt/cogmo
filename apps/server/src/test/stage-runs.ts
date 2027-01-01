@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { vi } from "vitest";
 import { rearmStages } from "../agent/cutover/rearm-stages.js";
+import { stageCompletion } from "../agent/pipeline/end-stage-turn.js";
 import { failStageRun } from "../agent/pipeline/fail-stage-run.js";
 import { finishStage } from "../agent/pipeline/finish-stage.js";
 import { openStageTurn } from "../agent/pipeline/open-stage-turn.js";
@@ -115,10 +116,12 @@ export function stageRunHarness(db: Database, tx: Transactor) {
   const transportStore = new DrizzleTransportStore();
   const owedEvents = new DrizzleOwedEventStore();
   const chat = vi.fn<LlmProvider["chat"]>();
+  const stageRuns = new DrizzleStageRunStore();
   const deps = {
     runInTx: tx,
     runStore: new DrizzlePipelineRunStore(),
-    stageRuns: new DrizzleStageRunStore(),
+    stageRuns,
+    onCompleted: stageCompletion({ stageRuns }),
     turnStore: agentStore,
     conversationStore: agentStore,
     transcriptStore: agentStore,

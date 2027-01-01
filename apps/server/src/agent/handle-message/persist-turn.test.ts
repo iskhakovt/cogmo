@@ -49,7 +49,7 @@ async function persistable() {
     },
     attachmentReader: ended.prep.deps.attachmentReader,
     owedEvents: mock<PersistTurnDeps["owedEvents"]>(),
-    stageRuns: mock<PersistTurnDeps["stageRuns"]>(),
+    onCompleted: async () => null,
     relay: mock<PersistTurnDeps["relay"]>(),
     deliveryRouter: { historyChanged: vi.fn() },
   };

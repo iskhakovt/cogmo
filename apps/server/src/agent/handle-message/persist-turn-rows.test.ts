@@ -119,7 +119,7 @@ async function persistable(
     },
     attachmentReader: ended.prep.deps.attachmentReader,
     owedEvents: mock<PersistTurnRowsDeps["owedEvents"]>(),
-    stageRuns: mock<PersistTurnRowsDeps["stageRuns"]>(),
+    onCompleted: async () => null,
     relay: mock<PersistTurnRowsDeps["relay"]>(),
   };
   return { ...ended, deps, deliveries: deliveries.rows };
@@ -221,7 +221,7 @@ describe("persistTurnRows", () => {
     expect(outcome).toEqual({
       kind: "persisted",
       replyMessageId,
-      stage: null,
+      asker: null,
     });
     const persisted = await rowsAfter(ended.userMessageId);
     expect(persisted).toEqual(loopRows(ended, { apology: null, compacted: false }));

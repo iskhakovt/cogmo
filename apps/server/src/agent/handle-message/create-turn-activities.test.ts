@@ -126,7 +126,7 @@ async function boundTurn(...script: Step[]) {
     deliveryRouter,
     publisher,
     owedEvents: mock<TurnActivityDeps["owedEvents"]>(),
-    stageRuns: mock<TurnActivityDeps["stageRuns"]>(),
+    onCompleted: async () => null,
     relay: mock<TurnActivityDeps["relay"]>(),
     admitTurn: vi.fn(),
     failTurn: vi.fn(),

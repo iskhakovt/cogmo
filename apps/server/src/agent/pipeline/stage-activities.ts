@@ -9,6 +9,7 @@
  * imports it.
  */
 
+import { z } from "zod";
 import type { ActivityOutcome } from "../../temporal/activity.js";
 import type { FailureReason } from "../../temporal/flow/types.js";
 import type { ProviderFailureKind } from "../handle-message/provider-failure.js";
@@ -18,6 +19,19 @@ import {
   TurnProviderFailureSchema,
 } from "../handle-message/turn-activities.js";
 import type { PipelineRunStatus, StageCursor } from "./store/index.js";
+
+/**
+ * What the Complete of a stage's turn did to its run (`stageCompletion`).
+ * `failed`: the turn's ending failed the run. `run_moved`: the run does not
+ * name the turn as its stage's.
+ */
+export const StageTurnEndedSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("ended") }),
+  z.object({ kind: z.literal("failed") }),
+  z.object({ kind: z.literal("run_moved") }),
+]);
+
+export type StageTurnEnded = z.infer<typeof StageTurnEndedSchema>;
 
 /**
  * The detail of a stage activity's provider failure out of attempts, for

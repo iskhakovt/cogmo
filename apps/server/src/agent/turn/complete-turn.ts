@@ -3,8 +3,8 @@
  * turn `completed` with its rows `answered`, the reply's `reply_deliveries`
  * rows, the probed cooldown cleared where it is still the epoch the turn
  * probed, the settlement wake owed when rows were deferred to the turn, and
- * the run of a pipeline stage's turn ended with it, in one transaction behind
- * the conversation write.
+ * what the turn's asker records with it ({@link TurnCompletionHook}), in one
+ * transaction behind the conversation write.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -15,16 +15,37 @@ import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { NewReplyDelivery, ReplyDeliveryStore } from "../../transport/store/index.js";
 import { readTurnEnding, type TurnEnding } from "../handle-message/replay-turn-ending.js";
-import {
-  endStageTurn,
-  readStageTurnEnded,
-  type StageTurnEnded,
-  type StageTurnFailure,
-} from "../pipeline/end-stage-turn.js";
-import type { StageRunStore } from "../pipeline/store/stage-runs.js";
 import type { TranscriptStore } from "../store/index.js";
 import type { TurnIterationStore } from "../store/turn-iterations.js";
-import type { Turn, TurnStore } from "../store/turns.js";
+import type { TurnBatchSource, TurnStore } from "../store/turns.js";
+
+/** A completed turn, as its {@link TurnCompletionHook} gets it. */
+export interface CompletedTurn {
+  turnId: string;
+  conversationId: string;
+  batchSource: TurnBatchSource;
+  /**
+   * `now`: this transaction completes the turn, and `ending` reads how its loop
+   * ended. `earlier`: a committed transaction did, and its verdict is read back.
+   */
+  commit: { kind: "now"; ending: () => Promise<TurnEnding> } | { kind: "earlier" };
+}
+
+/** What the turn's asker made of the completion, for the asker's own workflow. The turn passes it on unread. */
+export interface CompletionVerdict {
+  kind: string;
+}
+
+/**
+ * What whoever asked for a turn commits with its completion. Called last in
+ * Complete's transaction, so a throw completes nothing. For an `earlier`
+ * commit it writes nothing and returns that commit's verdict. Null where the
+ * turn is no asker's.
+ */
+export type TurnCompletionHook = (
+  tx: Transaction,
+  turn: CompletedTurn,
+) => Promise<CompletionVerdict | null>;
 
 export interface CompleteTurnDeps {
   runInTx: Transactor;
@@ -33,10 +54,7 @@ export interface CompleteTurnDeps {
     "lockConversationForTurn" | "getTurn" | "completeTurn" | "clearCooldownEpoch"
   > &
     Pick<TurnIterationStore, "listTurnIterations">;
-  stageRuns: Pick<
-    StageRunStore,
-    "findRunNamingTurn" | "lockStageRun" | "endStageTurn" | "failStageRun"
-  >;
+  onCompleted: TurnCompletionHook;
   transcriptStore: Pick<TranscriptStore, "insertMessages">;
   deliveryStore: Pick<ReplyDeliveryStore, "insertReplyDeliveries">;
   owedEvents: Pick<OwedEventStore, "record">;
@@ -57,17 +75,12 @@ export interface CompleteTurnArgs {
 
 /**
  * `completed`: this call wrote the reply. `already_completed`: an earlier
- * attempt's commit stands, and its reply is the turn's. `stage` is what
- * Complete did to the run of a pipeline stage's turn, read back from the run by
- * a later attempt; null for a chat turn.
+ * attempt's commit stands, and its reply is the turn's. `asker` is
+ * `onCompleted`'s verdict, which a later attempt reads back.
  */
 export type CompleteTurnOutcome =
-  | {
-      kind: "completed";
-      replyMessageId: string;
-      stage: StageTurnEnded | null;
-    }
-  | { kind: "already_completed"; replyMessageId: string; stage: StageTurnEnded | null };
+  | { kind: "completed"; replyMessageId: string; asker: CompletionVerdict | null }
+  | { kind: "already_completed"; replyMessageId: string; asker: CompletionVerdict | null };
 
 /** The turn failed while its run lived, or is paused, which is not runnable: nothing is written. */
 export type CompleteTurnError = { kind: "turn_failed" };
@@ -96,7 +109,7 @@ export async function completeTurn(
           outcome: {
             kind: "already_completed",
             replyMessageId: completed.replyMessageId,
-            stage: await completedStage(tx, deps, completed),
+            asker: await readCompletion(tx, deps, completed),
           },
           owesWake: false,
         }),
@@ -127,12 +140,20 @@ export async function completeTurn(
             buildTurnSettledEvent({ conversationId: args.conversationId, turnId: open.id }),
           ]);
         }
-        const stage = await endStage(tx, deps, open);
+        const asker = await deps.onCompleted(tx, {
+          turnId: open.id,
+          conversationId: open.conversationId,
+          batchSource: open.batchSource,
+          commit: {
+            kind: "now",
+            ending: async () => readTurnEnding(await turnStore.listTurnIterations(tx, open.id)),
+          },
+        });
         return ok({
           outcome: {
             kind: "completed",
             replyMessageId: reply.id,
-            stage,
+            asker,
           },
           owesWake,
         });
@@ -146,44 +167,16 @@ export async function completeTurn(
   });
 }
 
-/** The run's part of Complete: a pipeline turn's, `null` for a chat turn, which has no run. */
-async function endStage(
+/** The asker's verdict on a turn completed before. */
+export function readCompletion(
   tx: Transaction,
-  deps: Pick<CompleteTurnDeps, "turnStore" | "stageRuns">,
-  turn: Turn,
-): Promise<StageTurnEnded | null> {
-  return match(turn.batchSource)
-    .returnType<Promise<StageTurnEnded | null>>()
-    .with("user", "scheduled", async () => null)
-    .with("pipeline", () =>
-      endStageTurn(tx, deps, { turnId: turn.id, conversationId: turn.conversationId }, async () =>
-        stageFailure(readTurnEnding(await deps.turnStore.listTurnIterations(tx, turn.id))),
-      ),
-    )
-    .exhaustive();
-}
-
-/** {@link endStage}'s answer for a turn completed before, from its run's row. */
-export async function completedStage(
-  tx: Transaction,
-  deps: Pick<CompleteTurnDeps, "stageRuns">,
-  turn: Turn,
-): Promise<StageTurnEnded | null> {
-  return match(turn.batchSource)
-    .returnType<Promise<StageTurnEnded | null>>()
-    .with("user", "scheduled", async () => null)
-    .with("pipeline", () =>
-      readStageTurnEnded(tx, deps, { turnId: turn.id, conversationId: turn.conversationId }),
-    )
-    .exhaustive();
-}
-
-/** The run's failure for a turn that ended without a whole reply. */
-function stageFailure(ending: TurnEnding): StageTurnFailure | null {
-  return match(ending)
-    .returnType<StageTurnFailure | null>()
-    .with({ kind: "final" }, () => null)
-    .with({ kind: "truncated" }, () => ({ reason: "turn_truncated", detail: null }))
-    .with({ kind: "degraded" }, ({ reason }) => ({ reason: "turn_degraded", detail: reason }))
-    .exhaustive();
+  deps: Pick<CompleteTurnDeps, "onCompleted">,
+  turn: { id: string; conversationId: string; batchSource: TurnBatchSource },
+): Promise<CompletionVerdict | null> {
+  return deps.onCompleted(tx, {
+    turnId: turn.id,
+    conversationId: turn.conversationId,
+    batchSource: turn.batchSource,
+    commit: { kind: "earlier" },
+  });
 }
