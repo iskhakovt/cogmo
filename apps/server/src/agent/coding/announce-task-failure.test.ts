@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { codingRepoRow, codingTaskRow, FIXTURE_TASK_ID } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
+import type { NoticeStore } from "../store/index.js";
 import { type AnnounceTaskFailureDeps, announceTaskFailure } from "./announce-task-failure.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
 import type { CodingTaskFailureReason } from "./types.js";
@@ -28,8 +29,9 @@ function harness(opts: { repoName?: string; task?: Partial<CodingTaskRow> | null
   );
   store.getRepoById.mockResolvedValue(codingRepoRow({ name: opts.repoName ?? "skills" }));
   const publisher = mock<EventPublisher>();
-  const deps: AnnounceTaskFailureDeps = { runInTx: fakeRunInTx, store, publisher };
-  return { deps, publisher, store };
+  const agentStore = mock<Pick<NoticeStore, "insertNotice">>();
+  const deps: AnnounceTaskFailureDeps = { runInTx: fakeRunInTx, store, agentStore, publisher };
+  return { deps, publisher, store, agentStore };
 }
 
 const failed = (reason: CodingTaskFailureReason) => ({ taskId: FIXTURE_TASK_ID, reason });
@@ -104,6 +106,40 @@ describe("announceTaskFailure", () => {
     });
   });
 
+  it.each([
+    ["on another repo", { repoName: "cogmo" }, "presubmit_refused", "cogmo"],
+    ["a run renders", {}, "verify_failed", "skills"],
+  ] as const)("tells the agent alone of a failure %s", async (_case, opts, reason, repo) => {
+    const task = { profileId: "p-1", origin: null, failureDetail: "the detail" };
+    const h = harness({ ...opts, task });
+
+    await announceTaskFailure(h.deps, failed(reason));
+
+    expect(h.agentStore.insertNotice).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      { kind: "coding_failure", key: `coding-failure:${FIXTURE_TASK_ID}` },
+      {
+        status: "unposted",
+        conversationId: CONV_ID,
+        text: expect.stringContaining("the detail"),
+        about: {
+          subject: `${repo}, task ${FIXTURE_TASK_ID}`,
+          profileId: "p-1",
+          origin: { kind: "unknown" },
+        },
+      },
+    );
+    expect(h.publisher.send).not.toHaveBeenCalled();
+  });
+
+  it("tells no agent of a task whose profile isn't recorded", async () => {
+    const h = harness({ repoName: "cogmo" });
+
+    await announceTaskFailure(h.deps, failed("verify_failed"));
+
+    expect(h.agentStore.insertNotice).not.toHaveBeenCalled();
+  });
+
   it("announces nothing on another repo", async () => {
     const h = harness({ repoName: "cogmo" });
 
@@ -122,6 +158,20 @@ describe("announceTaskFailure", () => {
       reason: "no_conversation",
     });
     expect(h.publisher.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["on another repo", "cogmo", "not_skills_repo"],
+    ["no notice covers", "skills", "reason_not_announced"],
+  ])("tells no agent of a failure %s with no conversation", async (_case, repoName, reason) => {
+    const task = { conversationId: null, triggerSource: "evolution", profileId: "p-1" } as const;
+    const h = harness({ repoName, task });
+
+    expect(await announceTaskFailure(h.deps, failed("no_plan_produced"))).toEqual({
+      kind: "skipped",
+      reason,
+    });
+    expect(h.agentStore.insertNotice).not.toHaveBeenCalled();
   });
 
   it("throws on a task row that is gone, which no writer deletes", async () => {

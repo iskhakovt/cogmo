@@ -1,11 +1,13 @@
 /**
- * Posts a skills-repo task's failure into its conversation when no run
+ * Announces a task's failure: posts a skills-repo task's into its conversation when no run
  * renders it (design/coding-delegation.md → Skills-repo pre-submit →
  * Announcing): after the first execute session verify publishes nothing, and
  * the registry has released the execute stream, so a task that had a fix
  * pass announces any failure. Subscribes to
  * `coding/task/failed` and emits `coding/task/failure-notice`, which the
- * channel renders as a coding-task failure.
+ * channel renders as a coding-task failure. Any other failure in a
+ * conversation is recorded for its agent alone, as an `unposted` notice
+ * (design/transport/notices.md).
  */
 
 import type { Transactor } from "../../db/index.js";
@@ -13,6 +15,8 @@ import { logger } from "../../logger.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { buildCodingTaskFailureNoticeEvent } from "../../temporal/events.js";
+import type { NoticeStore } from "../store/index.js";
+import { codingFailureNotice } from "./failure-notice.js";
 import type { CodingStore } from "./store/index.js";
 import type { CodingTaskFailureReason } from "./types.js";
 
@@ -21,10 +25,11 @@ const log = logger.child({ component: "coding.announce-task-failure" });
 export interface AnnounceTaskFailureDeps {
   runInTx: Transactor;
   store: CodingStore;
+  agentStore: Pick<NoticeStore, "insertNotice">;
   publisher: EventPublisher;
 }
 
-/** What an announcer run did; `skipped` names why the failure gets no notice. */
+/** What an announcer run did; `skipped` names why no chat is sent the failure. */
 export type FailureAnnouncement =
   | { kind: "announced" }
   | {
@@ -68,8 +73,9 @@ const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
 };
 
 /**
- * Emits the notice under `failure-notice-<taskId>`, so a re-run after a lost
- * activity result posts nothing twice. The event carries ids and the reason,
+ * Emits the notice under `failure-notice-<taskId>`, or records it for the
+ * agent alone under the task's key, so a re-run after a lost activity result
+ * posts and tells nothing twice. The event carries ids and the reason,
  * and `coding-failure-notice` reads the detail and branch from the row. A task
  * with no conversation (an automated trigger) has nowhere to post it.
  */
@@ -87,18 +93,35 @@ export async function announceTaskFailure(
     if (!repo) throw new Error(`coding repo ${task.repoId} of task ${taskId} is missing`);
     return { task, repo };
   });
-  if (repo.name !== SKILLS_CODING_REPO_NAME) return { kind: "skipped", reason: "not_skills_repo" };
+  const { conversationId } = task;
+  const unposted = async (
+    reason: "not_skills_repo" | "reason_not_announced",
+  ): Promise<FailureAnnouncement> => {
+    const { identity, text, about } = codingFailureNotice(task, repo, failed.reason);
+    if (about !== null && conversationId !== null) {
+      await deps.runInTx((tx) =>
+        deps.agentStore.insertNotice(tx, identity, {
+          status: "unposted",
+          conversationId,
+          text,
+          about,
+        }),
+      );
+    }
+    return { kind: "skipped", reason };
+  };
+  if (repo.name !== SKILLS_CODING_REPO_NAME) return unposted("not_skills_repo");
   if (!ANNOUNCED[failed.reason] && task.presubmitFixPasses === 0) {
-    return { kind: "skipped", reason: "reason_not_announced" };
+    return unposted("reason_not_announced");
   }
-  if (task.conversationId === null) return { kind: "skipped", reason: "no_conversation" };
+  if (conversationId === null) return { kind: "skipped", reason: "no_conversation" };
   // The plan run allocated it, ahead of every verify run and fix pass.
   if (!task.worktreeAssignment) {
     throw new Error(`coding task ${taskId} failed ${failed.reason} with no worktree_assignment`);
   }
   await deps.publisher.send(
     buildCodingTaskFailureNoticeEvent({
-      conversationId: task.conversationId,
+      conversationId,
       taskId,
       reason: failed.reason,
     }),

@@ -3,7 +3,7 @@
  * core memory the turn has of its own. A new feature's service is added here.
  */
 
-import type { CodingService } from "../agent/coding/service.js";
+import type { CodingService, DelegatingTurn } from "../agent/coding/service.js";
 import { type TurnPipelinesDeps, turnPipelines } from "../agent/pipeline/turn-pipelines.js";
 import { createSchedulingService } from "../agent/scheduling/scheduling-service.js";
 import type { FeatureServicesFor } from "../agent/turn-service.js";
@@ -24,7 +24,7 @@ export interface FeatureServicesWiring {
   owedRelay: Pick<OwedEventRelay, "wake">;
   channelActions: ChannelActions;
   isSomeoneThere: IsSomeoneThere;
-  codingServiceFactory: (conversationId: string) => CodingService;
+  codingServiceFactory: (turn: DelegatingTurn) => CodingService;
   skillRunner: SkillRunner;
   /** Whether a skill draft's coding task has a sandbox to run in. */
   codingSandboxConfigured: boolean;
@@ -73,7 +73,11 @@ export function createFeatureServices(
     const { conversationId, userId, profileId } = turn;
     const pipelines = turnPipelines(pipelineDeps, turn);
     return {
-      coding: wiring.codingServiceFactory(conversationId),
+      coding: wiring.codingServiceFactory({
+        conversationId,
+        profileId,
+        spokenOrigin: turn.spokenOrigin,
+      }),
       skills: createSkillsService({
         runner: skillRunner,
         requestDraft: (args) => requestDraft(draftDeps, args),

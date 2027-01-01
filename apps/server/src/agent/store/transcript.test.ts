@@ -10,6 +10,7 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
 import { DrizzleConversationStore } from "./conversations.js";
+import { DrizzleNoticeStore } from "./notices.js";
 import { conversationSummaries, messages, notices, systemPromptSnapshots } from "./schema.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
 
@@ -1987,5 +1988,48 @@ describe("getLastMessageTime", () => {
     expect(expectDefined(await lastActive(), "the last activity").getTime()).toBeGreaterThan(
       expectDefined(result, "the result").createdAt.getTime(),
     );
+  });
+
+  it("counts a coding failure a chat may have, and not one that reached none", async () => {
+    const { profileId, conversationId, stamp } = await seedConversation(tx);
+    await tx((trx) =>
+      store.insertMessage(trx, {
+        conversationId,
+        role: "user",
+        content: "hello",
+        lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
+        firstInboundMessageId: null,
+        ...stamp,
+      }),
+    );
+    await db.execute(sql`UPDATE messages SET created_at = now() - interval '2 hours'`);
+    const lastActive = () => tx((trx) => store.getLastMessageTime(trx, conversationId));
+    const said = await lastActive();
+    const failure = (key: string, status: "sending" | "unposted") =>
+      tx((trx) =>
+        new DrizzleNoticeStore().insertNotice(
+          trx,
+          { kind: "coding_failure", key },
+          { status, conversationId, text: "Verify failed", about: { subject: "t", profileId } },
+        ),
+      );
+
+    await failure("agent alone", "unposted");
+    expect(await lastActive()).toEqual(said);
+
+    const notices = new DrizzleNoticeStore();
+    const { id, createdAt } = await failure("placed", "sending");
+    await tx((trx) => notices.settleNotice(trx, id, { status: "failed", reason: "no_open_chat" }));
+    expect(await lastActive()).toEqual(said);
+
+    for (const outcome of [
+      { status: "sent" },
+      { status: "failed", reason: "post_failed" },
+      { status: "failed", reason: "outcome_lost" },
+    ] as const) {
+      await db.execute(sql`UPDATE notices SET status = 'sending', reason = NULL WHERE id = ${id}`);
+      await tx((trx) => notices.settleNotice(trx, id, outcome));
+      expect(await lastActive()).toEqual(createdAt);
+    }
   });
 });

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
-import { expectPgError } from "../../test/assertions.js";
+import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { seedSkillResult } from "../../test/skill-run-fixtures.js";
 import { DrizzleAgentStore, type NoticeIdentity, type SendingNotice } from "./index.js";
@@ -83,7 +83,9 @@ describe("DrizzleNoticeStore", () => {
   });
 
   it("refuses a row whose data doesn't fit its status", async () => {
-    const { conversationId, text, about } = await sendingNotice();
+    const { conversationId, text, about: made } = await sendingNotice();
+    const { subject, profileId } = expectDefined(made, "about");
+    const about = { subject, profileId };
     const placed = { conversationId, text, ...about };
 
     for (const [row, constraint] of [
@@ -128,11 +130,13 @@ describe("scheduled skills' results", () => {
     const place = (text: string, outcome: Parameters<typeof seedSkillResult>[1]["outcome"]) =>
       seedSkillResult(tx, { profileId, conversationId, text, outcome });
     const unshown = async (turnRowId: string) =>
-      (await tx((trx) => store.listUnshownSkillResults(trx, { conversationId, turnRowId }))).map(
-        (result) => result.id,
-      );
+      (
+        await tx((trx) =>
+          store.listUnshownNotices(trx, { kind: "skill_result", conversationId, turnRowId }),
+        )
+      ).map((result) => result.id);
     const mark = (messageId: string, ids: ReadonlyArray<string>) =>
-      tx((trx) => store.markSkillResultsShown(trx, { messageId, ids }));
+      tx((trx) => store.markNoticesShown(trx, { messageId, ids }));
     return { conversationId, profileId, say, place, unshown, mark };
   }
 
@@ -145,7 +149,7 @@ describe("scheduled skills' results", () => {
 
     expect(await unshown(turnRowId)).toEqual([sent, lost]);
     const [first] = await tx((trx) =>
-      store.listUnshownSkillResults(trx, { conversationId, turnRowId }),
+      store.listUnshownNotices(trx, { kind: "skill_result", conversationId, turnRowId }),
     );
     expect(first).toEqual({
       id: sent,
@@ -159,10 +163,10 @@ describe("scheduled skills' results", () => {
     const sent = await place("EUR 1.09", SENT);
     const lost = await place("EUR 1.10", { status: "failed", reason: "outcome_lost" });
 
-    const result = { skillName: "rates", createdAt: expect.any(Date) };
-    expect(await tx((trx) => store.getSkillResults(trx, [lost, sent]))).toEqual([
-      { ...result, id: sent, text: "EUR 1.09", delivered: true },
-      { ...result, id: lost, text: "EUR 1.10", delivered: false },
+    const result = { subject: "rates", createdAt: expect.any(Date) };
+    expect(await tx((trx) => store.getToldNotices(trx, [lost, sent]))).toEqual([
+      { ...result, id: sent, text: "EUR 1.09", status: "sent" },
+      { ...result, id: lost, text: "EUR 1.10", status: "failed" },
     ]);
   });
 

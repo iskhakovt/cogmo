@@ -1,7 +1,8 @@
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import { admitCodingTask } from "./admit-coding-task.js";
 import type { CodingStore, CodingTaskStatus } from "./store/index.js";
 
@@ -65,9 +66,17 @@ export interface CodingService {
   delegate(input: DelegateInput): Promise<DelegateResult>;
 }
 
+/** The turn that delegates. */
+export interface DelegatingTurn {
+  conversationId: string;
+  profileId: string;
+  /** Whose words the turn holds. */
+  spokenOrigin: (tx: Transaction) => Promise<MemoryOrigin>;
+}
+
 export function createCodingService(
   deps: CodingServiceDeps,
-  conversationId: string,
+  { conversationId, profileId, spokenOrigin }: DelegatingTurn,
 ): CodingService {
   return {
     async delegate(input: DelegateInput): Promise<DelegateResult> {
@@ -96,13 +105,13 @@ export function createCodingService(
         );
       }
 
-      const admit = await deps.runInTx((tx) =>
+      const admit = await deps.runInTx(async (tx) =>
         admitCodingTask(
           tx,
           { store: deps.codingStore, owedEvents: deps.owedEvents },
           {
             repo,
-            source: { kind: "user", conversationId },
+            source: { kind: "user", conversationId, profileId, origin: await spokenOrigin(tx) },
             goal: input.goal,
             idempotencyKey: input.idempotencyKey,
           },

@@ -26,7 +26,7 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore, type NoticeOutcome } from "../store/index.js";
 import { notices, profiles, turnContexts, turns } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
-import { RECALL_UNAVAILABLE, SKILL_RESULTS_HEADER, SKILL_RESULTS_SHOWN } from "../turn-context.js";
+import { NOTICES_SHOWN, RECALL_UNAVAILABLE, SKILL_RESULTS_HEADER } from "../turn-context.js";
 import { buildTurnInputs, type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
 import { rebuildTurnView } from "./rebuild-turn-view.js";
 
@@ -1313,7 +1313,7 @@ describe("prepareTurn after a scheduled skill's result", () => {
 
   it("counts the results it has no room for, and no later turn brings them back", async () => {
     const { prep, place, prepare } = await placing({});
-    for (let i = 0; i < SKILL_RESULTS_SHOWN + 2; i++) await place(`rate ${i};`, SENT);
+    for (let i = 0; i < NOTICES_SHOWN + 2; i++) await place(`rate ${i};`, SENT);
 
     const turnId = await prepare("and in euros?");
 
@@ -1331,7 +1331,7 @@ describe("prepareTurn after a scheduled skill's result", () => {
     writes.spies.insertOrRecoverTurnInputs.mockRejectedValueOnce(new Error("connection lost"));
     const { prep, place, prepare } = await placing({ agentStore: writes.agentStore });
     const sending = await place("late rate", null);
-    for (let i = 0; i < SKILL_RESULTS_SHOWN + 1; i++) await place(`rate ${i};`, SENT);
+    for (let i = 0; i < NOTICES_SHOWN + 1; i++) await place(`rate ${i};`, SENT);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "and in euros?");
     await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
       "connection lost",

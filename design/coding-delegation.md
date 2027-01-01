@@ -127,6 +127,8 @@ coding_tasks (
   id                      UUID v7 PK,
   repo_id                 UUID NOT NULL REFERENCES coding_repos(id),
   conversation_id         UUID REFERENCES conversations(id),  -- null for a task no conversation started
+  profile_id              UUID REFERENCES profiles(id),       -- whose turn delegated it; null for a draft's, and on older rows
+  origin                  TEXT,                               -- whose words the goal holds, as messages.origin; null is unknown
   goal                    TEXT NOT NULL,
   trigger_source          coding_trigger_source NOT NULL,     -- decides the plan gate
   trigger_ref             TEXT,                               -- a pointer into what started it; a draft's id
@@ -640,7 +642,7 @@ The adapter keeps one subscriber per task and chat. It subscribes first and then
 | An approval arrives twice | one execute run | [Approval idempotency](#plan-gate-confirmed) |
 | An approval arrives after a Cancel | `cancelled` | an unstamped task owes nothing; a stamped one's trigger loses its claim |
 | `followCodingTask` finds no channel, or the process restarts around `parkPlan` | an unstamped `user` plan with no keyboard | `[residual]` it holds the slot until `cogmo coding cancel` (`todo.md`) |
-| A failure nobody renders: any of verify's, or one from the report, a cutover, or after a restart | `failed` | the announcer posts some of the skills repo's ([Announcing](#the-fix-pass)). `[residual]` for the rest, and on any other repo, the user learns by asking |
+| A failure nobody renders: any of verify's, or one from the report, a cutover, or after a restart | `failed` | the announcer posts some of the skills repo's ([Announcing](#the-fix-pass)), and the agent is told of it where it may be ([notices.md](transport/notices.md)). `[residual]` for the rest, and on any other repo, the user learns by asking |
 
 ### Tests
 
@@ -718,7 +720,7 @@ A failed install command, a failed suite or a refusal, with a pass left, moves t
 
 **Sizes.** The verdict keeps the first 100 findings, each cut at 400 code points, then a count per check. `failure_detail` keeps 8 KiB, cut at a finding. The event carries none: the session reads them from the row.
 
-**Announcing.** After the first execute session no stream renders a failure. So `coding-announce-task-failure` posts a skills-repo task's failure into its conversation when the reason is `presubmit_refused`, `presubmit_stale_base`, `install_failed` or `install_unavailable`, or when the task had a fix pass. It emits `coding/task/failure-notice`, whose activity reads the detail and the branch from the row and performs `post_coding_failure` on each active session ([transport/adapters.md → Channel actions](transport/adapters.md#channel-actions)), fitted to the channel's limit. For `presubmit_stale_base` it names the pushed branch, so the owner can merge `main` into it and register it by hand. It is a [notice](transport/notices.md): sent once at most, whatever the activity's attempts. `[residual]` A crash in the send can lose the post, and the row keeps the reason. A task with no conversation, a draft's among them, gets no notice.
+**Announcing.** After the first execute session no stream renders a failure. So `coding-announce-task-failure` posts a skills-repo task's failure into its conversation when the reason is `presubmit_refused`, `presubmit_stale_base`, `install_failed` or `install_unavailable`, or when the task had a fix pass. It emits `coding/task/failure-notice`, whose activity reads the detail and the branch from the row and performs `post_coding_failure` on each active session ([transport/adapters.md → Channel actions](transport/adapters.md#channel-actions)), fitted to the channel's limit. For `presubmit_stale_base` it names the pushed branch, so the owner can merge `main` into it and register it by hand. It is a [notice](transport/notices.md): sent once at most, whatever the activity's attempts. `[residual]` A crash in the send can lose the post, and the row keeps the reason. A task with no conversation, a draft's among them, gets no notice. Any other failure of a task with a conversation is recorded as a notice for the agent alone.
 
 ### Activities
 

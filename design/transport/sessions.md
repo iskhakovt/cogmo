@@ -10,7 +10,7 @@ A row of `channel_sessions` links a platform address (a Telegram chat id, a Dire
 
 **A quiet session rotates lazily.** `resolveSession(platformAddress)` returns the address's active session, or null. It closes one quiet longer than the idle window and returns null, so the message that just arrived starts a fresh conversation, or a [resume prompt](#boundary-hold-resume--start-fresh-prompt-confirmed).
 
-- **Quiet** counts from the latest of the session's opening, the conversation's last message and a scheduled skill's result in it, so a conversation resumed after a long gap takes its first message.
+- **Quiet** counts from the latest of the session's opening, the conversation's last message and a scheduled skill's result or a failed coding task's notice in it, so a conversation resumed after a long gap takes its first message.
 - **Two sessions never rotate lazily:** one whose conversation has no messages yet, and a `receive: 'all'` one, whose sends name their conversation.
 - **The idle timer closes nothing.** It only starts the Observer.
 

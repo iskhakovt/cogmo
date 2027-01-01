@@ -76,6 +76,8 @@ export function codingTaskRow(overrides: Partial<CodingTaskRow> = {}): CodingTas
     id: FIXTURE_TASK_ID,
     repoId: FIXTURE_REPO_ID,
     conversationId: null,
+    profileId: null,
+    origin: null,
     goal: "do a thing",
     triggerSource: "user",
     triggerRef: null,

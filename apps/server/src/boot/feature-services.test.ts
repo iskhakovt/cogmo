@@ -63,4 +63,31 @@ describe("createFeatureServices", () => {
     expect((await mailTurn.list()).map((t) => t.id)).toEqual([task.id]);
     expect(await schedulingOf(await load(shared.id)).list()).toEqual([]);
   });
+
+  it("gives the coding service the turn whose words a task is recorded under", () => {
+    const wiring = mock<FeatureServicesWiring>();
+    const spokenOrigin = async () => ({ kind: "unclassed" }) as const;
+
+    createFeatureServices(
+      mock<CoreDeps>({ runInTx: tx, agentStore: store }),
+      wiring,
+    )({
+      conversationId: "conversation",
+      userId: "user",
+      profileId: "profile",
+      profile: undefined,
+      batchSource: "user",
+      model: "m",
+      tools: new ToolRegistry(),
+      liveTools: new ToolRegistry(),
+      spokenOrigin,
+      mayBeShown: () => true,
+    });
+
+    expect(wiring.codingServiceFactory).toHaveBeenCalledExactlyOnceWith({
+      conversationId: "conversation",
+      profileId: "profile",
+      spokenOrigin,
+    });
+  });
 });

@@ -1,10 +1,10 @@
 import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
-import { type MemoryOrigin, originFrom } from "../memory-tags.js";
-import type { SkillResult } from "../turn-context.js";
+import { type MemoryOrigin, originFrom, recordedOrigin } from "../memory-tags.js";
+import type { ToldNotice } from "../turn-context.js";
 import type { Profile } from "./profiles.js";
 import {
   type noticeKind,
@@ -33,33 +33,61 @@ export interface NoticeIdentity {
   key: string;
 }
 
+/** The kinds the agent is told of. */
+export type ToldKind = Extract<NoticeKind, "skill_result" | "coding_failure">;
+
+/** What the agent is told a notice is about, and who may be told. */
+export interface NoticeAbout {
+  subject: string;
+  /** The profile it was made for. */
+  profileId: string;
+  /** Whose words it holds; absent for those of the class the profile has as it is written. */
+  origin?: MemoryOrigin;
+}
+
 /** A notice about to be sent into a conversation. */
 export interface SendingNotice {
   status: "sending";
   conversationId: string;
   text: string;
-  /** What the agent is told it is about, and the profile it was made for; null where no agent is told. */
-  about: { subject: string; profileId: string } | null;
+  /** Null where no agent is told. */
+  about: NoticeAbout | null;
+}
+
+/** A notice for the agent alone, which no chat is sent. */
+export interface UnpostedNotice extends Omit<SendingNotice, "status" | "about"> {
+  status: "unposted";
+  about: NoticeAbout;
 }
 
 /** What a notice starts as. */
-export type NewNotice = SendingNotice | { status: "skipped"; reason: SkippedReason };
+export type NewNotice =
+  SendingNotice | UnpostedNotice | { status: "skipped"; reason: SkippedReason };
 
-/** A result no turn has shown, whose words it holds, and the profile it was made for. */
-export interface UnshownSkillResult {
+/** A notice no turn has shown, whose words it holds, and the profile it was made for. */
+export interface UnshownNotice {
   id: string;
   origin: MemoryOrigin;
   profile: Pick<Profile, "id" | "private">;
 }
+
+/** A scheduled skill's result as the conversation's history shows it. */
+export interface PlacedResult {
+  id: string;
+  skillName: string;
+  text: string;
+}
+
+/** The statuses of a notice the agent can be told of: how it ended is known. */
+const TOLD_STATUSES = ["sent", "failed", "unposted"] as const;
 
 /** The texts Cogmo itself puts into chats (design/transport/notices.md). */
 export interface NoticeStore {
   findNotice(tx: Transaction, key: string): Promise<NoticeRow | undefined>;
 
   /**
-   * Insert a notice under its key. A caller has read that there is none; one
-   * committed since raises `40001`, and the retry reads it. A placed one
-   * records the class its profile has now.
+   * Insert a notice under its key, or return the one there. One committed
+   * since the transaction began raises `40001`, and the retry reads it.
    */
   insertNotice(tx: Transaction, identity: NoticeIdentity, notice: NewNotice): Promise<NoticeRow>;
 
@@ -70,33 +98,30 @@ export interface NoticeStore {
   settleLostNotices(tx: Transaction): Promise<number>;
 
   /**
-   * The scheduled skills' results in the conversation that no turn has shown,
+   * The notices of a kind in the conversation that no turn has shown,
    * or that the turn of user row `turnRowId` has, oldest first: who may be told
    * is the caller's to decide. One still being sent waits for a later turn,
    * which knows how the send ended.
    */
-  listUnshownSkillResults(
+  listUnshownNotices(
     tx: Transaction,
-    params: { conversationId: string; turnRowId: string },
-  ): Promise<ReadonlyArray<UnshownSkillResult>>;
+    params: { conversationId: string; turnRowId: string; kind: ToldKind },
+  ): Promise<ReadonlyArray<UnshownNotice>>;
 
-  /** These results, oldest first. */
-  getSkillResults(tx: Transaction, ids: ReadonlyArray<string>): Promise<ReadonlyArray<SkillResult>>;
+  /** These notices, oldest first. */
+  getToldNotices(tx: Transaction, ids: ReadonlyArray<string>): Promise<ReadonlyArray<ToldNotice>>;
 
   /**
    * Record that the turn of user row `messageId` shows or counts these
-   * results; one another turn has stays its.
+   * notices; one another turn has stays its.
    */
-  markSkillResultsShown(
+  markNoticesShown(
     tx: Transaction,
     params: { messageId: string; ids: ReadonlyArray<string> },
   ): Promise<void>;
 
   /** Every scheduled skill's result in the conversation, oldest first. */
-  listSkillResults(
-    tx: Transaction,
-    conversationId: string,
-  ): Promise<ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>>;
+  listSkillResults(tx: Transaction, conversationId: string): Promise<ReadonlyArray<PlacedResult>>;
 }
 
 export class DrizzleNoticeStore implements NoticeStore {
@@ -110,19 +135,28 @@ export class DrizzleNoticeStore implements NoticeStore {
     identity: NoticeIdentity,
     notice: NewNotice,
   ): Promise<NoticeRow> {
-    const { about, ...row } = notice.status === "sending" ? notice : { ...notice, about: null };
-    const origin =
-      notice.status === "sending" && about !== null
-        ? await writtenOrigin(tx, {
-            conversationId: notice.conversationId,
-            profileId: about.profileId,
-          })
-        : null;
+    const values = await match(notice)
+      .with({ status: "skipped" }, async (skipped) => skipped)
+      .with({ status: P.union("sending", "unposted") }, async ({ about, ...placed }) => {
+        if (about === null) return placed;
+        const { subject, profileId, origin } = about;
+        const { conversationId } = placed;
+        return {
+          ...placed,
+          subject,
+          profileId,
+          origin:
+            origin === undefined
+              ? await writtenOrigin(tx, { conversationId, profileId })
+              : recordedOrigin(origin),
+        };
+      })
+      .exhaustive();
     // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     return single(
       await tx
         .insert(notices)
-        .values({ ...identity, ...row, ...about, origin })
+        .values({ ...identity, ...values })
         .onConflictDoUpdate({ target: notices.key, set: { key: identity.key } })
         .returning(),
     );
@@ -150,10 +184,11 @@ export class DrizzleNoticeStore implements NoticeStore {
     return lost.length;
   }
 
-  async listUnshownSkillResults(
+  async listUnshownNotices(
     tx: Transaction,
-    { conversationId, turnRowId }: { conversationId: string; turnRowId: string },
-  ): Promise<ReadonlyArray<UnshownSkillResult>> {
+    params: { conversationId: string; turnRowId: string; kind: ToldKind },
+  ): Promise<ReadonlyArray<UnshownNotice>> {
+    const { conversationId, turnRowId, kind } = params;
     const rows = await tx
       .select({
         id: notices.id,
@@ -165,8 +200,8 @@ export class DrizzleNoticeStore implements NoticeStore {
       .where(
         and(
           eq(notices.conversationId, conversationId),
-          eq(notices.kind, "skill_result"),
-          inArray(notices.status, ["sent", "failed"]),
+          eq(notices.kind, kind),
+          inArray(notices.status, [...TOLD_STATUSES]),
           or(isNull(notices.shownMessageId), eq(notices.shownMessageId, turnRowId)),
         ),
       )
@@ -174,23 +209,23 @@ export class DrizzleNoticeStore implements NoticeStore {
     return rows.map((row) => ({ ...row, origin: originFrom(row.origin) }));
   }
 
-  async getSkillResults(
+  async getToldNotices(
     tx: Transaction,
     ids: ReadonlyArray<string>,
-  ): Promise<ReadonlyArray<SkillResult>> {
+  ): Promise<ReadonlyArray<ToldNotice>> {
     const rows = await tx
       .select()
       .from(notices)
       .where(inArray(notices.id, [...ids]))
       .orderBy(asc(notices.id));
-    return rows.map((row) => ({
-      ...placedResult(row),
-      delivered: row.status === "sent",
-      createdAt: row.createdAt,
-    }));
+    return rows.map((row) => {
+      const status = TOLD_STATUSES.find((told) => told === row.status);
+      if (status === undefined) throw new Error(`notice ${row.id} is ${row.status}, not told yet`);
+      return { ...placed(row), status, createdAt: row.createdAt };
+    });
   }
 
-  async markSkillResultsShown(
+  async markNoticesShown(
     tx: Transaction,
     { messageId, ids }: { messageId: string; ids: ReadonlyArray<string> },
   ): Promise<void> {
@@ -202,7 +237,7 @@ export class DrizzleNoticeStore implements NoticeStore {
         .where(
           and(
             inArray(notices.id, batch),
-            inArray(notices.status, ["sent", "failed"]),
+            inArray(notices.status, [...TOLD_STATUSES]),
             isNull(notices.shownMessageId),
           ),
         );
@@ -212,23 +247,22 @@ export class DrizzleNoticeStore implements NoticeStore {
   async listSkillResults(
     tx: Transaction,
     conversationId: string,
-  ): Promise<ReadonlyArray<Pick<SkillResult, "id" | "skillName" | "text">>> {
+  ): Promise<ReadonlyArray<PlacedResult>> {
     const rows = await tx
       .select()
       .from(notices)
       .where(and(eq(notices.conversationId, conversationId), eq(notices.kind, "skill_result")))
       .orderBy(asc(notices.id));
-    return rows.map(placedResult);
+    return rows.map((row) => {
+      const { id, subject, text } = placed(row);
+      return { id, skillName: subject, text };
+    });
   }
 }
 
-/** A result that is in a conversation: it has its text and its skill's name. */
-function placedResult({
-  id,
-  subject,
-  text,
-}: NoticeRow): Pick<SkillResult, "id" | "skillName" | "text"> {
+/** A notice the agent is told of: it has its text and what it is about. */
+function placed({ id, subject, text }: NoticeRow): Pick<ToldNotice, "id" | "subject" | "text"> {
   if (subject === null || text === null)
     throw new Error(`notice ${id} is placed with no text or subject`);
-  return { id, skillName: subject, text };
+  return { id, subject, text };
 }

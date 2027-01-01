@@ -1100,6 +1100,13 @@
       "when": 1798811244720,
       "tag": "0156_notice_kinds",
       "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1798811429101,
+      "tag": "0157_coding_failures_told",
+      "breakpoints": true
     }
   ]
 }

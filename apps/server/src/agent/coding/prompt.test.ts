@@ -33,6 +33,8 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     id: "t",
     repoId: "r",
     conversationId: null,
+    profileId: null,
+    origin: null,
     goal: "refactor steering rules to support per-channel scoping",
     triggerSource: "user",
     triggerRef: null,

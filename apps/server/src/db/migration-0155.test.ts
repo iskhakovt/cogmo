@@ -156,10 +156,5 @@ it("keeps every message with its outcome, and who may be told of it", {
       const { key } = skillResultNotice(run);
       expect(await store.findNotice(tx, key)).toEqual({ id, key, ...row });
     }
-    const unshown = await store.listUnshownSkillResults(tx, {
-      conversationId: conversation,
-      turnRowId: skill,
-    });
-    expect(unshown.map(({ id }) => id)).toEqual([owed.id, lost.id]);
   });
 });

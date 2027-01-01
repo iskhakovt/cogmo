@@ -24,6 +24,7 @@ export async function tellWithdrawnApprovals(
     {
       conversationId,
       text,
+      about: null,
       actionFor: (platformAddress) => ({ kind: "post_notice" as const, platformAddress, text }),
       ids: { conversationId },
     },

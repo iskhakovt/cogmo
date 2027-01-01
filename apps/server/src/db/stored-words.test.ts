@@ -15,6 +15,9 @@ const WORDS = {
   /** The row's own label, the column named, says whose words they are. */
   label: {
     origin: [
+      "coding_tasks.failure_detail",
+      // Also published in the task's commit or pull request, to whoever reads the repository.
+      "coding_tasks.goal",
       "messages.content",
       "notices.subject",
       "notices.text",
@@ -48,7 +51,7 @@ const WORDS = {
   /** Read by the Direct client it was sent to, at any of the client's addresses. */
   client: ["direct_replies.images", "direct_replies.text", "direct_replies.voice"],
   /** As `owner`, and published in the task's commit or pull request, to whoever reads the repository. */
-  published: ["coding_tasks.goal", "coding_tasks.plan", "coding_tasks.verify_output"],
+  published: ["coding_tasks.plan", "coding_tasks.verify_output"],
   /**
    * An MCP server's words. The owner reads both versions to approve a tool; each
    * profile offered the tool reads the approved schema, no other. The owner reads
@@ -65,7 +68,6 @@ const WORDS = {
    */
   owner: [
     "aliases.alias",
-    "coding_tasks.failure_detail",
     "coding_tasks.pr_metadata",
     "coding_tasks.presubmit_verdict",
     "coding_tasks.seed",

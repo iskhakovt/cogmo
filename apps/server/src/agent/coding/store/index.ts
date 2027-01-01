@@ -19,6 +19,7 @@ import type { Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { single } from "../../../db/helpers.js";
 import type { Transaction } from "../../../db/index.js";
+import { type MemoryOrigin, recordedOrigin } from "../../memory-tags.js";
 import { inSavepoint, uniqueViolationAs } from "../../store/errors.js";
 import { conversations, profiles } from "../../store/schema.js";
 import {
@@ -155,6 +156,9 @@ export type RepoVerifySettings = Pick<
 export interface InsertTaskParams {
   repoId: string;
   conversationId?: string | null;
+  /** The delegating turn's profile and whose words the goal holds; absent for a draft's task. */
+  profileId?: string;
+  origin?: MemoryOrigin;
   goal: string;
   triggerSource: CodingTriggerSource;
   triggerRef?: string | null;
@@ -174,6 +178,10 @@ export interface CodingTaskRow {
   id: string;
   repoId: string;
   conversationId: string | null;
+  /** The profile whose turn delegated it; null for a draft's task, and on a row older than the column. */
+  profileId: string | null;
+  /** Whose words the goal holds, as in `messages.origin`; null is unknown. */
+  origin: string | null;
   goal: string;
   triggerSource: CodingTriggerSource;
   triggerRef: string | null;
@@ -706,6 +714,8 @@ function taskValues(params: InsertTaskParams) {
   return {
     repoId: params.repoId,
     conversationId: params.conversationId ?? null,
+    profileId: params.profileId ?? null,
+    origin: params.origin === undefined ? null : recordedOrigin(params.origin),
     goal: params.goal,
     triggerSource: params.triggerSource,
     triggerRef: params.triggerRef ?? null,

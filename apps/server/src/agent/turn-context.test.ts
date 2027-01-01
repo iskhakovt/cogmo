@@ -6,6 +6,7 @@ import { externalContent } from "./envelope.js";
 import { formatUserContext } from "./prompt.js";
 import {
   announcedInView,
+  CODING_FAILURES_HEADER,
   CORE_MEMORY_UPDATES_HEADER,
   findTurnContext,
   NO_CORE_MEMORY_UPDATES,
@@ -14,8 +15,8 @@ import {
   renderTurnContext,
   replaceTurnContext,
   SKILL_RESULTS_HEADER,
-  type SkillResult,
   shownMemories,
+  type ToldNotice,
   type TurnContext,
   TurnContextSchema,
   withTurnContext,
@@ -456,21 +457,21 @@ describe("announcedInView", () => {
 });
 
 describe("renderTurnContext — scheduled skills' results", () => {
-  const result = (over: Partial<SkillResult> = {}): SkillResult => ({
+  const result = (over: Partial<ToldNotice> = {}): ToldNotice => ({
     id: "r-1",
-    skillName: "rates",
+    subject: "rates",
     text: "EUR 1.09",
-    delivered: true,
+    status: "sent",
     createdAt: new Date("2026-09-25T07:00:00Z"),
     ...over,
   });
-  const render = (latest: SkillResult[], older: string[]) =>
+  const render = (latest: ToldNotice[], older: string[]) =>
     renderTurnContext({
       handledAt: HANDLED_AT,
       timezone: "Europe/London",
       coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
       context: context(),
-      skillResults: { latest, older },
+      notices: { skillResults: { latest, older }, codingFailures: { latest: [], older: [] } },
     });
 
   it("tells of each with its skill, time and text, the text marked as from outside", () => {
@@ -480,7 +481,7 @@ describe("renderTurnContext — scheduled skills' results", () => {
   });
 
   it("says when the user may not have it", () => {
-    const rendered = render([result({ delivered: false })], []);
+    const rendered = render([result({ status: "failed" })], []);
     expect(rendered).toContain("the user may not have received it");
     expect(rendered).not.toContain("sent to the user");
   });
@@ -503,5 +504,27 @@ describe("renderTurnContext — scheduled skills' results", () => {
 
   it("adds nothing without any", () => {
     expect(render([], [])).not.toContain(SKILL_RESULTS_HEADER);
+  });
+
+  it("tells of a coding failure under a heading of its own, and that no chat was sent it", () => {
+    const rendered = renderTurnContext({
+      handledAt: HANDLED_AT,
+      timezone: "Europe/London",
+      coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
+      context: context(),
+      notices: {
+        skillResults: { latest: [], older: [] },
+        codingFailures: {
+          latest: [
+            result({ subject: "cogmo, task t-1", text: "Verify failed", status: "unposted" }),
+          ],
+          older: ["r-2"],
+        },
+      },
+    });
+    expect(rendered).toContain(
+      `${CODING_FAILURES_HEADER}\n1 earlier ones aren't shown here.\ncogmo, task t-1, Friday, September 25, 2026, 08:00 (Europe/London), not sent to the user, who may have seen it in the task's progress:\n${externalContent("Verify failed")}`,
+    );
+    expect(rendered).not.toContain(SKILL_RESULTS_HEADER);
   });
 });

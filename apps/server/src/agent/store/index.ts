@@ -244,9 +244,9 @@ export class DrizzleAgentStore implements AgentStore {
   readonly insertNotice = this.#notices.insertNotice.bind(this.#notices);
   readonly settleNotice = this.#notices.settleNotice.bind(this.#notices);
   readonly settleLostNotices = this.#notices.settleLostNotices.bind(this.#notices);
-  readonly listUnshownSkillResults = this.#notices.listUnshownSkillResults.bind(this.#notices);
-  readonly getSkillResults = this.#notices.getSkillResults.bind(this.#notices);
-  readonly markSkillResultsShown = this.#notices.markSkillResultsShown.bind(this.#notices);
+  readonly listUnshownNotices = this.#notices.listUnshownNotices.bind(this.#notices);
+  readonly getToldNotices = this.#notices.getToldNotices.bind(this.#notices);
+  readonly markNoticesShown = this.#notices.markNoticesShown.bind(this.#notices);
   readonly listSkillResults = this.#notices.listSkillResults.bind(this.#notices);
 
   readonly getActiveRules = this.#steeringRules.getActiveRules.bind(this.#steeringRules);

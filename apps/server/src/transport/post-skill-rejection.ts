@@ -24,6 +24,7 @@ export async function postSkillRejection(
     {
       conversationId,
       text,
+      about: null,
       actionFor: (platformAddress): PostSkillDeployOutcome => ({
         kind: "post_skill_deploy_outcome",
         platformAddress,

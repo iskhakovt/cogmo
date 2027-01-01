@@ -4,7 +4,7 @@ import type { RoutingContext } from "../../transport/delivery-router.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import type { InboundContent } from "../conversation/inbound-content.js";
-import { loadUnshownSkillResults } from "../conversation/load-unshown-skill-results.js";
+import { loadTurnNotices } from "../conversation/load-turn-notices.js";
 import type { AgentStore } from "../store/index.js";
 import type { TurnBatchSource } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
@@ -126,7 +126,7 @@ export async function prepareTurnView(
   });
 
   // Read ahead of compaction, which counts them.
-  const skillResults = await loadUnshownSkillResults(deps, {
+  const notices = await loadTurnNotices(deps, {
     conversationId,
     userId,
     turnRowId: transcript.turn.id,
@@ -146,7 +146,7 @@ export async function prepareTurnView(
     voiceMode: frozen.voiceMode,
     authority,
     coreMemoryScope,
-    skillResults,
+    notices,
     timezone: deps.userTimezone,
     turnLogger,
   });
@@ -186,7 +186,7 @@ export async function prepareTurnView(
       voiceMode: frozen.voiceMode,
       authority,
       coreMemoryScope,
-      skillResults,
+      notices,
       timezone: deps.userTimezone,
       turnLogger,
     });

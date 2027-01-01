@@ -13,7 +13,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { jsonbZod, pk, ts } from "../../../db/helpers.js";
 import { containers } from "../../../sandbox/store/schema.js";
-import { conversations } from "../../store/schema.js";
+import { conversations, profiles } from "../../store/schema.js";
 import {
   CODING_TASK_FAILURE_REASONS,
   DevcontainerSpecSchema,
@@ -122,6 +122,10 @@ export const codingTasks = pgTable(
     // likewise no-action and conversations are not pruned; a future prune would
     // pick an onDelete policy across all referencing tables together, not here.
     conversationId: uuid("conversation_id").references(() => conversations.id),
+    // The profile whose turn delegated it, and whose words `goal` holds, as in
+    // `messages.origin`. Null for a draft's task, and on rows older than the columns.
+    profileId: uuid("profile_id").references(() => profiles.id),
+    origin: text("origin"),
     goal: text("goal").notNull(),
     triggerSource: codingTriggerSource("trigger_source").notNull(),
     triggerRef: text("trigger_ref"), // pointer into the originating subsystem (evolution proposal id, skill draft id)
@@ -201,6 +205,10 @@ export const codingTasks = pgTable(
   },
   (t) => [
     unique("uniq_coding_tasks_idempotency_key").on(t.idempotencyKey),
+    check(
+      "chk_coding_tasks_origin_of_profile",
+      sql`${t.origin} IS NULL OR ${t.profileId} IS NOT NULL`,
+    ),
     // Per-state data, tied to the status that writes it. The table is in
     // design/coding-delegation.md → Task lifecycle → Per-state data.
     check(
