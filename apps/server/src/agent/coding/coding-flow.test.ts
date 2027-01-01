@@ -441,10 +441,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     expect(afterPlan?.containerId).not.toBeNull();
     expect(createCalls).toEqual([taskId]);
 
-    // ── Step 3: approve via Transport.coding (same path as Telegram callback) ──
-    // Build a Transport with the right identity wiring. The tapper's
-    // platform handle resolves to the conversation owner via mocked
-    // resolveUser, so the identity check passes.
+    // ── Step 3: the conversation's owner presses Approve ────────────────
     const answer = planQuestion({
       runInTx: tx,
       codingStore: store,
