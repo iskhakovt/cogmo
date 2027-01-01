@@ -1,7 +1,8 @@
 import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
-import { buildPlanKeyboard, type PlanInlineKeyboardMarkup } from "./plan-keyboard.js";
+import type { Question } from "../question.js";
+import { planQuestion } from "./plan-keyboard.js";
 import {
   describeToolCall,
   describeToolResult,
@@ -19,17 +20,10 @@ const log = logger.child({ component: "coding.progress-subscriber" });
  * tests can stub it without pulling in grammY's full Bot type.
  */
 export interface ProgressBot {
-  sendMessage(
-    chatId: number,
-    text: string,
-    options?: { reply_markup?: PlanInlineKeyboardMarkup },
-  ): Promise<{ message_id: number }>;
-  editMessageText(
-    chatId: number,
-    messageId: number,
-    text: string,
-    options?: { reply_markup?: PlanInlineKeyboardMarkup },
-  ): Promise<unknown>;
+  sendMessage(chatId: number, text: string): Promise<{ message_id: number }>;
+  editMessageText(chatId: number, messageId: number, text: string): Promise<unknown>;
+  /** Posts the question whole, in messages of its own. */
+  ask(chatId: number, question: Question): Promise<void>;
 }
 
 export interface SubscriberArgs {
@@ -45,13 +39,13 @@ export interface SubscriberArgs {
 
 /**
  * Per-task subscriber that owns one Telegram message: post once, edit in
- * place as plan + execute events arrive, attach the inline keyboard when
- * the plan finalises, render the final state on complete / fail. It lives
+ * place as plan + execute events arrive, ask about the plan below it when the
+ * plan finalises, render the final state on complete / fail. It lives
  * as long as the task's stream in the registry, which ends it.
  *
  * It subscribes first, then renders the row's snapshot, and holds the events
  * that arrive meanwhile until the snapshot is in. So a subscriber that starts
- * after the plan finalized still shows the plan and its keyboard.
+ * after the plan finalized still asks about it.
  *
  * Single-process by design — a process restart loses the in-memory
  * subscriber; the run's writes stay on the row.
@@ -61,8 +55,8 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   const editIntervalMs = args.editIntervalMs ?? 500;
 
   const state: ProgressFormatInput = { goal: "", phase: "planning", body: "", checked: null };
-  // The plan shows once, from the snapshot or the notice; a keyboard only
-  // while the row's gate is open.
+  // The plan shows once, from the snapshot or the notice, and as a question
+  // only while the row's gate is open.
   const plan = { shown: false, approved: false };
   let messageId: number | null = null;
   // Sentinel — the first event sees an effectively infinite gap and
@@ -73,27 +67,37 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   // sendMessage that creates the initial message id.
   let pending: Promise<void> = Promise.resolve();
 
-  async function postOrEdit(replyMarkup?: PlanInlineKeyboardMarkup): Promise<void> {
+  async function postOrEdit(): Promise<void> {
     // Update synchronously before awaiting the bot call. The registry
     // doesn't await listener promises, so handlers for back-to-back events
     // interleave; the next handler's throttle check must see this bump or
     // it reads a stale timestamp and queues a redundant edit.
     lastEditAt = Date.now();
     const text = formatProgressMessage(state);
-    const opts = replyMarkup ? { reply_markup: replyMarkup } : undefined;
     pending = pending.then(async () => {
       try {
         if (messageId === null) {
-          const sent = await bot.sendMessage(chatId, text, opts);
+          const sent = await bot.sendMessage(chatId, text);
           messageId = sent.message_id;
         } else {
-          await bot.editMessageText(chatId, messageId, text, opts);
+          await bot.editMessageText(chatId, messageId, text);
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : "";
         // Telegram returns 400 on no-op edits; benign.
         if (msg.includes("message is not modified")) return;
         log.warn({ err: loggableError(err), taskId, chatId }, "telegram: progress edit failed");
+      }
+    });
+    await pending;
+  }
+
+  async function ask(question: Question): Promise<void> {
+    pending = pending.then(async () => {
+      try {
+        await bot.ask(chatId, question);
+      } catch (err: unknown) {
+        log.warn({ err: loggableError(err), taskId, chatId }, "telegram: plan question failed");
       }
     });
     await pending;
@@ -139,18 +143,22 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
       .exhaustive();
   }
 
-  /** The plan with its keyboard, unless the gate is closed or the plan already showed. */
-  function showPlan(body: string, autoApproved: boolean): Promise<void> {
+  /**
+   * Asks about the plan, or shows an approved one in the progress message.
+   * Neither once the task is past it or it already showed.
+   */
+  async function showPlan(body: string, autoApproved: boolean): Promise<void> {
     const open = match(state.phase)
       .with("planning", "awaiting_approval", () => !plan.shown)
       .with("executing", "pending_verify", "failed", "cancelled", () => false)
       .exhaustive();
-    if (!open) return Promise.resolve();
+    if (!open) return;
     plan.shown = true;
     state.phase = "awaiting_approval";
-    state.body = body;
-    const keyboard = autoApproved || plan.approved ? undefined : buildPlanKeyboard(taskId);
-    return postOrEdit(keyboard);
+    const approved = autoApproved || plan.approved;
+    state.body = approved ? body : "";
+    await postOrEdit();
+    if (!approved) await ask(planQuestion({ taskId, goal: state.goal }, body));
   }
 
   // Read after the subscription (a microtask later), so no event between the
@@ -177,13 +185,12 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
         state.lastActivity = describeToolResult(e.tool, e.ok, e.summary);
         return maybeEdit();
       })
-      // Forced past the throttle. No keyboard on an approved plan: Approve
+      // Forced past the throttle. An approved plan asks nothing: Approve
       // would be a no-op, and a Cancel mid-execute action at a distance.
       .with({ kind: "plan_finalized" }, (e) => showPlan(e.plan, e.autoApproved === true))
       .with({ kind: "execute_started" }, () => {
         state.phase = "executing";
-        // Reset body — execute narration starts from scratch; the plan
-        // text is kept in the DB and on prior message edits in scrollback.
+        // Execute narration starts from scratch; the plan is on the row.
         state.body = "";
         delete state.lastActivity;
         return postOrEdit();

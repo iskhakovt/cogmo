@@ -5,7 +5,7 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { approvePlan } from "./approve-plan.js";
-import { cancelOwnCodingTask } from "./cancel-coding-task.js";
+import { declinePlan } from "./cancel-coding-task.js";
 import { type CodingTriggerSource, DrizzleCodingStore } from "./store/index.js";
 
 let db: Database;
@@ -172,9 +172,7 @@ describe("approvePlan", () => {
     const early = await approvePlan(deps(), { taskId, userId: owner });
     expect(early._unsafeUnwrapErr()).toEqual({ kind: "not_pending", status: "planning" });
 
-    expectOk(
-      await cancelOwnCodingTask(deps(), { taskId, userId: owner, reason: "user_cancelled" }),
-    );
+    expectOk(await declinePlan(deps(), { taskId, userId: owner, reason: "user_cancelled" }));
     const late = await approvePlan(deps(), { taskId, userId: owner });
     expect(late._unsafeUnwrapErr()).toEqual({ kind: "not_pending", status: "cancelled" });
     expect(await owed()).toEqual([]);
@@ -189,17 +187,27 @@ describe("approvePlan", () => {
   });
 });
 
-describe("cancelOwnCodingTask", () => {
+describe("declinePlan", () => {
   it("cancels the owner's task and refuses another user's", async () => {
     const taskId = await plannedTask({ triggerSource: "user", parked: true });
     const other = await tx((trx) => agentStore.createUser(trx));
     const reason = "user_requested_revisions" as const;
 
-    const refused = await cancelOwnCodingTask(deps(), { taskId, userId: other.id, reason });
+    const refused = await declinePlan(deps(), { taskId, userId: other.id, reason });
     expect(refused._unsafeUnwrapErr()).toEqual({ kind: "not_owner" });
     expect((await taskRow(taskId)).status).toBe("awaiting_approval");
 
-    expectOk(await cancelOwnCodingTask(deps(), { taskId, userId: owner, reason }));
+    expectOk(await declinePlan(deps(), { taskId, userId: owner, reason }));
     expect(await taskRow(taskId)).toMatchObject({ status: "cancelled", failureReason: reason });
+  });
+
+  it("leaves a task whose plan is approved to run", async () => {
+    const taskId = await plannedTask({ triggerSource: "user", parked: true });
+    expectOk(await approvePlan(deps(), { taskId, userId: owner }));
+
+    const late = await declinePlan(deps(), { taskId, userId: owner, reason: "user_cancelled" });
+
+    expect(late._unsafeUnwrapErr()).toEqual({ kind: "already_approved" });
+    expect((await taskRow(taskId)).status).toBe("awaiting_approval");
   });
 });

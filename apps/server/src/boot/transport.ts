@@ -4,7 +4,7 @@
  * activities.
  */
 
-import { planQuestion } from "../agent/coding/plan-question.js";
+import { planQuestions } from "../agent/coding/plan-question.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { DebounceConfig } from "../agent/debounce.js";
@@ -84,7 +84,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
     questions: new Map([
-      ...planQuestion({
+      ...planQuestions({
         runInTx: core.runInTx,
         codingStore: core.codingStore,
         agentStore: core.agentStore,

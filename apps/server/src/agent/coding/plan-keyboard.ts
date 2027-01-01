@@ -1,61 +1,51 @@
 import { UUID_PATTERN } from "../../util/uuid.js";
+import type { Question, QuestionButton } from "../question.js";
+import { previewGoal } from "./progress-format.js";
 
 /**
- * Inline-keyboard helper for the plan-approval message. Pure: no grammY
- * runtime dependency, just produces the JSON shape Telegram expects on
- * `reply_markup`. The Telegram adapter passes this object straight to the
- * Bot API.
+ * The question a plan asks, and its buttons' codes. Their prefix says whether the message showed the plan
+ * whole: `plan2:` did, and `plan:`, up to 4.1, cut a long one.
  */
 
 export type PlanCallbackAction = "approve" | "revise" | "cancel";
 
-const PREFIX = "plan";
-const SEP = ":";
-
-/**
- * `approve` / `revise` / `cancel`. Stable codes (not button text) so future
- * label tweaks don't invalidate in-flight callback_data on user phones.
- *
- * Mutable arrays — grammY's Bot API types require `InlineKeyboardButton[][]`
- * (not readonly) at the wire boundary. Keep this shape compatible so the
- * Telegram adapter doesn't need a defensive clone or `as` cast on every
- * send.
- */
-export interface PlanInlineKeyboardMarkup {
-  inline_keyboard: { text: string; callback_data: string }[][];
+/** What a task's owner is asked about its plan: all of it, then Approve, Revise or Cancel. */
+export function planQuestion(
+  { taskId, goal }: { taskId: string; goal: string },
+  plan: string,
+): Question {
+  return { text: `The plan for "${previewGoal(goal)}":\n\n${plan}`, buttons: planButtons(taskId) };
 }
 
-export function buildPlanKeyboard(taskId: string): PlanInlineKeyboardMarkup {
-  return {
-    inline_keyboard: [
-      [
-        { text: "✅ Approve", callback_data: encodePlanCallback(taskId, "approve") },
-        { text: "✏️ Revise", callback_data: encodePlanCallback(taskId, "revise") },
-        { text: "❌ Cancel", callback_data: encodePlanCallback(taskId, "cancel") },
-      ],
-    ],
-  };
+function planButtons(taskId: string): QuestionButton[] {
+  return [
+    { label: "✅ Approve", code: encodePlanCallback(taskId, "approve") },
+    { label: "✏️ Revise", code: encodePlanCallback(taskId, "revise") },
+    { label: "❌ Cancel", code: encodePlanCallback(taskId, "cancel") },
+  ];
 }
 
-export function encodePlanCallback(taskId: string, action: PlanCallbackAction): string {
-  // Telegram limit: callback_data ≤ 64 bytes. `plan:` (5) + UUID (36) + `:` (1) +
-  // longest action `approve` (7) = 49 bytes. Headroom for a future trailing tag.
-  return `${PREFIX}${SEP}${taskId}${SEP}${action}`;
+function encodePlanCallback(taskId: string, action: PlanCallbackAction): string {
+  // `plan2:` (6) + UUID (36) + `:` (1) + `approve` (7) = 50 bytes, of Telegram's 64.
+  return `plan2:${taskId}:${action}`;
 }
 
-// Rejecting malformed callback_data via the shared UUID pattern saves a
-// DB round-trip and keeps the Telegram callback layer honest about what
-// it accepts.
-const PARSE_REGEX = new RegExp(`^plan:(${UUID_PATTERN}):(approve|revise|cancel)$`);
+const PARSE_REGEX = new RegExp(`^(plan2?):(${UUID_PATTERN}):(approve|revise|cancel)$`);
 
 export interface ParsedPlanCallback {
   taskId: string;
   action: PlanCallbackAction;
+  /** Whether its message showed the plan whole, however long. */
+  whole: boolean;
 }
 
 /** Returns null on malformed input — caller decides how to surface. */
 export function parsePlanCallback(data: string): ParsedPlanCallback | null {
   const m = PARSE_REGEX.exec(data);
   if (!m) return null;
-  return { taskId: m[1] as string, action: m[2] as PlanCallbackAction };
+  return {
+    taskId: m[2] as string,
+    action: m[3] as PlanCallbackAction,
+    whole: m[1] === "plan2",
+  };
 }

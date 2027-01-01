@@ -14,6 +14,7 @@ import { linkPreviewGate } from "./link-previews.js";
 import { registerMessageHandlers } from "./message-handlers.js";
 import { privateChatGate } from "./private-chat-gate.js";
 import { ProfileDialogs } from "./profile-dialog.js";
+import { sendQuestion } from "./question-poster.js";
 import { renderTelegramHtml } from "./render.js";
 import { RepoDialogs } from "./repo-dialog.js";
 import { senderGate } from "./sender-gate.js";
@@ -61,9 +62,11 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
             ),
         },
         {
-          sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
-          editMessageText: (chatId, messageId, text, opts) =>
-            bot.api.editMessageText(chatId, messageId, text, opts),
+          sendMessage: (chatId, text) => bot.api.sendMessage(chatId, text),
+          editMessageText: (chatId, messageId, text) =>
+            bot.api.editMessageText(chatId, messageId, text),
+          ask: (chatId, question) =>
+            sendQuestion((text, opts) => bot.api.sendMessage(chatId, text, opts), question),
         },
       )
     : null;
