@@ -1,7 +1,7 @@
 /**
  * Which of a turn's tools a pipeline stage may use.
  *
- * `restrictToStage`'s input is the registry the profile already allows (`composeTurnTools`
+ * `restrictToStage`'s input is the registry the profile already allows (`buildLiveToolCatalog`
  * over the profile's `toolSet`), so a stage can only ever narrow it — an
  * allowlist naming a tool the profile can't see matches nothing. The pipeline
  * tools are removed unconditionally: a run must not define, activate or start

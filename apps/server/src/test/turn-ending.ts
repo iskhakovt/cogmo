@@ -398,7 +398,7 @@ export async function endedTurn(
   });
   const result = await runLive({
     transcript: view.transcript,
-    tools: bindFrozenTools(inputs.toolTable, prep.deps.tools),
+    tools: bindFrozenTools(inputs.toolTable, prep.tools),
     script,
     ...(opts.maxIterations !== undefined && { maxIterations: opts.maxIterations }),
   });

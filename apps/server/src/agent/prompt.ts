@@ -29,7 +29,7 @@ export interface AssembleContext {
   coreMemory: CoreMemoryView;
   /**
    * Per-turn tool catalog rendered into the `# Tools` section. Passed in by
-   * the orchestrator after `composeTurnTools` resolves built-ins + image +
+   * the orchestrator after `buildLiveToolCatalog` resolves built-ins + image +
    * skill + MCP tools against the profile's globs, so the prompt reflects
    * exactly what the API call advertises this turn. Omit (or pass an empty
    * array) to suppress the section.

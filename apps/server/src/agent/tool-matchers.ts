@@ -23,7 +23,7 @@ export function isPlainToolPattern(pattern: string): boolean {
 /**
  * Compile a list of tool-name patterns (exact names or picomatch globs) into a
  * single matcher predicate. Used by the per-turn tool composer in
- * `composeTurnTools` to gate every tool source — built-ins, skills, MCP —
+ * `buildLiveToolCatalog` to gate every tool source — built-ins, skills, MCP —
  * against the active profile's `toolSet`.
  *
  * Each entry can be an exact tool name (`"memory_recall"`) or a

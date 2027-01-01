@@ -1,5 +1,6 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match, P } from "ts-pattern";
+import type { ToolProvider } from "../agent/live-tool-catalog.js";
 import { uniqueViolationAs } from "../agent/store/errors.js";
 import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import type { ToolSpec } from "../agent/tools.js";
@@ -37,7 +38,8 @@ export interface ResolveToolsParams {
   budget?: number;
 }
 
-export interface McpRegistry {
+export interface McpRegistry extends ToolProvider {
+  readonly source: "mcp";
   /** Warn of approved servers that can't start. Connections are lazy, so nothing connects here. */
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -100,6 +102,7 @@ export interface McpRegistryOptions {
 }
 
 export class McpRegistryImpl implements McpRegistry {
+  readonly source = "mcp";
   #store: McpStore;
   #runInTx: Transactor;
   #pool: McpConnectionPool;

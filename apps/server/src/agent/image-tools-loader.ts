@@ -1,6 +1,6 @@
 /**
  * Per-turn loader for the `generate_image` tool. Refreshes the `image_providers`
- * + `image_models` catalog from the DB on each `getTools()` call so CRUD via
+ * + `image_models` catalog from the DB on each `resolveTools()` call so CRUD via
  * the wizard / `cogmo image-{provider,model}` CLI takes effect without a
  * `cogmo serve` restart.
  *
@@ -46,6 +46,7 @@ import {
   readConversationImage,
 } from "./attachments/read-conversation-image.js";
 import { createImageTools } from "./image-tools.js";
+import type { ToolProvider } from "./live-tool-catalog.js";
 import type { ImageProviderRow, ImageProviderStore } from "./store/index.js";
 import type { ToolSpec } from "./tools.js";
 
@@ -79,7 +80,8 @@ function fingerprintProviderRow(row: ImageProviderRow): string {
   });
 }
 
-export class ImageToolsLoader {
+export class ImageToolsLoader implements ToolProvider {
+  readonly source = "cogmo";
   #deps: ImageToolsLoaderDeps;
   #providers = new Map<string, CachedAdapter>();
 
@@ -93,7 +95,7 @@ export class ImageToolsLoader {
    * contract as the underlying `createImageTools`, so the agent loop
    * simply doesn't surface the tool.
    */
-  async getTools(): Promise<ReadonlyArray<ToolSpec>> {
+  async resolveTools(): Promise<ReadonlyArray<ToolSpec>> {
     const providerRows = await this.#deps.runInTx((tx) =>
       this.#deps.agentStore.listImageProviders(tx),
     );
@@ -146,7 +148,7 @@ export class ImageToolsLoader {
 
   /**
    * Drop the cached adapter map. Tests use this between runs; production has
-   * no caller — eviction-on-delete + fingerprint-driven rebuild in `getTools`
+   * no caller — eviction-on-delete + fingerprint-driven rebuild in `resolveTools`
    * is sufficient there.
    */
   clearCache(): void {

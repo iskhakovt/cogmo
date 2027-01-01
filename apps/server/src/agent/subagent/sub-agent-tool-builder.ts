@@ -1,5 +1,6 @@
 import { ok } from "neverthrow";
 import { z } from "zod";
+import type { Transactor } from "../../db/index.js";
 import { extractText } from "../../llm/content.js";
 import { resolveLimits } from "../../llm/models.js";
 import {
@@ -8,7 +9,8 @@ import {
   type ResolvedLlm,
 } from "../../llm/resolver.js";
 import type { ChatParams } from "../../llm/types.js";
-import type { SubAgent } from "../store/index.js";
+import type { ToolProvider } from "../live-tool-catalog.js";
+import type { AgentStore, SubAgent } from "../store/index.js";
 import { defineTool, reject, type ToolSpec } from "../tools.js";
 
 /**
@@ -59,7 +61,7 @@ const SubAgentInputSchema = z.object({
  * pure model-as-tool whose per-call task carries all instruction.
  *
  * Returned specs are filtered by the active profile's `tool_set` globs in
- * `composeTurnTools`, so availability is per-profile with no extra mechanism.
+ * `buildLiveToolCatalog`, so availability is per-profile with no extra mechanism.
  */
 export function buildSubAgentTools(
   rows: ReadonlyArray<SubAgent>,
@@ -136,4 +138,20 @@ export function buildSubAgentTools(
       },
     }),
   );
+}
+
+/** A user's sub-agents as a turn's tools, over any model the resolver routes. */
+export function subAgentTools(deps: {
+  runInTx: Transactor;
+  agentStore: Pick<AgentStore, "listSubAgents">;
+  resolveProvider: LlmProviderResolver;
+}): ToolProvider {
+  return {
+    source: "cogmo",
+    resolveTools: async ({ userId }) =>
+      buildSubAgentTools(
+        await deps.runInTx((tx) => deps.agentStore.listSubAgents(tx, userId)),
+        deps.resolveProvider,
+      ),
+  };
 }

@@ -36,6 +36,20 @@ A `ToolSpec` (`src/agent/tools.ts`) is the registry's entry. `defineTool` builds
 | `sideEffectful` | Default true ([agent-resilience.md → Class D](agent-resilience.md#class-d-loop-pathology-confirmed)) |
 | `invocationBudget` | Default 5 ([agent-resilience.md → Volume cluster trigger](agent-resilience.md#volume-cluster-trigger-confirmed)) |
 
+### Sources `[confirmed]`
+
+Every source of tools is a `ToolProvider` (`src/agent/live-tool-catalog.ts`): whose its tools are, and `resolveTools(turn)`. Boot lists them, and the turn knows none by name:
+
+| Provider | What it reads for each turn |
+|-|-|
+| `builtInTools` | The registry made at boot, without core memory's tools where the turn has none |
+| `ImageToolsLoader` | The image models |
+| `subAgentTools` | The user's sub-agents |
+| `skillTools` | The live skills. One whose source can't be read is left out |
+| `McpRegistry` | The approved tools of approved servers ([mcp.md](integrations/mcp.md#a-turns-tools-confirmed)) |
+
+`buildLiveToolCatalog` asks them in that order, which is the order the model sees, and keeps what the profile's tool set offers. On a shared name the earlier provider's tool wins, so a skill can't stand in for a built-in. Recorded requests and prompt caches hold the order and the definitions, so a change to either is a change to both.
+
 ### Handler Signature `[confirmed]`
 
 ```typescript

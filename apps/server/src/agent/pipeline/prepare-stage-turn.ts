@@ -10,6 +10,7 @@
 import type { Result } from "neverthrow";
 import * as R from "remeda";
 import type { Transactor } from "../../db/index.js";
+import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { ContentBlock, ToolDefinition } from "../../llm/types.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { fixAttachmentCutoff } from "../attachments/attachment-cutoff.js";
@@ -21,10 +22,6 @@ import { storeTurnContext } from "../conversation/store-turn-context.js";
 import { loadCoreMemoryScope } from "../core-memory/load-core-memory-scope.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
 import { type CompactedTurn, compactTurn } from "../handle-message/compact-turn.js";
-import {
-  buildLiveToolCatalog,
-  type LiveToolCatalogDeps,
-} from "../handle-message/live-tool-catalog.js";
 import type { ProviderFailureKind } from "../handle-message/provider-failure.js";
 import { requestClass } from "../handle-message/request-class.js";
 import { resolveTurnModel, type TurnModel } from "../handle-message/resolve-turn-model.js";
@@ -38,6 +35,7 @@ import {
 } from "../handle-message/settle-turn-inputs.js";
 import type { PrepareTurnArgs } from "../handle-message/turn-activities.js";
 import { viewRewriteOf } from "../handle-message/view-rewrite.js";
+import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "../live-tool-catalog.js";
 import type { PromptSource } from "../prompt.js";
 import type { AgentStore, Profile } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
@@ -64,7 +62,7 @@ import type { PipelineRunStore } from "./store/index.js";
 import type { StageRunStore } from "./store/stage-runs.js";
 import type { Stage } from "./types.js";
 
-export interface PrepareStageTurnDeps extends Omit<LiveToolCatalogDeps, "agentStore"> {
+export interface PrepareStageTurnDeps extends LiveToolCatalogDeps {
   runInTx: Transactor;
   agentStore: AgentStore;
   transportStore: Pick<
@@ -73,6 +71,7 @@ export interface PrepareStageTurnDeps extends Omit<LiveToolCatalogDeps, "agentSt
   >;
   runStore: Pick<PipelineRunStore, "getRunWithDefinition">;
   stageRuns: Pick<StageRunStore, "findRunNamingTurn">;
+  resolveProvider: LlmProviderResolver;
   promptSource: PromptSource;
   attachmentReader: AttachmentReader;
   userTimezone: string;

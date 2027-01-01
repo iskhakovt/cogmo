@@ -95,9 +95,9 @@ describe("ImageToolsLoader", () => {
 
     const store = makeStore({ providers: [providerRow()], models: [modelRow()] });
     const loader = makeLoader(store);
-    await loader.getTools();
-    await loader.getTools();
-    await loader.getTools();
+    await loader.resolveTools();
+    await loader.resolveTools();
+    await loader.resolveTools();
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(1);
     // listImageProviders + listImageModelsWithProvider DO re-run each turn —
     // that's the freshness guarantee.
@@ -122,7 +122,7 @@ describe("ImageToolsLoader", () => {
     store.listImageModelsWithProvider.mockImplementation(async () => models);
     const loader = makeLoader(store);
 
-    await loader.getTools(); // initial
+    await loader.resolveTools(); // initial
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(1);
 
     // Simulate `cogmo image-provider add openai_compatible venice ...`
@@ -136,7 +136,7 @@ describe("ImageToolsLoader", () => {
     providers = [...providers, newProvider];
     models = [...models, modelRow({ id: "m-2", providerId: "p-2", name: "venice/flux" })];
 
-    await loader.getTools(); // post-mutation
+    await loader.resolveTools(); // post-mutation
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(2);
     const lastCallArg = mockBuildImageProvider.mock.calls.at(-1)?.[0];
     expect(lastCallArg?.id).toBe("p-2");
@@ -161,10 +161,10 @@ describe("ImageToolsLoader", () => {
     store.listImageModelsWithProvider.mockResolvedValue([]);
     const loader = makeLoader(store);
 
-    await loader.getTools();
+    await loader.resolveTools();
     // Simulate `cogmo image-provider remove fal`
     providers = [];
-    await loader.getTools();
+    await loader.resolveTools();
 
     const lastReturn = mockCreateImageTools.mock.results.at(-1)?.value;
     expect(lastReturn?.[0]?.providersSnapshotIds).toEqual([]); // cache evicted
@@ -186,14 +186,14 @@ describe("ImageToolsLoader", () => {
     store.listImageModelsWithProvider.mockResolvedValue([]);
     const loader = makeLoader(store);
 
-    await loader.getTools(); // initial
+    await loader.resolveTools(); // initial
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(1);
-    await loader.getTools(); // no change — cache hit
+    await loader.resolveTools(); // no change — cache hit
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(1);
 
     // Operator rotates the secret — `secretId` changes for the same row id.
     row = { ...row, secretId: "sec-rotated" };
-    await loader.getTools();
+    await loader.resolveTools();
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(2);
     expect(mockBuildImageProvider.mock.calls.at(-1)?.[0]).toMatchObject({
       secretId: "sec-rotated",
@@ -219,17 +219,17 @@ describe("ImageToolsLoader", () => {
     store.listImageModelsWithProvider.mockResolvedValue([]);
     const loader = makeLoader(store);
 
-    await loader.getTools();
+    await loader.resolveTools();
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(1);
 
     // Operator changes base URL only.
     row = { ...row, baseUrl: "https://api.venice.ai/api/v2" };
-    await loader.getTools();
+    await loader.resolveTools();
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(2);
 
     // Operator changes type (rare; would only happen via direct DB poke).
     row = { ...row, type: "fal", baseUrl: null };
-    await loader.getTools();
+    await loader.resolveTools();
     expect(mockBuildImageProvider).toHaveBeenCalledTimes(3);
   });
 
@@ -239,7 +239,7 @@ describe("ImageToolsLoader", () => {
     mockCreateImageTools.mockReturnValue([]);
     const store = makeStore({ providers: [], models: [] });
     const loader = makeLoader(store);
-    await expect(loader.getTools()).resolves.toEqual([]);
+    await expect(loader.resolveTools()).resolves.toEqual([]);
     expect(mockBuildImageProvider).not.toHaveBeenCalled();
   });
 });

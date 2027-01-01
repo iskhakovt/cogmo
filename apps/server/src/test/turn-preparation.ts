@@ -11,6 +11,7 @@ import { ok } from "neverthrow";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
+import { builtInTools } from "../agent/built-ins.js";
 import type { InboundContent } from "../agent/conversation/inbound-content.js";
 import { turnOriginOf } from "../agent/evolution/observation/turns.js";
 import { buildTurnInputs, type PrepareTurnDeps } from "../agent/handle-message/prepare-turn.js";
@@ -69,6 +70,8 @@ export function summaryResponse(text: string, stopReason: LlmResponse["stopReaso
 export interface TurnPreparation {
   conversationId: string;
   stamp: { profileId: string; model: string };
+  /** What `deps` offers as built-ins. */
+  tools: ToolRegistry;
   deps: PrepareTurnDeps;
   countTokens: ReturnType<typeof vi.fn<LlmProvider["countTokens"]>>;
   chat: ReturnType<typeof vi.fn<LlmProvider["chat"]>>;
@@ -77,16 +80,7 @@ export interface TurnPreparation {
   deliveryRouter: DeliveryRouter;
 }
 
-/** A seeded conversation and the deps `prepareTurn` runs on, counting 100 tokens unless scripted. */
-export async function turnPreparation(
-  tx: Transactor,
-  over: Partial<PrepareTurnDeps> = {},
-): Promise<TurnPreparation> {
-  const { conversationId, stamp } = await seedConversation(tx);
-  const countTokens = vi.fn<LlmProvider["countTokens"]>().mockResolvedValue(100);
-  const chat = vi
-    .fn<LlmProvider["chat"]>()
-    .mockResolvedValue(summaryResponse("the summary", "end_turn"));
+function oneTool(): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register({
     retry: "safe",
@@ -96,6 +90,19 @@ export async function turnPreparation(
     inputSchema: { type: "object", properties: { q: { type: "string" } } },
     handler: async () => ok("ok"),
   });
+  return tools;
+}
+
+/** A seeded conversation and the deps `prepareTurn` runs on, counting 100 tokens unless scripted. */
+export async function turnPreparation(
+  tx: Transactor,
+  { tools = oneTool(), ...over }: Partial<PrepareTurnDeps> & { tools?: ToolRegistry } = {},
+): Promise<TurnPreparation> {
+  const { conversationId, stamp } = await seedConversation(tx);
+  const countTokens = vi.fn<LlmProvider["countTokens"]>().mockResolvedValue(100);
+  const chat = vi
+    .fn<LlmProvider["chat"]>()
+    .mockResolvedValue(summaryResponse("the summary", "end_turn"));
   const promptSource: PromptSource = {
     assemble: async () => "system prompt",
     configuration: async () => "configuration",
@@ -110,7 +117,7 @@ export async function turnPreparation(
     transportStore: new DrizzleTransportStore(),
     isSomeoneThere: someoneThere(() => false),
     resolveProvider: constantResolver(provider),
-    tools,
+    toolProviders: [builtInTools(tools)],
     memory: mockMemoryProvider(),
     promptSource,
     fileWorkspace: mockFileWorkspace(),
@@ -125,7 +132,7 @@ export async function turnPreparation(
     relay: { wake: async () => undefined },
     ...over,
   };
-  return { conversationId, stamp, deps, countTokens, chat, provider, deliveryRouter };
+  return { conversationId, stamp, tools, deps, countTokens, chat, provider, deliveryRouter };
 }
 
 /** Write `rows` in order, one statement each; returns their ids. */

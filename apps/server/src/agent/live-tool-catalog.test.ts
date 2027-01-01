@@ -7,28 +7,31 @@
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { Transactor } from "../../db/index.js";
-import { constantResolver } from "../../llm/resolver.js";
-import type { Runner } from "../../mcp/client/runner.js";
-import type { McpToolDescriptor } from "../../mcp/config.js";
-import { McpRegistryImpl } from "../../mcp/registry.js";
-import { DrizzleMcpStore } from "../../mcp/store/index.js";
-import type { SecretsStore } from "../../secrets/store/index.js";
-import type { SkillRunner, SkillToolDef } from "../../skills/runner.js";
-import { mockProvider } from "../../test/factories.js";
-import { approvePinnedTool } from "../../test/mcp.js";
-import { createTestDatabase } from "../../test/pglite.js";
-import type { AttachmentStore } from "../../transport/attachment-store.js";
-import { builtInToolSpecs } from "../built-ins.js";
-import type { CoreMemoryScope } from "../core-memory/scope.js";
-import { createDocumentTools } from "../document-tools.js";
-import { ImageToolsLoader } from "../image-tools-loader.js";
-import type { AgentStore } from "../store/index.js";
-import type { ProfileToolSet } from "../tool-matchers.js";
-import { createDefaultTools } from "../tools.js";
-import { freezeToolTable } from "../turn-tools.js";
-import { createWebTools } from "../web-tools.js";
-import { buildLiveToolCatalog } from "./live-tool-catalog.js";
+import type { Transactor } from "../db/index.js";
+import { constantResolver } from "../llm/resolver.js";
+import type { Runner } from "../mcp/client/runner.js";
+import type { McpToolDescriptor } from "../mcp/config.js";
+import { McpRegistryImpl } from "../mcp/registry.js";
+import { DrizzleMcpStore } from "../mcp/store/index.js";
+import type { SecretsStore } from "../secrets/store/index.js";
+import type { SkillRunner, SkillToolDef } from "../skills/runner.js";
+import { skillTools } from "../skills/skill-tool-builder.js";
+import { mockProvider } from "../test/factories.js";
+import { approvePinnedTool } from "../test/mcp.js";
+import { createTestDatabase } from "../test/pglite.js";
+import type { AttachmentStore } from "../transport/attachment-store.js";
+import { builtInToolSpecs, builtInTools } from "./built-ins.js";
+import type { CoreMemoryScope } from "./core-memory/scope.js";
+import { createDocumentTools } from "./document-tools.js";
+import { ImageToolsLoader } from "./image-tools-loader.js";
+import { buildLiveToolCatalog, type ToolProvider } from "./live-tool-catalog.js";
+import type { Service } from "./service.js";
+import type { AgentStore } from "./store/index.js";
+import { subAgentTools } from "./subagent/sub-agent-tool-builder.js";
+import type { ProfileToolSet, ToolSource } from "./tool-matchers.js";
+import { createDefaultTools } from "./tools.js";
+import { freezeToolTable } from "./turn-tools.js";
+import { createWebTools } from "./web-tools.js";
 
 const USER = "0190a5f0-0000-7000-8000-000000000001";
 const PROFILE = "0190a5f0-0000-7000-8000-000000000002";
@@ -49,6 +52,9 @@ const MCP_TOOLS: McpToolDescriptor[] = [
 
 const skill = (name: string): SkillToolDef => ({
   name,
+  tier: "wasm",
+  riskTier: "auto",
+  gitSha: "abc",
   description: `The ${name} skill`,
   inputs: { type: "object", properties: { z: { type: "string" }, a: { type: "number" } } },
 });
@@ -134,18 +140,17 @@ function catalog(profile: ProfileToolSet, coreMemoryScope: CoreMemoryScope = OPE
   );
   return buildLiveToolCatalog(
     {
-      runInTx: tx,
-      agentStore,
-      resolveProvider: constantResolver(mockProvider()),
-      tools,
-      imageToolsLoader: new ImageToolsLoader({
-        runInTx: tx,
-        agentStore,
-        secretsStore,
-        attachments,
-      }),
-      skillRunner,
-      mcpRegistry,
+      toolProviders: [
+        builtInTools(tools),
+        new ImageToolsLoader({ runInTx: tx, agentStore, secretsStore, attachments }),
+        subAgentTools({
+          runInTx: tx,
+          agentStore,
+          resolveProvider: constantResolver(mockProvider()),
+        }),
+        skillTools(skillRunner),
+        mcpRegistry,
+      ],
     },
     { userId: USER, profileId: PROFILE, coreMemoryScope, profile },
   );
@@ -195,19 +200,10 @@ describe("buildLiveToolCatalog", () => {
   });
 
   it("freezes each source's tools with their schemas in the order they were written", async () => {
-    const live = await catalog(shared("generate_image", "subagent__*", "digest", "mcp__mail__*"));
+    const live = await catalog(shared("subagent__*", "digest", "mcp__mail__read"));
     expect(freezeToolTable(live)).toMatchInlineSnapshot(
-      `"[{"name":"generate_image","description":"Generate an image from a text description. The image is returned to the user.\\n\\nChoose the model based on the task:\\n- \`flux-dev\` — balanced (ratios: 1:1)\\n\\nWrite a detailed prompt — describe subject, style, composition, colors, and mood. The prompt is the main lever for image quality.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"prompt":{"type":"string","minLength":1,"description":"Detailed image description"},"model":{"default":"flux-dev","description":"Model — choose based on task (see tool description)","type":"string","enum":["flux-dev"]},"aspectRatio":{"description":"Aspect ratio (if model supports it)","type":"string","enum":["1:1"]},"seed":{"description":"Seed (if model honors it)","type":"integer","minimum":-9007199254740991,"maximum":9007199254740991},"referenceImage":{"description":"AttachmentStore path of an image to edit: for a user's image, the path in the \`Image <n>: <path> (<name>)\` label before it. Only valid for models marked \`[needs reference image]\` or \`[optional reference image]\`.","type":"string"},"negativePrompt":{"description":"Free-form description of what to avoid in the image. Only forwarded for models marked \`[supports negativePrompt]\`; silently dropped for models that don't accept one.","type":"string","maxLength":2000}},"required":["prompt","model"],"additionalProperties":false},"parallelSafe":true,"invocationBudget":2,"retry":"safe","source":"cogmo"},{"name":"subagent__poet","description":"Writes verse","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"task":{"type":"string","minLength":1,"description":"The self-contained subtask for the specialist to perform."},"context":{"description":"Optional supporting context the specialist needs. It has no memory, file, or tool access — pass everything it requires here.","type":"string"}},"required":["task"],"additionalProperties":false},"parallelSafe":true,"sideEffectful":false,"invocationBudget":3,"retry":"safe","source":"cogmo"},{"name":"digest","description":"The digest skill","inputSchema":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}},"retry":"safe","source":"skill"},{"name":"mcp__mail__send","description":"The mcp__mail__send skill","inputSchema":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}},"retry":"safe","source":"skill"},{"name":"mcp__mail__read","description":"Read a mail","inputSchema":{"type":"object","required":["id"]},"retry":"once","source":"mcp"}]"`,
+      `"[{"name":"subagent__poet","description":"Writes verse","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"task":{"type":"string","minLength":1,"description":"The self-contained subtask for the specialist to perform."},"context":{"description":"Optional supporting context the specialist needs. It has no memory, file, or tool access — pass everything it requires here.","type":"string"}},"required":["task"],"additionalProperties":false},"parallelSafe":true,"sideEffectful":false,"invocationBudget":3,"retry":"safe","source":"cogmo"},{"name":"digest","description":"The digest skill","inputSchema":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}}},"retry":"safe","source":"skill"},{"name":"mcp__mail__read","description":"Read a mail","inputSchema":{"type":"object","required":["id"]},"retry":"once","source":"mcp"}]"`,
     );
-    expect(live.snapshot().map(({ requires }) => requires)).toMatchInlineSnapshot(`
-      [
-        "any_turn",
-        "any_turn",
-        "any_turn",
-        "any_turn",
-        "any_turn",
-      ]
-    `);
   });
 
   it("offers a private profile what it names, and no skill under another source's name", async () => {
@@ -230,5 +226,57 @@ describe("buildLiveToolCatalog", () => {
 
   it("offers a profile without a tool set nothing", async () => {
     expect(await names(shared())).toEqual([]);
+  });
+
+  /** A provider of tools by these names, each answering with its source. */
+  const offering = (source: ToolSource, ...toolNames: string[]): ToolProvider => ({
+    source,
+    resolveTools: async () =>
+      toolNames.map((name) => ({
+        name,
+        description: name,
+        inputSchema: { type: "object" },
+        retry: "safe",
+        requires: "any_turn",
+        handler: async () => ok(source),
+      })),
+  });
+  const compose = async (toolSet: string[], ...toolProviders: ToolProvider[]) => {
+    const live = await buildLiveToolCatalog(
+      { toolProviders },
+      {
+        userId: USER,
+        profileId: PROFILE,
+        coreMemoryScope: OPEN_SCOPE,
+        profile: shared(...toolSet),
+      },
+    );
+    return live.snapshot();
+  };
+
+  it("says whose each tool is", async () => {
+    const live = await compose(
+      ["*"],
+      offering("cogmo", "a"),
+      offering("skill", "b"),
+      offering("mcp", "mcp__c__d"),
+    );
+    expect(live.map(({ source }) => source)).toEqual([undefined, "skill", "mcp"]);
+  });
+
+  it("keeps the earlier provider's tool on a shared name", async () => {
+    const live = await compose(["*"], offering("cogmo", "a"), offering("skill", "b", "a", "c"));
+    expect(live.map(({ name }) => name)).toEqual(["a", "b", "c"]);
+    expect(await live[0]?.handler({}, mock<Service>())).toEqual(ok("cogmo"));
+  });
+
+  it("matches names and patterns over every source", async () => {
+    const live = await compose(
+      ["memory_*", "mcp__github__*"],
+      offering("cogmo", "memory_recall", "get_current_time"),
+      offering("skill", "summarize"),
+      offering("mcp", "mcp__github__create_pr", "mcp__linear__list"),
+    );
+    expect(live.map(({ name }) => name)).toEqual(["memory_recall", "mcp__github__create_pr"]);
   });
 });

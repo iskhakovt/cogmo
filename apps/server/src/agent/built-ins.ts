@@ -8,15 +8,16 @@
 import { draftSkillTool } from "../skills/draft/draft-skill-tool.js";
 import { registerSkillTool, SKILLS_PROMPT_GUIDANCE } from "../skills/skills-tool.js";
 import { DELEGATE_CODING_GUIDANCE, delegateCodingTool } from "./coding/tool.js";
-import { coreMemoryTools } from "./core-memory-tools.js";
+import { coreMemoryTools, offeredBuiltIns } from "./core-memory-tools.js";
 import { fileTools } from "./file-tools.js";
 import { FILES_PROMPT_GUIDANCE } from "./files.js";
+import type { ToolProvider } from "./live-tool-catalog.js";
 import { memoryTools } from "./memory-tools.js";
 import { PIPELINES_PROMPT_GUIDANCE, pipelineTools } from "./pipeline/tools.js";
 import { schedulingTools } from "./scheduling/tools.js";
 import { CORE_MEMORY_PROMPT_GUIDANCE, MEMORY_PROMPT_GUIDANCE } from "./service.js";
 import { SUBAGENT_PROMPT_GUIDANCE } from "./subagent/sub-agent-tool-builder.js";
-import type { ToolSpec } from "./tools.js";
+import type { ToolRegistry, ToolSpec } from "./tools.js";
 
 /** Service guidance, in the order the `# Capabilities` section renders it. */
 export const BUILT_IN_SERVICE_GUIDANCE: ReadonlyArray<string> = [
@@ -50,4 +51,13 @@ export function builtInToolSpecs(deps: {
     registerSkillTool,
     draftSkillTool,
   ];
+}
+
+/** The boot's registry as a turn's tools, without core memory's where the turn has none. */
+export function builtInTools(registry: ToolRegistry): ToolProvider {
+  return {
+    source: "cogmo",
+    resolveTools: async ({ coreMemoryScope }) =>
+      offeredBuiltIns(coreMemoryScope, registry.snapshot()),
+  };
 }
