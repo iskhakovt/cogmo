@@ -772,7 +772,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await call("echo");
     const { id, schemaHash } = await pin("echo");
 
-    expect(await reg.approveTool({ pinId: id, revision: schemaHash })).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: schemaHash }, () => true)).toEqual({
       kind: "approved",
       toolName: "echo",
     });
@@ -822,7 +822,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [CHANGED, OTHER];
     await call("echo");
     const { id, schemaHash } = await pin("echo");
-    await reg.approveTool({ pinId: id, revision: schemaHash });
+    await reg.approveTool({ pinId: id, revision: schemaHash }, () => true);
 
     expect((await older()).isOk()).toBe(true);
     expect((await pin("echo")).approvalStatus).toBe("approved");
@@ -898,7 +898,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [{ ...ECHO, description: "Something else again" }, OTHER];
     await call("other");
 
-    expect(await reg.approveTool({ pinId: id, revision: shown })).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: shown }, () => true)).toEqual({
       kind: "stale",
       toolName: "echo",
     });
@@ -910,13 +910,29 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await reg.stop();
   });
 
+  it("doesn't approve a change the channel could not show whole", async () => {
+    const { reg, listing, call, pin } = await approved();
+    listing.tools = [CHANGED, OTHER];
+    await call("echo");
+    const before = await pin("echo");
+    const showsWhole = vi.fn().mockReturnValue(false);
+
+    expect(
+      await reg.approveTool({ pinId: before.id, revision: before.schemaHash }, showsWhole),
+    ).toEqual({ kind: "too_long", serverName: "github", toolName: "echo" });
+
+    expect(showsWhole).toHaveBeenCalledExactlyOnceWith("github", before);
+    expect(await pin("echo")).toEqual(before);
+    await reg.stop();
+  });
+
   it("doesn't approve a definition other than the one shown", async () => {
     const { reg, listing, call, pin } = await approved();
     const { id, schemaHash: shown } = await pin("echo");
     listing.tools = [CHANGED, OTHER];
     await call("echo");
 
-    expect(await reg.approveTool({ pinId: id, revision: shown })).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: shown }, () => true)).toEqual({
       kind: "stale",
       toolName: "echo",
     });

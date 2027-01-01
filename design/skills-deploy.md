@@ -425,7 +425,7 @@ They are checked in under `packages/skills-runtime/toolchain/`, derived files wi
 | Outcome | Message | Buttons |
 |-|-|-|
 | live, `notify` | the skill, new or `abc1234 → def5678`; its description, reasons, effects, hosts, secrets (raw, or the one destination each goes to), dependencies, schedule and run-as | Disable; Roll back for an edit |
-| `pending_approval` | the same | Approve, Deny. None when the message had to be cut: it names `cogmo skills approve` instead |
+| `pending_approval` | the same | Approve, Deny. None when the message had to be cut: it names `cogmo skills approve` instead, and an approval from the chat checks the same |
 | `rejected` | the findings | — |
 
 - **A rejection** writes no row, so no event can name it. `register_skill`'s reaches the user through the model, and the auto-register posts its own, a [notice](transport/notices.md).

@@ -9,6 +9,8 @@ import type { DraftCardTap } from "../../../../skills/draft/draft-keyboard.js";
 import type { ParsedSkillsDeployCallback } from "../../../../skills/skills-keyboard.js";
 import type { Transport } from "../../../transport.js";
 import type { TransportError } from "../../../transport-error.js";
+import { showsDeployWhole } from "../skills-deploy-outcome-poster.js";
+import { showsToolChangeWhole } from "./mcp.js";
 import { errorMessage } from "./reply.js";
 
 /**
@@ -208,6 +210,7 @@ export async function handleSkillsDeployCallback(
         pendingId,
         tapperPlatformHandle,
         platformAddress,
+        showsDeployWhole,
       );
       if (res.isErr()) {
         return {
@@ -333,7 +336,7 @@ export async function handleMcpToolTap(
   tap: McpToolTap,
   tapperPlatformHandle: string,
 ): Promise<{ toast: string; clearKeyboard: boolean }> {
-  const res = await transport.mcp.approveTool(tapperPlatformHandle, tap);
+  const res = await transport.mcp.approveTool(tapperPlatformHandle, tap, showsToolChangeWhole);
   return res.match(
     ({ toolName }) => ({ toast: `Tool "${toolName}" approved.`, clearKeyboard: true }),
     (error) => ({

@@ -76,6 +76,8 @@ export type TransportError =
   | { code: "skill_deploy_not_found"; pendingId: string }
   | { code: "skill_deploy_not_pending"; pendingId: string; status: string }
   | { code: "skill_deploy_register_failed"; pendingId: string; reason: string }
+  /** More than one message shows, so it is approved on the server. */
+  | { code: "skill_deploy_too_long"; deployId: string; skillName: string; gitSha: string }
   /** A Roll back tap on a deploy whose version a later deploy, or a rollback to another version, replaced. */
   | { code: "skill_deploy_superseded"; deployId: string }
   | { code: "skill_rollback_failed"; deployId: string; reason: string }
@@ -97,6 +99,7 @@ export type TransportError =
   | { code: "mcp_invalid_config"; reason: string }
   | { code: "mcp_tool_not_found"; serverId: string; toolName: string }
   | { code: "mcp_tool_changed"; toolName: string }
+  | { code: "mcp_tool_change_too_long"; serverName: string; toolName: string }
   | { code: "mcp_tool_removed" }
   | { code: "mcp_untrusted_stdio"; name: string }
   | { code: "mcp_connection_failed"; serverId: string; reason: string }
