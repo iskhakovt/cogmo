@@ -3,9 +3,8 @@ import type { JsonValue } from "type-fest";
 import { z } from "zod";
 import { CodingTaskFailureReasonSchema } from "../agent/coding/types.js";
 import type { StreamEvent } from "../llm/types.js";
-import { SkillSpecSchema } from "../skills/draft/spec.js";
 import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
-import { skillDraftBlockedReason, skillRiskTier } from "../skills/store/schema.js";
+import { skillRiskTier } from "../skills/store/schema.js";
 import { SkillEffectsSchema } from "../skills/types.js";
 import type { OutboundVoice, RenderedMessage } from "./adapter-module.js";
 import { boundaryResolvedReason } from "./boundary/resolved-reason.js";
@@ -95,27 +94,6 @@ const SkillDeployOutcomeSchema = z.discriminatedUnion("status", [
   }),
 ]);
 
-/** What a skill draft asks its owner (design/skill-drafts.md → What the user sees). */
-const SkillDraftCardSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("spec"),
-    spec: SkillSpecSchema,
-    /** Everything the skill may touch, a line each (`specPermissions`). */
-    permissions: z.array(z.string()).readonly(),
-  }),
-  z.object({
-    kind: z.literal("stuck"),
-    reason: z.enum(skillDraftBlockedReason.enumValues),
-    /** What refused the code, for a reason that has findings. */
-    findings: z.array(z.string()).readonly(),
-    /** How the coding task ended, for a reason that is the task's. */
-    taskFailure: z
-      .object({ reason: CodingTaskFailureReasonSchema, detail: z.string().nullable() })
-      .nullable(),
-    canRetry: z.boolean(),
-  }),
-]);
-
 /**
  * An outbound action a running adapter performs on its channel
  * (design/transport/adapters.md → Channel actions). Plain data, so an
@@ -176,16 +154,6 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     platformAddress: z.string(),
     outcome: SkillDeployOutcomeSchema,
   }),
-  /** Post the card of a skill draft that waits on its owner, with its buttons. */
-  z.object({
-    kind: z.literal("post_skill_draft_card"),
-    platformAddress: z.string(),
-    draftId: z.string(),
-    /** The park the card is for, which its buttons name. */
-    parkSeq: z.number().int().nonnegative(),
-    skillName: z.string(),
-    card: SkillDraftCardSchema,
-  }),
   /**
    * Post what a scheduled skill returned (design/skills-runs.md → Scheduled
    * results). `text` is from outside: an adapter shows it as plain text.
@@ -213,7 +181,6 @@ export interface ChannelActionOutcomes {
   follow_coding_task: "following" | "follow_failed";
   post_coding_failure: "posted" | "post_failed";
   post_skill_deploy_outcome: "posted" | "post_failed";
-  post_skill_draft_card: "posted" | "post_failed";
   post_skill_result: "posted" | "post_failed";
 }
 

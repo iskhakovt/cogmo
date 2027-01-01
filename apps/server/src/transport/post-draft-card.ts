@@ -1,8 +1,10 @@
 import { match } from "ts-pattern";
 import type { CodingStore } from "../agent/coding/store/index.js";
+import type { Question } from "../agent/question.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { specCard, stuckCard } from "../skills/draft/draft-card.js";
 import { specPermissions } from "../skills/draft/spec-permissions.js";
 import type { SkillRunner } from "../skills/runner.js";
 import { secretName } from "../skills/secret-binding.js";
@@ -25,7 +27,7 @@ export interface PostDraftCardDeps {
   proxied: boolean;
 }
 
-type PostDraftCard = Extract<ChannelAction, { kind: "post_skill_draft_card" }>;
+type PostQuestion = Extract<ChannelAction, { kind: "post_question" }>;
 type PostDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_outcome" }>;
 
 export type DraftCardPost =
@@ -103,44 +105,45 @@ type ParkedDraft = Omit<SkillDraftRow, "state"> & {
 async function cardOf(
   deps: PostDraftCardDeps,
   draft: ParkedDraft,
-): Promise<PostDraftCard | PostDeployOutcome | null> {
-  const { platformAddress, skillName, parkSeq, spec } = draft;
-  const card = (shown: PostDraftCard["card"]): PostDraftCard => ({
-    kind: "post_skill_draft_card",
+): Promise<PostQuestion | PostDeployOutcome | null> {
+  const { id: draftId, platformAddress, skillName, parkSeq, spec } = draft;
+  const park = { draftId, parkSeq, skillName };
+  const ask = (question: Question): PostQuestion => ({
+    kind: "post_question",
     platformAddress,
-    draftId: draft.id,
-    parkSeq,
-    skillName,
-    card: shown,
+    question,
   });
   return match(draft.state)
-    .returnType<Promise<PostDraftCard | PostDeployOutcome | null>>()
+    .returnType<Promise<PostQuestion | PostDeployOutcome | null>>()
     .with({ status: "specifying" }, async () =>
-      card({
-        kind: "spec",
-        spec,
-        permissions: specPermissions(spec.manifest, {
-          proxied: deps.proxied,
-          stored: await storedSecrets(deps, spec.manifest),
-        }),
-      }),
+      ask(
+        specCard(
+          park,
+          spec,
+          specPermissions(spec.manifest, {
+            proxied: deps.proxied,
+            stored: await storedSecrets(deps, spec.manifest),
+          }),
+        ),
+      ),
     )
     .with({ status: "blocked" }, async ({ taskId, retry }) => {
       const reason = draft.blockedReason;
-      if (reason === null) throw new Error(`blocked draft ${draft.id} has no reason`);
+      if (reason === null) throw new Error(`blocked draft ${draftId} has no reason`);
       const task =
         reason === "task_failed" && taskId !== null
           ? await deps.runInTx((tx) => deps.codingStore.getTask(tx, taskId))
           : undefined;
-      return card({
-        kind: "stuck",
-        reason,
-        findings: retry?.status === "authoring" ? retry.findings : [],
-        taskFailure: task?.failureReason
-          ? { reason: task.failureReason, detail: task.failureDetail }
-          : null,
-        canRetry: retry !== null,
-      });
+      return ask(
+        stuckCard(park, {
+          reason,
+          findings: retry?.status === "authoring" ? retry.findings : [],
+          taskFailure: task?.failureReason
+            ? { reason: task.failureReason, detail: task.failureDetail }
+            : null,
+          canRetry: retry !== null,
+        }),
+      );
     })
     .with({ status: "awaiting_approval" }, async ({ deployId }) => {
       const outcome = await deps.skillRunner.loadDeployOutcome(deployId);

@@ -1,0 +1,1 @@
+**A skill draft's card shows the whole spec.** A long one arrives over several messages, with Approve and Abandon under the last. A card that an earlier version posted cut short can no longer be approved and says so; asking for the skill again posts a whole one, and Abandon works as before.

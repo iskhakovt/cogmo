@@ -5,7 +5,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { seedDraft, seedUser } from "../../test/skill-drafts.js";
+import { seedDraft, seedUser, skillSpec } from "../../test/skill-drafts.js";
 import {
   DrizzleSkillDraftStore,
   type SkillDraftRow,
@@ -123,6 +123,47 @@ describe("a draft card's buttons", () => {
       expect(await statusOf(draft)).toBe("specifying");
     },
   );
+
+  describe("whose spec passes what one message held", () => {
+    const CUT = {
+      toast:
+        "This card was cut short, so it can't be approved. Ask for the skill again, and a new card shows all of it.",
+      question: { kind: "keep" },
+    };
+    const long = async () => {
+      const inserted = await tx((trx) =>
+        draftStore.insertDraft(trx, {
+          ownerUserId: owner,
+          channelType: "telegram",
+          platformAddress: "1",
+          spec: { ...skillSpec(), behaviour: "b".repeat(4_000) },
+          idempotencyKey: "k1",
+        }),
+      );
+      return inserted.draft;
+    };
+
+    it("isn't approved by an older card, which can still abandon it", async () => {
+      const draft = await long();
+      expect(await answer(codeOf(draft, "approve"), owner)).toEqual(CUT);
+      expect(await statusOf(draft)).toBe("specifying");
+      expect(wake).not.toHaveBeenCalled();
+      expect(await answer(codeOf(draft, "abandon"), owner)).toMatchObject({ toast: "Abandoned" });
+    });
+
+    it("is approved by the card that shows all of it", async () => {
+      const draft = await long();
+      expect(await answer(`draft2:${draft.id}:approve:${draft.parkSeq}`, owner)).toMatchObject({
+        toast: "Approved",
+      });
+    });
+
+    it("says nothing of it to another user", async () => {
+      const draft = await long();
+      expect(await answer(codeOf(draft, "approve"), other)).not.toEqual(CUT);
+      expect(await statusOf(draft)).toBe("specifying");
+    });
+  });
 
   it("says why a card can't act any more, and moves nothing", async () => {
     const draft = await seed(EXISTS);

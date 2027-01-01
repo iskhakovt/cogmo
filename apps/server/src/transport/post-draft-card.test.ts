@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { SecretMeta, SecretsStore } from "../secrets/store/index.js";
+import { specCard, stuckCard } from "../skills/draft/draft-card.js";
 import type { SkillRunner } from "../skills/runner.js";
 import {
   DrizzleSkillDraftStore,
@@ -90,16 +91,13 @@ describe("postDraftCard", () => {
     expect(await postDraftCard(h.deps, draft.id)).toBe("not_owed");
 
     expect(h.channelActions.perform).toHaveBeenCalledExactlyOnceWith("tg", {
-      kind: "post_skill_draft_card",
+      kind: "post_question",
       platformAddress: "1",
-      draftId: draft.id,
-      parkSeq: 0,
-      skillName: "tide-times",
-      card: {
-        kind: "spec",
-        spec: draft.spec,
-        permissions: ["Runs in: the wasm tier", "Effects: none", "Hosts: none"],
-      },
+      question: specCard({ draftId: draft.id, parkSeq: 0, skillName: "tide-times" }, draft.spec, [
+        "Runs in: the wasm tier",
+        "Effects: none",
+        "Hosts: none",
+      ]),
     });
     expect((await read(draft)).state).toEqual({
       status: "specifying",
@@ -119,14 +117,15 @@ describe("postDraftCard", () => {
     expect(h.channelActions.perform).toHaveBeenCalledWith(
       "tg",
       expect.objectContaining({
-        parkSeq: 1,
-        card: {
-          kind: "stuck",
-          reason: "task_failed",
-          findings: ["tests: 1 failed"],
-          taskFailure: { reason: "install_failed", detail: "no space" },
-          canRetry: true,
-        },
+        question: stuckCard(
+          { draftId: draft.id, parkSeq: 1, skillName: "tide-times" },
+          {
+            reason: "task_failed",
+            findings: ["tests: 1 failed"],
+            taskFailure: { reason: "install_failed", detail: "no space" },
+            canRetry: true,
+          },
+        ),
       }),
     );
   });
@@ -168,10 +167,7 @@ describe("postDraftCard", () => {
   });
 
   it.each([
-    [
-      "the send failed",
-      { kind: "performed", action: "post_skill_draft_card", outcome: "post_failed" },
-    ],
+    ["the send failed", { kind: "performed", action: "post_question", outcome: "post_failed" }],
     ["the channel is stopped", { kind: "no_channel" }],
     ["the channel has no cards", { kind: "unsupported" }],
   ] as const)("keeps the card owed when %s", async (_why, result) => {
@@ -194,7 +190,7 @@ describe("postDraftCard", () => {
     const draft = await seed();
     h.channelActions.perform.mockImplementation(async () => {
       await tx((trx) => draftStore.transitionDraft(trx, draft, REVISED));
-      return { kind: "performed", action: "post_skill_draft_card", outcome: "posted" };
+      return { kind: "performed", action: "post_question", outcome: "posted" };
     });
     expect(await postDraftCard(h.deps, draft.id)).toBe("moved");
     expect(await read(draft)).toMatchObject({
@@ -218,10 +214,8 @@ describe("postDraftCard", () => {
     expect(h.channelActions.perform).toHaveBeenCalledWith(
       "tg",
       expect.objectContaining({
-        card: expect.objectContaining({
-          permissions: expect.arrayContaining([
-            "Secrets: stored (raw), missing (raw) [not stored yet]",
-          ]),
+        question: expect.objectContaining({
+          text: expect.stringContaining("Secrets: stored (raw), missing (raw) [not stored yet]"),
         }),
       }),
     );

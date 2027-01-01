@@ -8,6 +8,7 @@
 
 import { redactSecretsInText } from "../../util/redact-secrets.js";
 import type { CodingEvent } from "./backend.js";
+import { fitFindings, splitFindings } from "./presubmit-findings.js";
 import type { CodingTaskFailureReason, TaskFailure } from "./types.js";
 
 /** `failure`, its detail masked. */
@@ -87,4 +88,62 @@ const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
 export function describeTaskFailure(failure: TaskFailure): string {
   const label = FAILURE_LABELS[failure.reason];
   return failure.detail === "" ? label : `${label}: ${failure.detail}`;
+}
+
+/** Whether a reason's detail is register's findings, cut at a finding boundary; any other is text. */
+const FINDINGS_DETAIL: Readonly<Record<CodingTaskFailureReason, boolean>> = {
+  cli_exit_error: false,
+  usage_limited: false,
+  no_plan_produced: false,
+  claude_auth_failed: false,
+  push_failed: false,
+  branch_conflict: false,
+  auth_failed: false,
+  stage_failed: false,
+  install_failed: false,
+  install_unavailable: false,
+  verify_failed: false,
+  verify_timed_out: false,
+  presubmit_refused: true,
+  presubmit_stale_base: false,
+  pr_auth_failed: false,
+  pr_validation_failed: false,
+  pr_open_failed: false,
+  credentials_unavailable: false,
+  run_terminated: false,
+  cutover_abandoned: false,
+  sandbox_not_released: false,
+  start_emit_failed: false,
+  unexpected_error: false,
+  user_cancelled: false,
+  user_requested_revisions: false,
+  unknown: false,
+};
+
+/** `detail`'s end within `room` characters: output and errors end where they failed. */
+export function fitTail(detail: string, room: number): string {
+  if (detail.length <= room) return detail;
+  const points = Array.from(detail);
+  let kept = "";
+  for (let i = points.length - 1; i >= 0; i--) {
+    const point = points[i] ?? "";
+    if (kept.length + point.length > room - 1) break;
+    kept = point + kept;
+  }
+  return `…${kept}`;
+}
+
+/** `failure` as `describeTaskFailure` words it, its detail cut so that the whole fits `room` characters. */
+export function fitTaskFailure(
+  { reason, detail }: { reason: CodingTaskFailureReason; detail: string | null },
+  room: number,
+): string {
+  const full = detail ?? "";
+  const text = (fitted: string) => describeTaskFailure({ reason, detail: fitted });
+  return text(
+    FINDINGS_DETAIL[reason]
+      ? fitFindings(splitFindings(full), (fitted) => text(fitted).length <= room)
+      : // A one-character detail: an empty one drops the label's separator too.
+        fitTail(full, room - (text("x").length - 1)),
+  );
 }
