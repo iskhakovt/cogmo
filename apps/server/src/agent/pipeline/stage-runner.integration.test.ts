@@ -1317,7 +1317,7 @@ describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
     expect(model.calls.stream).toBe(2);
   });
 
-  it("completes the run once when both jobs convert the last stage's reply, each sending the notice", async () => {
+  it("completes the run once when both jobs convert the last stage's reply, and sends its notice once", async () => {
     const { run, due } = await restarted([agentic(FIRST, JSON_OK)]);
     const delivery = held();
     faults.set("deliverToSession", delivery.fault);
@@ -1347,7 +1347,7 @@ describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
 
     expect(await resultOf(jobId(due.id))).toBe("completed");
     expect(await readRun(run)).toEqual(completed);
-    expect(await sentTo(run)).toEqual([REPLY, COMPLETED_NOTICE, COMPLETED_NOTICE]);
+    expect(await sentTo(run)).toEqual([REPLY, COMPLETED_NOTICE]);
   });
 });
 
