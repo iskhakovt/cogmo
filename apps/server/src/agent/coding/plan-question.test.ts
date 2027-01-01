@@ -1,6 +1,6 @@
 /**
  * The answers to a plan's buttons. What each one checks and writes is
- * `approvePlan`'s and `cancelOwnCodingTask`'s, tested over real stores; here
+ * `approvePlan`'s and `declinePlan`'s, tested over real stores; here
  * it is which one a code runs, and what the owner is told.
  */
 
@@ -32,6 +32,7 @@ const parked = (plan: string) =>
   mock<CodingTaskRow>({
     id: TASK_ID,
     conversationId: "conv-1",
+    goal: "Fix foo",
     status: "awaiting_approval",
     plan,
     planApprovedAt: null,
@@ -109,6 +110,18 @@ describe("a plan's buttons", () => {
     ]);
   });
 
+  it.each([REVISE, CANCEL])("ends no task whose plan is approved: %s", async (code) => {
+    store.getTask.mockResolvedValue({
+      ...parked("1. Edit foo.ts"),
+      status: "executing",
+      planApprovedAt: new Date(),
+    });
+    expect(await answer(code, OWNER)).toEqual(
+      replaced("This plan was already approved — execution is in progress."),
+    );
+    expect(store.cancelTaskIfActive).not.toHaveBeenCalled();
+  });
+
   it("says why a plan can't be approved, or a task cancelled, any more", async () => {
     store.approvePlanIfPending.mockResolvedValue({ kind: "not_pending", status: "cancelled" });
     store.cancelTaskIfActive.mockResolvedValue({ kind: "already_terminal", status: "failed" });
@@ -152,7 +165,7 @@ describe("a plan's buttons", () => {
           kind: "ask",
           text,
           asked: {
-            text: `The plan:\n\n${LONG}`,
+            text: `The plan for "Fix foo":\n\n${LONG}`,
             buttons: expect.arrayContaining([{ label: "✅ Approve", code: APPROVE_WHOLE }]),
           },
         },

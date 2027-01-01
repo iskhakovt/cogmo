@@ -169,7 +169,7 @@ describe("startCodingProgressSubscriber", () => {
   const askedAbout = (body: string) => ({
     chatId: 42,
     question: {
-      text: `The plan:\n\n${body}`,
+      text: `The plan for "do a thing":\n\n${body}`,
       buttons: [
         { label: "✅ Approve", code: `plan2:${TASK_ID}:approve` },
         { label: "✏️ Revise", code: `plan2:${TASK_ID}:revise` },

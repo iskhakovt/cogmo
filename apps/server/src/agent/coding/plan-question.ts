@@ -8,11 +8,11 @@ import {
 import { type ApprovePlanDeps, type ApprovePlanError, approvePlan } from "./approve-plan.js";
 import {
   type CancelCodingTaskDeps,
-  type CancelCodingTaskError,
-  cancelOwnCodingTask,
+  type DeclinePlanError,
+  declinePlan,
 } from "./cancel-coding-task.js";
 import { parsePlanCallback, planQuestion } from "./plan-keyboard.js";
-import { checkTaskOwner, type TaskOwnerError } from "./task-owner.js";
+import { checkTaskOwner } from "./task-owner.js";
 
 export type PlanQuestionDeps = ApprovePlanDeps & CancelCodingTaskDeps;
 
@@ -53,9 +53,7 @@ async function answerPlan(
       );
     })
     .with("revise", async () =>
-      (
-        await cancelOwnCodingTask(deps, { taskId, userId, reason: "user_requested_revisions" })
-      ).match(
+      (await declinePlan(deps, { taskId, userId, reason: "user_requested_revisions" })).match(
         (): QuestionOutcome => ({
           toast: "Revising",
           question: {
@@ -69,7 +67,7 @@ async function answerPlan(
       ),
     )
     .with("cancel", async () =>
-      (await cancelOwnCodingTask(deps, { taskId, userId, reason: "user_cancelled" })).match(
+      (await declinePlan(deps, { taskId, userId, reason: "user_cancelled" })).match(
         () => replacedBy("❌ Plan cancelled.", "Cancelled"),
         (error) => refused(taskId, error),
       ),
@@ -90,14 +88,11 @@ function cutPlan(
     const task = await deps.codingStore.getTask(tx, taskId);
     const waits = task?.status === "awaiting_approval" && task.planApprovedAt === null;
     if (!waits || task.plan === null || task.plan.length <= CUT_ABOVE) return null;
-    return planQuestion(taskId, task.plan);
+    return planQuestion({ taskId, goal: task.goal }, task.plan);
   });
 }
 
-function refused(
-  taskId: string,
-  error: ApprovePlanError | CancelCodingTaskError | TaskOwnerError,
-): QuestionOutcome {
+function refused(taskId: string, error: ApprovePlanError | DeclinePlanError): QuestionOutcome {
   return match(error)
     .with({ kind: "not_owner" }, () => NOT_AUTHORIZED)
     .with({ kind: "no_owner" }, () => replacedBy("Operation not permitted."))
