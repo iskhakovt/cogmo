@@ -130,7 +130,7 @@
 
 Steps by letter, one PR at a time. Q's commands are the operator facade's slices, below.
 
-- [ ] `p2` J `[confirmed]`: one way to show a question and route its answer, each question moved onto it in Telegram, then the browser per feature, the coding plan first. It also settles the approval surfaces outside Telegram asked for by the Web UI's entry (Later, Web UI).
+- [ ] `p2` J `[confirmed]`, what is left: a skill deploy and a changed MCP tool are still asked and answered by code of their own in the Telegram adapter (`commands/keyboard-callbacks.ts`, `skills-deploy-outcome-poster.ts`), and only there. A pipeline's Activate button isn't shown in the browser, since no row says which conversation asked.
 - [ ] `p2` K and O to Q `[proposed]`, after the owner's next look.
 
 ### Operator facade (design/operator-facade.md)
