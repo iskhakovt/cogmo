@@ -212,7 +212,7 @@ describe("llmIteration", () => {
       provider: live.provider,
       model: inputs.snapshot.model,
       transcript,
-      tools: bindFrozenTools(inputs.toolTable, prep.deps.tools),
+      tools: bindFrozenTools(inputs.toolTable, prep.tools),
       service: mock<Service>(),
       maxTokens: inputs.limits.maxOutputTokens,
       cache: turnCacheIntent(prep.conversationId, "chat"),

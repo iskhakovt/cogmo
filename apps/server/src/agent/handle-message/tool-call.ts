@@ -5,6 +5,7 @@ import type { Transaction } from "../../db/index.js";
 import type { ToolUseBlock } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { textWithoutNul } from "../../util/without-nul.js";
+import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "../live-tool-catalog.js";
 import { toolCallKey } from "../loop.js";
 import { stageToolsOf } from "../pipeline/stage-tools.js";
 import type { AgentStore } from "../store/index.js";
@@ -18,7 +19,6 @@ import type { RetainWriter } from "../turn-service.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
 import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
-import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "./live-tool-catalog.js";
 
 export interface ToolCallDeps extends ChatTurnServiceDeps, LiveToolCatalogDeps {
   agentStore: AgentStore;

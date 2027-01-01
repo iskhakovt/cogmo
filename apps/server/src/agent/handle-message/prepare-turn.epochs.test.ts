@@ -32,6 +32,7 @@ import {
   turnPreparation,
 } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
+import { builtInTools } from "../built-ins.js";
 import { DefaultPromptSource, type PromptSource } from "../prompt.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import type { MessageRole } from "../store/schema.js";
@@ -149,7 +150,7 @@ async function replyWithHead(prep: TurnPreparation, turn: Prepared): Promise<str
   });
   const result = await runLive({
     transcript,
-    tools: bindFrozenTools(turn.inputs.toolTable, prep.deps.tools),
+    tools: bindFrozenTools(turn.inputs.toolTable, prep.tools),
     script: [REPLY],
   });
   await writeScriptRows(tx, store, turn.turnId, [REPLY], result);
@@ -296,7 +297,7 @@ describe("prepareTurn's epoch across turns", () => {
   it("opens one epoch when a tool's retry class changes, and continues it after", async () => {
     const prep = await turnPreparation(tx, { tools: toolA("safe") });
     await reply(prep, await prepare(prep, "question 1"), "answer 1");
-    const once = withDeps(prep, { tools: toolA("once") });
+    const once = withDeps(prep, { toolProviders: [builtInTools(toolA("once"))] });
 
     await reply(prep, await prepare(once, "question 2"), "answer 2");
     await prepare(once, "question 3");

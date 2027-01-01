@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
-import { composeTurnTools } from "../../skills/skill-tool-builder.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockProvider, mockResolver, toolCallContext } from "../../test/factories.js";
 import type { Service } from "../service.js";
@@ -162,23 +161,5 @@ describe("buildSubAgentTools", () => {
     await expect(
       expectDefined(tools[0], "spec").handler({ task: "t" }, mock<Service>()),
     ).rejects.toThrow("network blip");
-  });
-
-  it("is gated per-profile by tool_set globs (same path as every other tool source)", () => {
-    const spec = expectDefined(buildSubAgentTools([row()], mockResolver())[0], "spec");
-    const present = composeTurnTools({
-      builtIns: [spec],
-      skillTools: [],
-      mcpTools: [],
-      profile: { toolSet: ["subagent__*"], private: false },
-    });
-    expect(present.get("subagent__writer")).toBeDefined();
-    const absent = composeTurnTools({
-      builtIns: [spec],
-      skillTools: [],
-      mcpTools: [],
-      profile: { toolSet: [], private: false },
-    });
-    expect(absent.get("subagent__writer")).toBeUndefined();
   });
 });

@@ -105,7 +105,7 @@ A secret is read when a connection is made and held for its lifetime. After a ro
 
 ## A turn's tools `[confirmed]`
 
-`buildLiveToolCatalog` (`src/agent/handle-message/live-tool-catalog.ts`) merges MCP tools with the native and skill ones when a turn's inputs are frozen, and again in each tool call; the turn offers the frozen table. `McpRegistry.resolveTools` offers a tool when its server is enabled and approved, its pin is approved, the profile offers its name and the private-server rule allows it. Past `MCP_TOOL_BUDGET` (default 25) it drops the rest in alphabetical order with a log warning. The model isn't told; `/mcp list` warns the operator. The budget exists because every definition costs prompt tokens, and a model picks tools less well past about 30.
+The registry is one of the turn's [tool providers](../agents.md#sources-confirmed), asked when a turn's inputs are frozen, and again in each tool call; the turn offers the frozen table. `McpRegistry.resolveTools` offers a tool when its server is enabled and approved, its pin is approved, the profile offers its name and the private-server rule allows it. Past `MCP_TOOL_BUDGET` (default 25) it drops the rest in alphabetical order with a log warning. The model isn't told; `/mcp list` warns the operator. The budget exists because every definition costs prompt tokens, and a model picks tools less well past about 30.
 
 A pin's input schema passes to the model as pinned, but for key order, which `jsonb` doesn't keep. The handler sends the model's input to the server unchecked. Checking it is the server's job, and a refusal, as an `isError` result or an `InvalidParams` error, reaches the model as a tool error. The handler ignores the `Service` it is passed.
 

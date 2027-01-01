@@ -6,7 +6,6 @@ import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
 import type { ToolUseBlock } from "../../llm/types.js";
 import { logger } from "../../logger.js";
-import type { McpRegistry } from "../../mcp/registry.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
@@ -17,6 +16,8 @@ import {
   type TurnPreparation,
   turnPreparation,
 } from "../../test/turn-preparation.js";
+import { builtInTools } from "../built-ins.js";
+import type { ToolProvider } from "../live-tool-catalog.js";
 import { memoryRetain } from "../memory-tools.js";
 import type { PipelineStore } from "../pipeline/store/index.js";
 import { scheduleTask } from "../scheduling/tools.js";
@@ -94,7 +95,7 @@ async function setSource(turnId: string, source: TurnSource): Promise<void> {
 function offering(deps: ToolCallDeps, ...tools: ToolSpec[]): ToolCallDeps {
   const registry = new ToolRegistry();
   for (const tool of tools) registry.register(tool);
-  return { ...deps, tools: registry };
+  return { ...deps, toolProviders: [builtInTools(registry)] };
 }
 
 /**
@@ -163,12 +164,14 @@ async function row(turnId: string) {
 
 /** `deps` with `between` run after the call's claim and before its fence, as the live catalog builds. */
 function between(deps: ToolCallDeps, act: () => Promise<void>): ToolCallDeps {
-  const mcpRegistry = mock<McpRegistry>();
-  mcpRegistry.resolveTools.mockImplementation(async () => {
-    await act();
-    return [];
-  });
-  return { ...deps, mcpRegistry };
+  const acting: ToolProvider = {
+    source: "mcp",
+    resolveTools: async () => {
+      await act();
+      return [];
+    },
+  };
+  return { ...deps, toolProviders: [...deps.toolProviders, acting] };
 }
 
 async function failTurn(prep: TurnPreparation, turnId: string) {
@@ -389,8 +392,8 @@ describe("toolCall", () => {
   });
 
   it("refuses a tool the live declaration restricts, though it was frozen as any turn's", async () => {
-    const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
-    const frozen = expectDefined(deps.tools.get("write"), "write");
+    const { prep, turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    const frozen = expectDefined(prep.tools.get("write"), "write");
 
     expect(await call(offering(deps, { ...frozen, requires: "user_turn" }), turnId, 11)).toEqual({
       kind: "rejected",
