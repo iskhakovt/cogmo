@@ -81,7 +81,6 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("skill_draft_not_found"), draftId: z.string() }),
   z.object({ code: z.literal("skill_draft_none_open"), name: z.string() }),
   z.object({ code: z.literal("skill_draft_moved_on"), status: z.enum(SKILL_DRAFT_STATUSES) }),
-  z.object({ code: z.literal("skill_draft_no_retry") }),
   z.object({ code: z.literal("skill_draft_deploy_pending") }),
   z.object({ code: z.literal("mcp_disabled") }),
   z.object({ code: z.literal("mcp_server_not_found"), serverId: z.string() }),

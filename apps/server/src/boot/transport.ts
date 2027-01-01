@@ -12,6 +12,7 @@ import type { TriggerReflectionResult } from "../agent/evolution/index.js";
 import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
 import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
+import { draftQuestion } from "../skills/draft/draft-question.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
@@ -87,6 +88,13 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         runInTx: core.runInTx,
         codingStore: core.codingStore,
         agentStore: core.agentStore,
+        owedEvents: core.owedEventStore,
+        relay: wiring.owedRelay,
+      }),
+      ...draftQuestion({
+        runInTx: core.runInTx,
+        draftStore: core.skillDraftStore,
+        codingStore: core.codingStore,
         owedEvents: core.owedEventStore,
         relay: wiring.owedRelay,
       }),

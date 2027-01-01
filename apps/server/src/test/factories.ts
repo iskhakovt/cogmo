@@ -1021,7 +1021,6 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       enable: vi.fn().mockResolvedValue(ok({ name: "echo", alreadyEnabled: false })),
     },
     skillDrafts: {
-      tap: vi.fn().mockResolvedValue(ok({ skillName: "echo" })),
       abandon: vi.fn().mockResolvedValue(ok({ skillName: "echo" })),
       list: vi.fn().mockResolvedValue(ok([])),
     },

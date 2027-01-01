@@ -2,11 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../../agent/coding/store/index.js";
 import type { Database, Transactor } from "../../db/index.js";
-import type { DraftCardAction } from "../../skills/draft/draft-keyboard.js";
 import {
   DrizzleSkillDraftStore,
   type SkillDraftRow,
-  type SkillDraftStatus,
   type SkillDraftTarget,
 } from "../../skills/store/drafts.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
@@ -68,65 +66,6 @@ const seed = (...path: SkillDraftTarget[]) => seedDraft(tx, users.owner, ...path
 const statusOf = async ({ id }: SkillDraftRow) =>
   expectDefined(await tx((trx) => draftStore.getDraft(trx, id)), "draft").status;
 
-describe("transport.skillDrafts.tap", () => {
-  it.each([
-    ["approve", [], "authoring"],
-    ["abandon", [], "abandoned"],
-    [
-      "retry",
-      [
-        {
-          state: {
-            status: "blocked",
-            taskId: null,
-            retry: { status: "authoring", taskId: null, findings: [] },
-            cardPostedAt: null,
-          },
-          blockedReason: "repo_unconfigured",
-        },
-      ],
-      "authoring",
-    ],
-  ] satisfies [DraftCardAction, SkillDraftTarget[], SkillDraftStatus][])(
-    "%s moves the draft and hurries its wake",
-    async (action, path, status) => {
-      const draft = await seed(...path);
-      const tap = { draftId: draft.id, parkSeq: draft.parkSeq, action };
-
-      expect(expectOk(await wired().tap(tap, "owner"))).toEqual({ skillName: "tide-times" });
-
-      expect(await statusOf(draft)).toBe(status);
-      expect(wake).toHaveBeenCalled();
-    },
-  );
-
-  it("names each refusal, and moves nothing", async () => {
-    const draft = await seed(EXISTS);
-    const at = { draftId: draft.id, parkSeq: draft.parkSeq };
-    const refusal = async (tap: Parameters<ReturnType<typeof drafts>["tap"]>[0], handle: string) =>
-      (await wired().tap(tap, handle))._unsafeUnwrapErr();
-
-    expect(await refusal({ ...at, action: "abandon" }, "other")).toMatchObject({
-      code: "access_denied",
-    });
-    expect(await refusal({ ...at, action: "abandon" }, "stranger")).toEqual({
-      code: "identity_rejected",
-    });
-    expect(await refusal({ ...at, action: "retry" }, "owner")).toEqual({
-      code: "skill_draft_no_retry",
-    });
-    expect(await refusal({ ...at, parkSeq: 0, action: "abandon" }, "owner")).toEqual({
-      code: "skill_draft_moved_on",
-      status: "blocked",
-    });
-    expect(await refusal({ ...at, draftId: TASK, action: "abandon" }, "owner")).toEqual({
-      code: "skill_draft_not_found",
-      draftId: TASK,
-    });
-    expect(await statusOf(draft)).toBe("blocked");
-  });
-});
-
 describe("transport.skillDrafts.abandon", () => {
   it("ends the caller's draft while it is being written", async () => {
     const draft = await seed({ state: { status: "authoring", taskId: TASK, findings: [] } });
@@ -146,6 +85,17 @@ describe("transport.skillDrafts.abandon", () => {
       code: "skill_draft_deploy_pending",
     });
     expect(await statusOf(draft)).toBe("awaiting_approval");
+  });
+
+  it("refuses another user, and a handle it doesn't know", async () => {
+    const draft = await seed(EXISTS);
+    expect((await wired().abandon("other", "tide-times"))._unsafeUnwrapErr()).toMatchObject({
+      code: "access_denied",
+    });
+    expect((await wired().abandon("stranger", "tide-times"))._unsafeUnwrapErr()).toEqual({
+      code: "identity_rejected",
+    });
+    expect(await statusOf(draft)).toBe("blocked");
   });
 });
 

@@ -2,11 +2,8 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { CodingStore } from "../../agent/coding/store/index.js";
 import { type AbandonDraftError, abandonDraft } from "../../skills/draft/abandon-draft.js";
-import { approveDraftSpec } from "../../skills/draft/approve-draft-spec.js";
-import type { DraftCardTap } from "../../skills/draft/draft-keyboard.js";
 import type { DraftEdgeDeps } from "../../skills/draft/owe-wake.js";
-import { retryDraft } from "../../skills/draft/retry-draft.js";
-import type { DraftTapError, TappedDraft } from "../../skills/draft/tap-draft.js";
+import type { TappedDraft } from "../../skills/draft/tap-draft.js";
 import type {
   SkillDraftBlockedReason,
   SkillDraftStatus,
@@ -27,10 +24,8 @@ export interface SkillDraftListEntry {
   since: Date;
 }
 
-/** What its owner does with a skill draft: the cards' buttons and `/skills` (design/skill-drafts.md). */
+/** What `/skills` does with its caller's drafts (design/skill-drafts.md). */
 export interface SkillDraftsNamespace {
-  /** A card's button, by the park the card was posted for. */
-  tap(tap: DraftCardTap, platformUserHandle: string): Promise<Result<TappedDraft, TransportError>>;
   /** Abandon the caller's open draft of `name`, whatever it does but wait for the deploy's approval. */
   abandon(platformUserHandle: string, name: string): Promise<Result<TappedDraft, TransportError>>;
   /** The caller's open drafts, by name. */
@@ -56,22 +51,6 @@ export function createSkillDrafts(
   }
 
   return {
-    async tap({ draftId, parkSeq, action }, handle) {
-      const begun = await begin(handle);
-      if (begun.isErr()) return err(begun.error);
-      const { deps, userId } = begun.value;
-      const tap = { draftId, parkSeq, userId };
-      const tapped = await match(action)
-        .returnType<Promise<Result<TappedDraft, DraftTapError | AbandonDraftError>>>()
-        .with("approve", () => approveDraftSpec(deps, tap))
-        .with("retry", () => retryDraft(deps, tap))
-        .with("abandon", () =>
-          abandonDraft(deps, { draftId, userId, by: { kind: "card", parkSeq } }),
-        )
-        .exhaustive();
-      return tapped.mapErr((error) => transportErrorOf(draftId, error));
-    },
-
     async abandon(handle, name) {
       const begun = await begin(handle);
       if (begun.isErr()) return err(begun.error);
@@ -104,10 +83,7 @@ export function createSkillDrafts(
   };
 }
 
-function transportErrorOf(
-  draftId: string,
-  error: DraftTapError | AbandonDraftError,
-): TransportError {
+function transportErrorOf(draftId: string, error: AbandonDraftError): TransportError {
   return match(error)
     .returnType<TransportError>()
     .with({ kind: "not_found" }, () => ({ code: "skill_draft_not_found", draftId }))
@@ -116,7 +92,6 @@ function transportErrorOf(
       reason: "only whoever asked for this skill can decide on it",
     }))
     .with({ kind: "stale" }, ({ status }) => ({ code: "skill_draft_moved_on", status }))
-    .with({ kind: "no_retry" }, () => ({ code: "skill_draft_no_retry" }))
     .with({ kind: "awaiting_approval" }, () => ({ code: "skill_draft_deploy_pending" }))
     .exhaustive();
 }
