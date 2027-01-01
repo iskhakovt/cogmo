@@ -94,12 +94,11 @@ export async function announceTaskFailure(
     return { task, repo };
   });
   const { conversationId } = task;
-  if (conversationId === null) return { kind: "skipped", reason: "no_conversation" };
   const unposted = async (
     reason: "not_skills_repo" | "reason_not_announced",
   ): Promise<FailureAnnouncement> => {
     const { identity, text, about } = codingFailureNotice(task, repo, failed.reason);
-    if (about !== null) {
+    if (about !== null && conversationId !== null) {
       await deps.runInTx((tx) =>
         deps.agentStore.insertNotice(tx, identity, {
           status: "unposted",
@@ -115,6 +114,7 @@ export async function announceTaskFailure(
   if (!ANNOUNCED[failed.reason] && task.presubmitFixPasses === 0) {
     return unposted("reason_not_announced");
   }
+  if (conversationId === null) return { kind: "skipped", reason: "no_conversation" };
   // The plan run allocated it, ahead of every verify run and fix pass.
   if (!task.worktreeAssignment) {
     throw new Error(`coding task ${taskId} failed ${failed.reason} with no worktree_assignment`);

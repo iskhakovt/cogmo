@@ -980,8 +980,17 @@ export class DrizzleTranscriptStore implements TranscriptStore {
         and(
           inArray(notices.conversationId, [...conversationIds]),
           // What the user reads as a message, and the next turn is told of.
-          inArray(notices.kind, ["skill_result", "coding_failure"]),
-          ne(notices.status, "unposted"),
+          or(
+            eq(notices.kind, "skill_result"),
+            and(
+              eq(notices.kind, "coding_failure"),
+              // Only one a chat has or may have.
+              or(
+                inArray(notices.status, ["sending", "sent"]),
+                inArray(notices.reason, ["post_failed", "outcome_lost"]),
+              ),
+            ),
+          ),
         ),
       )
       .groupBy(notices.conversationId);

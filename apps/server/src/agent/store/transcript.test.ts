@@ -1990,7 +1990,7 @@ describe("getLastMessageTime", () => {
     );
   });
 
-  it("counts a coding failure a chat was sent, and not one for the agent alone", async () => {
+  it("counts a coding failure a chat may have, and not one that reached none", async () => {
     const { profileId, conversationId, stamp } = await seedConversation(tx);
     await tx((trx) =>
       store.insertMessage(trx, {
@@ -2017,7 +2017,19 @@ describe("getLastMessageTime", () => {
     await failure("agent alone", "unposted");
     expect(await lastActive()).toEqual(said);
 
-    const { createdAt } = await failure("posted", "sending");
-    expect(await lastActive()).toEqual(createdAt);
+    const notices = new DrizzleNoticeStore();
+    const { id, createdAt } = await failure("placed", "sending");
+    await tx((trx) => notices.settleNotice(trx, id, { status: "failed", reason: "no_open_chat" }));
+    expect(await lastActive()).toEqual(said);
+
+    for (const outcome of [
+      { status: "sent" },
+      { status: "failed", reason: "post_failed" },
+      { status: "failed", reason: "outcome_lost" },
+    ] as const) {
+      await db.execute(sql`UPDATE notices SET status = 'sending', reason = NULL WHERE id = ${id}`);
+      await tx((trx) => notices.settleNotice(trx, id, outcome));
+      expect(await lastActive()).toEqual(createdAt);
+    }
   });
 });

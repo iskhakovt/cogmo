@@ -160,6 +160,20 @@ describe("announceTaskFailure", () => {
     expect(h.publisher.send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["on another repo", "cogmo", "not_skills_repo"],
+    ["no notice covers", "skills", "reason_not_announced"],
+  ])("tells no agent of a failure %s with no conversation", async (_case, repoName, reason) => {
+    const task = { conversationId: null, triggerSource: "evolution", profileId: "p-1" } as const;
+    const h = harness({ repoName, task });
+
+    expect(await announceTaskFailure(h.deps, failed("no_plan_produced"))).toEqual({
+      kind: "skipped",
+      reason,
+    });
+    expect(h.agentStore.insertNotice).not.toHaveBeenCalled();
+  });
+
   it("throws on a task row that is gone, which no writer deletes", async () => {
     const h = harness({ task: null });
 

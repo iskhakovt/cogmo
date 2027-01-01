@@ -316,8 +316,8 @@ describe("a coding task's failure", () => {
   const DETAIL = "lockfile out of date";
 
   it.each([
-    ["for the agent alone", false, "not sent to the user"],
-    ["a chat was sent", true, "sent to the user"],
+    ["for the agent alone", false, ", not sent to the user"],
+    ["a chat was sent", true, ", sent to the user:"],
   ])("%s is told once to the profile that delegated it", async (_case, posted, delivery) => {
     const { own, failTask, nextTurn } = await setup();
     const fail = await failTask(own, DETAIL, posted);
@@ -383,6 +383,14 @@ describe("a coding task's failure", () => {
     expect(told).not.toContain("earlier ones");
 
     await switchTo(own);
+    expect(await nextTurn()).toContain(DETAIL);
+  });
+
+  it("of a private profile is told to that profile", async () => {
+    const { own, failTask, nextTurn } = await setup();
+    await db.update(profiles).set({ private: true }).where(eq(profiles.id, own));
+    await (await failTask(own, DETAIL))();
+
     expect(await nextTurn()).toContain(DETAIL);
   });
 
