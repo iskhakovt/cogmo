@@ -9,12 +9,12 @@ import {
 import { type ApprovePlanDeps, type ApprovePlanError, approvePlan } from "./approve-plan.js";
 import {
   type CancelCodingTaskDeps,
-  type CancelCodingTaskError,
-  cancelOwnCodingTask,
+  type DeclinePlanError,
+  declinePlan,
 } from "./cancel-coding-task.js";
 import { parsePlanCallback, planQuestion } from "./plan-keyboard.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
-import { checkTaskOwner, type TaskOwnerError } from "./task-owner.js";
+import { checkTaskOwner } from "./task-owner.js";
 
 export type PlanQuestionDeps = ApprovePlanDeps & CancelCodingTaskDeps;
 
@@ -34,7 +34,7 @@ export function waitingPlans(deps: {
   return async (tx, conversationId) =>
     (await deps.codingStore.listTasksForConversation(tx, conversationId)).flatMap((task) => {
       const plan = waitingPlan(task);
-      return plan === null ? [] : [planQuestion(task.id, plan)];
+      return plan === null ? [] : [planQuestion({ taskId: task.id, goal: task.goal }, plan)];
     });
 }
 
@@ -71,9 +71,7 @@ async function answerPlan(
       );
     })
     .with("revise", async () =>
-      (
-        await cancelOwnCodingTask(deps, { taskId, userId, reason: "user_requested_revisions" })
-      ).match(
+      (await declinePlan(deps, { taskId, userId, reason: "user_requested_revisions" })).match(
         (): QuestionOutcome => ({
           toast: "Revising",
           question: {
@@ -87,7 +85,7 @@ async function answerPlan(
       ),
     )
     .with("cancel", async () =>
-      (await cancelOwnCodingTask(deps, { taskId, userId, reason: "user_cancelled" })).match(
+      (await declinePlan(deps, { taskId, userId, reason: "user_cancelled" })).match(
         () => replacedBy("❌ Plan cancelled.", "Cancelled"),
         (error) => refused(taskId, error),
       ),
@@ -107,14 +105,12 @@ function cutPlan(
     if ((await checkTaskOwner(tx, deps, { taskId, userId })).isErr()) return null;
     const task = await deps.codingStore.getTask(tx, taskId);
     const plan = task ? waitingPlan(task) : null;
-    return plan === null || plan.length <= CUT_ABOVE ? null : planQuestion(taskId, plan);
+    if (!task || plan === null || plan.length <= CUT_ABOVE) return null;
+    return planQuestion({ taskId, goal: task.goal }, plan);
   });
 }
 
-function refused(
-  taskId: string,
-  error: ApprovePlanError | CancelCodingTaskError | TaskOwnerError,
-): QuestionOutcome {
+function refused(taskId: string, error: ApprovePlanError | DeclinePlanError): QuestionOutcome {
   return match(error)
     .with({ kind: "not_owner" }, () => NOT_AUTHORIZED)
     .with({ kind: "no_owner" }, () => replacedBy("Operation not permitted."))

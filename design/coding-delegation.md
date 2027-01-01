@@ -209,7 +209,7 @@ every non-terminal status → failed, cancelled
 | a run's live status → `failed` | the activity that failed, or `recordRunFailure` (`failTaskIfOwned`) | `task-failed-<taskId>` owed in the same transaction |
 | a live or pending status → `failed` | `reconcileCodingRun` ([The lane's report](#the-lanes-report)) | the reported run's exact token, or its trigger's exact pending state |
 | a non-terminal status → `failed` | the coding re-arm ([Cutover re-arm](#cutover-re-arm)) | not terminal |
-| a non-terminal status → `cancelled` | Cancel or Revise at the plan, `cogmo coding cancel`, a draft's Abandon (`cancelTaskIfActive`) | not terminal |
+| a non-terminal status → `cancelled` | Cancel or Revise at the plan, `cogmo coding cancel`, a draft's Abandon (`cancelTaskIfActive`) | not terminal; at the plan, `plan_approved_at` null |
 
 #### Per-state data `[confirmed]`
 
@@ -1061,7 +1061,7 @@ The plan session runs with `--permission-mode plan`, and its text is stored in `
 
 | Source | Gate |
 |-|-|
-| `user` | the whole plan is posted to the chat and on its conversation's page in the web UI ([web-ui.md](web-ui.md#what-waits-for-an-answer)), with **Approve**, **Revise** (cancels the task and asks what should change; the next turn delegates anew) and **Cancel**. The channel hands over the button's code and who tapped ([transport/adapters.md](transport/adapters.md)), and `agent/coding/` decides (`plan-question.ts`, over `approve-plan.ts` and `cancel-coding-task.ts`): the tapper must be the Cogmo user who owns the conversation, checked in the transaction that records the answer, else it is refused and the buttons stay; Approve under a plan that 4.1 or before cut to fit its message approves nothing and asks again with all of it; a stranger's tap never reaches the handler. Setup maps every allowlisted Telegram id to one Cogmo user, so each of them can tap a keyboard they can see ([transport/identity.md](transport/identity.md)) |
+| `user` | the whole plan is posted to the chat and on its conversation's page in the web UI ([web-ui.md](web-ui.md#what-waits-for-an-answer)), with **Approve**, **Revise** (cancels the task and asks what should change; the next turn delegates anew) and **Cancel**. The channel hands over the button's code and who tapped ([transport/adapters.md](transport/adapters.md)), and `agent/coding/` decides (`plan-question.ts`, over `approve-plan.ts` and `cancel-coding-task.ts`): the tapper must be the Cogmo user who owns the conversation, checked in the transaction that records the answer, else it is refused and the buttons stay; Revise and Cancel end nothing once the plan is approved, since another chat may still show them; Approve under a plan that 4.1 or before cut to fit its message approves nothing and asks again with all of it; a stranger's tap never reaches the handler. Setup maps every allowlisted Telegram id to one Cogmo user, so each of them can tap a keyboard they can see ([transport/identity.md](transport/identity.md)) |
 | `user`, with `profiles.coding_autoapprove_mode = 'on'` (default `off`, set by `/profile autoapprove <name> [on\|off]`) | the plan run clears it; the plan is still shown. A task with no conversation reads as `off`. The mode is read by the attempt that commits |
 | `evolution`, `signal_pipeline` | the plan run clears it: there is nobody to tap. The PR is the one human checkpoint, and a bad plan wastes only its own tokens |
 | `skill_draft` | the plan run clears it. The owner has approved the skill's spec card ([skill-drafts.md](skill-drafts.md)) |

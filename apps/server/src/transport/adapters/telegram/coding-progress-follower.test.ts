@@ -44,7 +44,10 @@ describe("createCodingProgressFollower", () => {
     expect(h.subscribe).toHaveBeenCalledTimes(1);
     expect(h.snapshot).toHaveBeenCalledWith("t1");
     expect(h.bot.sendMessage).toHaveBeenCalledTimes(1);
-    expect(h.bot.ask).toHaveBeenCalledExactlyOnceWith(42, planQuestion("t1", "## Plan"));
+    expect(h.bot.ask).toHaveBeenCalledExactlyOnceWith(
+      42,
+      planQuestion({ taskId: "t1", goal: "do a thing" }, "## Plan"),
+    );
     h.registry.close();
   });
 
