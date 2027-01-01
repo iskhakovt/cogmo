@@ -141,7 +141,7 @@ describe("a draft card's buttons", () => {
   describe("whose spec passes what one message held", () => {
     const CUT = {
       toast:
-        "This card was cut short, so it can't be approved. Ask for the skill again, and a new card shows all of it.",
+        "This card may leave out some of the spec, so it can't be approved. Ask for the skill again, and a new card shows all of it.",
       question: { kind: "keep" },
     };
     const long = async () => {
