@@ -3,7 +3,7 @@ import { match } from "ts-pattern";
 import { extractText, isHarnessPrompt } from "../../llm/content.js";
 import type { TextBlock } from "../../llm/types.js";
 import { skillResultMessage } from "../../skills/skill-result-message.js";
-import type { ChatHistoryAttachment, ChatHistoryMessage, PlacedResult } from "../store/index.js";
+import type { ChatHistoryAttachment, ChatHistoryMessage, PlacedNotice } from "../store/index.js";
 import type { TurnRequest } from "../store/turns.js";
 import type { StoredContentBlock, StoredMessage } from "../stored-content.js";
 
@@ -74,18 +74,18 @@ function displayed(content: StoredMessage["content"]): {
 }
 
 /**
- * `history` with the conversation's scheduled skill results in it, each at the
- * time it was placed: both ids are UUIDv7.
+ * `history` with the conversation's placed notices in it, each at the time it
+ * was placed: both ids are UUIDv7.
  */
-export function withSkillResults(
+export function withPlacedNotices(
   history: ReadonlyArray<ChatHistoryMessage>,
-  results: ReadonlyArray<PlacedResult>,
+  notices: ReadonlyArray<PlacedNotice>,
 ): ChatHistoryMessage[] {
-  const placed = results.map(
-    (result): ChatHistoryMessage => ({
-      id: result.id,
+  const placed = notices.map(
+    ({ id, skillName, text }): ChatHistoryMessage => ({
+      id,
       role: "assistant",
-      text: skillResultMessage(result),
+      text: skillName === null ? text : skillResultMessage({ skillName, text }),
       attachments: [],
     }),
   );

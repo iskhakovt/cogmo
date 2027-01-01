@@ -1,5 +1,6 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Transport } from "../../transport.js";
 import { WebUiAdapter } from "./index.js";
 import type { SseFrame } from "./stream-registry.js";
@@ -297,5 +298,45 @@ describe("WebUiAdapter posting a scheduled skill's result", () => {
 
   it("counts a closed tab as posted, since history lists the result", async () => {
     expect(await setup().adapter.act(post)).toEqual(posted);
+  });
+});
+
+describe("WebUiAdapter asked to post a question", () => {
+  const ask = (listedIn: string | null) =>
+    ({
+      kind: "post_question",
+      platformAddress: "tab-1",
+      listedIn,
+      question: { text: "Go?", buttons: [{ label: "Approve", code: "pipe3:run-1" }] },
+    }) as const;
+  const posted = { kind: "performed", action: "post_question", outcome: "posted" };
+
+  it("counts one its conversation's page lists as posted, with no tab open", async () => {
+    expect(await setup().adapter.act(ask("c-1"))).toEqual(posted);
+  });
+
+  it("tells an open tab to read what waits", async () => {
+    const { adapter, connect } = setup();
+    const frames = connect("tab-1");
+    expect(await adapter.act(ask("c-1"))).toEqual(posted);
+    expect(frames).toEqual([{ event: "history-changed", data: "c-1" }]);
+  });
+
+  it("takes a tab that a system move brought to the conversation there", async () => {
+    const { registry, adapter, resolveSession } = setup();
+    const send = vi.fn().mockReturnValue(true);
+    registry.register("tab-1", "c-2", { send });
+    resolveSession.mockResolvedValue(
+      mock<NonNullable<Awaited<ReturnType<Transport["resolveSession"]>>>>({
+        conversationId: "c-1",
+      }),
+    );
+
+    expect(await adapter.act(ask("c-1"))).toEqual(posted);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ event: "moved", data: "c-1" });
+  });
+
+  it("can't show one that no page lists", async () => {
+    expect(await setup().adapter.act(ask(null))).toEqual({ kind: "unsupported" });
   });
 });

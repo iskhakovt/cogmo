@@ -2,31 +2,45 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { buildPipelineGateTapEvent, pipelineGateKey } from "../../temporal/events.js";
-import { NOT_AUTHORIZED, type QuestionAnswerers, type QuestionOutcome } from "../question.js";
+import { findPageConversation } from "../conversation/find-page-conversation.js";
+import {
+  type AnsweredFrom,
+  NOT_AUTHORIZED,
+  type QuestionAnswerers,
+  type QuestionOutcome,
+} from "../question.js";
+import type { AgentStore } from "../store/index.js";
 import { activateShownVersion } from "./activate-shown-version.js";
 import { parsePipelineActivationTap } from "./activation-request.js";
 import { namesCurrentGate, parsePipelineGateCallback } from "./gate-keyboard.js";
 import { gateQuestion } from "./gate-question.js";
 import type { PipelineRunStatus, PipelineRunStore, PipelineStore } from "./store/index.js";
 
-export interface PipelineQuestionsDeps {
+export interface GateQuestionsDeps {
   runInTx: Transactor;
   publisher: Pick<EventPublisher, "send">;
   runStore: Pick<PipelineRunStore, "getRunWithDefinition">;
+  agentStore: Pick<AgentStore, "getConversation">;
+  answeredFrom: AnsweredFrom;
+}
+
+export interface ActivationQuestionsDeps {
+  runInTx: Transactor;
   store: PipelineStore;
 }
 
-/**
- * What a pipeline's owner decides by a tap: Approve or Cancel on a run parked
- * at a gate, and Activate under a definition's preview.
- */
-export function pipelineQuestions(deps: PipelineQuestionsDeps): QuestionAnswerers {
+/** What a pipeline's owner decides on a run parked at a gate: Approve or Cancel. */
+export function gateQuestions(deps: GateQuestionsDeps): QuestionAnswerers {
   return new Map([
     ["pipe", (code, userId) => answerGate(deps, code, userId)],
     ["pipe2", (code, userId) => answerGate(deps, code, userId)],
     ["pipe3", (code, userId) => answerGate(deps, code, userId)],
-    ["pipeact", (code, userId) => answerActivation(deps, code, userId)],
   ]);
+}
+
+/** What a pipeline's owner decides under a definition's preview: Activate. */
+export function activationQuestions(deps: ActivationQuestionsDeps): QuestionAnswerers {
+  return new Map([["pipeact", (code, userId) => answerActivation(deps, code, userId)]]);
 }
 
 /** What one message held when a gate's text was cut to fit it. */
@@ -39,16 +53,25 @@ const CUT_ABOVE = 4096;
  * sent, not that it won. An Approve under a text that was cut asks again, whole.
  */
 async function answerGate(
-  { runInTx, publisher, runStore }: PipelineQuestionsDeps,
+  { runInTx, publisher, runStore, agentStore, answeredFrom }: GateQuestionsDeps,
   code: string,
   userId: string,
 ): Promise<QuestionOutcome | null> {
   const tap = parsePipelineGateCallback(code);
   if (tap === null) return null;
-  const loaded = await runInTx((tx) => runStore.getRunWithDefinition(tx, tap.runId));
-  if (!loaded) return replacedBy(`No pipeline run with id "${tap.runId.slice(0, 8)}…".`);
+  const found = await runInTx(async (tx) => {
+    const loaded = await runStore.getRunWithDefinition(tx, tap.runId);
+    if (!loaded) return null;
+    const { conversationId } = loaded.run;
+    const answerable =
+      answeredFrom === "chat" ||
+      (await findPageConversation({ agentStore }, tx, { conversationId, userId })).isOk();
+    return { loaded, theirs: loaded.definition.userId === userId && answerable };
+  });
+  if (!found) return replacedBy(`No pipeline run with id "${tap.runId.slice(0, 8)}…".`);
+  if (!found.theirs) return NOT_AUTHORIZED;
+  const { loaded } = found;
   const { run, definition } = loaded;
-  if (definition.userId !== userId) return NOT_AUTHORIZED;
   if (run.status !== "waiting_gate" || !namesCurrentGate(tap, run)) {
     return replacedBy(gateNotPendingMessage(run.status));
   }
@@ -85,7 +108,7 @@ async function answerGate(
  * end of that preview, so it stays. Someone else's pipeline reads as gone.
  */
 async function answerActivation(
-  { runInTx, store }: PipelineQuestionsDeps,
+  { runInTx, store }: ActivationQuestionsDeps,
   code: string,
   userId: string,
 ): Promise<QuestionOutcome | null> {

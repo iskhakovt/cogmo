@@ -36,7 +36,7 @@ export interface NotifyGateArgs {
 export interface NotifyGateDeps {
   runInTx: Transactor;
   runStore: Pick<PipelineRunStore, "getRunWithDefinition">;
-  deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
+  deliveryRouter: Pick<DeliveryRouter, "notifyConversation" | "historyChanged">;
 }
 
 /** The names a notice may use: the pipeline's, the gate's stage and the one after it. */
@@ -115,4 +115,6 @@ export async function notifyGate(
       nextStageId: stages[stageIndex + 1]?.id ?? "",
     }),
   );
+  // An open page reads the notice in history, where no chat may have taken it.
+  deps.deliveryRouter.historyChanged(loaded.run.conversationId);
 }

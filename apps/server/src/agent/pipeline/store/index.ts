@@ -436,6 +436,9 @@ export interface PipelineRunStore {
     args: { createdBefore: Date },
   ): Promise<PipelineRunWithDefinition[]>;
 
+  /** The runs of a conversation parked at `waiting_gate`, with their pinned definitions, oldest first. */
+  listRunsParkedIn(tx: Transaction, conversationId: string): Promise<PipelineRunWithDefinition[]>;
+
   /**
    * Every `running` run created before `createdBefore`, oldest first: the
    * cutover's re-arm of the stages (design/stage-workflow.md → Cutover).
@@ -607,6 +610,23 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
         and(
           eq(pipelineRuns.status, "waiting_gate"),
           lt(pipelineRuns.createdAt, args.createdBefore),
+        ),
+      )
+      .orderBy(asc(pipelineRuns.createdAt), asc(pipelineRuns.id));
+  }
+
+  async listRunsParkedIn(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<PipelineRunWithDefinition[]> {
+    return tx
+      .select({ run: pipelineRuns, definition: pipelineDefinitions })
+      .from(pipelineRuns)
+      .innerJoin(pipelineDefinitions, eq(pipelineRuns.definitionId, pipelineDefinitions.id))
+      .where(
+        and(
+          eq(pipelineRuns.status, "waiting_gate"),
+          eq(pipelineRuns.conversationId, conversationId),
         ),
       )
       .orderBy(asc(pipelineRuns.createdAt), asc(pipelineRuns.id));

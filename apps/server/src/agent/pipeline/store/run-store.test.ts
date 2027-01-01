@@ -200,6 +200,29 @@ describe("DrizzlePipelineRunStore", () => {
     });
   });
 
+  describe("listRunsParkedIn", () => {
+    it("lists a conversation's parked runs with their definitions, and no other's", async () => {
+      const [parked, running, elsewhere] = [
+        await seedRun(PLAN_GATE),
+        await seedRun(PLAN_GATE),
+        await seedRun(PLAN_GATE),
+      ];
+      for (const { run } of [parked, elsewhere]) {
+        await tx((trx) => runStore.parkAtGate(trx, at(run)));
+      }
+      const { conversationId } = parked.run;
+      expect(elsewhere.run.conversationId).not.toBe(conversationId);
+      await db.execute(
+        sql`UPDATE pipeline_runs SET conversation_id = ${conversationId} WHERE id = ${running.run.id}`,
+      );
+
+      const listed = await tx((trx) => runStore.listRunsParkedIn(trx, conversationId));
+
+      expect(listed.map(({ run }) => run.id)).toEqual([parked.run.id]);
+      expect(listed[0]?.definition.id).toBe(parked.definitionId);
+    });
+  });
+
   describe("listRunningRuns", () => {
     it("lists the running runs created before the bound, in any phase, oldest first", async () => {
       const newer = await seedRun();

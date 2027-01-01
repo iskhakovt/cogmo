@@ -17,6 +17,8 @@ export function postQuestion(
   args: {
     conversationId: string;
     question: Question;
+    /** Whether its feature lists it in `WaitingQuestions` until it is answered. */
+    listed: boolean;
     /** What the log line names the question's subject by; ids only. */
     ids: Readonly<Record<string, string>>;
   },
@@ -26,6 +28,7 @@ export function postQuestion(
     actionFor: (platformAddress): PostQuestion => ({
       kind: "post_question",
       platformAddress,
+      listedIn: args.listed ? args.conversationId : null,
       question: args.question,
     }),
     ids: args.ids,

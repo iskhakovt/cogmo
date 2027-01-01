@@ -27,12 +27,13 @@ describe("postQuestion", () => {
 
     const posts = await postQuestion(
       { runInTx: fakeRunInTx, transportStore, channelActions },
-      { conversationId: "conv-1", question: QUESTION, ids: {} },
+      { conversationId: "conv-1", question: QUESTION, listed: true, ids: {} },
     );
 
     expect(channelActions.perform).toHaveBeenCalledWith("tg", {
       kind: "post_question",
       platformAddress: "1",
+      listedIn: "conv-1",
       question: QUESTION,
     });
     expect(posts).toEqual([

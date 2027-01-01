@@ -86,6 +86,7 @@ describe("postPipelineGatePrompt", () => {
         {
           kind: "post_question",
           platformAddress: "4242",
+          listedIn: "conv-1",
           question: QUESTION,
         },
       ],

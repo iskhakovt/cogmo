@@ -97,7 +97,7 @@ export interface PipelineGateActivities {
 export interface PipelineGateActivityDeps extends ResolveGateDeps {
   runInTx: Transactor;
   runStore: ResolveGateDeps["runStore"] & Pick<PipelineRunStore, "failRun" | "getRun">;
-  deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
+  deliveryRouter: Pick<DeliveryRouter, "notifyConversation" | "historyChanged">;
   /** Woken after a claim, whose `pipeline/gate.settled` is owed. */
   relay: Pick<OwedEventRelay, "wake">;
 }

@@ -101,7 +101,7 @@ function makeDeps() {
     owedEvents: { record },
     relay: { wake },
     isSomeoneThere: someoneThere(() => false),
-    gateChannelTypes: new Set(["telegram"]),
+    gateChannelTypes: new Set(["telegram", "web"]),
   };
   return { deps, pipelineStore, runStore, agentStore, transportStore, record, wake };
 }
@@ -219,9 +219,9 @@ describe("startPipelineRun", () => {
     const { deps, transportStore, agentStore, record } = makeDeps();
     transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
       {
-        channelId: "web-1",
-        channelType: "web",
-        platformAddress: "tab-1",
+        channelId: "direct-1",
+        channelType: "direct",
+        platformAddress: "client-1",
         receive: "all",
         current: null,
       },
@@ -232,6 +232,24 @@ describe("startPipelineRun", () => {
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "no_gate_channel" });
     expect(agentStore.createConversation).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
+  });
+
+  it("starts a gated pipeline that only a browser tab can show", async () => {
+    const { deps, transportStore, runStore } = makeDeps();
+    runStore.insertOrRecoverRun.mockResolvedValue({ kind: "new", row: runRow() });
+    transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
+      {
+        channelId: "web-1",
+        channelType: "web",
+        platformAddress: "tab-1",
+        receive: "all",
+        current: null,
+      },
+    ]);
+
+    const result = await startPipelineRun(deps, ARGS);
+
+    expect(result._unsafeUnwrap()).toMatchObject({ runId: "run-1", recovered: false });
   });
 
   it("refuses a pipeline with no active version", async () => {

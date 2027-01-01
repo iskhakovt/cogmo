@@ -71,10 +71,11 @@ export interface UnshownNotice {
   profile: Pick<Profile, "id" | "private">;
 }
 
-/** A scheduled skill's result as the conversation's history shows it. */
-export interface PlacedResult {
+/** A notice as the conversation's history shows it. */
+export interface PlacedNotice {
   id: string;
-  skillName: string;
+  /** The skill a result is of; null for a pipeline gate's news, which names its pipeline itself. */
+  skillName: string | null;
   text: string;
 }
 
@@ -120,8 +121,11 @@ export interface NoticeStore {
     params: { messageId: string; ids: ReadonlyArray<string> },
   ): Promise<void>;
 
-  /** Every scheduled skill's result in the conversation, oldest first. */
-  listSkillResults(tx: Transaction, conversationId: string): Promise<ReadonlyArray<PlacedResult>>;
+  /**
+   * Every scheduled skill's result and pipeline gate's news in the
+   * conversation, oldest first, whether or not a chat took it.
+   */
+  listPlacedNotices(tx: Transaction, conversationId: string): Promise<ReadonlyArray<PlacedNotice>>;
 }
 
 export class DrizzleNoticeStore implements NoticeStore {
@@ -244,17 +248,22 @@ export class DrizzleNoticeStore implements NoticeStore {
     }
   }
 
-  async listSkillResults(
+  async listPlacedNotices(
     tx: Transaction,
     conversationId: string,
-  ): Promise<ReadonlyArray<PlacedResult>> {
+  ): Promise<ReadonlyArray<PlacedNotice>> {
     const rows = await tx
       .select()
       .from(notices)
-      .where(and(eq(notices.conversationId, conversationId), eq(notices.kind, "skill_result")))
+      .where(
+        and(
+          eq(notices.conversationId, conversationId),
+          inArray(notices.kind, ["skill_result", "pipeline_gate"]),
+        ),
+      )
       .orderBy(asc(notices.id));
-    return rows.map((row) => {
-      const { id, subject, text } = placed(row);
+    return rows.map(({ id, subject, text }) => {
+      if (text === null) throw new Error(`notice ${id} is placed with no text`);
       return { id, skillName: subject, text };
     });
   }

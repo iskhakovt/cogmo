@@ -24,8 +24,10 @@ function setup(loaded: PipelineRunWithDefinition | undefined) {
   const runStore = mock<Pick<PipelineRunStore, "getRunWithDefinition">>();
   runStore.getRunWithDefinition.mockResolvedValue(loaded);
   const notifyConversation = vi.fn().mockResolvedValue(undefined);
-  const deps = { runInTx: fakeRunInTx, runStore, deliveryRouter: { notifyConversation } };
-  return { deps, notifyConversation };
+  const historyChanged = vi.fn();
+  const deliveryRouter = { notifyConversation, historyChanged };
+  const deps = { runInTx: fakeRunInTx, runStore, deliveryRouter };
+  return { deps, notifyConversation, historyChanged };
 }
 
 describe("notifyGate", () => {
@@ -74,6 +76,19 @@ describe("notifyGate", () => {
       "conv-1",
       text,
     );
+  });
+
+  it("tells an open page to read it, once it is recorded", async () => {
+    const { deps, notifyConversation, historyChanged } = setup(LOADED);
+
+    await notifyGate(
+      deps,
+      { runId: "run-1", gateKey: "run-1:1:0", notice: { kind: "too_late" } },
+      "notice-key",
+    );
+
+    expect(historyChanged).toHaveBeenCalledExactlyOnceWith("conv-1");
+    expect(historyChanged).toHaveBeenCalledAfter(notifyConversation);
   });
 
   it("tells no one about a run that doesn't exist", async () => {
