@@ -28,7 +28,7 @@ async function answerDraft(
   if (card.action === "approve" && !card.whole && (await cutSpecAt(deps, tap))) {
     return {
       toast:
-        "This card was cut short, so it can't be approved. Ask for the skill again, and a new card shows all of it.",
+        "This card may leave out some of the spec, so it can't be approved. Ask for the skill again, and a new card shows all of it.",
       question: { kind: "keep" },
     };
   }
