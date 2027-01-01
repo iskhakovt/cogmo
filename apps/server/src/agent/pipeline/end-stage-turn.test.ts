@@ -7,6 +7,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { J, type LoopEnding, type SeededRun, stageRunHarness } from "../../test/stage-runs.js";
 import { turns } from "../store/schema.js";
 import { completeTurn } from "../turn/complete-turn.js";
+import { stageCompletion } from "./end-stage-turn.js";
 import { pipelineRuns } from "./store/schema.js";
 import { DrizzleStageRunStore } from "./store/stage-runs.js";
 
@@ -51,7 +52,7 @@ describe("a pipeline turn's Complete", () => {
 
     expect(await h.complete(run, turnId)).toMatchObject({
       kind: "completed",
-      stage: { kind: "ended" },
+      asker: { kind: "ended" },
     });
 
     expect(await turnStatus()).toBe("completed");
@@ -72,7 +73,7 @@ describe("a pipeline turn's Complete", () => {
 
     expect(await h.complete(run, turnId)).toMatchObject({
       kind: "completed",
-      stage: { kind: "failed" },
+      asker: { kind: "failed" },
     });
 
     expect(await turnStatus()).toBe("completed");
@@ -95,7 +96,7 @@ describe("a pipeline turn's Complete", () => {
       const again = await h.complete(run, turnId);
       expect(await h.rows()).toEqual(before);
       assertKind(again, "already_completed");
-      return again.stage;
+      return again.asker;
     };
 
     it("reads ended back, the run cancelled since too", async () => {
@@ -127,11 +128,11 @@ describe("a pipeline turn's Complete", () => {
 
     expect(await h.complete(run, turnId)).toMatchObject({
       kind: "completed",
-      stage: { kind: "run_moved" },
+      asker: { kind: "run_moved" },
     });
     expect(await turnStatus()).toBe("completed");
     expect(await h.readRun(run)).toEqual(before);
-    expect(await h.complete(run, turnId)).toMatchObject({ stage: { kind: "run_moved" } });
+    expect(await h.complete(run, turnId)).toMatchObject({ asker: { kind: "run_moved" } });
   });
 
   it("leaves another run of the conversation, whose checkpoint names another turn", async () => {
@@ -163,9 +164,9 @@ describe("a pipeline turn's Complete", () => {
         endStageTurn: terminated,
         failStageRun: terminated,
       });
-      await expect(completeWith({ stageRuns }, run, turnId)).rejects.toThrow(
-        "connection terminated",
-      );
+      await expect(
+        completeWith({ onCompleted: stageCompletion({ stageRuns }) }, run, turnId),
+      ).rejects.toThrow("connection terminated");
       expect(await turnStatus()).toBe("open");
       expect(await h.readRun(run)).toMatchObject({ status: "running", stagePhase: "turn" });
     },
@@ -183,9 +184,13 @@ describe("a pipeline turn's Complete", () => {
     });
     const runInTx = losingFirstRace(tx, { loses: () => wrote, meanwhile: () => cancelRun(run) });
 
-    const completed = await completeWith({ stageRuns, runInTx }, run, turnId);
+    const completed = await completeWith(
+      { onCompleted: stageCompletion({ stageRuns }), runInTx },
+      run,
+      turnId,
+    );
 
-    expect(completed._unsafeUnwrap()).toMatchObject({ stage: { kind: "run_moved" } });
+    expect(completed._unsafeUnwrap()).toMatchObject({ asker: { kind: "run_moved" } });
     expect(await h.readRun(run)).toMatchObject({ status: "cancelled", stagePhase: "turn" });
   });
 });

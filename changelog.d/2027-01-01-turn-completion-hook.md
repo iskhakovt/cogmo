@@ -1,0 +1,1 @@
+Completing a turn no longer knows about pipelines. Inside its commit it calls one hook, `onCompleted`, and the pipeline implements it (`stageCompletion`): a reply ends the stage's turn, and a cut-off or degraded answer fails the run. An attempt after a lost result calls the same hook, which reads the committed verdict back and advances nothing.

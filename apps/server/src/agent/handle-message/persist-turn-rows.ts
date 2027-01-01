@@ -4,14 +4,18 @@ import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { agentIterations } from "../../metrics.js";
 import { reportInTurnViolation } from "../in-turn-violation.js";
-import type { StageTurnEnded } from "../pipeline/end-stage-turn.js";
 import type { AgentStore } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
 import { toStoredMessage } from "../stored-content.js";
 import { type LoopRequests, rowHeads } from "../transcript-head.js";
-import { type CompleteTurnDeps, completedStage, completeTurn } from "../turn/complete-turn.js";
+import {
+  type CompleteTurnDeps,
+  type CompletionVerdict,
+  completeTurn,
+  readCompletion,
+} from "../turn/complete-turn.js";
 import { type RebuildTurnViewDeps, rebuildTurnViewAt } from "./rebuild-turn-view.js";
 import { frozenTools, replayTurnEnding, replyMediaPaths, replyText } from "./replay-turn-ending.js";
 import { firstDivergingRequest } from "./replayed-heads.js";
@@ -31,7 +35,7 @@ export interface PersistTurnRowsDeps
   transportStore: RebuildTurnViewDeps["transportStore"] & CompleteTurnDeps["deliveryStore"];
   owedEvents: CompleteTurnDeps["owedEvents"];
   relay: CompleteTurnDeps["relay"];
-  stageRuns: CompleteTurnDeps["stageRuns"];
+  onCompleted: CompleteTurnDeps["onCompleted"];
 }
 
 export interface PersistTurnRowsArgs {
@@ -43,16 +47,12 @@ export interface PersistTurnRowsArgs {
 }
 
 /**
- * Complete's outcome. `persisted` names the reply row; `stage` is what
- * it did to a pipeline turn's run, null for a chat turn. `turn_failed`: the
- * turn failed first, and nothing was written.
+ * Complete's outcome. `persisted` names the reply row; `asker` is
+ * `onCompleted`'s verdict. `turn_failed`: the turn failed first, and nothing
+ * was written.
  */
 export type PersistedTurn =
-  | {
-      kind: "persisted";
-      replyMessageId: string;
-      stage: StageTurnEnded | null;
-    }
+  | { kind: "persisted"; replyMessageId: string; asker: CompletionVerdict | null }
   | { kind: "turn_failed" };
 
 /**
@@ -81,7 +81,7 @@ export async function persistTurnRows(
     .with({ status: "completed" }, async (completed) => ({
       kind: "persisted",
       replyMessageId: completed.replyMessageId,
-      stage: await deps.runInTx((tx) => completedStage(tx, deps, completed)),
+      asker: await deps.runInTx((tx) => readCompletion(tx, deps, completed)),
     }))
     .with({ status: P.union("failed", "paused", "interrupted") }, async () => ({
       kind: "turn_failed",
@@ -148,7 +148,7 @@ async function completeOpenTurn(
       deliveryStore: deps.transportStore,
       owedEvents: deps.owedEvents,
       relay: deps.relay,
-      stageRuns: deps.stageRuns,
+      onCompleted: deps.onCompleted,
     },
     {
       conversationId: open.conversationId,
@@ -188,18 +188,18 @@ async function completeOpenTurn(
     (outcome) =>
       match(outcome)
         .returnType<PersistedTurn>()
-        .with({ kind: "completed" }, ({ replyMessageId, stage }) => {
+        .with({ kind: "completed" }, ({ replyMessageId, asker }) => {
           // Counted by the attempt that wrote, so a replay counts nothing.
           agentIterations.record(replayed.iterations, {
             model: replayed.model ?? inputs.snapshot.model,
           });
           reportInTurnViolation(requests, requestClass(open.batchSource).site, turnLogger);
-          return { kind: "persisted", replyMessageId, stage };
+          return { kind: "persisted", replyMessageId, asker };
         })
-        .with({ kind: "already_completed" }, ({ replyMessageId, stage }) => ({
+        .with({ kind: "already_completed" }, ({ replyMessageId, asker }) => ({
           kind: "persisted",
           replyMessageId,
-          stage,
+          asker,
         }))
         .exhaustive(),
     (): PersistedTurn => ({ kind: "turn_failed" }),

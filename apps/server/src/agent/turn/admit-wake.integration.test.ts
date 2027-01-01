@@ -171,7 +171,7 @@ function complete(runInTx: Transactor, conv: Seeded, turnId: string, cursor: str
       transcriptStore: agentStore,
       deliveryStore: new DrizzleTransportStore(),
       owedEvents: new DrizzleOwedEventStore(),
-      stageRuns: new DrizzleStageRunStore(),
+      onCompleted: async () => null,
       relay: { wake: async () => undefined },
     },
     {
