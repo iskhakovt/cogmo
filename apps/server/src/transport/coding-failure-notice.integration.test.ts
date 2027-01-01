@@ -6,7 +6,6 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { WorkflowFailedError } from "@temporalio/client";
 import { Bot } from "grammy";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -29,6 +28,7 @@ import {
   mockTransport,
   mockTransportStore,
 } from "../test/factories.js";
+import { fakeNoticeStore } from "../test/notice-store.js";
 import { captureLogLines } from "../test/telegram/harness.js";
 import { setup as setupDirect } from "./adapters/direct.js";
 import { TelegramAdapter } from "./adapters/telegram/adapter.js";
@@ -96,6 +96,7 @@ beforeAll(async () => {
   });
   const { postCodingFailureNotice } = createCodingFailureNoticeActivities({
     runInTx: fakeRunInTx,
+    agentStore: fakeNoticeStore(),
     transportStore: mockTransportStore({
       getActiveSessionsForConversation: vi.fn().mockResolvedValue([
         { channelId: "tg", platformAddress: "42" },
@@ -196,13 +197,15 @@ describe("codingFailureNoticeWorkflow", () => {
     await recordHistory(flow, "coding-failure-notice", runOf(taskId).workflowId, null);
   });
 
-  it("tries a post that throws once", async () => {
+  it("posts after an attempt that threw before it placed the notice", async () => {
     const taskId = randomUUID();
     missing.add(taskId);
 
     await announce(taskId);
+    await vi.waitFor(() => expect(postAttempts).toContain(taskId), { timeout: 10_000 });
+    missing.delete(taskId);
 
-    await expect(runOf(taskId).result()).rejects.toBeInstanceOf(WorkflowFailedError);
-    expect(postAttempts.filter((id) => id === taskId)).toHaveLength(1);
+    const posts = await runOf(taskId).result();
+    expect(posts).toContainEqual({ channelId: "tg", result: performed("posted") });
   });
 });

@@ -40,9 +40,8 @@ async function setup() {
       notice: {
         status: "sending",
         conversationId,
-        profileId,
-        subject: "rates",
         text: "the text",
+        about: { subject: "rates", profileId },
       },
       send,
     }),

@@ -94,7 +94,8 @@ describe("tellNarrowedStages", () => {
     expect(text).toContain("stage-0: has no tool list, so it can only read");
     expect(text).toContain("stage-1: mcp__github__* no longer covers");
     expect(text).not.toContain("stage-2");
-    expect(store.markToolNoticesSent).toHaveBeenCalledExactlyOnceWith(expect.anything(), ["a"]);
+    expect(store.moveToolNotices).toHaveBeenCalledExactlyOnceWith(expect.anything(), ["a"], "sent");
+    expect(store.moveToolNotices).toHaveBeenCalledBefore(channelActions.perform);
   });
 
   it("tries the next chat when a post fails", async () => {
@@ -113,7 +114,7 @@ describe("tellNarrowedStages", () => {
     expect(
       channelActions.perform.mock.calls.map(([, { platformAddress }]) => platformAddress),
     ).toEqual(["2", "1"]);
-    expect(store.markToolNoticesSent).toHaveBeenCalled();
+    expect(store.moveToolNotices).toHaveBeenCalledExactlyOnceWith(expect.anything(), ["a"], "sent");
   });
 
   it("still owes a user no chat reaches, and says so in the log", async () => {
@@ -122,8 +123,32 @@ describe("tellNarrowedStages", () => {
 
     await run();
 
-    expect(store.markToolNoticesSent).not.toHaveBeenCalled();
+    expect(store.moveToolNotices).not.toHaveBeenCalledWith(expect.anything(), ["a"], "sent");
     expect(lines.some((line) => line.includes("no chat could be told"))).toBe(true);
+  });
+
+  it("owes again what every chat refused", async () => {
+    const { run, store, channelActions } = setup(
+      [definition("a", "u1", [undefined])],
+      [chat("1", "2026-12-01T00:00:00Z")],
+    );
+    channelActions.perform.mockResolvedValue({ kind: "unsupported" });
+
+    await run();
+
+    expect(store.moveToolNotices.mock.calls.map(([, , to]) => to)).toEqual(["sent", "owed"]);
+  });
+
+  it("leaves the mark when it dies in the send, so the next start doesn't tell them twice", async () => {
+    const { run, store, channelActions } = setup(
+      [definition("a", "u1", [undefined])],
+      [chat("1", "2026-12-01T00:00:00Z")],
+    );
+    channelActions.perform.mockRejectedValue(new Error("the process died"));
+
+    await expect(run()).rejects.toThrow("the process died");
+
+    expect(store.moveToolNotices.mock.calls.map(([, , to]) => to)).toEqual(["sent"]);
   });
 
   it("tells each user about their own", async () => {
@@ -132,6 +157,6 @@ describe("tellNarrowedStages", () => {
       [chat("1", "2026-12-01T00:00:00Z")],
     );
     await run();
-    expect(store.markToolNoticesSent.mock.calls.map(([, ids]) => ids)).toEqual([["a"], ["b"]]);
+    expect(store.moveToolNotices.mock.calls.map(([, ids]) => ids)).toEqual([["a"], ["b"]]);
   });
 });

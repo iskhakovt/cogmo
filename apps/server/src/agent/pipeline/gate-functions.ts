@@ -9,6 +9,7 @@
 
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { activityKey } from "../../temporal/activity-key.js";
 import {
   buildPipelineGatePendingEvent,
   pipelineGateKey,
@@ -117,6 +118,6 @@ export function createPipelineGateActivities(
     },
     inspectFailedPipelineGate: (args) => inspectFailedResolution(deps, args),
     isPipelineGateParked: (args) => isGateParked(deps, args),
-    notifyPipelineGate: (args) => notifyGate(deps, args),
+    notifyPipelineGate: (args) => notifyGate(deps, args, activityKey()),
   };
 }

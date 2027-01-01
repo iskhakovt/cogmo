@@ -4,18 +4,15 @@
  * to every active session on its conversation, as a `post_coding_failure`
  * action of the session's channel (design/transport/adapters.md → Channel
  * actions). The failure's detail and the pushed branch are read from the task
- * row inside the activity, so neither reaches history. Tried once: a retry
- * could post the notice twice, and the row keeps the reason and the detail.
+ * row inside the activity, so neither reaches history.
  */
 
 import type { CodingStore } from "../agent/coding/store/index.js";
+import { describeTaskFailure } from "../agent/coding/task-failure.js";
 import type { CodingTaskFailureNoticeData } from "../temporal/events.js";
 import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
-import {
-  type PerformOnSessionsDeps,
-  performOnSessions,
-  type SessionAction,
-} from "./perform-on-sessions.js";
+import type { SessionAction } from "./perform-on-sessions.js";
+import { type PostNoticeDeps, postNotice } from "./post-notice.js";
 import type { ChannelAction } from "./types.js";
 
 export const codingFailureNoticeFunction: RegisteredFunction = defineFunction({
@@ -33,7 +30,7 @@ export interface CodingFailureNoticeActivities {
   postCodingFailureNotice(notice: CodingTaskFailureNoticeData): Promise<CodingFailurePost[]>;
 }
 
-export interface CodingFailureNoticeDeps extends PerformOnSessionsDeps {
+export interface CodingFailureNoticeDeps extends PostNoticeDeps {
   codingStore: Pick<CodingStore, "getTask">;
 }
 
@@ -51,18 +48,25 @@ export function createCodingFailureNoticeActivities(
       // without `published_commit` holds the verdict its pre-submit then wrote.
       const pushed = task.publishedCommit !== null || task.presubmitVerdict !== null;
       const branch = pushed ? task.worktreeAssignment.branch : null;
-      return performOnSessions(deps, {
-        conversationId,
-        actionFor: (platformAddress): PostCodingFailure => ({
-          kind: "post_coding_failure",
-          platformAddress,
-          taskId,
-          reason,
-          detail: task.failureDetail,
-          branch,
-        }),
-        ids: { taskId },
-      });
+      const failure = describeTaskFailure({ reason, detail: task.failureDetail ?? "" });
+      const text = branch === null ? failure : `${failure}\nBranch: ${branch}`;
+      return postNotice(
+        deps,
+        { kind: "coding_failure", key: `coding-failure:${taskId}` },
+        {
+          conversationId,
+          text,
+          actionFor: (platformAddress): PostCodingFailure => ({
+            kind: "post_coding_failure",
+            platformAddress,
+            taskId,
+            reason,
+            detail: task.failureDetail,
+            branch,
+          }),
+          ids: { taskId },
+        },
+      );
     },
   };
 }

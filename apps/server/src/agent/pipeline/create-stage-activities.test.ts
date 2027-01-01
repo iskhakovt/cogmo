@@ -68,7 +68,14 @@ const heartbeat = vi.fn<() => void>();
 
 /** Run what follows as the first attempt of an activity, cancelled through `controller`. */
 function asActivity(controller = new AbortController()): void {
-  const context = mock<Context>({ info: { attempt: 1 }, heartbeat });
+  const context = mock<Context>({
+    info: {
+      attempt: 1,
+      activityId: "1",
+      workflowExecution: { workflowId: "workflow", runId: "run" },
+    },
+    heartbeat,
+  });
   Object.defineProperty(context, "cancellationSignal", { value: controller.signal });
   vi.spyOn(Context, "current").mockReturnValue(context);
 }
@@ -208,6 +215,7 @@ describe("createStageActivities", () => {
     // The content is in the rows and the notice, and nowhere else.
     expect(JSON.stringify(await h.readRun(run))).toContain(`artifact ${MARKER}`);
     expect(bound.deliveryRouter.notifyConversation).toHaveBeenCalledExactlyOnceWith(
+      { kind: "pipeline_run", key: `pipeline-run:${run.cursor.runId}` },
       run.conversationId,
       expect.stringContaining(MARKER),
     );

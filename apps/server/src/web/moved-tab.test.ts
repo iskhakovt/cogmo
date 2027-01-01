@@ -76,6 +76,7 @@ async function openWebUi() {
   const adapter = new WebUiAdapter(registry, sessions.resolveSession);
   const router = createDeliveryRouter({
     runInTx: tx,
+    agentStore,
     adapters: new Map([[channelId, { adapter }]]),
     transportStore,
   });

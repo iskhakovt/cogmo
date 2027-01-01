@@ -337,7 +337,7 @@ async function turnOf(turnId: string) {
 }
 
 function noticesTo(conversationId: string): number {
-  return notifyTurn.mock.calls.filter(([turn]) => turn.conversationId === conversationId).length;
+  return notifyTurn.mock.calls.filter(([, turn]) => turn.conversationId === conversationId).length;
 }
 
 describe("route-wake", () => {

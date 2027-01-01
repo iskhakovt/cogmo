@@ -33,13 +33,13 @@ export interface NoticeIdentity {
   key: string;
 }
 
-/** A notice about to be sent into a conversation, made for `profileId`. */
+/** A notice about to be sent into a conversation. */
 export interface SendingNotice {
   status: "sending";
   conversationId: string;
-  profileId: string;
-  subject: string;
   text: string;
+  /** What the agent is told it is about, and the profile it was made for; null where no agent is told. */
+  about: { subject: string; profileId: string } | null;
 }
 
 /** What a notice starts as. */
@@ -65,6 +65,9 @@ export interface NoticeStore {
 
   /** `sending` → its outcome. Returns the row as it stands: an outcome it had stays. */
   settleNotice(tx: Transaction, id: string, outcome: NoticeOutcome): Promise<NoticeRow>;
+
+  /** Every `sending` notice → `outcome_lost`; returns how many there were. */
+  settleLostNotices(tx: Transaction): Promise<number>;
 
   /**
    * The scheduled skills' results in the conversation that no turn has shown,
@@ -107,12 +110,19 @@ export class DrizzleNoticeStore implements NoticeStore {
     identity: NoticeIdentity,
     notice: NewNotice,
   ): Promise<NoticeRow> {
-    const origin = notice.status === "sending" ? await writtenOrigin(tx, notice) : null;
+    const { about, ...row } = notice.status === "sending" ? notice : { ...notice, about: null };
+    const origin =
+      notice.status === "sending" && about !== null
+        ? await writtenOrigin(tx, {
+            conversationId: notice.conversationId,
+            profileId: about.profileId,
+          })
+        : null;
     // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     return single(
       await tx
         .insert(notices)
-        .values({ ...identity, ...notice, origin })
+        .values({ ...identity, ...row, ...about, origin })
         .onConflictDoUpdate({ target: notices.key, set: { key: identity.key } })
         .returning(),
     );
@@ -129,6 +139,15 @@ export class DrizzleNoticeStore implements NoticeStore {
       .where(and(eq(notices.id, id), eq(notices.status, "sending")))
       .returning();
     return updated ?? single(await tx.select().from(notices).where(eq(notices.id, id)));
+  }
+
+  async settleLostNotices(tx: Transaction): Promise<number> {
+    const lost = await tx
+      .update(notices)
+      .set({ status: "failed", reason: "outcome_lost" })
+      .where(eq(notices.status, "sending"))
+      .returning({ id: notices.id });
+    return lost.length;
   }
 
   async listUnshownSkillResults(

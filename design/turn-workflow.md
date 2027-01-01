@@ -368,7 +368,7 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 
 **Failure kinds.** `provider_unavailable` is retryable, then pauses; `auth` and `billing` are non-retryable and pause; `bad_request` is terminal. A provider's failure is recorded by kind, status and step and rethrown without its message (`provider-failure.ts`), so nothing the provider wrote reaches history or a log.
 
-**Notices.** `notifyInCooldown` sends nothing once its cooldown has lapsed or been replaced, and `notifyPaused` nothing once the turn has left that pause. The pause and failure notices also reach a chat a system move took elsewhere after it asked; the cooldown notice, about no turn, goes to the conversation's active sessions alone.
+**Notices.** `notifyInCooldown` sends nothing once its cooldown has lapsed or been replaced, and `notifyPaused` nothing once the turn has left that pause. The pause and failure notices also reach a chat a system move took elsewhere after it asked; the cooldown notice, about no turn, goes to the conversation's active sessions alone. Each is sent once at most ([notices.md](transport/notices.md)).
 
 **`prepareTurn`** runs `prepareTurnView` and writes `turn_inputs` last. It opens no stream, so a turn shows no summarization banner. An open or completed turn whose `turn_inputs` exist returns the stored voice decision; a turn failed, paused, interrupted or past the attempt's generation returns `turn_failed`. A turn whose inbound rows were all deleted before its user row was written fails `rows_deleted`.
 
@@ -593,7 +593,7 @@ The rest, by where they happen:
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
 | `loadTurnFlags`, `pauseTurn` or `resumeTurn` out of attempts at a pause (a Postgres outage) | `failed` (`internal` or `timed_out`), before the ceiling | Residual: the pause wait runs outside `pausable`, so an outage longer than their attempts fails the turn |
-| A `notifyPaused` attempt that sent and then died | `paused` | Residual: the notice goes twice |
+| A `notifyPaused` attempt dies around its send | `paused` | The retry sends nothing. Residual: the notice can be lost ([notices.md](transport/notices.md)) |
 | The workflow terminated while paused | `paused`, its owner closed | The lane report fails it `terminated`, with a notice, its rows waiting for the next arrival. If the report never ran, the reconciler abandons it after 15 minutes, and its rows are admitted again |
 | The workflow fails while paused (a bug) | `paused` | The lane report's Fail takes `paused` |
 | A paused turn in a web tab | The tab's turn still running | Residual: no pause notice, since `notifyTurn` skips the web adapter |

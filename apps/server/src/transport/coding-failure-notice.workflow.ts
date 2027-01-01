@@ -6,7 +6,8 @@ import type { CodingFailureNoticeActivities, CodingFailurePost } from "./coding-
 
 const { postCodingFailureNotice } = proxyActivities<CodingFailureNoticeActivities>({
   startToCloseTimeout: "1m",
-  retry: { maximumAttempts: 1 },
+  // A retry never posts again; it settles what the attempt before it left.
+  retry: { maximumAttempts: 5 },
 });
 
 export async function codingFailureNoticeWorkflow(

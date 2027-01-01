@@ -6,7 +6,15 @@ import { profiles } from "./profiles.js";
 import { messages } from "./transcript.js";
 
 /** What a notice is about (design/transport/notices.md). */
-export const noticeKind = pgEnum("notice_kind", ["skill_result"]);
+export const noticeKind = pgEnum("notice_kind", [
+  "skill_result",
+  "coding_failure",
+  "skill_rejection",
+  "approvals_withdrawn",
+  "pipeline_run",
+  "pipeline_gate",
+  "turn",
+]);
 
 export const noticeStatus = pgEnum("notice_status", ["sending", "sent", "failed", "skipped"]);
 
@@ -38,9 +46,9 @@ export const notices = pgTable(
     conversationId: uuid("conversation_id").references(() => conversations.id),
     /** What was sent, without the channel's heading. */
     text: text("text"),
-    /** The name its heading gives, a skill's; null on a `skipped` one. */
+    /** The name the agent is told it is about, a skill's. Null where no agent is told, or on a `skipped` one. */
     subject: text("subject"),
-    /** The profile it was made for; null on a `skipped` one. */
+    /** The profile it was made for, null where `subject` is. */
     profileId: uuid("profile_id").references(() => profiles.id),
     /**
      * Whose words `text` holds, as in `messages.origin`: the class `profile_id`

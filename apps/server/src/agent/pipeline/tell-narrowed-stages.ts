@@ -1,8 +1,9 @@
 /**
  * Tell each user once which of their stored pipelines have stages the tool
  * rules narrowed (design/pipelines.md → Safety): the ones the migration marked
- * `owed`. A crash between the send and the mark tells them twice; a user no
- * chat reaches is told at a later start.
+ * `owed`. They are marked `sent` before the send and `owed` again once no chat
+ * took it, so a crash in between never tells them twice, and a user no chat
+ * reaches is told at a later start.
  */
 
 import * as R from "remeda";
@@ -21,7 +22,7 @@ import type { PipelineDefinitionRow, PipelineStore } from "./store/index.js";
 
 export interface TellNarrowedStagesDeps {
   runInTx: Transactor;
-  store: Pick<PipelineStore, "listOwedToolNotices" | "markToolNoticesSent">;
+  store: Pick<PipelineStore, "listOwedToolNotices" | "moveToolNotices">;
   agentStore: Pick<AgentStore, "listProfiles">;
   transportStore: ReachableChatsDeps["transportStore"];
   isSomeoneThere: IsSomeoneThere;
@@ -32,9 +33,10 @@ export async function tellNarrowedStages(deps: TellNarrowedStagesDeps): Promise<
   const owed = await deps.runInTx((tx) => deps.store.listOwedToolNotices(tx));
   for (const [userId, rows] of Object.entries(R.groupBy(owed, R.prop("userId")))) {
     const ids = rows.map(({ id }) => id);
-    if (await postToOneChat(deps, userId, narrowedStagesNotice(rows))) {
-      await deps.runInTx((tx) => deps.store.markToolNoticesSent(tx, ids));
-    } else {
+    const chats = await privateChatsOf(deps, userId);
+    if (chats.length > 0) await deps.runInTx((tx) => deps.store.moveToolNotices(tx, ids, "sent"));
+    if (!(await postToOneChat(deps, chats, narrowedStagesNotice(rows)))) {
+      await deps.runInTx((tx) => deps.store.moveToolNotices(tx, ids, "owed"));
       logger.warn(
         { userId, definitionIds: ids },
         "pipelines with fewer stage tools than before; no chat could be told, trying again at the next start",
@@ -43,13 +45,13 @@ export async function tellNarrowedStages(deps: TellNarrowedStagesDeps): Promise<
   }
 }
 
-/** Post to the user's chat opened last, or the next one that takes it. */
+/** Post to the first chat that takes it. */
 async function postToOneChat(
   deps: TellNarrowedStagesDeps,
-  userId: string,
+  chats: ReadonlyArray<ReachableChannel>,
   text: string,
 ): Promise<boolean> {
-  for (const { channelId, platformAddress } of await privateChatsOf(deps, userId)) {
+  for (const { channelId, platformAddress } of chats) {
     const result = await deps.channelActions.perform(channelId, {
       kind: "post_notice",
       platformAddress,
@@ -60,6 +62,7 @@ async function postToOneChat(
   return false;
 }
 
+/** The user's private chats, the one opened last first. */
 function privateChatsOf(
   deps: TellNarrowedStagesDeps,
   userId: string,

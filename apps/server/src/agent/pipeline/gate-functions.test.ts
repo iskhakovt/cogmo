@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { FlowEvent } from "../../temporal/flow/types.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import { inActivity } from "../../test/activity-context.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import {
@@ -136,13 +137,19 @@ describe("createPipelineGateActivities", () => {
     const { activities, runStore, notifyConversation } = setup();
     runStore.getRunWithDefinition.mockResolvedValue(parkedRun);
 
-    await activities.notifyPipelineGate({
-      runId: "run-1",
-      gateKey: "run-1:1:0",
-      notice: { kind: "too_late" },
-    });
+    await inActivity("1", () =>
+      activities.notifyPipelineGate({
+        runId: "run-1",
+        gateKey: "run-1:1:0",
+        notice: { kind: "too_late" },
+      }),
+    );
 
-    expect(notifyConversation).toHaveBeenCalledExactlyOnceWith("conv-1", expect.any(String));
+    expect(notifyConversation).toHaveBeenCalledExactlyOnceWith(
+      { kind: "pipeline_gate", key: "workflow:run:1" },
+      "conv-1",
+      expect.any(String),
+    );
   });
 
   it("wakes the relay once a resolution has claimed the gate, and not otherwise", async () => {

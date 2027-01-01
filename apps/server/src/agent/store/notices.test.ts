@@ -28,7 +28,12 @@ afterAll(async () => {
 
 async function sendingNotice(): Promise<SendingNotice> {
   const { profileId, conversationId } = await seedConversation(tx);
-  return { status: "sending", conversationId, profileId, subject: "rates", text: "EUR 1.09" };
+  return {
+    status: "sending",
+    conversationId,
+    text: "EUR 1.09",
+    about: { subject: "rates", profileId },
+  };
 }
 
 describe("DrizzleNoticeStore", () => {
@@ -61,8 +66,24 @@ describe("DrizzleNoticeStore", () => {
     });
   });
 
+  it("settles every notice still being sent as lost, and no other", async () => {
+    const sending = await sendingNotice();
+    const insert = (key: string) =>
+      tx((trx) => store.insertNotice(trx, { kind: "turn", key }, { ...sending, about: null }));
+    const [sent] = [await insert("sent"), await insert("left")];
+    await tx((trx) => store.settleNotice(trx, sent.id, { status: "sent" }));
+
+    expect(await tx((trx) => store.settleLostNotices(trx))).toBe(1);
+
+    expect(await tx((trx) => store.findNotice(trx, "left"))).toMatchObject({
+      status: "failed",
+      reason: "outcome_lost",
+    });
+    expect(await tx((trx) => store.findNotice(trx, "sent"))).toMatchObject({ status: "sent" });
+  });
+
   it("refuses a row whose data doesn't fit its status", async () => {
-    const { status: _, conversationId, text, ...about } = await sendingNotice();
+    const { conversationId, text, about } = await sendingNotice();
     const placed = { conversationId, text, ...about };
 
     for (const [row, constraint] of [

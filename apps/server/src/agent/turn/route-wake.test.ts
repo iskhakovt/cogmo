@@ -13,6 +13,7 @@ import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
+import { inActivity } from "../../test/activity-context.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { mockDeliveryRouter } from "../../test/factories.js";
@@ -803,9 +804,13 @@ describe("createRouteWakeActivities", () => {
     const deliveryRouter = mockDeliveryRouter();
     const { notifyPaused } = createRouteWakeActivities(activityDeps(deliveryRouter));
 
-    await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 2 });
+    await inActivity("1", () =>
+      notifyPaused({ conversationId: conv.conversationId, turnId, generation: 2 }),
+    );
     expect(deliveryRouter.notifyTurn).not.toHaveBeenCalled();
-    await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 1 });
+    await inActivity("1", () =>
+      notifyPaused({ conversationId: conv.conversationId, turnId, generation: 1 }),
+    );
     expect(deliveryRouter.notifyTurn).toHaveBeenCalledOnce();
   });
 });

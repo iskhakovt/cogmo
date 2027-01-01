@@ -42,6 +42,7 @@ import {
   mockTransport,
   mockTransportStore,
 } from "../test/factories.js";
+import { fakeNoticeStore } from "../test/notice-store.js";
 import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
 import {
   deployFactsFixture,
@@ -190,7 +191,8 @@ beforeAll(async () => {
             }),
             skillRunner,
             publisher: createPublisher({ dispatcher: flow.dispatcher }),
-            postRejection: (rejection) => postSkillRejection(channels, rejection),
+            postRejection: (rejection) =>
+              postSkillRejection({ ...channels, agentStore: fakeNoticeStore() }, rejection),
             skillsRepoPath: skillsRepo.path,
           },
           args,

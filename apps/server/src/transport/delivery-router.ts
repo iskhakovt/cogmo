@@ -1,7 +1,8 @@
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
-import type { Transactor } from "../db/index.js";
+import type { NoticeIdentity, NoticeOutcome } from "../agent/store/index.js";
+import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { loggableError } from "../util/loggable-error.js";
 import type {
@@ -18,6 +19,7 @@ import {
   type StreamClosed,
   type StreamEnding,
 } from "./fenced-streams.js";
+import { type SendNoticeDeps, sendNotice } from "./send-notice.js";
 import type { Session, TransportStore } from "./store/index.js";
 import {
   type Adapter,
@@ -137,13 +139,15 @@ export interface DeliveryRouter {
   closeStream(streamKey: string, ending: StreamEnding): Promise<ClosedStream>;
   /** The conversation's history changed, or a turn on it ended: tell each adapter whose clients read it. */
   historyChanged(conversationId: string): void;
-  notifyConversation(conversationId: string, text: string): Promise<void>;
+  /** Send a notice to every active session of the conversation, once whatever its caller repeats. */
+  notifyConversation(identity: NoticeIdentity, conversationId: string, text: string): Promise<void>;
   /**
    * `notifyConversation` for a notice about one turn: it also reaches the
    * chats that sent the turn's inbounds and that a system move has taken to
    * another conversation, as the turn's reply does.
    */
   notifyTurn(
+    identity: NoticeIdentity,
     turn: { conversationId: string; inboundIds: ReadonlyArray<string> },
     text: string,
   ): Promise<void>;
@@ -167,7 +171,7 @@ export interface AdapterEntry {
   renderOutput?: ((markdown: string) => RenderedMessage) | undefined;
 }
 
-export interface DeliveryRouterDeps {
+export interface DeliveryRouterDeps extends SendNoticeDeps {
   runInTx: Transactor;
   adapters: Map<string, AdapterEntry>;
   /** Narrowed so that a send's only read of a session is the one that decides whether it may get a reply. */
@@ -225,11 +229,11 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     conversationId: string,
     sessions: ReadonlyArray<Session>,
     text: string,
-  ): Promise<void> {
+  ): Promise<NoticeOutcome> {
     if (sessions.length === 0) {
       logger.warn({ conversationId }, "notifyConversation: no active sessions");
-      return;
     }
+    const sent: boolean[] = [];
     for (const session of sessions) {
       const entry = adapters.get(session.channelId);
       if (!entry) continue;
@@ -245,13 +249,34 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         : text;
       try {
         await adapter.deliver(session.platformAddress, rendered);
+        sent.push(true);
       } catch (err) {
+        sent.push(false);
         logger.error(
           { err: loggableError(err), conversationId, channelId: session.channelId },
           "notifyConversation: deliver failed",
         );
       }
     }
+    if (sent.includes(true)) return { status: "sent" };
+    return { status: "failed", reason: sent.length === 0 ? "no_open_chat" : "post_failed" };
+  }
+
+  /** Claim the notice, then send it to the sessions `sessionsOf` reads. */
+  async function notify(
+    identity: NoticeIdentity,
+    conversationId: string,
+    text: string,
+    sessionsOf: (tx: Transaction) => Promise<ReadonlyArray<Session>>,
+  ): Promise<void> {
+    await sendNotice(deps, identity, async (tx) => {
+      const sessions = await sessionsOf(tx);
+      return {
+        kind: "send",
+        notice: { status: "sending", conversationId, text, about: null },
+        send: () => notifySessions(conversationId, sessions, text),
+      };
+    });
   }
 
   const fenced = createFencedStreams({
@@ -319,20 +344,18 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         .exhaustive();
     },
 
-    async notifyConversation(conversationId: string, text: string): Promise<void> {
-      const sessions = await runInTx((tx) =>
+    notifyConversation: (identity, conversationId, text) =>
+      notify(identity, conversationId, text, (tx) =>
         transportStore.getActiveSessionsForConversation(tx, conversationId),
-      );
-      await notifySessions(conversationId, sessions, text);
-    },
+      ),
 
-    async notifyTurn({ conversationId, inboundIds }, text): Promise<void> {
-      const sessions = await runInTx(async (tx) => [
-        ...(await transportStore.getActiveSessionsForConversation(tx, conversationId)),
-        ...(await transportStore.getSourceSessions(tx, { conversationId, inboundIds })),
-      ]);
-      await notifySessions(conversationId, uniqueById(sessions), text);
-    },
+    notifyTurn: (identity, { conversationId, inboundIds }, text) =>
+      notify(identity, conversationId, text, async (tx) =>
+        uniqueById([
+          ...(await transportStore.getActiveSessionsForConversation(tx, conversationId)),
+          ...(await transportStore.getSourceSessions(tx, { conversationId, inboundIds })),
+        ]),
+      ),
   };
 }
 

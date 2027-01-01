@@ -1,5 +1,5 @@
 import type { SkillRejection } from "../agent/coding/auto-register-skill.js";
-import { type PerformOnSessionsDeps, performOnSessions } from "./perform-on-sessions.js";
+import { type PostNoticeDeps, postNotice } from "./post-notice.js";
 import type { ChannelAction } from "./types.js";
 
 type PostSkillDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_outcome" }>;
@@ -11,16 +11,25 @@ type PostSkillDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_
  * holds, rather than emit an event that would carry them into history.
  */
 export async function postSkillRejection(
-  deps: PerformOnSessionsDeps,
+  deps: PostNoticeDeps,
   { conversationId, taskId, skillName, gitSha, errors }: SkillRejection,
 ): Promise<void> {
-  await performOnSessions(deps, {
-    conversationId,
-    actionFor: (platformAddress): PostSkillDeployOutcome => ({
-      kind: "post_skill_deploy_outcome",
-      platformAddress,
-      outcome: { status: "rejected", taskId, skillName, gitSha, errors },
-    }),
-    ids: { taskId },
-  });
+  const text = [
+    `Skill register rejected: ${skillName || gitSha || "unknown branch"}`,
+    ...errors,
+  ].join("\n");
+  await postNotice(
+    deps,
+    { kind: "skill_rejection", key: `skill-rejection:${taskId}` },
+    {
+      conversationId,
+      text,
+      actionFor: (platformAddress): PostSkillDeployOutcome => ({
+        kind: "post_skill_deploy_outcome",
+        platformAddress,
+        outcome: { status: "rejected", taskId, skillName, gitSha, errors },
+      }),
+      ids: { taskId },
+    },
+  );
 }

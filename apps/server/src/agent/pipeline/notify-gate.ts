@@ -90,7 +90,12 @@ export function gateNoticeText(notice: GateNotice, names: GateNoticeNames): stri
     .exhaustive();
 }
 
-export async function notifyGate(deps: NotifyGateDeps, args: NotifyGateArgs): Promise<void> {
+/** `key` is the notice's own: a repeat under it sends nothing. */
+export async function notifyGate(
+  deps: NotifyGateDeps,
+  args: NotifyGateArgs,
+  key: string,
+): Promise<void> {
   const loaded = await deps.runInTx((tx) => deps.runStore.getRunWithDefinition(tx, args.runId));
   if (!loaded) {
     logger.warn(
@@ -102,6 +107,7 @@ export async function notifyGate(deps: NotifyGateDeps, args: NotifyGateArgs): Pr
   const { stages } = loaded.definition.compiled;
   const { stageIndex } = parsePipelineGateKey(args.gateKey);
   await deps.deliveryRouter.notifyConversation(
+    { kind: "pipeline_gate", key },
     loaded.run.conversationId,
     gateNoticeText(args.notice, {
       pipelineName: loaded.definition.name,

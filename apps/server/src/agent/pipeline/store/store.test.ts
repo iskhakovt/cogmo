@@ -85,7 +85,7 @@ describe("DrizzlePipelineStore", () => {
       (await tx((trx) => store.listOwedToolNotices(trx))).map(({ id }) => id);
     expect(await listed()).toEqual([owed.id]);
 
-    await tx((trx) => store.markToolNoticesSent(trx, [owed.id]));
+    await tx((trx) => store.moveToolNotices(trx, [owed.id], "sent"));
     expect(await listed()).toEqual([]);
   });
 

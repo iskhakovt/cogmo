@@ -4,12 +4,13 @@
  */
 
 import { match } from "ts-pattern";
-import type { NoticeIdentity, NoticeOutcome } from "../agent/store/index.js";
+import type { NoticeIdentity } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import { skillResultMessage } from "../skills/skill-result-message.js";
 import type { ChannelActions } from "./channel-actions.js";
-import { performOnSessions, type SessionAction } from "./perform-on-sessions.js";
+import { performOnSessions } from "./perform-on-sessions.js";
+import { noticeOutcome } from "./post-notice.js";
 import {
   findNotice,
   giveUpNotice,
@@ -69,9 +70,8 @@ export async function deliverSkillResult(
           notice: {
             status: "sending",
             conversationId,
-            profileId,
-            subject: skillName,
             text,
+            about: { subject: skillName, profileId },
           },
           send: async ({ id }) => {
             const posts = await performOnSessions(deps, {
@@ -85,7 +85,10 @@ export async function deliverSkillResult(
               }),
               ids: { runId },
             });
-            return outcomeOf(posts, landing.chats.length === 0);
+            // With every Web UI tab closed there may be no session to post to, and
+            // the conversation's history is what shows it.
+            if (landing.chats.length === 0) return { status: "sent" };
+            return noticeOutcome(posts.map((post) => post.result));
           },
         };
       })
@@ -99,22 +102,4 @@ export function settleSkillResult(
   { runId }: { runId: string },
 ): Promise<NoticeVerdict> {
   return giveUpNotice(deps, skillResultNotice(runId));
-}
-
-/**
- * `sent` once one chat has it. With every Web UI tab closed there may be no
- * session to post to, and the conversation's history is what shows it.
- */
-function outcomeOf(
-  posts: ReadonlyArray<SessionAction<PostSkillResult>>,
-  historyOnly: boolean,
-): NoticeOutcome {
-  const performed = posts.flatMap(({ result }) =>
-    result.kind === "performed" ? [result.outcome] : [],
-  );
-  if (historyOnly || performed.includes("posted")) return { status: "sent" };
-  return {
-    status: "failed",
-    reason: performed.length === 0 ? "no_open_chat" : "post_failed",
-  };
 }
