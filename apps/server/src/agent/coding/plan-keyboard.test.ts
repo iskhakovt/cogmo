@@ -7,8 +7,8 @@ describe("planQuestion", () => {
   // Buttons stay on phones until their message is replaced, so these bytes are pinned.
   it("shows the plan whole over Approve, Revise and Cancel", () => {
     const plan = `1. ${"x".repeat(9_000)} END`;
-    const { text, buttons } = planQuestion(TASK_ID, plan);
-    expect(text).toBe(`The plan:\n\n${plan}`);
+    const { text, buttons } = planQuestion({ taskId: TASK_ID, goal: "g".repeat(81) }, plan);
+    expect(text).toBe(`The plan for "${"g".repeat(79)}…":\n\n${plan}`);
     expect(buttons).toEqual([
       { label: "✅ Approve", code: `plan2:${TASK_ID}:approve` },
       { label: "✏️ Revise", code: `plan2:${TASK_ID}:revise` },

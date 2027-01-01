@@ -1,5 +1,6 @@
 import { UUID_PATTERN } from "../../util/uuid.js";
 import type { Question, QuestionButton } from "../question.js";
+import { previewGoal } from "./progress-format.js";
 
 /**
  * The question a plan asks, and its buttons' codes. Their prefix says whether the message showed the plan
@@ -9,8 +10,11 @@ import type { Question, QuestionButton } from "../question.js";
 export type PlanCallbackAction = "approve" | "revise" | "cancel";
 
 /** What a task's owner is asked about its plan: all of it, then Approve, Revise or Cancel. */
-export function planQuestion(taskId: string, plan: string): Question {
-  return { text: `The plan:\n\n${plan}`, buttons: planButtons(taskId) };
+export function planQuestion(
+  { taskId, goal }: { taskId: string; goal: string },
+  plan: string,
+): Question {
+  return { text: `The plan for "${previewGoal(goal)}":\n\n${plan}`, buttons: planButtons(taskId) };
 }
 
 function planButtons(taskId: string): QuestionButton[] {

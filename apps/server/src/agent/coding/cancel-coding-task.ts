@@ -1,7 +1,11 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
-import type { CodingStore, CodingTaskStatus } from "./store/index.js";
+import {
+  type CodingStore,
+  type CodingTaskStatus,
+  isTerminalCodingTaskStatus,
+} from "./store/index.js";
 import { checkTaskOwner, type TaskOwnerError, type TaskOwnerStores } from "./task-owner.js";
 import type { CodingTaskCancelReason } from "./types.js";
 
@@ -27,14 +31,27 @@ export async function cancelCodingTask(
   return deps.runInTx((tx) => cancelTask(tx, deps.codingStore, args));
 }
 
-/** {@link cancelCodingTask} for a user, who cancels only a task of their own. */
-export async function cancelOwnCodingTask(
+/** Once approved, a plan's task is no longer its question's to end. */
+export type DeclinePlanError =
+  CancelCodingTaskError | TaskOwnerError | { kind: "already_approved" };
+
+/**
+ * The owner ends a task by its plan's Revise or Cancel, while the plan isn't
+ * approved: another chat can still show the buttons after that.
+ */
+export async function declinePlan(
   deps: TaskOwnerStores & CancelCodingTaskDeps,
   args: { taskId: string; userId: string; reason: CodingTaskCancelReason },
-): Promise<Result<void, CancelCodingTaskError | TaskOwnerError>> {
+): Promise<Result<void, DeclinePlanError>> {
   return deps.runInTx(async (tx) => {
     const owner = await checkTaskOwner(tx, deps, args);
-    return owner.isErr() ? err(owner.error) : cancelTask(tx, deps.codingStore, args);
+    if (owner.isErr()) return err(owner.error);
+    // An approval that commits after this read fails the cancel's write, and the transaction runs again.
+    const task = await deps.codingStore.getTask(tx, args.taskId);
+    if (task && task.planApprovedAt !== null && !isTerminalCodingTaskStatus(task.status)) {
+      return err({ kind: "already_approved" });
+    }
+    return cancelTask(tx, deps.codingStore, args);
   });
 }
 

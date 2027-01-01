@@ -642,7 +642,10 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     const final = edits.at(-1);
     expect(final).toContain("Execute done");
     expect(final).toContain("120 tokens");
-    expect(ask).toHaveBeenCalledExactlyOnceWith(100, planQuestion(taskId, "## Plan\nedit foo"));
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      100,
+      planQuestion({ taskId, goal: "ship the slice" }, "## Plan\nedit foo"),
+    );
   });
 
   it("a plan revised at the gate: the sweep releases its stream once the task is cancelled", async () => {

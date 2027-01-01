@@ -158,7 +158,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
     const approved = autoApproved || plan.approved;
     state.body = approved ? body : "";
     await postOrEdit();
-    if (!approved) await ask(planQuestion(taskId, body));
+    if (!approved) await ask(planQuestion({ taskId, goal: state.goal }, body));
   }
 
   // Read after the subscription (a microtask later), so no event between the

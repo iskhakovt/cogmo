@@ -63,14 +63,15 @@ function nextStep({ phase, checked }: ProgressFormatInput): string {
 const MAX_BODY_CHARS = 3500;
 const GOAL_PREVIEW_CHARS = 80;
 
+/** Enough of a task's goal to tell it from another task. */
+export function previewGoal(goal: string): string {
+  return goal.length > GOAL_PREVIEW_CHARS ? `${goal.slice(0, GOAL_PREVIEW_CHARS - 1)}…` : goal;
+}
+
 export function formatProgressMessage(input: ProgressFormatInput): string {
   const lines: string[] = [];
 
-  const goalPreview =
-    input.goal.length > GOAL_PREVIEW_CHARS
-      ? `${input.goal.slice(0, GOAL_PREVIEW_CHARS - 1)}…`
-      : input.goal;
-  lines.push(`${PHASE_HEADER[input.phase]}${nextStep(input)} — ${goalPreview}`);
+  lines.push(`${PHASE_HEADER[input.phase]}${nextStep(input)} — ${previewGoal(input.goal)}`);
 
   const statusBits: string[] = [];
   if (input.tokens) {
