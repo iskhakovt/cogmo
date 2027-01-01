@@ -12,7 +12,8 @@ import type { WebRpcContext } from "./context.js";
  * surfaces a `Result` failure as the single generic `TRANSPORT_ERROR` carrying
  * the `TransportError` union as `data`. The client re-narrows on `data.code`.
  *
- * Read surface only for now; mutations append as their editing screens land.
+ * Reads, and the answer to a question; other mutations append as their
+ * editing screens land.
  */
 const os = implement(webContract).$context<WebRpcContext>();
 
@@ -57,6 +58,17 @@ export const webRouter = os.router({
         ),
         errors.TRANSPORT_ERROR,
       ),
+    ),
+  },
+  questions: {
+    waiting: os.questions.waiting.handler(async ({ context, input, errors }) =>
+      unwrap(
+        await context.transport.questions.waiting(context.platformUserHandle, input.conversationId),
+        errors.TRANSPORT_ERROR,
+      ),
+    ),
+    answer: os.questions.answer.handler(({ context, input }) =>
+      context.transport.questions.answer(input.code, context.platformUserHandle),
     ),
   },
   profiles: {

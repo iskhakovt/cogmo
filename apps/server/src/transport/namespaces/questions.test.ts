@@ -1,11 +1,28 @@
+import { ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
-import { type AnswerQuestion, NOT_AUTHORIZED, type QuestionOutcome } from "../../agent/question.js";
+import { mock } from "vitest-mock-extended";
+import {
+  type AnswerQuestion,
+  NOT_AUTHORIZED,
+  type QuestionOutcome,
+  type WaitingQuestions,
+} from "../../agent/question.js";
+import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
-import { mockTransportStore } from "../../test/factories.js";
+import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { createQuestions } from "./questions.js";
 
 const fakeRunInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 const ANSWERED: QuestionOutcome = { toast: "Done", question: { kind: "replace", text: "Done." } };
+
+const asked = (text: string) => ({ text, buttons: [] });
+const conversation = (userId: string, isPrivate: boolean) =>
+  mock<NonNullable<Awaited<ReturnType<AgentStore["getConversation"]>>>>({ userId, isPrivate });
+const CONVERSATIONS: Record<string, ReturnType<typeof conversation>> = {
+  own: conversation("u-owner", true),
+  group: conversation("u-owner", false),
+  other: conversation("u-other", true),
+};
 
 function setup() {
   const transportStore = mockTransportStore();
@@ -14,16 +31,22 @@ function setup() {
   );
   const pipe = vi.fn<AnswerQuestion>().mockResolvedValue(ANSWERED);
   const pipe2 = vi.fn<AnswerQuestion>().mockResolvedValue(ANSWERED);
+  const plans = vi.fn<WaitingQuestions>().mockResolvedValue([asked("plan")]);
+  const gates = vi.fn<WaitingQuestions>().mockResolvedValue([asked("gate")]);
   const questions = createQuestions({
     channelId: "ch-1",
     runInTx: fakeRunInTx,
     transportStore,
+    agentStore: mockAgentStore({
+      getConversation: vi.fn(async (_tx, id) => CONVERSATIONS[id]),
+    }),
+    waiting: [plans, gates],
     answerers: new Map([
       ["pipe", pipe],
       ["pipe2", pipe2],
     ]),
   });
-  return { questions, pipe, pipe2 };
+  return { questions, pipe, pipe2, plans };
 }
 
 describe("questions.answer", () => {
@@ -56,4 +79,23 @@ describe("questions.answer", () => {
       expect(pipe2).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("questions.waiting", () => {
+  it("lists what each feature waits for in the sender's own conversation", async () => {
+    const { questions, plans } = setup();
+    expect(await questions.waiting("tg-owner", "own")).toEqual(ok([asked("plan"), asked("gate")]));
+    expect(plans).toHaveBeenCalledExactlyOnceWith(expect.anything(), "own");
+  });
+
+  it.each([
+    ["tg-stranger", "own", "identity_rejected"],
+    ["tg-owner", "other", "access_denied"],
+    ["tg-owner", "group", "access_denied"],
+    ["tg-owner", "gone", "conversation_not_found"],
+  ])("reads nothing for %s in the conversation %j", async (handle, id, code) => {
+    const { questions, plans } = setup();
+    expect((await questions.waiting(handle, id))._unsafeUnwrapErr()).toMatchObject({ code });
+    expect(plans).not.toHaveBeenCalled();
+  });
 });

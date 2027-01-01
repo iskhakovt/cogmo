@@ -6,6 +6,7 @@ import {
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import { splitForwarded } from "./convert.js";
+import { Questions } from "./Questions.js";
 
 /** Renders a streamed tool call as a small mono card; results stream in after the call. */
 const ToolCall: ToolCallMessagePartComponent = ({ toolName, result, isError }) => {
@@ -66,8 +67,8 @@ function AssistantMessage() {
   );
 }
 
-/** The chat thread: a scrolling message viewport over a composer, in the Ledger palette. */
-export function Thread() {
+/** The chat thread: a scrolling message viewport over what waits for an answer and a composer, in the Ledger palette. */
+export function Thread({ conversationId }: { conversationId: string }) {
   return (
     <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col">
       <ThreadPrimitive.Viewport className="flex flex-1 flex-col gap-3 overflow-y-auto p-6">
@@ -76,6 +77,7 @@ export function Thread() {
         </ThreadPrimitive.Empty>
         <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
       </ThreadPrimitive.Viewport>
+      <Questions conversationId={conversationId} />
       <ComposerPrimitive.Root className="flex gap-2 border-t border-line bg-sunk px-6 py-3">
         <ComposerPrimitive.Input
           className="max-h-48 min-h-[2.5rem] flex-1 resize-none rounded border border-line bg-bg px-3 py-2 text-sm text-ink outline-none focus:border-accent"

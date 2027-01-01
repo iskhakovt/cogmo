@@ -60,7 +60,7 @@ function Chat({ conversationId, tab }: { conversationId: string; tab: string }) 
   const runtime = useChat(conversationId, tab, onMoved);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <Thread />
+      <Thread conversationId={conversationId} />
     </AssistantRuntimeProvider>
   );
 }

@@ -1,6 +1,6 @@
 import { createRouterClient } from "@orpc/server";
 import { err, ok } from "neverthrow";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { McpServerStatus } from "../../mcp/config.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockTransportDeep } from "../../test/factories.js";
@@ -44,6 +44,22 @@ describe("webRouter", () => {
     await expect(client.repos.list()).rejects.toMatchObject({
       data: { code: "sandbox_disabled" },
     });
+  });
+
+  it("lists what waits for the owner, and takes the answer as the owner's", async () => {
+    const question = { text: "The plan", buttons: [{ label: "Approve", code: "plan2:t:approve" }] };
+    const outcome = {
+      toast: "Approved",
+      question: { kind: "replace" as const, text: "Approved." },
+    };
+    const waiting = vi.fn(async () => ok([question]));
+    const answer = vi.fn(async () => outcome);
+    const client = clientFor(mockTransportDeep({ questions: { waiting, answer } }));
+
+    expect(await client.questions.waiting({ conversationId: "c-1" })).toEqual([question]);
+    expect(await client.questions.answer({ code: "plan2:t:approve" })).toEqual(outcome);
+    expect(waiting).toHaveBeenCalledExactlyOnceWith(OWNER_HANDLE, "c-1");
+    expect(answer).toHaveBeenCalledExactlyOnceWith("plan2:t:approve", OWNER_HANDLE);
   });
 
   it("passes the sync mcp.toolBudget through", async () => {

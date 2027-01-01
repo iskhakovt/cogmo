@@ -1,0 +1,1 @@
+**A coding plan can be approved in the browser.** A conversation's page in the web UI shows the plan that waits in it, whole, with Approve, Revise and Cancel. They do what the same buttons do in Telegram, whichever is pressed first, and a plan whose chat never showed it can be answered there.

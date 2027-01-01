@@ -1026,6 +1026,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
     },
     questions: {
       answer: vi.fn().mockResolvedValue({ toast: "Done", question: { kind: "keep" } }),
+      waiting: vi.fn().mockResolvedValue(ok([])),
     },
     scheduling: {
       list: vi.fn().mockResolvedValue(ok([])),

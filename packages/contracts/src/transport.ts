@@ -241,3 +241,26 @@ export type TriggerReflectionOutcome =
       /** False when that follow-up couldn't be sent, so nothing reads them until the next idle fire. */
       followUpSent: boolean;
     };
+
+export interface QuestionButton {
+  label: string;
+  /** What a press hands back to `questions.answer`. */
+  code: string;
+}
+
+/** A question to the owner, whichever feature asks: `text` is shown whole. */
+export interface Question {
+  text: string;
+  buttons: readonly QuestionButton[];
+}
+
+/** What an answer did, as the channel shows it where the question stands. */
+export interface QuestionOutcome {
+  readonly toast: string;
+  readonly question: Readonly<
+    | { kind: "keep" }
+    | { kind: "replace"; text: string; followUp?: string }
+    | { kind: "follow"; text: string }
+    | { kind: "ask"; text: string; asked: Question }
+  >;
+}

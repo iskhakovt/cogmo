@@ -4,7 +4,7 @@
  * activities.
  */
 
-import { planQuestions } from "../agent/coding/plan-question.js";
+import { planQuestions, waitingPlans } from "../agent/coding/plan-question.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { DebounceConfig } from "../agent/debounce.js";
@@ -146,6 +146,8 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         channelId: webChannel.id,
         // Tabs watch the whole conversation, not just turns they sent.
         sessionReceive: "all",
+        // The chat page lists what waits for an answer.
+        waitingQuestions: [waitingPlans({ codingStore: core.codingStore })],
       })
     : null;
 
