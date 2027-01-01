@@ -394,6 +394,13 @@ describe("web server", () => {
       expect(res.status).toBe(403);
     });
 
+    it("takes an answer to a question by POST alone, since a GET skips the CSRF check", async () => {
+      const cookie = await login();
+      const data = encodeURIComponent(JSON.stringify({ json: { code: "plan2:t:approve" } }));
+      const res = await fetch(`${base}/rpc/questions/answer?data=${data}`, { headers: { cookie } });
+      expect(res.status).toBe(405);
+    });
+
     it("503s behind a valid cookie when the web channel isn't provisioned", async () => {
       // Separate server with no web-scoped Transport (web channel unprovisioned).
       const { server: server503 } = createWebServer({

@@ -54,6 +54,7 @@ function answer(code: string, userId: string) {
       getConversation: vi.fn().mockResolvedValue({ id: "conv-1", userId: OWNER }),
     }),
     owedEvents,
+    answeredFrom: "chat",
     relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
   });
   return expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId);

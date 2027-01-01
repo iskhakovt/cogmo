@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { findPrivateConversation } from "../../agent/conversation/find-private-conversation.js";
+import { findPageConversation } from "../../agent/conversation/find-page-conversation.js";
 import {
   NOT_AUTHORIZED,
   type Question,
@@ -49,10 +49,9 @@ export function createQuestions(
       return runInTx(async (tx) => {
         const user = await transportStore.resolveUser(tx, channelId, handle);
         if (!user) return err({ code: "identity_rejected" as const });
-        const conversation = await findPrivateConversation({ agentStore }, tx, {
+        const conversation = await findPageConversation({ agentStore }, tx, {
           conversationId,
           userId: user.userId,
-          notPrivateReason: "questions of a non-private conversation are asked in its own thread",
         });
         if (conversation.isErr()) return err(conversation.error);
         const asked: Question[] = [];
