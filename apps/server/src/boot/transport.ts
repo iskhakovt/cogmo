@@ -1,3 +1,4 @@
+import { planQuestion } from "../agent/coding/plan-question.js";
 import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
 /**
  * Transport: the session timing every channel shares, the channel adapters,
@@ -81,12 +82,21 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
-    questions: pipelineQuestions({
-      runInTx: core.runInTx,
-      publisher: wiring.publisher,
-      runStore: core.pipelineRunStore,
-      store: core.pipelineStore,
-    }),
+    questions: new Map([
+      ...planQuestion({
+        runInTx: core.runInTx,
+        codingStore: core.codingStore,
+        agentStore: core.agentStore,
+        owedEvents: core.owedEventStore,
+        relay: wiring.owedRelay,
+      }),
+      ...pipelineQuestions({
+        runInTx: core.runInTx,
+        publisher: wiring.publisher,
+        runStore: core.pipelineRunStore,
+        store: core.pipelineStore,
+      }),
+    ]),
     publisher: wiring.publisher,
     owedEvents: core.owedEventStore,
     owedRelay: wiring.owedRelay,

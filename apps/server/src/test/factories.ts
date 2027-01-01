@@ -827,7 +827,6 @@ export function mockTransportDeep(overrides: DeepPartial<Transport> = {}): Trans
     compartments: { ...base.compartments, ...(overrides.compartments ?? {}) },
     models: { ...base.models, ...(overrides.models ?? {}) },
     repos: { ...base.repos, ...(overrides.repos ?? {}) },
-    coding: { ...base.coding, ...(overrides.coding ?? {}) },
     skills: { ...base.skills, ...(overrides.skills ?? {}) },
     skillDrafts: { ...base.skillDrafts, ...(overrides.skillDrafts ?? {}) },
     questions: { ...base.questions, ...(overrides.questions ?? {}) },
@@ -1001,10 +1000,6 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
         }),
       ),
       remove: vi.fn().mockResolvedValue(ok(undefined)),
-    },
-    coding: {
-      approvePlan: vi.fn().mockResolvedValue(ok({ taskId: "t-1" })),
-      cancelTask: vi.fn().mockResolvedValue(ok({ taskId: "t-1" })),
     },
     skills: {
       approveDeploy: vi

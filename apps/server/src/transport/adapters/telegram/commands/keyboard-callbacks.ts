@@ -1,4 +1,4 @@
-/** Taps on the plan, skill deploy, skill draft and changed-tool keyboards, as what the adapter writes back. */
+/** Taps on the skill deploy, skill draft and changed-tool keyboards, as what the adapter writes back. */
 
 import { match, P } from "ts-pattern";
 import type { McpToolTap } from "../../../../mcp/tool-keyboard.js";
@@ -10,65 +10,6 @@ import type { TransportError } from "../../../transport-error.js";
 import { showsDeployWhole } from "../skills-deploy-outcome-poster.js";
 import { showsToolChangeWhole } from "./mcp.js";
 import { errorMessage } from "./reply.js";
-
-/**
- * Result the Telegram adapter renders for a plan-callback tap. Pure data —
- * `editText` replaces the plan-message body (and clears the keyboard);
- * `followUp`, when set, posts as a separate chat message (used by Revise);
- * `toast` is the small popup Telegram shows on the tapping device only.
- */
-export interface PlanCallbackOutcome {
-  editText: string;
-  followUp?: string;
-  toast: string;
-}
-
-/**
- * Pure handler for Approve / Revise / Cancel taps on the plan keyboard.
- * Resolves identity (only the conversation owner can act), dispatches the
- * appropriate `transport.coding.*` call, and returns the rendering
- * instructions for the Telegram side.
- *
- * Idempotent against double-taps via Transport's atomic store methods.
- */
-export async function handlePlanCallback(
-  transport: Transport,
-  parsed: { taskId: string; action: "approve" | "revise" | "cancel" },
-  tapperPlatformHandle: string,
-): Promise<PlanCallbackOutcome> {
-  if (parsed.action === "approve") {
-    const res = await transport.coding.approvePlan(parsed.taskId, tapperPlatformHandle);
-    if (res.isErr()) return { editText: errorMessage(res.error), toast: errorMessage(res.error) };
-    return {
-      editText: "✅ Plan approved. Execution starting…",
-      toast: "Approved",
-    };
-  }
-
-  // Revise & Cancel both end the current task — Revise additionally tells
-  // the user how to continue. "Revise" is conversational
-  // (matches Cursor / Devin / Claude Code's plan mode): the user describes
-  // what to change, and the agent issues a fresh delegate_coding next
-  // turn. In-place plan editing requires an editor surface Telegram
-  // doesn't have.
-  const reason = match(parsed.action)
-    .with("revise", () => "user_requested_revisions" as const)
-    .with("cancel", () => "user_cancelled" as const)
-    .exhaustive();
-  const res = await transport.coding.cancelTask(parsed.taskId, tapperPlatformHandle, reason);
-  if (res.isErr()) return { editText: errorMessage(res.error), toast: errorMessage(res.error) };
-
-  if (parsed.action === "revise") {
-    return {
-      editText: "✏️ Plan revised — see follow-up.",
-      followUp:
-        "Tell me what you'd like changed about the plan, and I'll re-delegate with your " +
-        "feedback.",
-      toast: "Revising",
-    };
-  }
-  return { editText: "❌ Plan cancelled.", toast: "Cancelled" };
-}
 
 export interface SkillsDeployCallbackOutcome {
   editText: string;

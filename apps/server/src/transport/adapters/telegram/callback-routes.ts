@@ -1,8 +1,7 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, the plan, skill deploy, skill draft and changed-tool keyboards, and every other question by its code. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, the skill deploy, skill draft and changed-tool keyboards, and every other question by its code. */
 
 import type { Bot, Context } from "grammy";
 import { match } from "ts-pattern";
-import { PLAN_CALLBACK_REGEX, parsePlanCallback } from "../../../agent/coding/plan-keyboard.js";
 import { logger } from "../../../logger.js";
 import { MCP_TOOL_CALLBACK_REGEX, parseMcpToolTap } from "../../../mcp/tool-keyboard.js";
 import {
@@ -18,7 +17,6 @@ import type { Transport } from "../../transport.js";
 import {
   handleDraftCardTap,
   handleMcpToolTap,
-  handlePlanCallback,
   handleSkillsDeployCallback,
 } from "./commands/keyboard-callbacks.js";
 import { toCmdCtx } from "./commands/reply.js";
@@ -110,28 +108,6 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     await ctx.answerCallbackQuery();
   });
 
-  // Plan keyboard: Approve / Revise / Cancel — callback_data = "plan:<taskId>:<action>"
-  bot.callbackQuery(PLAN_CALLBACK_REGEX, async (ctx) => {
-    const data = ctx.callbackQuery?.data;
-    const fromId = ctx.from?.id;
-    if (!data || fromId === undefined) return;
-    const parsed = parsePlanCallback(data);
-    if (!parsed) return;
-
-    const outcome = await handlePlanCallback(transport, parsed, String(fromId));
-
-    // Edit the original plan message: replace its body with the outcome
-    // text and clear the keyboard so the buttons don't linger after the tap.
-    await editTappedMessage(
-      () => ctx.editMessageText(outcome.editText, { reply_markup: clearedKeyboard() }),
-      "edit plan message",
-    );
-    if (outcome.followUp) {
-      await ctx.reply(outcome.followUp);
-    }
-    await answerTap(ctx, outcome.toast);
-  });
-
   // Skill deploy keyboards: Approve / Deny on a pending deploy, Disable and
   // Roll back on a live one — callback_data = "skill:<pendingId>:<approve|deny>",
   // "skill:<skillId>:disable" or "skill:<deployId>:rollback"
@@ -205,12 +181,13 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     );
     await match(question)
       .with({ kind: "keep" }, async () => {})
-      .with({ kind: "replace" }, ({ text }) =>
-        editTappedMessage(
+      .with({ kind: "replace" }, async ({ text, followUp }) => {
+        await editTappedMessage(
           () => ctx.editMessageText(text, { reply_markup: clearedKeyboard() }),
           "edit an answered question",
-        ),
-      )
+        );
+        if (followUp !== undefined) await ctx.reply(followUp);
+      })
       .with({ kind: "follow" }, async ({ text }) => {
         await editTappedMessage(
           () => ctx.editMessageReplyMarkup({ reply_markup: clearedKeyboard() }),
