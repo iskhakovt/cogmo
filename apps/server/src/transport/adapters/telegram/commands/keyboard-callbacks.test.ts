@@ -2,6 +2,7 @@ import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mockTransportDeep } from "../../../../test/factories.js";
 import { transportWith } from "../../../../test/telegram/command-fixtures.js";
+import { showsDeployWhole } from "../skills-deploy-outcome-poster.js";
 import {
   handleDraftCardTap,
   handleMcpToolTap,
@@ -9,6 +10,7 @@ import {
   handlePlanCallback,
   handleSkillsDeployCallback,
 } from "./keyboard-callbacks.js";
+import { showsToolChangeWhole } from "./mcp.js";
 
 describe("handlePlanCallback", () => {
   const taskId = "019d0000-0000-7000-8000-000000000001";
@@ -140,11 +142,30 @@ describe("handleSkillsDeployCallback", () => {
       "chat-1",
     );
 
-    expect(approve).toHaveBeenCalledWith(pendingId, "user-tg-1", "chat-1");
+    expect(approve).toHaveBeenCalledWith(pendingId, "user-tg-1", "chat-1", showsDeployWhole);
     expect(outcome.editText).toMatch(/Approved/);
     expect(outcome.editText).toMatch(/echo/);
     expect(outcome.editText).toMatch(/abcdef0/);
     expect(outcome.toast).toBe("Approved");
+  });
+
+  it("names where to decide a deploy too long to show, in place of its buttons", async () => {
+    const error = {
+      code: "skill_deploy_too_long",
+      deployId: pendingId,
+      skillName: "echo",
+      gitSha: "abcdef0123",
+    } as const;
+    const outcome = await handleSkillsDeployCallback(
+      transportWith({ skills: { approveDeploy: vi.fn().mockResolvedValue(err(error)) } }),
+      { pendingId, action: "approve" },
+      "user-tg-1",
+      "chat-1",
+    );
+
+    expect(outcome.editText).toContain("Read skills/echo/SKILL.md at abcdef0");
+    expect(outcome.editText).toContain(`cogmo skills approve ${pendingId}`);
+    expect(outcome.clearKeyboard).toBe(true);
   });
 
   it("Deny dispatches to skills.denyDeploy without a reason and clears the keyboard", async () => {
@@ -604,13 +625,18 @@ describe("handleMcpToolTap", () => {
   it("approves the version it names", async () => {
     const approveTool = vi.fn().mockResolvedValue(ok({ toolName: "create_pr" }));
     const outcome = await handleMcpToolTap(transportWith({ mcp: { approveTool } }), tap, "tg-1");
-    expect(approveTool).toHaveBeenCalledWith("tg-1", tap);
+    expect(approveTool).toHaveBeenCalledWith("tg-1", tap, showsToolChangeWhole);
     expect(outcome).toEqual({ toast: 'Tool "create_pr" approved.', clearKeyboard: true });
   });
 
   it.each([
     [{ code: "mcp_tool_changed", toolName: "create_pr" }, /changed again/, true],
     [{ code: "mcp_tool_removed" }, /removed/, true],
+    [
+      { code: "mcp_tool_change_too_long", serverName: "github", toolName: "create_pr" },
+      /\ncogmo mcp approve github create_pr$/,
+      true,
+    ],
     [{ code: "identity_rejected" }, /not authorized/, false],
   ] as const)("after %o answers %s, clearing the button: %s", async (error, text, clears) => {
     const approveTool = vi.fn().mockResolvedValue(err(error));

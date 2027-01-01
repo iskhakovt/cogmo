@@ -8,12 +8,16 @@ import {
   SERVER_NAME_RE,
 } from "../../../../mcp/config.js";
 import { describeUntrustedStdio } from "../../../../mcp/errors.js";
-import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
 import { buildMcpToolKeyboard } from "../../../../mcp/tool-keyboard.js";
 import { truncate } from "../../../../util/string.js";
 import type { Transport } from "../../../transport.js";
 import { splitTelegramMessages } from "../message-limit.js";
-import { errorMessage, type TelegramCommandContext } from "./reply.js";
+import {
+  errorMessage,
+  MAX_CHANGE_MESSAGES,
+  type TelegramCommandContext,
+  toolChangeTooLong,
+} from "./reply.js";
 
 const USAGE =
   "Usage: /mcp [list|add <name> <config-json>|remove <name>|approve <name> [<tool>]|reject <name> <tool>|pending]\n" +
@@ -21,12 +25,6 @@ const USAGE =
   "  /mcp approve <name>            → connect, snapshot tools (pending), mark server approved\n" +
   "  /mcp approve <name> <tool>     → flip a single tool to approved (visible to the agent); one that changed first shows what did\n" +
   "  /mcp reject <name> <tool>      → mark tool rejected (hidden from the agent)";
-
-/** The most messages a tool's change is shown in. */
-const MAX_CHANGE_MESSAGES = 5;
-
-/** The longest command a reply has room for whole, beside the text around it and the tool's name. */
-const MAX_COMMAND_LENGTH = 1_500;
 
 export async function handleMcp(transport: Transport, ctx: TelegramCommandContext): Promise<void> {
   const handle = String(ctx.from.id);
@@ -249,16 +247,16 @@ async function replyApprove(
       await replyLines(ctx, [errorMessage(tool.error)]);
       return;
     }
-    const { id, schemaHash, approvedSnapshot } = tool.value;
-    const changes =
-      approvedSnapshot === null
-        ? []
-        : describeToolChange(approvedSnapshot, tool.value.schemaSnapshot);
-    if (changes.length > 0) {
-      await replyToolChange(ctx, name, tool.value, changes);
+    if (changesOf(tool.value).length > 0) {
+      await replyToolChange(ctx, name, tool.value);
       return;
     }
-    const res = await transport.mcp.approveTool(handle, { pinId: id, revision: schemaHash });
+    const { id, schemaHash } = tool.value;
+    const res = await transport.mcp.approveTool(
+      handle,
+      { pinId: id, revision: schemaHash },
+      showsToolChangeWhole,
+    );
     if (res.isErr()) {
       await replyLines(ctx, [errorMessage(res.error)]);
       return;
@@ -277,29 +275,38 @@ async function replyApprove(
   ]);
 }
 
+/** What differs in a tool from the definition that was approved; nothing when none was. */
+function changesOf({ approvedSnapshot, schemaSnapshot }: McpToolPin): string[] {
+  return approvedSnapshot === null ? [] : describeToolChange(approvedSnapshot, schemaSnapshot);
+}
+
+/** All that changed in a tool, as the messages that show it; null when it is more than they may be. */
+function toolChangeMessages(serverName: string, tool: McpToolPin): string[] | null {
+  const messages = splitTelegramMessages([
+    `Tool "${serverName}.${tool.toolName}" changed since you approved it. What follows is the server's own text, which the agent would read:`,
+    ...changesOf(tool),
+  ]);
+  return messages.length > MAX_CHANGE_MESSAGES ? null : messages;
+}
+
+/** Whether `/mcp approve` shows the change whole, and so may offer its approval. */
+export function showsToolChangeWhole(serverName: string, tool: McpToolPin): boolean {
+  return toolChangeMessages(serverName, tool) !== null;
+}
+
 /** All that changed in a tool since it was approved, with the button that approves it. */
 async function replyToolChange(
   ctx: TelegramCommandContext,
   serverName: string,
   tool: McpToolPin,
-  changes: ReadonlyArray<string>,
 ): Promise<void> {
-  const label = `"${serverName}.${tool.toolName}"`;
-  const messages = splitTelegramMessages([
-    `Tool ${label} changed since you approved it. What follows is the server's own text, which the agent would read:`,
-    ...changes,
-  ]);
-  if (messages.length > MAX_CHANGE_MESSAGES) {
-    const command = reviewToolChangeCommand({ serverName, toolName: tool.toolName });
-    await ctx.reply(
-      command.length > MAX_COMMAND_LENGTH
-        ? `This tool changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. Its name is too long to show here too: on the server, \`cogmo mcp approve\` takes it.`
-        : `Tool ${label} changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${command}`,
-    );
+  const messages = toolChangeMessages(serverName, tool);
+  if (messages === null) {
+    await ctx.reply(toolChangeTooLong({ serverName, toolName: tool.toolName }));
     return;
   }
   for (const text of messages.slice(0, -1)) await ctx.reply(text);
-  await ctx.reply(messages.at(-1) ?? label, {
+  await ctx.reply(messages.at(-1) ?? tool.toolName, {
     reply_markup: buildMcpToolKeyboard({ pinId: tool.id, schemaHash: tool.schemaHash }),
   });
 }

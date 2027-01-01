@@ -364,15 +364,16 @@ describe("Transport.mcp.getTool", () => {
 
 describe("Transport.mcp.approveTool", () => {
   const TOOL = { pinId: "pin-1", revision: "abc" };
+  const shownWhole = () => true;
 
   it("approves the definition it names", async () => {
     const registry = mock<McpRegistry>();
     registry.approveTool.mockResolvedValue({ kind: "approved", toolName: "read_file" });
 
-    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, TOOL);
+    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, TOOL, shownWhole);
 
     expect(result._unsafeUnwrap()).toEqual({ toolName: "read_file" });
-    expect(registry.approveTool).toHaveBeenCalledWith(TOOL);
+    expect(registry.approveTool).toHaveBeenCalledWith(TOOL, shownWhole);
   });
 
   it.each([
@@ -381,22 +382,26 @@ describe("Transport.mcp.approveTool", () => {
       { code: "mcp_tool_changed", toolName: "read_file" },
     ],
     [{ kind: "not_found" as const }, { code: "mcp_tool_removed" }],
+    [
+      { kind: "too_long" as const, serverName: "github", toolName: "read_file" },
+      { code: "mcp_tool_change_too_long", serverName: "github", toolName: "read_file" },
+    ],
   ])("maps %o to its error", async (approval, error) => {
     const registry = mock<McpRegistry>();
     registry.approveTool.mockResolvedValue(approval);
-    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, TOOL);
+    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, TOOL, shownWhole);
     expect(result._unsafeUnwrapErr()).toEqual(error);
   });
 
   it("rejects unknown caller", async () => {
     const registry = mock<McpRegistry>();
-    const result = await makeMcp({ registry }).approveTool(UNKNOWN_HANDLE, TOOL);
+    const result = await makeMcp({ registry }).approveTool(UNKNOWN_HANDLE, TOOL, shownWhole);
     expect(result._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
     expect(registry.approveTool).not.toHaveBeenCalled();
   });
 
   it("returns mcp_disabled when registry is unwired", async () => {
-    const result = await makeMcp({}).approveTool(KNOWN_HANDLE, TOOL);
+    const result = await makeMcp({}).approveTool(KNOWN_HANDLE, TOOL, shownWhole);
     expect(result._unsafeUnwrapErr()).toEqual({ code: "mcp_disabled" });
   });
 });

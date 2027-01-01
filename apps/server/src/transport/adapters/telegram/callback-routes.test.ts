@@ -10,7 +10,9 @@ import { expectDefined } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
 import { botApiError, handlers, resetGrammyMock } from "../../../test/telegram/grammy-mock.js";
 import { captureLogLines, createAdapter } from "../../../test/telegram/harness.js";
+import { showsToolChangeWhole } from "./commands/mcp.js";
 import { setup } from "./index.js";
+import { showsDeployWhole } from "./skills-deploy-outcome-poster.js";
 
 vi.mock("grammy", async () => (await import("../../../test/telegram/grammy-mock.js")).grammyModule);
 
@@ -115,7 +117,12 @@ describe("registerCallbackQueries", () => {
       const handler = handlers.get(`callbackQuery:${SKILLS_DEPLOY_CALLBACK_REGEX.source}`);
       await handler(ctx);
 
-      expect(transport.skills.approveDeploy).toHaveBeenCalledWith(PENDING_ID, "111", "555");
+      expect(transport.skills.approveDeploy).toHaveBeenCalledWith(
+        PENDING_ID,
+        "111",
+        "555",
+        showsDeployWhole,
+      );
       const editArgs = ctx.editMessageText.mock.calls[0];
       expect(editArgs?.[0]).toContain("echo"); // skillName from mock
       expect(editArgs?.[0]).toContain("abc1234"); // gitSha from mock
@@ -171,10 +178,11 @@ describe("registerCallbackQueries", () => {
 
       await handlers.get(`callbackQuery:${MCP_TOOL_CALLBACK_REGEX.source}`)(ctx);
 
-      expect(transport.mcp.approveTool).toHaveBeenCalledWith("111", {
-        pinId: PENDING_ID,
-        revision: "ab".repeat(20),
-      });
+      expect(transport.mcp.approveTool).toHaveBeenCalledWith(
+        "111",
+        { pinId: PENDING_ID, revision: "ab".repeat(20) },
+        showsToolChangeWhole,
+      );
       expect(ctx.editMessageReplyMarkup).toHaveBeenCalledWith({
         reply_markup: { inline_keyboard: [] },
       });

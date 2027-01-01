@@ -1,0 +1,1 @@
+**A chat approves only what it can show whole.** Approving a skill deploy or a changed MCP tool checks that its message holds everything that is being approved, with the same rule that decides whether the button is offered. A longer one is decided on the server, and the chat names the command.
