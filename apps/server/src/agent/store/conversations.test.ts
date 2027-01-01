@@ -206,7 +206,6 @@ describe("DrizzleConversationStore", () => {
       expect(await preview()).toEqual([]);
 
       await seedSkillResult(tx, {
-        userId,
         profileId,
         conversationId,
         text: "EUR 1.09",

@@ -436,7 +436,6 @@ export async function bootstrapRuntime(
         runInTx: core.runInTx,
         agentStore: core.agentStore,
         transportStore: core.transportStore,
-        runMessages: core.skillRunMessageStore,
         channelActions: transport.channelActions,
         skillRunner,
         isSomeoneThere,

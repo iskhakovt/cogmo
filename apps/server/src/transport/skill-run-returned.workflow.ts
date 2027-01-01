@@ -2,7 +2,7 @@
 
 import { isCancellation, proxyActivities } from "@temporalio/workflow";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import type { SkillResultVerdict } from "./deliver-skill-result.js";
+import type { NoticeVerdict } from "./send-notice.js";
 import type { SkillRunReturnedActivities } from "./skill-run-returned.js";
 
 const { deliverSkillResult } = proxyActivities<SkillRunReturnedActivities>({
@@ -18,7 +18,7 @@ const { settleSkillResult } = proxyActivities<SkillRunReturnedActivities>({
 
 export async function skillRunReturnedWorkflow(
   event: FlowEventOf<"skills/run.returned">,
-): Promise<SkillResultVerdict> {
+): Promise<NoticeVerdict> {
   const { runId } = event.data;
   try {
     return await deliverSkillResult({ runId });

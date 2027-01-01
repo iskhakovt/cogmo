@@ -16,6 +16,8 @@ const WORDS = {
   label: {
     origin: [
       "messages.content",
+      "notices.subject",
+      "notices.text",
       "pending_memories.content",
       "pending_memories.context",
       "scheduled_tasks.prompt",
@@ -31,7 +33,6 @@ const WORDS = {
     "pipeline_runs.gate_resolution",
     "pipeline_runs.stage_checkpoint",
     "pipeline_runs.stage_outputs",
-    "skill_run_messages.text",
     "skill_runs.error",
     "skill_runs.inputs",
     "skill_runs.output",
@@ -140,6 +141,7 @@ const NO_WORDS: Record<string, ReadonlyArray<string>> = {
   messages: ["model", "transcript_head"],
   model_catalogs: ["entries"],
   model_providers: ["extra_body", "model"],
+  notices: ["key"],
   orchestration_cutovers: ["namespace_id"],
   owed_events: ["event", "event_id", "refusal_issues"],
   pending_memories: ["skill_name"],

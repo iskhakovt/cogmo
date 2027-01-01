@@ -35,7 +35,6 @@ import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
 import type { DrizzleSkillDraftStore } from "../skills/store/drafts.js";
 import type { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
-import type { DrizzleSkillRunMessageStore } from "../skills/store/run-messages.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import type { TemporalWorkerOptions } from "../temporal/worker.js";
@@ -173,7 +172,6 @@ export interface CoreDeps {
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
   skillDraftStore: DrizzleSkillDraftStore;
-  skillRunMessageStore: DrizzleSkillRunMessageStore;
   skillEgressStore: DrizzleSkillEgressStore;
   serveStore: DrizzleServeStore;
   secretsStore: DrizzleSecretsStore;

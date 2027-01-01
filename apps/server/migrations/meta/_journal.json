@@ -1086,6 +1086,13 @@
       "when": 1798747357364,
       "tag": "0154_skills_on_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1798809472458,
+      "tag": "0155_notices",
+      "breakpoints": true
     }
   ]
 }

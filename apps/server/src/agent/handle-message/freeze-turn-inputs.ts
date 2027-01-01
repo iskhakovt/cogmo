@@ -11,6 +11,7 @@ import type {
   RenderSystemPromptArgs,
   SystemPromptDeps,
 } from "../conversation/render-system-prompt.js";
+import type { StoreTurnContextDeps } from "../conversation/store-turn-context.js";
 import { loadCoreMemoryScope } from "../core-memory/load-core-memory-scope.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
 import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "../live-tool-catalog.js";
@@ -60,7 +61,7 @@ export interface FrozenTurnInputs {
   toolDefs: ToolDefinition[];
   /** The turn's tools a pipeline stage may use, by name. */
   stageTools: ReadonlyArray<StageTool>;
-  systemPromptDeps: SystemPromptDeps;
+  systemPromptDeps: SystemPromptDeps & StoreTurnContextDeps;
   systemPromptArgs: TurnSystemPromptArgs;
   loadedSystemPrompt: LoadedSystemPrompt;
 }
@@ -133,7 +134,7 @@ export async function freezeTurnInputs(
     toolDefinitions: toolDefs,
     toolTable,
   };
-  const systemPromptDeps: SystemPromptDeps = {
+  const systemPromptDeps: SystemPromptDeps & StoreTurnContextDeps = {
     runInTx: deps.runInTx,
     agentStore,
     promptSource: deps.promptSource,

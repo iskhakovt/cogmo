@@ -1,6 +1,6 @@
 import type { Transactor } from "../../db/index.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
-import type { TranscriptStore } from "../store/index.js";
+import type { NoticeStore, TranscriptStore } from "../store/index.js";
 import type { CoreMemoryChange } from "../system-prompt-snapshot.js";
 import {
   renderTurnContext,
@@ -11,7 +11,7 @@ import {
 
 export interface StoreTurnContextDeps {
   runInTx: Transactor;
-  agentStore: TranscriptStore;
+  agentStore: TranscriptStore & Pick<NoticeStore, "markSkillResultsShown">;
 }
 
 /**

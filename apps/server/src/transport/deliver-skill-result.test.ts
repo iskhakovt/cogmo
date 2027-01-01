@@ -8,7 +8,6 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import type { Database, Transactor } from "../db/index.js";
-import { DrizzleSkillRunMessageStore } from "../skills/store/run-messages.js";
 import { seedConversation, TEST_MODEL } from "../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
@@ -19,6 +18,7 @@ import {
   type DeliverSkillResultDeps,
   deliverSkillResult,
   settleSkillResult,
+  skillResultNotice,
 } from "./deliver-skill-result.js";
 import { DrizzleTransportStore } from "./store/index.js";
 import type { ChannelAction } from "./types.js";
@@ -29,7 +29,6 @@ let close: () => Promise<void>;
 
 const agentStore = new DrizzleAgentStore();
 const transportStore = new DrizzleTransportStore();
-const runMessages = new DrizzleSkillRunMessageStore();
 const IDLE_MINUTES = 60;
 
 beforeAll(async () => {
@@ -75,7 +74,6 @@ async function setup() {
     runInTx: tx,
     agentStore,
     transportStore,
-    runMessages,
     skillRunner: {
       loadRunResult: vi.fn(async () => ({
         skillName: "rates",
@@ -104,7 +102,10 @@ async function setup() {
     },
     run: async () => (await seedReturnedRun(tx, { userId, profileId, output: "EUR 1.09" })).runId,
     row: async (runId: string) =>
-      expectDefined(await tx((trx) => runMessages.findByRun(trx, runId)), "the run's message"),
+      expectDefined(
+        await tx((trx) => agentStore.findNotice(trx, skillResultNotice(runId).key)),
+        "the run's notice",
+      ),
     async show(type: string, address: string, conversation: string) {
       const channel = await channelId(type);
       await tx((trx) =>

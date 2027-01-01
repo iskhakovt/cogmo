@@ -11,6 +11,7 @@ import { DrizzleEvolutionEventStore, type EvolutionEventStore } from "./evolutio
 import { DrizzleHandoverWorkStore, type HandoverWorkStore } from "./handover-work.js";
 import { DrizzleImageProviderStore, type ImageProviderStore } from "./image-providers.js";
 import { DrizzleLlmProviderStore, type LlmProviderStore } from "./llm-providers.js";
+import { DrizzleNoticeStore, type NoticeStore } from "./notices.js";
 import { DrizzlePendingMemoryStore, type PendingMemoryStore } from "./pending-memories.js";
 import { DrizzleProfileClassStore, type ProfileClassStore } from "./profile-classes.js";
 import { DrizzleProfileStore, type ProfileStore } from "./profiles.js";
@@ -36,6 +37,7 @@ export * from "./cutovers.js";
 export * from "./evolution-events.js";
 export * from "./image-providers.js";
 export * from "./llm-providers.js";
+export * from "./notices.js";
 export * from "./pending-memories.js";
 export * from "./profile-classes.js";
 export * from "./profiles.js";
@@ -63,6 +65,7 @@ export interface AgentStore
     CoreMemoryStore,
     ConversationStore,
     TranscriptStore,
+    NoticeStore,
     SteeringRuleStore,
     PendingMemoryStore,
     ScheduledTaskStore,
@@ -91,6 +94,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #coreMemory = new DrizzleCoreMemoryStore();
   readonly #conversations = new DrizzleConversationStore();
   readonly #transcript = new DrizzleTranscriptStore();
+  readonly #notices = new DrizzleNoticeStore();
   readonly #steeringRules = new DrizzleSteeringRuleStore();
   readonly #pendingMemories = new DrizzlePendingMemoryStore();
   readonly #scheduledTasks = new DrizzleScheduledTaskStore();
@@ -234,13 +238,15 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getHistoryAfter = this.#transcript.getHistoryAfter.bind(this.#transcript);
   readonly getLastMessageTimes = this.#transcript.getLastMessageTimes.bind(this.#transcript);
   readonly getLastMessageTime = this.#transcript.getLastMessageTime.bind(this.#transcript);
-  readonly listUnshownSkillResults = this.#transcript.listUnshownSkillResults.bind(
-    this.#transcript,
-  );
-  readonly getSkillResults = this.#transcript.getSkillResults.bind(this.#transcript);
-  readonly markSkillResultsShown = this.#transcript.markSkillResultsShown.bind(this.#transcript);
-  readonly listSkillResults = this.#transcript.listSkillResults.bind(this.#transcript);
   readonly getLastTokens = this.#transcript.getLastTokens.bind(this.#transcript);
+
+  readonly findNotice = this.#notices.findNotice.bind(this.#notices);
+  readonly insertNotice = this.#notices.insertNotice.bind(this.#notices);
+  readonly settleNotice = this.#notices.settleNotice.bind(this.#notices);
+  readonly listUnshownSkillResults = this.#notices.listUnshownSkillResults.bind(this.#notices);
+  readonly getSkillResults = this.#notices.getSkillResults.bind(this.#notices);
+  readonly markSkillResultsShown = this.#notices.markSkillResultsShown.bind(this.#notices);
+  readonly listSkillResults = this.#notices.listSkillResults.bind(this.#notices);
 
   readonly getActiveRules = this.#steeringRules.getActiveRules.bind(this.#steeringRules);
   readonly hasChannelDefaults = this.#steeringRules.hasChannelDefaults.bind(this.#steeringRules);

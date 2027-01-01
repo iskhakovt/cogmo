@@ -7,6 +7,7 @@ export * from "./schema/cutovers.js";
 export * from "./schema/evolution-events.js";
 export * from "./schema/image-providers.js";
 export * from "./schema/llm-providers.js";
+export * from "./schema/notices.js";
 export * from "./schema/pending-memories.js";
 export * from "./schema/profile-classes.js";
 export * from "./schema/profiles.js";

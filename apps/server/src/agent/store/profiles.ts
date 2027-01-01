@@ -16,6 +16,7 @@ import {
 import {
   conversations,
   messages,
+  notices,
   type ProfileMemoryScope,
   pendingMemories,
   profiles,
@@ -360,13 +361,14 @@ export class DrizzleProfileStore implements ProfileStore {
   async deleteProfile(tx: Transaction, profileId: string): Promise<Result<void, ProfileInUse>> {
     // Refs are counted in the caller's transaction, so the count and the delete
     // read one snapshot.
-    const [convRows, msgRows, taskRows, skillRows, runRows, ruleRows, heldRows] = await Promise.all(
-      [
+    const [convRows, msgRows, noticeRows, taskRows, skillRows, runRows, ruleRows, heldRows] =
+      await Promise.all([
         tx
           .select({ value: count() })
           .from(conversations)
           .where(eq(conversations.profileId, profileId)),
         tx.select({ value: count() }).from(messages).where(eq(messages.profileId, profileId)),
+        tx.select({ value: count() }).from(notices).where(eq(notices.profileId, profileId)),
         tx
           .select({ value: count() })
           .from(scheduledTasks)
@@ -385,9 +387,17 @@ export class DrizzleProfileStore implements ProfileStore {
           .from(pendingMemories)
           .innerJoin(profiles, eq(profiles.id, pendingMemories.profileId))
           .where(and(eq(profiles.id, profileId), eq(profiles.private, true))),
-      ],
-    );
-    const refRows = [convRows, msgRows, taskRows, skillRows, runRows, ruleRows, heldRows];
+      ]);
+    const refRows = [
+      convRows,
+      msgRows,
+      noticeRows,
+      taskRows,
+      skillRows,
+      runRows,
+      ruleRows,
+      heldRows,
+    ];
     if (refRows.some((rows) => (rows[0]?.value ?? 0) > 0)) return err({ kind: "profile_in_use" });
     await tx.delete(profiles).where(eq(profiles.id, profileId));
     return ok(undefined);
