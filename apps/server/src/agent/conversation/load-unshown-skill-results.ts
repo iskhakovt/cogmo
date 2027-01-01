@@ -1,6 +1,5 @@
 import type { Transactor } from "../../db/index.js";
 import { mayBeShown } from "../memory-access.js";
-import { speakerOrigin } from "../memory-tags.js";
 import type { AgentStore, Profile } from "../store/index.js";
 import { SKILL_RESULTS_SHOWN, type UnshownSkillResults } from "../turn-context.js";
 import { loadReaders } from "../turn-service.js";
@@ -10,8 +9,8 @@ import { loadReaders } from "../turn-service.js";
  * the newest {@link SKILL_RESULTS_SHOWN}, and the older ones it counts. A
  * private profile's is for that profile alone, since the conversation can
  * change its profile while a turn of another is prepared; any other follows the
- * rule of a scheduled task, by the class of the profile its skill ran as. One
- * the turn isn't told of is not counted either, and waits for a turn that is.
+ * rule of a scheduled task, by the class recorded with it. One the turn isn't
+ * told of is not counted either, and waits for a turn that is.
  */
 export async function loadUnshownSkillResults(
   deps: { runInTx: Transactor; agentStore: AgentStore },
@@ -33,11 +32,8 @@ export async function loadUnshownSkillResults(
       turnRowId,
     });
     const told = unshown
-      .filter(({ ranAs }) => ranAs.id === profileId || !ranAs.private)
-      .filter(({ ranAs }) => {
-        const origin = speakerOrigin(ranAs, userId);
-        return readers.every((reader) => mayBeShown(reader, origin, classes));
-      })
+      .filter(({ profile: madeFor }) => madeFor.id === profileId || !madeFor.private)
+      .filter(({ origin }) => readers.every((reader) => mayBeShown(reader, origin, classes)))
       .map(({ id }) => id);
     const latest = told.slice(-SKILL_RESULTS_SHOWN);
     return {

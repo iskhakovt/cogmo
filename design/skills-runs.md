@@ -143,27 +143,11 @@ What a successful scheduled run returns reaches its run-as user as a message, wi
 
 **Nothing to report.** `hasResult` decides: `null`, a blank string, and a list or object whose values are all nothing are nothing, and send nothing. `0` and `false` are something. So a skill that runs often returns something only when there is news.
 
-**Unit.** A `skill_run_messages` row, one per run (unique `run_id`):
-
-```
-result owed ──placed──▶ sending ──a chat has it──▶ sent
-                 │          └──no chat took it, or the outcome is lost──▶ failed
-                 └──no reachable chat, or never placed──▶ skipped
-```
-
-| Transition | By | Guard | Writes |
-|-|-|-|-|
-| the result is owed | `finishRun`, in the finishing transaction | the run succeeded, its trigger is `cron`, `shadow` is false, and `hasResult` | the owed event `skills/run.returned` `{ skillId, runId }`, id `skill-run-returned-<runId>` |
-| insert → `sending` | `deliverSkillResult`, once the text is built | keyed on `run_id`; a chat is reachable | `conversation_id`, `text`; for an idle chat, the rotation too |
-| insert → `skipped: no_reachable_channel` | the same | no chat is reachable | |
-| insert → `skipped: not_placed` | `settleSkillResult`, once `deliverSkillResult`'s attempts are out | no row yet | |
-| `sending` → `sent`, or `failed: no_open_chat` / `post_failed` | `deliverSkillResult`, after the send | `status = 'sending'` | |
-| `sending` → `failed: outcome_lost` | an attempt that finds the row `sending`, or `settleSkillResult` | `status = 'sending'` | neither sends |
-| shown | the preparation of the conversation's next chat turn, storing its context | `sent` or `failed`, not yet shown, and the turn's profile may be told | `shown_message_id`, the turn's user row |
+**Owed.** `finishRun` records the event `skills/run.returned` `{ skillId, runId }`, id `skill-run-returned-<runId>`, in the finishing transaction, where the run succeeded, its trigger is `cron`, `shadow` is false and `hasResult`. The result is then a [notice](transport/notices.md), one per run (key `skill-result:<runId>`), whose states and crashes that document has.
 
 ### Delivery
 
-`skill-run-returned` runs `deliverSkillResult` (2 min, 5 attempts) and, if that fails for good, `settleSkillResult` (1 min, 5 attempts). The row is committed as `sending` before anything is sent, and only the attempt that inserted it sends. So a run has at most one send, and the price is a send whose outcome is lost: it isn't tried again, since the chat may have it.
+`skill-run-returned` runs `deliverSkillResult` (2 min, 5 attempts) and, if that fails for good, `settleSkillResult` (1 min, 5 attempts). The first places the notice and sends it, with an idle chat's rotation in the placing transaction; the second records what was never placed.
 
 - **Where it goes:** the conversation a scheduled task's fire would land in, by the same code, rotation included ([scheduling.md → Admission](scheduling.md#admission)). That conversation runs the run's own profile, and a chat on another profile's conversation is not reachable, so a private profile's result never enters another profile's chat. It goes to every active session of the conversation.
 - **With no reachable chat** nothing is sent later: a result is news of its moment. The output stays in `skill_runs`.
@@ -181,15 +165,7 @@ result owed ──placed──▶ sending ──a chat has it──▶ sent
 |-|-|-|
 | The process dies before the finish commits | the run `executed` or earlier | the finish and the event commit together. `[residual]` a run no attempt finishes owes nothing |
 | The event is delivered twice | one row | the second finds it settled or `sending` |
-| The activity dies before its insert | no row | the retry starts over |
-| It dies after the insert | `failed: outcome_lost` | `[residual]` the message can be lost; the run has the output, and the next turn is told the user may not have it |
-| Its attempts run out before the insert | `skipped: not_placed` | `[residual]` no message; logged |
-| `settleSkillResult`'s attempts run out too | no row, or `sending` | `[residual]` logged; no turn is told |
-| The chat refuses the message | `failed: post_failed` | logged, not tried again. With two chats, one that took it makes it `sent` |
-| The chat moves on between the insert and the send | `failed: no_open_chat` | `[residual]` no message; the conversation it was placed in is told at its next turn |
 | Two results are published out of order | both `sent` | `[residual]` the older arrives last |
-| A turn is prepared while the row is `sending` | not shown | the turn after shows it |
-| Preparation is retried after its commit | shown | the first attempt's stored context is kept |
 | Temporal's database is lost | no row, or `sending` | `[residual]` a published event is not published again |
 
 ## Decisions

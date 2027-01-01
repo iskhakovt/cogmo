@@ -3,12 +3,19 @@ import { ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
-import { skillRunMessages, skillRuns, skills } from "../../skills/store/schema.js";
 import { truncate } from "../../util/string.js";
 import { previewInboundText } from "../conversation/inbound-content.js";
 import { type AliasTaken, inSavepoint, uniqueViolationAs } from "./errors.js";
 import type { VoiceMode } from "./profiles.js";
-import { aliases, type CooldownState, conversations, messages, profiles, users } from "./schema.js";
+import {
+  aliases,
+  type CooldownState,
+  conversations,
+  messages,
+  notices,
+  profiles,
+  users,
+} from "./schema.js";
 
 export interface ConversationSummary {
   id: string;
@@ -313,17 +320,21 @@ export class DrizzleConversationStore implements ConversationStore {
     // The newest scheduled skill's result in each, which the user reads as a message.
     // Its preview is the skill's name: the text is from outside, and the list is every profile's.
     const results = await tx
-      .selectDistinctOn([skillRunMessages.conversationId], {
-        conversationId: skillRunMessages.conversationId,
-        skillName: skills.name,
-        createdAt: skillRunMessages.createdAt,
+      .selectDistinctOn([notices.conversationId], {
+        conversationId: notices.conversationId,
+        skillName: notices.subject,
+        createdAt: notices.createdAt,
       })
-      .from(skillRunMessages)
-      .innerJoin(skillRuns, eq(skillRuns.id, skillRunMessages.runId))
-      .innerJoin(skills, eq(skills.id, skillRuns.skillId))
-      .innerJoin(conversations, eq(conversations.id, skillRunMessages.conversationId))
-      .where(and(eq(conversations.userId, userId), eq(conversations.isPrivate, true)))
-      .orderBy(skillRunMessages.conversationId, desc(skillRunMessages.id));
+      .from(notices)
+      .innerJoin(conversations, eq(conversations.id, notices.conversationId))
+      .where(
+        and(
+          eq(notices.kind, "skill_result"),
+          eq(conversations.userId, userId),
+          eq(conversations.isPrivate, true),
+        ),
+      )
+      .orderBy(notices.conversationId, desc(notices.id));
     const resultOf = new Map(results.map((result) => [result.conversationId, result]));
 
     return rows.flatMap((r) => {

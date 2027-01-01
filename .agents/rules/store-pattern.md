@@ -8,7 +8,7 @@ Each domain module owns its DB access in a `store/` subdirectory:
 
 | Store | Tables |
 |-|-|
-| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, turns, turn_inputs, turn_iterations, turn_tool_results, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, turn_observations, pending_memories, schedules, scheduled_tasks, schedule_fires, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models, orchestration_cutovers |
+| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, notices, turns, turn_inputs, turn_iterations, turn_tool_results, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, turn_observations, pending_memories, schedules, scheduled_tasks, schedule_fires, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models, orchestration_cutovers |
 | `agent/coding/store/` | coding_repos, coding_tasks |
 | `agent/model-catalog/store/` | model_catalogs |
 | `agent/pipeline/store/` | pipeline_definitions, pipeline_runs |
@@ -17,7 +17,7 @@ Each domain module owns its DB access in a `store/` subdirectory:
 | `sandbox/store/` | cogmo_instances, containers, sandbox_objects |
 | `secrets/store/` | secrets |
 | `serve/store/` | serve_instances, serve_heartbeats |
-| `skills/store/` | skills, skill_deploys, skill_runs, skill_run_messages, skill_context_calls, skill_register_sessions, skill_egress, egress_ca_generations, skills_repo_layout, skills_repo_mirror, skill_drafts |
+| `skills/store/` | skills, skill_deploys, skill_runs, skill_context_calls, skill_register_sessions, skill_egress, egress_ca_generations, skills_repo_layout, skills_repo_mirror, skill_drafts |
 | `web/store/` | web_sessions |
 | `connector/store/` | connectors |
 | `temporal/store/` | owed_events |

@@ -6,8 +6,6 @@ import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
 import { memoryRecallFailures, promptServerMismatches } from "../../metrics.js";
-import type { SkillRunMessageOutcome } from "../../skills/store/run-messages.js";
-import { skillRunMessages } from "../../skills/store/schema.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockMemoryProvider, mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -25,8 +23,8 @@ import {
 } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
-import { DrizzleAgentStore } from "../store/index.js";
-import { profiles, turnContexts, turns } from "../store/schema.js";
+import { DrizzleAgentStore, type NoticeOutcome } from "../store/index.js";
+import { notices, profiles, turnContexts, turns } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
 import { RECALL_UNAVAILABLE, SKILL_RESULTS_HEADER, SKILL_RESULTS_SHOWN } from "../turn-context.js";
 import { buildTurnInputs, type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
@@ -1281,9 +1279,8 @@ describe("prepareTurn after a scheduled skill's result", () => {
       await tx((trx) => store.getConversation(trx, prep.conversationId)),
       "conversation",
     );
-    const place = (text: string, outcome: SkillRunMessageOutcome | null) =>
+    const place = (text: string, outcome: NoticeOutcome | null) =>
       seedSkillResult(tx, {
-        userId: conversation.userId,
         profileId: conversation.profileId,
         conversationId: prep.conversationId,
         text,
@@ -1339,10 +1336,7 @@ describe("prepareTurn after a scheduled skill's result", () => {
     await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
       "connection lost",
     );
-    await db
-      .update(skillRunMessages)
-      .set({ status: "sent" })
-      .where(eq(skillRunMessages.id, sending));
+    await db.update(notices).set({ status: "sent" }).where(eq(notices.id, sending));
 
     expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
 

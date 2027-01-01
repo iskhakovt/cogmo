@@ -8,9 +8,9 @@ import { defineFunction, type RegisteredFunction } from "../temporal/flow/define
 import {
   type DeliverSkillResultDeps,
   deliverSkillResult,
-  type SkillResultVerdict,
   settleSkillResult,
 } from "./deliver-skill-result.js";
+import type { NoticeVerdict } from "./send-notice.js";
 
 export const skillRunReturnedFunction: RegisteredFunction = defineFunction({
   id: "skill-run-returned",
@@ -20,9 +20,9 @@ export const skillRunReturnedFunction: RegisteredFunction = defineFunction({
 
 export interface SkillRunReturnedActivities {
   /** Place the result in a conversation and send it, once however often this runs. */
-  deliverSkillResult(args: { runId: string }): Promise<SkillResultVerdict>;
+  deliverSkillResult(args: { runId: string }): Promise<NoticeVerdict>;
   /** Record how a delivery that failed for good ended. */
-  settleSkillResult(args: { runId: string }): Promise<SkillResultVerdict>;
+  settleSkillResult(args: { runId: string }): Promise<NoticeVerdict>;
 }
 
 export function createSkillRunReturnedActivities(

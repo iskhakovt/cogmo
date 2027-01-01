@@ -16,7 +16,6 @@ import * as schema from "../db/schemas.js";
 import { type Transactor, transactor } from "../db/transactor.js";
 import { createLogger } from "../logger.js";
 import type { LoadedRunResult } from "../skills/invoke/load-run-result.js";
-import { DrizzleSkillRunMessageStore } from "../skills/store/run-messages.js";
 import { buildSkillRunReturnedEvent } from "../temporal/events.js";
 import { FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import {
@@ -30,6 +29,7 @@ import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js"
 import { seedReturnedRun } from "../test/skill-run-fixtures.js";
 import { someoneThere } from "../test/someone-there.js";
 import { captureLogLines } from "../test/telegram/harness.js";
+import { skillResultNotice } from "./deliver-skill-result.js";
 import {
   createSkillRunReturnedActivities,
   type SkillRunReturnedActivities,
@@ -40,7 +40,6 @@ import type { ChannelAction } from "./types.js";
 
 const agentStore = new DrizzleAgentStore();
 const transportStore = new DrizzleTransportStore();
-const runMessages = new DrizzleSkillRunMessageStore();
 
 const posts: ChannelAction[] = [];
 const workerLines: string[] = [];
@@ -61,7 +60,6 @@ beforeAll(async () => {
     runInTx,
     agentStore,
     transportStore,
-    runMessages,
     skillRunner: {
       loadRunResult: async (runId) => {
         const result = results.get(runId);
@@ -155,7 +153,7 @@ describe("skillRunReturnedWorkflow", () => {
     expect(await runOf(runId).result()).toEqual({ status: "sent", reason: null });
     expect(deliveries.filter((id) => id === runId)).toHaveLength(2);
     expect(postsOf(result.text)).toHaveLength(1);
-    const row = await runInTx((tx) => runMessages.findByRun(tx, runId));
+    const row = await runInTx((tx) => agentStore.findNotice(tx, skillResultNotice(runId).key));
     expect(row).toMatchObject({ status: "sent", text: result.text });
 
     const history = readableHistory(await runOf(runId).fetchHistory());
@@ -176,7 +174,7 @@ describe("skillRunReturnedWorkflow", () => {
     expect(await runOf(runId).result()).toEqual({ status: "skipped", reason: "not_placed" });
     expect(deliveries.filter((id) => id === runId)).toHaveLength(5);
     expect(postsOf(result.text)).toEqual([]);
-    const row = await runInTx((tx) => runMessages.findByRun(tx, runId));
+    const row = await runInTx((tx) => agentStore.findNotice(tx, skillResultNotice(runId).key));
     expect(expectDefined(row, "the run's message")).toMatchObject({ text: null });
     expect(readableHistory(await runOf(runId).fetchHistory())).not.toContain("PLANTED-FAULT");
     await recordHistory(flow, "skill-run-returned-unplaced", runOf(runId).workflowId, null);

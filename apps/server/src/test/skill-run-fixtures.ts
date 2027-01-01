@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { DrizzleAgentStore, type NoticeOutcome } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { DrizzleSkillStore } from "../skills/store/index.js";
-import {
-  DrizzleSkillRunMessageStore,
-  type SkillRunMessageOutcome,
-} from "../skills/store/run-messages.js";
+import { skillResultNotice } from "../transport/deliver-skill-result.js";
 
 const store = new DrizzleSkillStore();
-const runMessages = new DrizzleSkillRunMessageStore();
+const agentStore = new DrizzleAgentStore();
 
 /** A scheduled run of a skill (one per name) that returned `output`, finished. */
 export async function seedReturnedRun(
@@ -54,28 +52,26 @@ export async function seedReturnedRun(
   });
 }
 
-/** A scheduled run's result put in a conversation, its send settled as `outcome`; returns the message's id. */
+/** A scheduled run's result put in a conversation, its send settled as `outcome`; returns the notice's id. */
 export async function seedSkillResult(
   tx: Transactor,
   args: {
-    userId: string;
     profileId: string;
     conversationId: string;
     text: string;
     /** Null leaves the message being sent. */
-    outcome: SkillRunMessageOutcome | null;
+    outcome: NoticeOutcome | null;
     name?: string;
   },
 ): Promise<string> {
-  const { conversationId, text, outcome, ...run } = args;
-  const { runId } = await seedReturnedRun(tx, { ...run, output: text });
+  const { outcome, name, ...placed } = args;
   return tx(async (trx) => {
-    const { id } = await runMessages.insert(trx, runId, {
+    const { id } = await agentStore.insertNotice(trx, skillResultNotice(randomUUID()), {
       status: "sending",
-      conversationId,
-      text,
+      subject: name ?? "rates",
+      ...placed,
     });
-    if (outcome !== null) await runMessages.settle(trx, runId, outcome);
+    if (outcome !== null) await agentStore.settleNotice(trx, id, outcome);
     return id;
   });
 }
