@@ -54,30 +54,32 @@ export function Questions({ conversationId }: { conversationId: string }) {
   return (
     <section
       aria-label="Waiting for your answer"
-      className="flex max-h-[60%] flex-col gap-3 overflow-y-auto border-t border-line px-6 py-3"
+      className="flex max-h-[60%] flex-col border-t border-line"
     >
-      {waiting.map(({ text, buttons }) => (
-        <article
-          key={buttons.map(({ code }) => code).join()}
-          className="rounded-lg border border-line bg-surface px-3.5 py-2.5 text-ink"
-        >
-          <p className="whitespace-pre-wrap break-words leading-relaxed">{text}</p>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            {buttons.map(({ label, code }) => (
-              <button
-                key={code}
-                type="button"
-                disabled={answering}
-                onClick={() => void answer(code)}
-                className="rounded border border-line bg-bg px-3 py-1.5 text-sm font-medium disabled:opacity-50"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </article>
-      ))}
-      <p role="status" className="whitespace-pre-wrap text-sm text-muted">
+      <div className="flex flex-col gap-3 overflow-y-auto px-6 py-3 empty:hidden">
+        {waiting.map(({ text, buttons }) => (
+          <article
+            key={buttons.map(({ code }) => code).join()}
+            className="rounded-lg border border-line bg-surface px-3.5 py-2.5 text-ink"
+          >
+            <p className="whitespace-pre-wrap break-words leading-relaxed">{text}</p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {buttons.map(({ label, code }) => (
+                <button
+                  key={code}
+                  type="button"
+                  disabled={answering}
+                  onClick={() => void answer(code)}
+                  className="rounded border border-line bg-bg px-3 py-1.5 text-sm font-medium disabled:opacity-50"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </article>
+        ))}
+      </div>
+      <p role="status" className="whitespace-pre-wrap px-6 py-2 text-sm text-muted empty:hidden">
         {said}
       </p>
     </section>
