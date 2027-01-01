@@ -131,7 +131,7 @@
 
 Steps by letter, one PR at a time. Q's commands are the operator facade's slices, below. The owner looks again after the confirmed ones.
 
-- [ ] `p2` I, M and N's completion `[confirmed]`. Related to M: `createService`'s options object (Code style & refactors).
+- [ ] `p2` I and N's completion `[confirmed]`.
 - [ ] `p2` J, K, the rest of N, and O to Q `[proposed]`, after the owner's next look. J also settles the approval surfaces outside Telegram asked for by the coding plan's entry (Coding delegation & sandbox), the pipeline gate's (Later, User-defined pipelines) and the Web UI's (Later, Web UI).
 
 ### Operator facade (design/operator-facade.md)
