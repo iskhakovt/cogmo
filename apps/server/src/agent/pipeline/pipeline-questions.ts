@@ -47,25 +47,27 @@ async function answerGate(
   if (run.status !== "waiting_gate" || !namesCurrentGate(tap, run)) {
     return replacedBy(gateNotPendingMessage(run.status));
   }
+  const { decision, toast, sent } = match(tap.action)
+    .with("approve", () => ({
+      decision: "approved" as const,
+      toast: "Approved",
+      sent: "✅ Approval sent",
+    }))
+    .with("cancel", () => ({
+      decision: "cancelled" as const,
+      toast: "Cancelling",
+      sent: "❌ Cancellation sent",
+    }))
+    .exhaustive();
   await publisher.send(
     buildPipelineGateTapEvent({
       runId: run.id,
       gateKey: pipelineGateKey(run.id, run.stageIndex, run.iteration),
-      decision: tap.action === "approve" ? "approved" : "cancelled",
+      decision,
     }),
   );
-  const gate = `checkpoint "${run.currentStage}" of pipeline "${definition.name}"`;
-  return match(tap.action)
-    .returnType<QuestionOutcome>()
-    .with("approve", () => ({
-      toast: "Approved",
-      question: { kind: "replace", text: `✅ Approval sent for ${gate}.` },
-    }))
-    .with("cancel", () => ({
-      toast: "Cancelling",
-      question: { kind: "replace", text: `❌ Cancellation sent for ${gate}.` },
-    }))
-    .exhaustive();
+  const text = `${sent} for checkpoint "${run.currentStage}" of pipeline "${definition.name}".`;
+  return { toast, question: { kind: "replace", text } };
 }
 
 /**

@@ -19,10 +19,10 @@ An adapter does platform IO, and reads and writes conversations through a `Trans
 | `resumeConversation(address, handle, { alias } \| { conversationId })` | Puts the address on an existing conversation of the user's |
 | `emit(sessionId, content, platformTs)` | Stores the message and owes its event. The adapter has normalized it |
 | `closeSession(id)`, `closeActiveSession(address)` | Stops delivery there |
-| `questions.answer(code, handle)` | Hands a tapped button's code to the feature its prefix names (`agent/question.ts`), which checks who answers and which version. Returns the toast and what becomes of the message: it stays, is replaced, or keeps its text and gets a line under it. A code nothing reads is out of date |
+| `questions.answer(code, handle)` | Hands a tapped button's code to the feature its prefix names (`agent/question.ts`), which checks who answers and which version. Returns the toast and what becomes of the message: it stays, is replaced, or keeps its text and gets a line under it. A code nothing reads is out of date. A refused tap leaves the buttons to whoever may answer |
 | `conversations`, `profiles`, `models` | The admin operations behind `/sessions`, `/name`, `/profile`, `/model` |
 
-Also: uploads, Direct's keyed acceptance, and the `boundary`, `coding`, `skills`, `skillDrafts`, `scheduling` and `mcp` namespaces, among others.
+Also: uploads, Direct's keyed acceptance, and the `boundary`, `skills`, `skillDrafts`, `scheduling` and `mcp` namespaces, among others.
 
 - **Expected failures are a `Result<T, TransportError>`**, a union of codes the adapter turns into the platform's words. Some methods return a plain value instead (`resolveSession`, the closes, `uploadAttachment`, `models.list`), so read each signature.
 - **An adapter never passes a user id.** It passes the platform handle, and the transport resolves it. Profile DTOs carry `userId`, which it reads only to tell the user's own profiles from org ones. Nor does it pass a channel id: that is bound when its `Transport` is built.
@@ -139,4 +139,4 @@ An untrusted or compromised adapter could write any message on a session it can 
 
 **Today every adapter is first-party and trusted.** It may call any `Transport` method; there is no ACL per adapter.
 
-**For third-party adapters** `[proposed]`: wrap each one's `Transport` in a permission policy, such as "cannot create profiles" (`todo.md`; it would answer `operation_not_permitted`, which `coding.approvePlan` already uses for a task with no conversation). End-to-end encryption between the user's device and the agent would make an adapter a blind pipe that can neither read nor forge.
+**For third-party adapters** `[proposed]`: wrap each one's `Transport` in a permission policy, such as "cannot create profiles" (`todo.md`; it would answer `operation_not_permitted`). End-to-end encryption between the user's device and the agent would make an adapter a blind pipe that can neither read nor forge.

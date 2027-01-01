@@ -1,15 +1,15 @@
-import { planQuestion } from "../agent/coding/plan-question.js";
-import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
 /**
  * Transport: the session timing every channel shares, the channel adapters,
  * the delivery router, the web UI's Transport, and the boundary hold's
  * activities.
  */
 
+import { planQuestion } from "../agent/coding/plan-question.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
+import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
 import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
