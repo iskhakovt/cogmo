@@ -13,6 +13,7 @@ import type {
 } from "../conversation/render-system-prompt.js";
 import { loadCoreMemoryScope } from "../core-memory/load-core-memory-scope.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
+import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "../live-tool-catalog.js";
 import type { StageTool } from "../pipeline/stage-tool-list.js";
 import { stageToolsOf } from "../pipeline/stage-tools.js";
 import type { PromptSource } from "../prompt.js";
@@ -20,9 +21,8 @@ import type { AgentStore, Profile, VoiceMode } from "../store/index.js";
 import { NO_PROFILE_TOOLS } from "../tool-matchers.js";
 import type { ToolRegistry } from "../tools.js";
 import { bindFrozenTools, freezeToolTable } from "../turn-tools.js";
-import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "./live-tool-catalog.js";
 
-export interface FreezeTurnInputsDeps extends Omit<LiveToolCatalogDeps, "agentStore"> {
+export interface FreezeTurnInputsDeps extends LiveToolCatalogDeps {
   runInTx: Transactor;
   agentStore: AgentStore;
   transportStore: TransportStore;

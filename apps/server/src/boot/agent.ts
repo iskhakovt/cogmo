@@ -7,7 +7,7 @@
 import { setTimeout as sleepFor } from "node:timers/promises";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import { normalizeImage, screenImage } from "../agent/attachments/normalize-image.js";
-import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs } from "../agent/built-ins.js";
+import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs, builtInTools } from "../agent/built-ins.js";
 import type { CodingService } from "../agent/coding/service.js";
 import { compactConversation } from "../agent/conversation/compact-conversation.js";
 import { createCooldownLapseWakeActivities } from "../agent/cooldown-lapse-wake.js";
@@ -23,6 +23,7 @@ import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.j
 import { DefaultPromptSource } from "../agent/prompt.js";
 import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
 import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
+import { subAgentTools } from "../agent/subagent/sub-agent-tool-builder.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
 import { admitTurn } from "../agent/turn/admit-wake.js";
 import { failTurn } from "../agent/turn/fail-turn.js";
@@ -42,6 +43,7 @@ import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import { type RequestDraftArgs, requestDraft } from "../skills/draft/request-draft.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import { skillTools } from "../skills/skill-tool-builder.js";
 import { activityGroups } from "../temporal/activity-groups.js";
 import type { TemporalConnection } from "../temporal/client.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
@@ -164,6 +166,16 @@ export function createAgentFunctions(
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
 
+  // Every turn's tools, in the order the model sees them: recorded requests and
+  // prompt caches hold it.
+  const toolProviders = [
+    builtInTools(tools),
+    imageToolsLoader,
+    subAgentTools(core),
+    skillTools(skillRunner),
+    mcpRegistry,
+  ];
+
   // What a chat turn and an agentic pipeline stage both prepare and run with.
   const turnDeps = {
     runInTx: core.runInTx,
@@ -174,8 +186,7 @@ export function createAgentFunctions(
     transportStore: core.transportStore,
     isSomeoneThere,
     resolveProvider: core.resolveProvider,
-    tools,
-    imageToolsLoader,
+    toolProviders,
     memory: recall.observe(core.memory),
     recallAvailable: () => recall.available(),
     promptSource,
@@ -200,7 +211,6 @@ export function createAgentFunctions(
         },
         args,
       ),
-    mcpRegistry,
     userTimezone: env.USER_TIMEZONE,
     // An unexplained divergence opens an epoch and is counted; tests throw
     // (design/prompt-caching.md → Head check).

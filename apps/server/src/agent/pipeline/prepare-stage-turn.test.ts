@@ -96,7 +96,7 @@ type History = Parameters<typeof seedRows>[2];
 /** J's stage turn, open over a conversation holding `history`. */
 async function openStage(
   history: History = [],
-  over: Partial<TurnPreparation["deps"]> = {},
+  over: Parameters<typeof turnPreparation>[1] = {},
 ): Promise<OpenStage> {
   const prep = await turnPreparation(tx, { tools: registry(), ...over });
   await offerEveryTool(db, prep);

@@ -1,0 +1,1 @@
+**Every source of tools offers them the same way.** Built-ins, image models, sub-agents, skills and tool servers each implement `ToolProvider`, and boot lists them. The turn asks the list and no longer imports skills, tool servers, images or sub-agents to find its tools. What the model is offered is unchanged, byte for byte.

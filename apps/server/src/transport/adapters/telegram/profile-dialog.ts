@@ -297,7 +297,7 @@ export class ProfileDialogs {
 /**
  * Default toolSet for new user profiles — every tool, matched via the `"*"`
  * glob. Profiles are filtered against `compileToolMatchers(toolSet)` at
- * turn-build time (see `composeTurnTools`); a future `/profile edit <tools>`
+ * turn-build time (see `buildLiveToolCatalog`); a future `/profile edit <tools>`
  * sub-flow can expose explicit tool / glob selection. Takes `state` so we can
  * extend later (e.g. inherit from a current profile in edit mode) without
  * changing the call site.

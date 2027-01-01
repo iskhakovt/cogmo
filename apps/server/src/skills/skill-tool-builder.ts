@@ -1,8 +1,8 @@
 import { ok } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { externalContent } from "../agent/envelope.js";
-import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
-import { reject, ToolRegistry, type ToolRejection, type ToolSpec } from "../agent/tools.js";
+import type { ToolProvider } from "../agent/live-tool-catalog.js";
+import { reject, type ToolRejection, type ToolSpec } from "../agent/tools.js";
 import { logger } from "../logger.js";
 import { truncate } from "../util/string.js";
 import { skillRunErrorClass } from "./invoke/run-result.js";
@@ -202,83 +202,7 @@ export async function buildSkillTools(
   }
 }
 
-/**
- * Compose the per-turn `ToolRegistry`: built-ins win on any name collision
- * with a skill. A skill that happens to share a name with a built-in tool
- * (`web_search`, `delegate_coding`, `register_skill`, etc.) is dropped with a
- * warning instead of silently overwriting the built-in handler — that path
- * would let a skill author ship arbitrary code under a built-in's identity,
- * which the LLM trusts.
- *
- * Returns the new registry. Source registries are not mutated.
- */
-export function mergeBuiltInsAndSkillTools(
-  builtIns: ReadonlyArray<ToolSpec>,
-  skillTools: ReadonlyArray<ToolSpec>,
-): ToolRegistry {
-  const merged = new ToolRegistry();
-  const builtInNames = new Set<string>();
-  for (const spec of builtIns) {
-    merged.register(spec);
-    builtInNames.add(spec.name);
-  }
-  for (const spec of skillTools) {
-    if (builtInNames.has(spec.name)) {
-      log.warn(
-        { skillName: spec.name },
-        "skipping skill — name collides with a built-in tool; built-in wins",
-      );
-      continue;
-    }
-    merged.register(spec);
-  }
-  return merged;
-}
-
-/**
- * Compose the per-turn `ToolRegistry` from all three tool sources (built-ins,
- * skills, MCP) gated by the active profile's tool set.
- *
- * Filtering: each source is filtered through `profileToolMatcher(profile)`
- * before composition. An empty `toolSet` means **no tools** for the turn
- * (matches the schema's "empty array = chat-only profile" semantic). The
- * default seeded org profile uses `["*"]` to opt every tool back in — that
- * preserves the historical "all tools surface" behaviour for users who haven't
- * customised their profile.
- *
- * Collision rule: built-ins win over skills (rug-pull defense — an evolved
- * skill must not silently shadow a trusted built-in). MCP tools carry the
- * `mcp__<server>__<tool>` prefix and structurally cannot collide with either,
- * but the check is in place as defense in depth.
- *
- * Returns a fresh registry — source arrays are never mutated.
- */
-export function composeTurnTools(opts: {
-  builtIns: ReadonlyArray<ToolSpec>;
-  skillTools: ReadonlyArray<ToolSpec>;
-  mcpTools: ReadonlyArray<ToolSpec>;
-  profile: ProfileToolSet;
-}): ToolRegistry {
-  const offered = profileToolMatcher(opts.profile);
-
-  const filteredBuiltIns = opts.builtIns.filter((t) => offered(t.name, "cogmo"));
-  const filteredSkills = opts.skillTools
-    .filter((t) => offered(t.name, "skill"))
-    .map((t) => ({ ...t, source: "skill" as const }));
-  const filteredMcp = opts.mcpTools
-    .filter((t) => offered(t.name, "mcp"))
-    .map((t) => ({ ...t, source: "mcp" as const }));
-
-  const merged = mergeBuiltInsAndSkillTools(filteredBuiltIns, filteredSkills);
-  for (const spec of filteredMcp) {
-    if (merged.get(spec.name)) {
-      log.warn(
-        { mcpToolName: spec.name },
-        "skipping MCP tool — name collides with built-in or skill",
-      );
-      continue;
-    }
-    merged.register(spec);
-  }
-  return merged;
+/** The skill library's live skills as a turn's tools. */
+export function skillTools(runner: SkillRunner): ToolProvider {
+  return { source: "skill", resolveTools: (turn) => buildSkillTools(runner, turn) };
 }
