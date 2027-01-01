@@ -9,11 +9,10 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages, replyDeliveries } from "../../transport/store/schema.js";
-import { DrizzleStageRunStore } from "../pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, messages, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
-import { completeTurn } from "./complete-turn.js";
+import { completeTurn, type TurnCompletionHook } from "./complete-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 
 let db: Database;
@@ -102,7 +101,7 @@ function deps() {
       deliveryStore: new DrizzleTransportStore(),
       relay,
       owedEvents: new DrizzleOwedEventStore(),
-      stageRuns: new DrizzleStageRunStore(),
+      onCompleted: async () => null,
     },
   };
 }
@@ -292,11 +291,51 @@ describe("completeTurn", () => {
     expect(rerun).toEqual({
       kind: "already_completed",
       replyMessageId: first.replyMessageId,
-      stage: null,
+      asker: null,
     });
     // The user row and one reply, and one delivery row.
     expect(await db.select().from(messages)).toHaveLength(2);
     expect(await db.select().from(replyDeliveries)).toHaveLength(1);
+  });
+
+  it("gives the asker the turn in its commit, and reads the verdict back on a re-run", async () => {
+    const conv = await seedConversation(tx);
+    const row = await scheduledInbound(conv);
+    const turnId = await admit(conv, "run-1");
+    const onCompleted = vi
+      .fn<TurnCompletionHook>()
+      .mockImplementationOnce(async (trx) => {
+        expect((await agentStore.getTurn(trx, turnId))?.status).toBe("completed");
+        return { kind: "first" };
+      })
+      .mockResolvedValueOnce({ kind: "read back" });
+    const d = { ...deps().deps, onCompleted };
+
+    const first = (await completeTurn(d, args(conv, turnId, row, [])))._unsafeUnwrap();
+    const rerun = (await completeTurn(d, args(conv, turnId, row, [])))._unsafeUnwrap();
+
+    expect([first.asker, rerun.asker]).toEqual([{ kind: "first" }, { kind: "read back" }]);
+    const turn = { turnId, conversationId: conv.conversationId, batchSource: "scheduled" };
+    expect(onCompleted.mock.calls.map(([, completed]) => completed)).toEqual([
+      { ...turn, commit: { kind: "now", ending: expect.any(Function) } },
+      { ...turn, commit: { kind: "earlier" } },
+    ]);
+  });
+
+  it("completes nothing when the asker's part throws", async () => {
+    const conv = await seedConversation(tx);
+    const row = await scheduledInbound(conv);
+    const turnId = await admit(conv, "run-1");
+    const onCompleted = async () => {
+      throw new Error("connection terminated");
+    };
+
+    await expect(
+      completeTurn({ ...deps().deps, onCompleted }, args(conv, turnId, row, [])),
+    ).rejects.toThrow("connection terminated");
+
+    expect((await tx((trx) => agentStore.getTurn(trx, turnId)))?.status).toBe("open");
+    expect(await db.select().from(messages)).toHaveLength(1);
   });
 
   it("writes nothing for a turn that failed, and says so", async () => {

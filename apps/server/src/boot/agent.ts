@@ -17,6 +17,7 @@ import { createTurnReportActivities } from "../agent/handle-message/report-turn-
 import type { FailTurnAndArmArgs } from "../agent/handle-message/turn-activities.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
 import { createStageActivities } from "../agent/pipeline/create-stage-activities.js";
+import { stageCompletion } from "../agent/pipeline/end-stage-turn.js";
 import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
@@ -226,7 +227,7 @@ export function createAgentFunctions(
       images: { screen: screenImage, normalize: normalizeImage },
       voiceResolver,
       featureServices: createFeatureServices(core, wiring),
-      stageRuns: core.stageRunStore,
+      onCompleted: stageCompletion({ stageRuns: core.stageRunStore }),
       admitTurn: (args) =>
         admitTurn(
           {

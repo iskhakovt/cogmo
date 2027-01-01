@@ -55,6 +55,7 @@ import {
   StageActivityErrorSchema,
   type StageErrorDetail,
   type StageRunFailure,
+  StageTurnEndedSchema,
 } from "./stage-activities.js";
 import { STAGE_ACTIVITY_OPTIONS, STAGE_LOCAL_ACTIVITY_OPTIONS } from "./stage-activity-options.js";
 
@@ -385,12 +386,14 @@ async function openTurn(stage: Stage, waits: number): Promise<StageOpening> {
 
 /** What a persisted reply leaves the stage owing, by what Complete did to the run. */
 function owedAfterReply({ stage }: PersistedTurn): Owed {
-  return match(stage)
+  const ended = StageTurnEndedSchema.safeParse(stage);
+  // The stage's own hook wrote it, so null, a chat turn's, can't be this turn's.
+  if (!ended.success) return { kind: "unreachable", what: "chat_reply" };
+  return match(ended.data)
     .returnType<Owed>()
     .with({ kind: "ended" }, () => ({ kind: "finish" }))
     .with({ kind: "failed" }, () => ({ kind: "notify_failed" }))
     .with({ kind: "run_moved" }, () => ({ kind: "nothing", outcome: "stale" }))
-    .with(null, () => ({ kind: "unreachable", what: "chat_reply" }))
     .exhaustive();
 }
 
