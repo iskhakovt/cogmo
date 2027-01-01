@@ -19,7 +19,7 @@ An adapter does platform IO, and reads and writes conversations through a `Trans
 | `resumeConversation(address, handle, { alias } \| { conversationId })` | Puts the address on an existing conversation of the user's |
 | `emit(sessionId, content, platformTs)` | Stores the message and owes its event. The adapter has normalized it |
 | `closeSession(id)`, `closeActiveSession(address)` | Stops delivery there |
-| `questions.answer(code, handle)` | Hands a tapped button's code to the feature its prefix names (`agent/question.ts`), which checks who answers and which version. Returns the toast and what becomes of the message: it stays, is replaced, or keeps its text and gets a line under it. A code nothing reads is out of date |
+| `questions.answer(code, handle)` | Hands a tapped button's code to the feature its prefix names (`agent/question.ts`), which checks who answers and which version. Returns the toast and what becomes of the message: it stays, is replaced, or keeps its text and gets a line under it. A code nothing reads is out of date. A refused tap leaves the buttons to whoever may answer |
 | `conversations`, `profiles`, `models` | The admin operations behind `/sessions`, `/name`, `/profile`, `/model` |
 
 Also: uploads, Direct's keyed acceptance, and the `boundary`, `coding`, `skills`, `skillDrafts`, `scheduling` and `mcp` namespaces, among others.

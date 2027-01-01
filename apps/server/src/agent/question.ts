@@ -7,13 +7,15 @@
 /** What an answer did, as the channel shows it where the question stands. */
 export interface QuestionOutcome {
   /** Shown to the tapper alone. */
-  toast: string;
-  question: /** Still open, or not the tapper's: the message and its buttons stay. */
+  readonly toast: string;
+  readonly question: Readonly<
+    /** Still open, or not the tapper's: the message and its buttons stay. */
     | { kind: "keep" }
     /** `text` takes the message's place, and the buttons go. */
     | { kind: "replace"; text: string }
     /** The buttons go, the message stays, and `text` follows it. */
-    | { kind: "follow"; text: string };
+    | { kind: "follow"; text: string }
+  >;
 }
 
 /** Answers one of a feature's codes for `userId`; null for a code it can't read. */
