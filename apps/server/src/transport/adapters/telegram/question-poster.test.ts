@@ -1,10 +1,9 @@
 import { GrammyError } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { expectDefined } from "../../../test/assertions.js";
 import { captureLogLines } from "../../../test/telegram/harness.js";
 import type { ChannelAction } from "../../types.js";
 import { TELEGRAM_MAX_MESSAGE_LENGTH } from "./message-limit.js";
-import { postQuestionMessage } from "./question-poster.js";
+import { postQuestionMessage, type SendOptions } from "./question-poster.js";
 
 const ask = (text: string): Extract<ChannelAction, { kind: "post_question" }> => ({
   kind: "post_question",
@@ -43,7 +42,7 @@ describe("postQuestionMessage", () => {
   });
 
   it("posts all of a long question, the buttons under the last message only", async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    const sendMessage = vi.fn().mockResolvedValue({ message_id: 7 });
     const text = `1. ${"x".repeat(9_000)}END`;
 
     await postQuestionMessage({ action: ask(text), sendMessage });
@@ -51,14 +50,44 @@ describe("postQuestionMessage", () => {
     const sent = sendMessage.mock.calls;
     expect(sent.map(([, part]) => part).join("")).toBe(text);
     expect(sent.every(([, part]) => part.length <= TELEGRAM_MAX_MESSAGE_LENGTH)).toBe(true);
-    expect(sent.slice(0, -1).every(([, , opts]) => opts === undefined)).toBe(true);
-    expect(expectDefined(sent.at(-1), "last")[2]).toEqual(KEYBOARD);
+    const reply = { reply_parameters: { message_id: 7 } };
+    expect(sent.map(([, , opts]) => opts)).toEqual([undefined, reply, { ...reply, ...KEYBOARD }]);
+  });
+
+  it("ties each part to its own question when two are posted to one chat at once", async () => {
+    const sent: { id: number; text: string; repliesTo: number | undefined; buttons: boolean }[] =
+      [];
+    const sendMessage = vi.fn(async (_chat: number, text: string, opts?: SendOptions) => {
+      const id = sent.length + 1;
+      sent.push({
+        id,
+        text,
+        repliesTo: opts?.reply_parameters?.message_id,
+        buttons: opts?.reply_markup !== undefined,
+      });
+      if (opts?.reply_markup !== undefined && id === 4) throw new Error("network");
+      return { message_id: id };
+    });
+
+    const posts = await Promise.all(
+      ["one", "two"].map((name) =>
+        postQuestionMessage({ action: ask(`${name}\n${"x".repeat(4_090)}\nGo?`), sendMessage }),
+      ),
+    );
+
+    expect(posts).toEqual(["posted", "post_failed"]);
+    expect(sent.map(({ text, repliesTo, buttons }) => [text[0], repliesTo, buttons])).toEqual([
+      ["o", undefined, false],
+      ["t", undefined, false],
+      ["G", 1, true],
+      ["G", 2, true],
+    ]);
   });
 
   it("offers no button when a part of the text wasn't sent", async () => {
     const sendMessage = vi
       .fn()
-      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ message_id: 7 })
       .mockRejectedValueOnce(new Error("network"));
     expect(await postQuestionMessage({ action: ask("x".repeat(9_000)), sendMessage })).toBe(
       "post_failed",
