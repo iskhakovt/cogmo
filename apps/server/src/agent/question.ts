@@ -38,6 +38,13 @@ export interface QuestionOutcome {
 /** Answers one of a feature's codes for `userId`; null for a code it can't read. */
 export type AnswerQuestion = (code: string, userId: string) => Promise<QuestionOutcome | null>;
 
+/**
+ * Where a feature's answers come from. A `chat` shows its message to whoever
+ * it was posted to. A `page` answers only what it lists, in a conversation
+ * `findPageConversation` finds.
+ */
+export type AnsweredFrom = "chat" | "page";
+
 /** Who reads a code, by its prefix up to the first colon. */
 export type QuestionAnswerers = ReadonlyMap<string, AnswerQuestion>;
 

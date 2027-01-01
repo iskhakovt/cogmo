@@ -8,9 +8,10 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { expectDefined } from "../../test/assertions.js";
-import { NOT_AUTHORIZED } from "../question.js";
+import { mockAgentStore } from "../../test/factories.js";
+import { type AnsweredFrom, NOT_AUTHORIZED } from "../question.js";
 import { activationRequest } from "./activation-request.js";
-import { pipelineQuestions } from "./pipeline-questions.js";
+import { activationQuestions, gateQuestions } from "./pipeline-questions.js";
 import type {
   PipelineRunRow,
   PipelineRunStatus,
@@ -51,17 +52,30 @@ function loaded(overrides: Partial<PipelineRunRow> = {}): PipelineRunWithDefinit
   };
 }
 
-function setup(found: PipelineRunWithDefinition | undefined = loaded()) {
+function setup(
+  found: PipelineRunWithDefinition = loaded(),
+  { answeredFrom, isPrivate }: { answeredFrom: AnsweredFrom; isPrivate: boolean } = {
+    answeredFrom: "chat",
+    isPrivate: false,
+  },
+) {
   const runStore = mock<PipelineRunStore>();
   runStore.getRunWithDefinition.mockResolvedValue(found);
   const store = mock<PipelineStore>();
   const send = vi.fn().mockResolvedValue(undefined);
-  const questions = pipelineQuestions({
-    runInTx: fakeRunInTx,
-    publisher: { send },
-    runStore,
-    store,
+  const agentStore = mockAgentStore({
+    getConversation: vi.fn().mockResolvedValue({ userId: OWNER_ID, isPrivate }),
   });
+  const questions = new Map([
+    ...gateQuestions({
+      runInTx: fakeRunInTx,
+      publisher: { send },
+      runStore,
+      agentStore,
+      answeredFrom,
+    }),
+    ...activationQuestions({ runInTx: fakeRunInTx, store }),
+  ]);
   const answer = (code: string, userId: string) =>
     expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId);
   return { answer, send, store, runStore };
@@ -189,6 +203,21 @@ describe("a gate's buttons", () => {
     expect(NOT_AUTHORIZED.question).toEqual({ kind: "keep" });
     expect(send).not.toHaveBeenCalled();
   });
+
+  it.each([APPROVE_WHOLE, CANCEL])(
+    "takes %s from the run's page only where the page lists it",
+    async (code) => {
+      const shared = setup(loaded(), { answeredFrom: "page", isPrivate: false });
+      expect(await shared.answer(code, OWNER_ID)).toEqual(NOT_AUTHORIZED);
+      expect(shared.send).not.toHaveBeenCalled();
+
+      const own = setup(loaded(), { answeredFrom: "page", isPrivate: true });
+      expect(await own.answer(code, OTHER_ID)).toEqual(NOT_AUTHORIZED);
+      expect(own.send).not.toHaveBeenCalled();
+      await own.answer(code, OWNER_ID);
+      expect(own.send).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("says that a run is gone", async () => {
     const { answer, runStore } = setup();

@@ -10,7 +10,7 @@ import type { CompactConversationResult } from "../agent/conversation/compact-co
 import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
 import { waitingGates } from "../agent/pipeline/gate-question.js";
-import { pipelineQuestions } from "../agent/pipeline/pipeline-questions.js";
+import { activationQuestions, gateQuestions } from "../agent/pipeline/pipeline-questions.js";
 import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import { draftQuestion } from "../skills/draft/draft-question.js";
@@ -68,6 +68,19 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
   // Queues each Direct client's feed appends, whichever Transport writes them.
   const directAppendQueue = new DirectAppendQueue();
 
+  const planDeps = {
+    runInTx: core.runInTx,
+    codingStore: core.codingStore,
+    agentStore: core.agentStore,
+    owedEvents: core.owedEventStore,
+    relay: wiring.owedRelay,
+  };
+  const gateDeps = {
+    runInTx: core.runInTx,
+    publisher: wiring.publisher,
+    runStore: core.pipelineRunStore,
+    agentStore: core.agentStore,
+  };
   // What every channel's Transport and the web UI's share.
   const transportDeps = {
     defaultUserId: core.user.id,
@@ -85,13 +98,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
     questions: new Map([
-      ...planQuestions({
-        runInTx: core.runInTx,
-        codingStore: core.codingStore,
-        agentStore: core.agentStore,
-        owedEvents: core.owedEventStore,
-        relay: wiring.owedRelay,
-      }),
+      ...planQuestions({ ...planDeps, answeredFrom: "chat" }),
       ...draftQuestion({
         runInTx: core.runInTx,
         draftStore: core.skillDraftStore,
@@ -99,12 +106,8 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         owedEvents: core.owedEventStore,
         relay: wiring.owedRelay,
       }),
-      ...pipelineQuestions({
-        runInTx: core.runInTx,
-        publisher: wiring.publisher,
-        runStore: core.pipelineRunStore,
-        store: core.pipelineStore,
-      }),
+      ...gateQuestions({ ...gateDeps, answeredFrom: "chat" }),
+      ...activationQuestions({ runInTx: core.runInTx, store: core.pipelineStore }),
     ]),
     publisher: wiring.publisher,
     owedEvents: core.owedEventStore,
@@ -147,11 +150,15 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         channelId: webChannel.id,
         // Tabs watch the whole conversation, not just turns they sent.
         sessionReceive: "all",
-        // The chat page lists what waits for an answer.
+        // The chat page lists what waits for an answer, and answers nothing else.
         waitingQuestions: [
           waitingPlans({ codingStore: core.codingStore }),
           waitingGates({ runStore: core.pipelineRunStore }),
         ],
+        questions: new Map([
+          ...planQuestions({ ...planDeps, answeredFrom: "page" }),
+          ...gateQuestions({ ...gateDeps, answeredFrom: "page" }),
+        ]),
       })
     : null;
 
