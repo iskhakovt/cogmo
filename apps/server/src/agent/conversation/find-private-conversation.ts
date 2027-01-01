@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { Transaction } from "../../db/index.js";
 import type { ConversationStore } from "../store/conversations.js";
 
-type Conversation = NonNullable<Awaited<ReturnType<ConversationStore["getConversation"]>>>;
+export type Conversation = NonNullable<Awaited<ReturnType<ConversationStore["getConversation"]>>>;
 
 export type PrivateConversationError =
   { code: "conversation_not_found" } | { code: "access_denied"; reason: string };

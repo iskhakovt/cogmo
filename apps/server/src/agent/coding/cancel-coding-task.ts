@@ -31,13 +31,16 @@ export async function cancelCodingTask(
   return deps.runInTx((tx) => cancelTask(tx, deps.codingStore, args));
 }
 
-/** Once approved, a plan's task is no longer its question's to end. */
 export type DeclinePlanError =
-  CancelCodingTaskError | TaskOwnerError | { kind: "already_approved" };
+  | CancelCodingTaskError
+  | TaskOwnerError
+  | { kind: "already_approved" }
+  /** The plan isn't asked about yet. */
+  | { kind: "not_waiting"; status: CodingTaskStatus };
 
 /**
- * The owner ends a task by its plan's Revise or Cancel, while the plan isn't
- * approved: another chat can still show the buttons after that.
+ * The owner ends a task by its plan's Revise or Cancel, while the plan waits
+ * for their answer: another chat can still show the buttons after that.
  */
 export async function declinePlan(
   deps: TaskOwnerStores & CancelCodingTaskDeps,
@@ -46,10 +49,13 @@ export async function declinePlan(
   return deps.runInTx(async (tx) => {
     const owner = await checkTaskOwner(tx, deps, args);
     if (owner.isErr()) return err(owner.error);
-    // An approval that commits after this read fails the cancel's write, and the transaction runs again.
+    // A change that commits after this read fails the cancel's write, and the transaction runs again.
     const task = await deps.codingStore.getTask(tx, args.taskId);
-    if (task && task.planApprovedAt !== null && !isTerminalCodingTaskStatus(task.status)) {
-      return err({ kind: "already_approved" });
+    if (task && !isTerminalCodingTaskStatus(task.status)) {
+      if (task.planApprovedAt !== null) return err({ kind: "already_approved" });
+      if (task.status !== "awaiting_approval") {
+        return err({ kind: "not_waiting", status: task.status });
+      }
     }
     return cancelTask(tx, deps.codingStore, args);
   });

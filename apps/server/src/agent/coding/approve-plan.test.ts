@@ -1,11 +1,14 @@
+import { sql } from "drizzle-orm";
+import type { Result } from "neverthrow";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import type { AnsweredFrom } from "../question.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { approvePlan } from "./approve-plan.js";
-import { declinePlan } from "./cancel-coding-task.js";
+import { type ApprovePlanError, approvePlan } from "./approve-plan.js";
+import { type DeclinePlanError, declinePlan } from "./cancel-coding-task.js";
 import { type CodingTriggerSource, DrizzleCodingStore } from "./store/index.js";
 
 let db: Database;
@@ -49,7 +52,19 @@ afterAll(async () => {
   await close();
 });
 
-const deps = () => ({ runInTx: tx, codingStore, agentStore, owedEvents, relay: { wake } });
+const deps = (answeredFrom: AnsweredFrom = "chat") => ({
+  runInTx: tx,
+  codingStore,
+  agentStore,
+  owedEvents,
+  relay: { wake },
+  answeredFrom,
+});
+
+/** A conversation of the owner's that others can speak in. */
+async function shareConversation(): Promise<void> {
+  await db.execute(sql`UPDATE conversations SET is_private = false WHERE id = ${conversationId}`);
+}
 
 /** A task whose plan is written and, unless `parked` is false, waits for its approval. */
 async function plannedTask({
@@ -172,7 +187,7 @@ describe("approvePlan", () => {
     const early = await approvePlan(deps(), { taskId, userId: owner });
     expect(early._unsafeUnwrapErr()).toEqual({ kind: "not_pending", status: "planning" });
 
-    expectOk(await declinePlan(deps(), { taskId, userId: owner, reason: "user_cancelled" }));
+    await tx((trx) => codingStore.cancelTaskIfActive(trx, taskId, "user_cancelled"));
     const late = await approvePlan(deps(), { taskId, userId: owner });
     expect(late._unsafeUnwrapErr()).toEqual({ kind: "not_pending", status: "cancelled" });
     expect(await owed()).toEqual([]);
@@ -201,6 +216,18 @@ describe("declinePlan", () => {
     expect(await taskRow(taskId)).toMatchObject({ status: "cancelled", failureReason: reason });
   });
 
+  it.each(["chat", "page"] as const)(
+    "ends no task before its plan waits for an answer, from the %s",
+    async (from) => {
+      const taskId = await plannedTask({ triggerSource: "user", parked: false });
+      for (const reason of ["user_requested_revisions", "user_cancelled"] as const) {
+        const early = await declinePlan(deps(from), { taskId, userId: owner, reason });
+        expect(early._unsafeUnwrapErr()).toEqual({ kind: "not_waiting", status: "planning" });
+      }
+      expect((await taskRow(taskId)).status).toBe("planning");
+    },
+  );
+
   it("leaves a task whose plan is approved to run", async () => {
     const taskId = await plannedTask({ triggerSource: "user", parked: true });
     expectOk(await approvePlan(deps(), { taskId, userId: owner }));
@@ -209,5 +236,42 @@ describe("declinePlan", () => {
 
     expect(late._unsafeUnwrapErr()).toEqual({ kind: "already_approved" });
     expect((await taskRow(taskId)).status).toBe("awaiting_approval");
+  });
+});
+
+describe("an answer from a conversation's page", () => {
+  const APPROVE = "approve" as const;
+  const DECLINES = ["user_requested_revisions", "user_cancelled"] as const;
+  const answers = [APPROVE, ...DECLINES] as const;
+  const answer = (
+    from: AnsweredFrom,
+    taskId: string,
+    how: (typeof answers)[number],
+  ): Promise<Result<void, ApprovePlanError | DeclinePlanError>> =>
+    how === APPROVE
+      ? approvePlan(deps(from), { taskId, userId: owner })
+      : declinePlan(deps(from), { taskId, userId: owner, reason: how });
+
+  it.each(answers)(
+    "is refused where the page lists nothing, and changes nothing: %s",
+    async (how) => {
+      const taskId = await plannedTask({ triggerSource: "user", parked: true });
+      await shareConversation();
+
+      expect((await answer("page", taskId, how))._unsafeUnwrapErr()).toEqual({ kind: "not_owner" });
+
+      expect(await taskRow(taskId)).toMatchObject({
+        status: "awaiting_approval",
+        planApprovedAt: null,
+      });
+      expect(await owed()).toEqual([]);
+      // The chat the plan was posted to still takes the owner's answer.
+      expectOk(await answer("chat", taskId, how));
+    },
+  );
+
+  it.each(answers)("is taken in the owner's private conversation: %s", async (how) => {
+    const taskId = await plannedTask({ triggerSource: "user", parked: true });
+    expectOk(await answer("page", taskId, how));
   });
 });

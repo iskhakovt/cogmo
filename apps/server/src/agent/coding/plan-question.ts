@@ -4,6 +4,7 @@ import {
   type Question,
   type QuestionAnswerers,
   type QuestionOutcome,
+  type WaitingQuestions,
 } from "../question.js";
 import { type ApprovePlanDeps, type ApprovePlanError, approvePlan } from "./approve-plan.js";
 import {
@@ -12,6 +13,7 @@ import {
   declinePlan,
 } from "./cancel-coding-task.js";
 import { parsePlanCallback, planQuestion } from "./plan-keyboard.js";
+import type { CodingStore, CodingTaskRow } from "./store/index.js";
 import { checkTaskOwner } from "./task-owner.js";
 
 export type PlanQuestionDeps = ApprovePlanDeps & CancelCodingTaskDeps;
@@ -23,6 +25,22 @@ export function planQuestions(deps: PlanQuestionDeps): QuestionAnswerers {
     ["plan2", answer],
     ["plan", answer],
   ]);
+}
+
+/** The plans of a conversation's tasks that wait for approval, newest first. */
+export function waitingPlans(deps: {
+  codingStore: Pick<CodingStore, "listTasksForConversation">;
+}): WaitingQuestions {
+  return async (tx, conversationId) =>
+    (await deps.codingStore.listTasksForConversation(tx, conversationId)).flatMap((task) => {
+      const plan = waitingPlan(task);
+      return plan === null ? [] : [planQuestion({ taskId: task.id, goal: task.goal }, plan)];
+    });
+}
+
+/** The task's plan while it waits for the owner; null before and after. */
+function waitingPlan(task: CodingTaskRow): string | null {
+  return task.status === "awaiting_approval" && task.planApprovedAt === null ? task.plan : null;
 }
 
 /** What the message of a `plan:` button held of a plan; of a longer one it showed the end. */
@@ -86,9 +104,9 @@ function cutPlan(
   return deps.runInTx(async (tx) => {
     if ((await checkTaskOwner(tx, deps, { taskId, userId })).isErr()) return null;
     const task = await deps.codingStore.getTask(tx, taskId);
-    const waits = task?.status === "awaiting_approval" && task.planApprovedAt === null;
-    if (!waits || task.plan === null || task.plan.length <= CUT_ABOVE) return null;
-    return planQuestion({ taskId, goal: task.goal }, task.plan);
+    const plan = task ? waitingPlan(task) : null;
+    if (!task || plan === null || plan.length <= CUT_ABOVE) return null;
+    return planQuestion({ taskId, goal: task.goal }, plan);
   });
 }
 
@@ -102,6 +120,9 @@ function refused(taskId: string, error: ApprovePlanError | DeclinePlanError): Qu
     )
     .with({ kind: "not_pending" }, ({ status }) =>
       replacedBy(`This plan can't be approved (status: ${status}).`),
+    )
+    .with({ kind: "not_waiting" }, ({ status }) =>
+      replacedBy(`This plan isn't waiting for an answer (status: ${status}).`),
     )
     .with({ kind: "already_terminal" }, ({ status }) =>
       replacedBy(`Task already finished (status: ${status}).`),

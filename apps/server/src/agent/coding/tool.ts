@@ -75,8 +75,9 @@ export const delegateCodingTool: ToolSpec = defineTool({
         status: result.status,
         nextStep:
           "Task submitted. The plan will post as a separate message with Approve / Revise / Cancel " +
-          "buttons. Acknowledge the submission to the user and stop — don't speculate about plan " +
-          "content.",
+          "buttons. In a private conversation it waits on the conversation's page in the web UI too, " +
+          "the place to answer it where a chat can't show buttons. Acknowledge the submission to the user and stop — don't " +
+          "speculate about plan content.",
       }),
     );
   },

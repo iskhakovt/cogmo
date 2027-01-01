@@ -11,7 +11,8 @@ import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockAgentStore } from "../../test/factories.js";
 import { NOT_AUTHORIZED } from "../question.js";
-import { planQuestions } from "./plan-question.js";
+import { planQuestion } from "./plan-keyboard.js";
+import { planQuestions, waitingPlans } from "./plan-question.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
 
 const fakeRunInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
@@ -53,6 +54,7 @@ function answer(code: string, userId: string) {
       getConversation: vi.fn().mockResolvedValue({ id: "conv-1", userId: OWNER }),
     }),
     owedEvents,
+    answeredFrom: "chat",
     relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
   });
   return expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId);
@@ -203,5 +205,22 @@ describe("a plan's buttons", () => {
 
   it("can't read a malformed code", async () => {
     expect(await answer(`plan2:${TASK_ID}:merge`, OWNER)).toBeNull();
+  });
+});
+
+describe("waitingPlans", () => {
+  it("asks about each plan that waits for the owner, whole, and about no other task's", async () => {
+    const long = "x".repeat(9_000);
+    store.listTasksForConversation.mockResolvedValue([
+      parked(long),
+      { ...parked("approved"), planApprovedAt: new Date() },
+      { ...parked("cancelled"), status: "cancelled" },
+      mock<CodingTaskRow>({ id: TASK_ID, status: "planning", plan: null, planApprovedAt: null }),
+    ]);
+
+    const asked = await waitingPlans({ codingStore: store })({ __mockTx: true } as never, "conv-1");
+
+    expect(asked).toEqual([planQuestion({ taskId: TASK_ID, goal: "Fix foo" }, long)]);
+    expect(store.listTasksForConversation).toHaveBeenCalledWith(expect.anything(), "conv-1");
   });
 });

@@ -445,6 +445,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     // ── Step 3: the conversation's owner presses Approve ────────────────
     const answer = planQuestions({
       runInTx: tx,
+      answeredFrom: "chat",
       codingStore: store,
       agentStore: mockAgentStore({
         getConversation: vi.fn().mockResolvedValue({ id: conversationId, userId: ownerUserId }),
@@ -575,6 +576,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
 
     const answer = planQuestions({
       runInTx: tx,
+      answeredFrom: "chat",
       codingStore: store,
       agentStore: mockAgentStore({
         getConversation: vi.fn().mockResolvedValue({ id: conversationId, userId: "owner" }),

@@ -14,6 +14,7 @@ import type {
   ObserverPhase,
 } from "../agent/evolution/event-schema.js";
 import type { MemoryTrust } from "../agent/evolution/memory-extraction-schema.js";
+import type { Question, QuestionOutcome } from "../agent/question.js";
 import type { AutoRecallMode } from "../agent/recall-gate.js";
 import type { ScheduledTaskSummary } from "../agent/scheduling/scheduling-service.js";
 import type {
@@ -108,6 +109,8 @@ assertParity<Mutual<RepoCloneAndAddInput, C.RepoCloneAndAddInput>>();
 assertParity<Mutual<CurrentConversation, C.CurrentConversation>>();
 assertParity<Mutual<ConversationStatusSummary, C.ConversationStatusSummary>>();
 assertParity<Mutual<SkillListEntry, C.SkillListEntry>>();
+assertParity<Mutual<Question, C.Question>>();
+assertParity<Mutual<QuestionOutcome, C.QuestionOutcome>>();
 assertParity<Mutual<ScheduledTaskAdminEntry, C.ScheduledTaskAdminEntry>>();
 assertParity<Mutual<EvolutionEventEntry, C.EvolutionEventEntry>>();
 assertParity<Mutual<TriggerReflectionOutcome, C.TriggerReflectionOutcome>>();

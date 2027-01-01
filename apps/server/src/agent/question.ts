@@ -1,3 +1,5 @@
+import type { Transaction } from "../db/index.js";
+
 /**
  * A question to the owner, and how a tap on its button is answered
  * (design/boundaries.md → step J). The feature that asks writes the words and
@@ -36,8 +38,25 @@ export interface QuestionOutcome {
 /** Answers one of a feature's codes for `userId`; null for a code it can't read. */
 export type AnswerQuestion = (code: string, userId: string) => Promise<QuestionOutcome | null>;
 
+/**
+ * Where a feature's answers come from. A `chat` shows its message to whoever
+ * it was posted to. A `page` answers only what it lists, in a conversation
+ * `findPageConversation` finds.
+ */
+export type AnsweredFrom = "chat" | "page";
+
 /** Who reads a code, by its prefix up to the first colon. */
 export type QuestionAnswerers = ReadonlyMap<string, AnswerQuestion>;
+
+/**
+ * What a feature still waits for an answer to in a conversation, read from the
+ * rows that wait, as it would ask it now. The caller has checked whose
+ * conversation it is.
+ */
+export type WaitingQuestions = (
+  tx: Transaction,
+  conversationId: string,
+) => Promise<readonly Question[]>;
 
 /** Someone without the right to answer: the buttons stay for whoever has it. */
 export const NOT_AUTHORIZED: QuestionOutcome = {

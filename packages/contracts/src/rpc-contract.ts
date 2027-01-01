@@ -11,6 +11,8 @@ import type {
 import type {
   EvolutionEventEntry,
   McpServerSummary,
+  Question,
+  QuestionOutcome,
   RepoSummary,
   SkillListEntry,
 } from "./transport.js";
@@ -21,8 +23,8 @@ import { TransportErrorSchema } from "./transport-error-schema.js";
  * (`apps/server/src/web/rpc/router.ts`) and the SPA derives a fully-typed client
  * from it (`apps/web/src/orpc.ts`) — no hand-authored client.
  *
- * Read surface only for now: the `list`/`get` reads the screens render.
- * Mutations append here (and in the server implementation + screens) as their
+ * The `list`/`get` reads the screens render, and the answer to a question.
+ * Other mutations append here (and in the server implementation + screens) as their
  * editing UIs land. Outputs reuse the shared DTOs via the type-only `type<T>()`
  * schema — the success value of each Transport `Result`; `Result` errors surface
  * as the single generic `TRANSPORT_ERROR` carrying the `TransportError` union.
@@ -35,6 +37,13 @@ export const webContract = {
     getMessages: base
       .input(z.object({ conversationId: z.string() }))
       .output(type<readonly ChatHistoryMessage[]>()),
+  },
+  questions: {
+    waiting: base
+      .input(z.object({ conversationId: z.string() }))
+      .output(type<readonly Question[]>()),
+    // What the answer did, a refusal included; no Result.
+    answer: oc.input(z.object({ code: z.string() })).output(type<QuestionOutcome>()),
   },
   profiles: {
     list: base.output(type<readonly Profile[]>()),

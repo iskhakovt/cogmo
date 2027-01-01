@@ -48,10 +48,14 @@ The turn reaches the Web UI only through the `DeliveryRouter`.
 
 ## Admin path
 
-The RPC router serves reads from ten `Transport` namespaces to a signed-in session (`conversations, profiles, profileClasses, compartments, models, repos, skills, scheduling, mcp, evolution`) through **oRPC**: typed RPC, framework-agnostic over `node:http`. `models.list`, `repos.list` and `mcp.toolBudget` are about the whole install and resolve no user; the rest do. No procedure changes anything yet: editing, live panels and an OpenAPI surface aren't built (`todo.md`).
+The RPC router serves reads from eleven `Transport` namespaces to a signed-in session (`conversations, questions, profiles, profileClasses, compartments, models, repos, skills, scheduling, mcp, evolution`) through **oRPC**: typed RPC, framework-agnostic over `node:http`. `models.list`, `repos.list` and `mcp.toolBudget` are about the whole install and resolve no user; the rest do. Only `questions.answer` changes anything ([below](#what-waits-for-an-answer)): editing, live panels and an OpenAPI surface aren't built (`todo.md`).
 
 - The API is **contract-first**: `webContract` (in `packages/contracts`) is the single source of truth — the server `implement`s it, the SPA derives a fully-typed client from it (no hand-authoring). Procedures are thin wrappers: resolve the authenticated `platformUserHandle` **server-side from the session cookie** (never the request body), call the matching `Transport` method, and on a `Result` error throw the single generic `TRANSPORT_ERROR` carrying the `TransportError` code-discriminated union (with structured fields like `profileRefs`, `limit`/`current`) as `data`; the SPA prints the code and the fields. No business logic in the layer.
 - **Live admin panels** `[proposed]` (coding-task log tails, status ticks, the evolution feed): oRPC's SSE event-iterator with its Client Retry Plugin for reconnect, one typed mechanism for both request/response and streaming, apart from the chat path above.
+
+## What waits for an answer `[confirmed]`
+
+A conversation's page lists the questions waiting in it, above the composer: each one whole, scrolled if it is long, over its buttons. `questions.waiting` reads them from the rows that wait, so nothing is stored for the browser and a question outlives a restart; it reads the signed-in owner's private conversations only, as history does. A press sends the button's code to `questions.answer`, the same call a Telegram tap makes ([transport/adapters.md](transport/adapters.md)), so the feature that asked checks who answers and for which version. What the page lists and what it may answer go by one condition, `findPageConversation`, which the answer checks in the transaction that records it; a question the page doesn't list can't be answered from it. The page asks again every ten seconds, which also drops a question answered elsewhere; one decided here goes at once. Coding plans are listed; the other questions aren't yet (`todo.md`).
 
 ## Auth and bind
 
@@ -108,10 +112,10 @@ One keyboard-first app shell (slim left section-nav + content pane) with a cmdk 
 
 | Section | Built | `[proposed]` |
 |-|-|-|
-| **CHAT** | Center stream, one conversation per tab; `/chat` opens the first one | The list of conversations, and a collapsible right inspector (context-window meter + editable core-memory blocks) |
+| **CHAT** | Center stream, one conversation per tab, with what waits for an answer under it; `/chat` opens the first one | The list of conversations, and a collapsible right inspector (context-window meter + editable core-memory blocks) |
 | **MEMORY** | A stub | Hindsight compartment browser, semantic search, trust-tag filters, core-memory blocks, as dense keyboard-navigable rows + a detail drawer, not a card wall |
 | **AGENT** | Profiles, models, MCP servers and skills, read-only | Editing: profiles (base prompt / model / toolset / memory scope / voice / streaming), models and providers, MCP servers (add -> approve-server -> approve/reject-tool), skills (enable / approve deploys / view code) |
-| **SYSTEM** | Scheduled tasks and the evolution audit, read-only | Coding tasks (plan approval + worktree/PR status + live log tail), the audit's diff, status |
+| **SYSTEM** | Scheduled tasks and the evolution audit, read-only | Coding tasks (worktree/PR status + live log tail), the audit's diff, status |
 
 Setup is a CLI wizard, re-runnable and with a non-interactive mode ([setup.md](setup.md)); there is no web onboarding wizard. Every admin panel renders the `Result` error variant as an explicit inline error row.
 
