@@ -6,7 +6,7 @@
 import * as p from "@clack/prompts";
 import { seedChannelRules } from "../seed.js";
 import { validateTelegramToken } from "../validate.js";
-import { cancelGuard, storeSecret, type WizardDeps } from "./step.js";
+import { cancelGuard, type WizardDeps } from "./step.js";
 
 export async function stepConfigureTelegram(
   deps: WizardDeps,
@@ -27,7 +27,6 @@ export async function stepConfigureTelegram(
       await seedChannelRules(deps.runInTx, deps.agentStore, "telegram");
       return {};
     }
-    await deps.runInTx((tx) => deps.transportStore.removeChannel(tx, existing.id));
   } else {
     const add = await p.confirm({ message: "Add a Telegram channel? (optional)" });
     if (!cancelGuard(add)) return {};
@@ -60,30 +59,6 @@ export async function stepConfigureTelegram(
   s.stop(`Connected as @${result.meta?.botUsername}`);
   const botUsername = result.meta?.botUsername;
 
-  // Store bot token as an encrypted secret, reference by name in channel credentials.
-  // The adapter resolves the secret at startup via the secrets store.
-  const tokenSecretName = "telegram_bot_token";
-  await storeSecret(
-    deps,
-    {
-      name: tokenSecretName,
-      plaintext: token,
-      description: `Telegram bot token (@${result.meta?.botUsername})`,
-    },
-    true,
-  );
-
-  const { id: channelId } = await deps.runInTx((tx) =>
-    deps.transportStore.createChannel(tx, {
-      type: "telegram",
-      credentials: { tokenSecretName },
-      identityMode: "mapped",
-    }),
-  );
-
-  // Seed default channel-scoped steering rules (idempotent)
-  await seedChannelRules(deps.runInTx, deps.agentStore, "telegram");
-
   // Allowlist
   p.note(
     "Message @userinfobot on Telegram — it replies with your numeric ID",
@@ -109,15 +84,34 @@ export async function stepConfigureTelegram(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  for (const telegramUserId of userIds) {
-    await deps.runInTx((tx) =>
-      deps.transportStore.createIdentity(tx, {
+  // One transaction after the last prompt: a channel being reconfigured keeps its
+  // token, accounts and sessions unless its replacement is complete. The
+  // channel names the token's secret, which the adapter reads at startup.
+  const tokenSecretName = "telegram_bot_token";
+  await deps.runInTx(async (tx) => {
+    if (existing) await deps.transportStore.removeChannel(tx, existing.id);
+    await deps.secretsStore.putSecret(tx, {
+      name: tokenSecretName,
+      plaintext: token,
+      description: `Telegram bot token (@${botUsername})`,
+    });
+    await deps.secretsStore.markValidated(tx, tokenSecretName);
+    const { id: channelId } = await deps.transportStore.createChannel(tx, {
+      type: "telegram",
+      credentials: { tokenSecretName },
+      identityMode: "mapped",
+    });
+    for (const telegramUserId of userIds) {
+      await deps.transportStore.createIdentity(tx, {
         userId,
         channelId,
         platformHandle: telegramUserId,
-      }),
-    );
-  }
+      });
+    }
+  });
+
+  // Seed default channel-scoped steering rules (idempotent)
+  await seedChannelRules(deps.runInTx, deps.agentStore, "telegram");
 
   p.log.success(
     `Telegram channel created with ${userIds.length} allowed user${userIds.length === 1 ? "" : "s"}.`,
