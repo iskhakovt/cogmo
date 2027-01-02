@@ -193,7 +193,7 @@ function EvolutionDetail({ event }: { event: EvolutionEventEntry }) {
           <>
             <Field label="drained" value={drained.drained} />
             <Field label="withheld" value={drained.withheld} />
-            <Field label="deferred to a first-party fire" value={drained.deferredToFirstParty} />
+            <Field label="deferred to a later fire" value={drained.deferredToFirstParty} />
             <Field label="classification failed, still pending" value={drained.unclassified} />
             <NetworkField byNetwork={drained.byNetwork} />
           </>

@@ -588,7 +588,7 @@ describe("handleLearned detail rendering", () => {
       "  held: 2 turn(s); a user's memory rule binds a profile that can't see it",
     );
     expect(reply).toContain("Pending drained: 0");
-    expect(reply).toContain("  deferred to a first-party fire: 3");
+    expect(reply).toContain("  deferred to a later fire: 3");
   });
 
   it("surfaces skipped counters when non-zero", async () => {

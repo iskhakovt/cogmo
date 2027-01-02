@@ -1355,15 +1355,8 @@ describe("runObserver rules", () => {
       provider: routedProvider(),
       store: {
         getProfile: thirdPartyProfile(),
-        getPendingMemories: vi.fn(async (_tx, _userId, _limit, filter) =>
-          rows.filter(
-            (r) =>
-              (filter?.stagedBy === undefined || r.profileId === filter.stagedBy) &&
-              (filter?.ids === undefined || filter.ids.includes(r.id)),
-          ),
-        ),
-        countPendingMemories: vi.fn(async (_tx, _userId, filter) =>
-          filter?.stagedBy === undefined ? 2 : 1,
+        getPendingMemories: vi.fn(async (_tx, _userId, ids) =>
+          rows.filter((r) => ids === undefined || ids.includes(r.id)),
         ),
       },
     });

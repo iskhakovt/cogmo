@@ -163,55 +163,6 @@ describe("DrizzlePendingMemoryStore", () => {
       expect(rows[0]?.profileId).toBeNull();
     });
 
-    it("getPendingMemories filters before its limit, so excluded rows never fill a batch", async () => {
-      const userId = await seedUser(tx);
-      const mk = (name: string) =>
-        tx((trx) =>
-          profileStore
-            .createProfile(trx, { userId, name, basePrompt: "p", model: "m", toolSet: [] })
-            .then(expectOk),
-        );
-      const own = await mk("third-party");
-      const other = await mk("main");
-      for (let i = 0; i < 101; i++) {
-        await tx((trx) =>
-          store.stagePendingMemory(trx, {
-            userId,
-            profileId: other.id,
-            origin: { kind: "unclassed" },
-            content: `first-party fact ${i}`,
-            source: "live_retain",
-          }),
-        );
-      }
-      await tx((trx) =>
-        store.stagePendingMemory(trx, {
-          userId,
-          profileId: own.id,
-          origin: { kind: "unclassed" },
-          content: "staged by the third-party profile",
-          source: "live_retain",
-        }),
-      );
-      const filter = { stagedBy: own.id };
-
-      const batch = await tx((trx) => store.getPendingMemories(trx, userId, 100, filter));
-      const unfiltered = await tx((trx) => store.getPendingMemories(trx, userId, 100));
-
-      expect(batch.map((r) => r.content)).toEqual(["staged by the third-party profile"]);
-      expect(unfiltered.map((r) => r.profileId)).not.toContain(own.id);
-      expect(await tx((trx) => store.countPendingMemories(trx, userId))).toBe(102);
-      expect(await tx((trx) => store.countPendingMemories(trx, userId, filter))).toBe(1);
-      expect(
-        await tx((trx) => store.countPendingMemories(trx, userId, { sources: ["migration"] })),
-      ).toBe(0);
-      const [first] = unfiltered;
-      const byId = await tx((trx) =>
-        store.getPendingMemories(trx, userId, undefined, { ids: [expectDefined(first, "row").id] }),
-      );
-      expect(byId).toHaveLength(1);
-    });
-
     it("getPendingMemories surfaces an org staging profile", async () => {
       const userId = await seedUser(tx);
       const org = await tx((trx) =>
@@ -283,30 +234,6 @@ describe("DrizzlePendingMemoryStore", () => {
 
       const rows = await tx((trx) => store.getPendingMemories(trx, userId));
       expect(rows.map((r) => r.id)).toEqual([first, second]);
-    });
-
-    it("respects the limit parameter and returns the oldest rows first", async () => {
-      const userId = await seedUser(tx);
-
-      for (let i = 0; i < 5; i++) {
-        await tx((trx) =>
-          store.stagePendingMemory(trx, {
-            userId,
-            profileId: null,
-            origin: { kind: "unclassed" },
-            content: `fact ${i}`,
-            source: "live_retain",
-          }),
-        );
-        await new Promise((r) => setTimeout(r, 2));
-      }
-
-      const limited = await tx((trx) => store.getPendingMemories(trx, userId, 2));
-      expect(limited).toHaveLength(2);
-      expect(limited.map((r) => r.content)).toEqual(["fact 0", "fact 1"]);
-
-      const unbounded = await tx((trx) => store.getPendingMemories(trx, userId));
-      expect(unbounded).toHaveLength(5);
     });
 
     it("scopes rows by userId — never returns another user's pending rows", async () => {
@@ -403,7 +330,7 @@ describe("DrizzlePendingMemoryStore", () => {
       ).rejects.toThrow();
     });
 
-    it("leaves out rows a private profile staged, by id and in the count, before the limit", async () => {
+    it("leaves out rows a private profile staged, by id too", async () => {
       const userId = await seedUser(tx);
       const profileOf = (name: string) =>
         tx((trx) =>
@@ -428,14 +355,14 @@ describe("DrizzlePendingMemoryStore", () => {
 
       await tx((trx) => new DrizzleProfileStore().markProfilePrivate(trx, closed));
 
-      const read = (limit?: number, filter?: Parameters<typeof store.getPendingMemories>[3]) =>
-        tx((trx) => store.getPendingMemories(trx, userId, limit, filter));
+      const read = (only?: ReadonlyArray<string>) =>
+        tx((trx) => store.getPendingMemories(trx, userId, only));
       expect((await read()).map((r) => r.id)).toEqual(kept.map((r) => r.id));
-      expect((await read(1)).map((r) => r.id)).toEqual([kept[0]?.id]);
-      expect(await read(undefined, { ids: [held.id] })).toEqual([]);
-      expect(await read(undefined, { stagedBy: closed })).toEqual([]);
-      expect((await read(undefined, { ids })).map((r) => r.id)).toEqual(kept.map((r) => r.id));
-      expect(await tx((trx) => store.countPendingMemories(trx, userId))).toBe(2);
+      expect(await read([held.id])).toEqual([]);
+      expect((await read(ids)).map((r) => r.id)).toEqual(kept.map((r) => r.id));
+      expect((await read([expectDefined(kept[1], "row").id])).map((r) => r.id)).toEqual([
+        kept[1]?.id,
+      ]);
     });
   });
 });
