@@ -12,6 +12,7 @@ import {
 } from "../boundary/resolve-boundary.js";
 import type { BoundaryResolvedReason } from "../boundary/resolved-reason.js";
 import type {
+  AppendBoundaryBufferOutcome,
   BoundaryPendingRow,
   BufferedInboundEntry,
   PriorClosedConversation,
@@ -60,8 +61,11 @@ export interface BoundaryNamespace {
     timeoutMs: number;
   }): Promise<{ boundaryId: string }>;
 
-  /** Append a follow-up inbound to an open hold's buffer. */
-  append(boundaryId: string, entry: BufferedInboundEntry): Promise<void>;
+  /**
+   * Append a follow-up inbound to an open hold's buffer. `not_found` means the
+   * hold has resolved and the inbound is still the caller's to deliver.
+   */
+  append(boundaryId: string, entry: BufferedInboundEntry): Promise<AppendBoundaryBufferOutcome>;
 
   /**
    * Resolve an open hold — drain its buffer, swap or create the session,
@@ -141,7 +145,7 @@ export function createBoundary(deps: BoundaryDeps): BoundaryNamespace {
     },
 
     async append(boundaryId, entry) {
-      await runInTx((tx) => transportStore.appendBoundaryBuffer(tx, boundaryId, entry));
+      return runInTx((tx) => transportStore.appendBoundaryBuffer(tx, boundaryId, entry));
     },
 
     async resolve(args) {

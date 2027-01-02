@@ -1,9 +1,9 @@
 /// <reference path="../../../test/vitest.d.ts" />
 
 /**
- * Session writes raced on two real connections against
- * `uq_sessions_active_address` and the row lock `emit` takes: PGlite has one
- * connection, so the unit tier cannot. The loser's REPEATABLE READ snapshot
+ * Session and boundary-hold writes raced on two real connections against
+ * `uq_sessions_active_address`, the row lock `emit` takes and the hold's row:
+ * PGlite has one connection, so the unit tier cannot. The loser's REPEATABLE READ snapshot
  * predates the winner's commit, so its statement raises `40001` and the
  * transactor retries it onto the committed state
  * (design/transport/sessions.md → Lifecycle).
@@ -242,4 +242,57 @@ describe("session writes against a concurrent writer (real Postgres)", () => {
       expect(attempts).toBe(2);
     },
   );
+});
+
+describe("a message appended against its hold's resolution (real Postgres)", () => {
+  function hold(platformAddress: string) {
+    return observer()((trx) =>
+      store.createBoundaryPending(trx, {
+        channelId,
+        platformAddress,
+        platformUserHandle: "handle",
+        priorConversationId: conversation(0),
+        promptMessageId: "1",
+        bufferedInbounds: [{ content: "first", platformTs: new Date(0).toISOString() }],
+        expiresAt: new Date(),
+      }),
+    );
+  }
+  const append = (trx: Transaction, id: string) =>
+    store.appendBoundaryBuffer(trx, id, {
+      content: "second",
+      platformTs: new Date(1).toISOString(),
+    });
+  /** What a resolution takes from the hold: its buffer, then the row. */
+  const drain = async (trx: Transaction, id: string) => {
+    const row = await store.getBoundaryPendingById(trx, id);
+    await store.deleteBoundaryPending(trx, id);
+    return row?.bufferedInbounds.map((entry) => entry.content);
+  };
+
+  it("the resolution first: the append retries past 40001 and reports the miss", async () => {
+    const { id } = await hold(`${PREFIX}drain-first`);
+
+    const { winner, loser, attempts } = await race(
+      (trx) => drain(trx, id),
+      (trx) => append(trx, id),
+    );
+
+    expect(winner).toEqual(["first"]);
+    expect(loser).toEqual({ kind: "fulfilled", value: { kind: "not_found" } });
+    expect(attempts).toBe(2);
+  });
+
+  it("the append first: the resolution retries past 40001 and drains the message", async () => {
+    const { id } = await hold(`${PREFIX}append-first`);
+
+    const { winner, loser, attempts } = await race(
+      (trx) => append(trx, id),
+      (trx) => drain(trx, id),
+    );
+
+    expect(winner).toEqual({ kind: "appended" });
+    expect(loser).toEqual({ kind: "fulfilled", value: ["first", "second"] });
+    expect(attempts).toBe(2);
+  });
 });

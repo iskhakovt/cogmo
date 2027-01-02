@@ -19,7 +19,7 @@ Telegram is the primary interactive channel. Personal DM with the bot — single
 **Inbound:**
 1. An open `/profile` or `/repo` dialog takes the text first.
 2. `sendChatAction("typing")` goes out. It lasts 5 s; an append-only stream repeats it every 3.5 s, one that edits messages doesn't.
-3. Dispatch appends to an open boundary hold. Otherwise it resolves the session, checks for a [resume prompt](sessions.md#boundary-hold-resume--start-fresh-prompt-confirmed), creates a conversation if there is none, and emits, resolving once more on `session_closed`.
+3. Dispatch appends to an open boundary hold. Otherwise, or when the hold resolved before the append, it resolves the session, checks for a [resume prompt](sessions.md#boundary-hold-resume--start-fresh-prompt-confirmed), creates a conversation if there is none, and emits, resolving once more on `session_closed`.
 
 **Files.** Photos, documents and voice notes are stored as sent through `transport.uploadAttachment`, and the message carries their path. The turn normalizes them ([attachments.md](attachments.md)).
 
