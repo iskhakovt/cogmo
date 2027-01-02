@@ -44,7 +44,7 @@ export function deployQuestion(outcome: DeployOutcome): Question {
     buttons: match(outcome.status)
       .with("pending_approval", () => [
         { label: "✅ Approve", code: deployCode(deployId, "approve") },
-        { label: "❌ Deny", code: deployCode(deployId, "deny") },
+        denyButton(deployId),
       ])
       .with("live", () => [
         { label: "🚫 Disable", code: deployCode(skillId, "disable") },
@@ -54,6 +54,21 @@ export function deployQuestion(outcome: DeployOutcome): Question {
       ])
       .exhaustive(),
   };
+}
+
+/** A pending deploy whose version doesn't read: nothing to show, so nothing to approve. */
+export function unreadableDeployQuestion({
+  skillName,
+  deployId,
+}: Pick<DeployOutcome, "skillName" | "deployId">): Question {
+  return {
+    text: `🛡️ Skill deploy awaiting approval: ${skillName}\nThis version couldn't be read, so it can't be approved here. Deny turns it down.`,
+    buttons: [denyButton(deployId)],
+  };
+}
+
+function denyButton(deployId: string): Question["buttons"][number] {
+  return { label: "❌ Deny", code: deployCode(deployId, "deny") };
 }
 
 /** A section with nothing to say is left out. */

@@ -38,3 +38,21 @@ it("asks about each pending deploy as its message does, and about none decided m
 
   expect(await waitingDeploys(runner)).toEqual([deployQuestion(waits)]);
 });
+
+it("says so of a version that doesn't read, offers only Deny, and still lists the others", async () => {
+  const runner = mock<Pick<SkillRunner, "listAll" | "loadDeployOutcome">>();
+  runner.listAll.mockResolvedValue([skill("broken", "d-1"), skill("waits", "d-2")]);
+  const waits = outcome("d-2", "pending_approval");
+  runner.loadDeployOutcome.mockImplementation(async (id) => {
+    if (id === "d-1") throw new Error("does not read");
+    return waits;
+  });
+
+  expect(await waitingDeploys(runner)).toEqual([
+    {
+      text: expect.stringMatching(/broken\nThis version couldn't be read/),
+      buttons: [{ label: "❌ Deny", code: "skill2:d-1:deny" }],
+    },
+    deployQuestion(waits),
+  ]);
+});
