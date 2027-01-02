@@ -29,8 +29,8 @@ export interface SkillListEntry {
  * Whoever the channel admits may list the skills; everything that changes one
  * is the installation's owner's alone, and `access_denied` to anyone else.
  * Identity-checked, calls into the existing `SkillRunner` RPCs, returns
- * `Result` with skills-specific error codes. Returns `skills_disabled` when the skills module isn't
- * wired (skipped in some test setups).
+ * `Result` with skills-specific error codes. Returns `skills_disabled` when
+ * the skills module isn't wired (skipped in some test setups).
  */
 export interface SkillsNamespace {
   /**

@@ -4,7 +4,7 @@ The plan to split `Transport` into the channel contract adapters need and the op
 
 ## Problem
 
-`Transport` (`src/transport/transport.ts`) is one interface over seventeen namespaces, built per channel by `startChannels`, and once more each for the web UI and the Direct HTTP API (`src/boot/transport.ts`):
+`Transport` (`src/transport/transport.ts`) is one interface over sixteen namespaces, plus the session methods it inherits, built per channel by `startChannels`, and once more each for the web UI and the Direct HTTP API (`src/boot/transport.ts`):
 
 | Fact | Consequence |
 |-|-|
