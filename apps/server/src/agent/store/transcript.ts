@@ -355,7 +355,8 @@ export interface TranscriptStore {
   /**
    * Store the snapshot a turn opens, or return the one already stored for that
    * turn. `(conversationId, openedBy)` is the opening step's idempotency key: a
-   * retry that re-runs a committed insert gets the first attempt's row back.
+   * retry that re-runs a committed insert gets the first attempt's row back,
+   * with this prompt in place of its own if the configuration digest differs.
    * `kind` reports which arm ran, so what the opening counts is counted once.
    */
   insertOrRecoverSystemPromptSnapshot(

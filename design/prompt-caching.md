@@ -192,7 +192,7 @@ system_prompt_snapshots
   UNIQUE (conversation_id, opened_by)
 ```
 
-Rows are immutable. The current epoch is the snapshot opened latest in the transcript. Owned by `agent/store/`.
+A row is fixed once its turn is prepared: until then, a retry under another configuration replaces its prompt. The current epoch is the snapshot opened latest in the transcript. Owned by `agent/store/`.
 
 ## One Prefix per Conversation `[proposed]`
 

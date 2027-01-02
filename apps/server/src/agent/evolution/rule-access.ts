@@ -14,9 +14,9 @@ import {
   memoryRulesFor,
   type RuleScope,
 } from "../store/index.js";
-import { loadReaders } from "../turn-service.js";
+import { loadReaders, type ReaderDeps } from "../turn-service.js";
 
-export type RuleAccessStore = Pick<AgentStore, "getProfile" | "listProfileClasses">;
+export type RuleAccessStore = ReaderDeps["agentStore"];
 
 /** What a profile may be shown now; a profile that is gone, what one without a class may. */
 async function accessOf(

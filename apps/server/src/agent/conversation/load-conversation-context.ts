@@ -1,8 +1,8 @@
 import type { Transaction, Transactor } from "../../db/index.js";
 import { type CoreMemoryScope, type CoreMemoryView, readCoreMemory } from "../core-memory/scope.js";
 import type { SectionedRule } from "../rule-sections.js";
-import type { AgentStore, CoreMemoryStore, Profile, SteeringRuleStore } from "../store/index.js";
-import { loadReaders } from "../turn-service.js";
+import type { CoreMemoryStore, Profile, SteeringRuleStore } from "../store/index.js";
+import { loadReaders, type ReaderDeps } from "../turn-service.js";
 
 /**
  * Load what the prompt assembler renders: the steering rules the profile and
@@ -31,7 +31,7 @@ export interface LoadConversationContextDeps {
 
 export type ConversationContextStore = SteeringRuleStore &
   CoreMemoryStore &
-  Pick<AgentStore, "getProfile" | "listProfileClasses">;
+  ReaderDeps["agentStore"];
 
 export interface LoadConversationContextArgs {
   /** The conversation's user, whose core memory blocks and instruction rules the prompt renders. */

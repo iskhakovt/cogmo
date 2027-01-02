@@ -129,9 +129,9 @@ async function consolidateScope(
   scope: Pick<ExtractionRule, "userId" | "origin" | "channelType">,
   deps: ConsolidationDeps,
 ): Promise<ConsolidationResult> {
+  const { channelType } = scope;
   // The prompt lists each rule under a short label rather than its id; a
   // group's `originalIds` carries labels back.
-  const { channelType } = scope;
   const byLabel = labelRules(rules);
   const systemPrompt = buildConsolidationPrompt(byLabel);
 

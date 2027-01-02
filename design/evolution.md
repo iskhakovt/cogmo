@@ -255,7 +255,7 @@ A rule follows the user across personas, except in a restricted class, whose ins
 | Consolidation, its model call included | Those the fire's profile may be shown, merged within one user, origin and channel. The merged rule keeps all three |
 | `memory` rules on what is stored | Those the profile that stored it may be shown |
 
-- **The same words in two origins are two rules.** A contradiction counts against the one the turn matched. An instruction with those words retires both.
+- **The same words in two origins are two rules.** A contradiction counts against the one the turn matched. An instruction for every profile with those words retires both.
 - **A change applies from the next turn on:** a class restricted or opened, a grant, a profile's class, an `origin` set by hand. A turn already running keeps its prompt. Rules stay with their class when a profile leaves it.
 - **Residual.** A turn read after its profile left the class isn't held to that class's `memory` rules, which the profile may no longer be shown. Its facts carry the class's label.
 
@@ -407,7 +407,7 @@ Any other transition is illegal: a retired rule stays retired, and the same text
 | `status` | pgEnum `steering_rule_status` |
 | `retired_reason` | pgEnum: `contradicted`, `superseded`, `removed_by_user`; `unknown` marks a rule retired before reasons were kept |
 | `retracted_at` | Set exactly on retired rows |
-| `user_id` | FK → `users`, `ON DELETE CASCADE`. Whose instruction it is, or whom it was learned from: no other user's prompt has it. Set on every instruction rule; null on a learned one only where migration 0158 couldn't tell, which every user sees |
+| `user_id` | FK → `users`, `ON DELETE CASCADE`. Whose instruction it is, or whom it was learned from: no other user's prompt has it. Set on every instruction rule; null on a learned one only where migration 0158 couldn't tell, which hides it from no user |
 | `origin` | On learned rules only: `origin:unclassed`, `profile_class:<name>` of the user's registry, or null for unknown, which like a deleted class is shown only to profiles cleared for every restricted class. May be set by hand, on a row with a `user_id`. Migration 0158 gives an existing rule the user and origin of its turn, taking the class the profile had at the upgrade where the turn recorded none; a merged rule, and any whose turn isn't known, stays unknown |
 | `quote` | The `rule_set` quote, on instruction rules only |
 | `stated_at` | NOT NULL, default `now()`. When the user last said what the row's state rests on: the turn's date for a learned rule, the write's for the rest. It keeps a turn read late from undoing what was said since, and orders `# Rules` within a priority. Migration 0144 dates existing rows by the turn that contradicted them, else by `retracted_at`, else by `created_at`; a learning rule reinforced since its contradiction gets the migration's own time |

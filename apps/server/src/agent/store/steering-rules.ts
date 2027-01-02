@@ -15,6 +15,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
@@ -295,13 +296,16 @@ function assertChannelType(channelType: string | null): void {
   }
 }
 
+/** The column holds exactly `value`, NULL matching NULL. */
+function isOrNull(column: PgColumn, value: string | null): SQL {
+  return value === null ? isNull(column) : eq(column, value);
+}
+
 /** Exactly this profile and channel scope, NULL matching NULL. */
 function inScope(profileId: string | null, channelType: string | null): SQL | undefined {
   return and(
-    profileId === null ? isNull(steeringRules.profileId) : eq(steeringRules.profileId, profileId),
-    channelType === null
-      ? isNull(steeringRules.channelType)
-      : eq(steeringRules.channelType, channelType),
+    isOrNull(steeringRules.profileId, profileId),
+    isOrNull(steeringRules.channelType, channelType),
   );
 }
 
@@ -520,7 +524,7 @@ export interface SteeringRuleStore {
     scope: { profileIds: ReadonlyArray<string>; userId: string },
   ): Promise<ReadonlyArray<MemoryRule>>;
 
-  /** Count the live learned rules (`correction`, `evolution`) the scope sees: what consolidation merges. */
+  /** Count the live learned rules (`correction`, `evolution`) the scope sees. */
   countLiveLearnedRules(tx: Transaction, scope: RuleScope): Promise<number>;
 
   /**
@@ -712,9 +716,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
           gt(steeringRules.statedAt, params.since),
           textMatches(params.text),
           visibleTo(params.scope),
-          params.channelType === null
-            ? isNull(steeringRules.channelType)
-            : eq(steeringRules.channelType, params.channelType),
+          isOrNull(steeringRules.channelType, params.channelType),
         ),
       );
     return rows.some(isShown(params.scope));
@@ -920,8 +922,8 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
             inArray(steeringRules.id, params.oldIds),
             inArray(steeringRules.source, LEARNED_RULE_SOURCES),
             inArray(steeringRules.status, OBSERVER_STATUSES),
-            sql`${steeringRules.userId} IS NOT DISTINCT FROM ${params.newRule.userId}::uuid`,
-            sql`${steeringRules.origin} IS NOT DISTINCT FROM ${params.newRule.origin}::text`,
+            isOrNull(steeringRules.userId, params.newRule.userId),
+            isOrNull(steeringRules.origin, params.newRule.origin),
           ),
         )
         .returning({ statedAt: steeringRules.statedAt });

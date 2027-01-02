@@ -28,6 +28,7 @@ import {
   type InstructionRuleRow,
   type MemoryRule,
   memoryRulesFor,
+  type RuleScope,
   type SetInstructionRuleResult,
   type UpsertCorrectionResult,
 } from "./steering-rules.js";
@@ -935,6 +936,90 @@ describe("the Observer's rule reads", () => {
       expect(await retiredSince({ userId, profileId, text: "Use tables" })).toBe(false);
       expect(await retiredSince({ userId, profileId, channelType: "telegram" })).toBe(false);
       expect(await retiredSince({ userId: await seedUser(), profileId })).toBe(false);
+    });
+  });
+
+  describe("a learned rule of an origin", () => {
+    const SEALED = { kind: "class", name: "sealed" } as const;
+
+    async function seedSealed(userId: string): Promise<string> {
+      return applied(
+        await tx((trx) =>
+          store.upsertCorrection(trx, {
+            userId,
+            origin: SEALED,
+            rule: "Use emoji",
+            category: "style",
+            profileId: null,
+            saidAt: new Date("2026-05-01"),
+          }),
+        ),
+      ).id;
+    }
+
+    async function scopes() {
+      const profileId = await seedProfile();
+      return {
+        allowed: ruleScope(profileId, LEARNER),
+        denied: ruleScope(profileId, LEARNER, (origin) => origin.kind !== "class"),
+      };
+    }
+
+    it("is listed for review only to a scope that may be shown it, in every status", async () => {
+      const { allowed, denied } = await scopes();
+      const id = await seedSealed(LEARNER);
+      for (const status of ["learning", "live", "retired"] as const) {
+        const retired = status === "retired";
+        await db.update(steeringRules).set({
+          status,
+          retractedAt: retired ? new Date() : null,
+          retiredReason: retired ? "removed_by_user" : null,
+        });
+
+        const shown = await tx((trx) => store.listRules(trx, allowed));
+        expect(shown[status].map((r) => r.id)).toEqual([id]);
+        expect(await tx((trx) => store.listRules(trx, denied))).toEqual({
+          live: [],
+          learning: [],
+          retired: [],
+        });
+      }
+    });
+
+    it("is retired, and counts as withdrawn, only in a scope that may be shown it", async () => {
+      const { allowed, denied } = await scopes();
+      const id = await seedSealed(LEARNER);
+      await db.update(steeringRules).set({ status: "live" });
+      const retire = (scope: RuleScope) =>
+        tx((trx) => store.retireRulesByText(trx, { text: "Use emoji", scope, restricted: false }));
+      const withdrawn = (scope: RuleScope) =>
+        tx((trx) =>
+          store.wasRuleRetiredSince(trx, {
+            text: "Use emoji",
+            channelType: null,
+            since: new Date("2026-05-02"),
+            scope,
+          }),
+        );
+
+      expect(await retire(denied)).toEqual({ retired: [], alreadyRetired: [], notRemovable: [] });
+      expect(await stateOf(id)).toBe("live");
+
+      expect((await retire(allowed)).retired.map((r) => r.id)).toEqual([id]);
+      expect(await withdrawn(allowed)).toBe(true);
+      expect(await withdrawn(denied)).toBe(false);
+      expect((await retire(denied)).alreadyRetired).toEqual([]);
+    });
+
+    it("is superseded by its user's instruction whatever its origin, and by no other user's", async () => {
+      const other = await seedUser();
+      const mine = await seedSealed(LEARNER);
+      const theirs = await seedSealed(other);
+
+      await set({ rule: "Use emoji", userId: LEARNER });
+
+      expect(await stateOf(mine)).toBe("retired");
+      expect(await stateOf(theirs)).toBe("learning");
     });
   });
 

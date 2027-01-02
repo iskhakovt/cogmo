@@ -166,8 +166,8 @@ export type SystemPromptEpochReason = (typeof systemPromptEpochReason.enumValues
 
 /**
  * The system prompt a conversation's chat turns send for one epoch: rendered
- * when the epoch opens, sent unchanged until the next. Immutable; unique on
- * `opened_by`, the opening step's idempotency key. See
+ * when the epoch opens, sent unchanged until the next. Fixed once its turn is
+ * prepared; unique on `opened_by`, the opening step's idempotency key. See
  * design/prompt-caching.md → System Prompt Snapshot.
  */
 export const systemPromptSnapshots = pgTable(
