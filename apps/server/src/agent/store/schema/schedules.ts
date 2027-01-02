@@ -36,7 +36,7 @@ export type Lateness = z.infer<typeof LatenessSchema>;
 /**
  * When something is due and how late it may start: what a scheduled task or a
  * skill points at (design/scheduling.md → Pattern). Each kind has a ticker,
- * which locks its due rows with `FOR UPDATE SKIP LOCKED`, advances `next_run_at`,
+ * which locks its due rows and skips those already locked, advances `next_run_at`,
  * and writes one `schedule_fires` row per due row with its owed event, in one
  * transaction. The tick fires one slot per due row, the latest occurrence at or
  * before `now`, and counts the earlier ones it coalesces.

@@ -553,7 +553,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     // The gate's plan-approved is owed with the park.
     expect(await owedNames()).toEqual(["coding/task/plan-approved"]);
 
-    // Straight into execute on that event — no Transport.approvePlan call,
+    // Straight into execute on that event — no approvePlan call,
     // because no human is in this loop.
     await executeTask(task.id, { sandbox, backend });
     expect((await tx((trx) => store.getTask(trx, task.id)))?.status).toBe("pending_verify");

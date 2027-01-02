@@ -4,7 +4,7 @@ The plan to split `Transport` into the channel contract adapters need and the op
 
 ## Problem
 
-`Transport` (`src/transport/transport.ts`) is one interface over seventeen namespaces, built per channel by `startChannels`, and once more each for the web UI and the Direct HTTP API (`src/boot/transport.ts`):
+`Transport` (`src/transport/transport.ts`) is one interface over sixteen namespaces, plus the session methods it inherits, built per channel by `startChannels`, and once more each for the web UI and the Direct HTTP API (`src/boot/transport.ts`):
 
 | Fact | Consequence |
 |-|-|
@@ -49,7 +49,7 @@ export function userIdOf(p: Principal): string;
 - All three exports are fenced by a Biome `noRestrictedImports` override: `src/transport/adapters/**` and `src/web/**` may import neither the minters nor `userIdOf`; `src/cli/**` likewise. `ownerPrincipal` is called only from the CLI dependency loaders in `main.ts` and from `boot/`; `resolvePrincipal` only from `transport/` session code; `userIdOf` from `src/operator/` and transport's session code (`createConversation`, `resumeConversation`, `current`, `chats`). An adapter holds the value and cannot read or mint one. (Biome matches the import specifier, so the override uses `patterns` with a `**/operator/principal.js` group, and restates the existing `p-retry` path. Slice 2's fixture test covers both.)
 - `via.owner` maps onto the existing `SkillDeployOrigin { kind: "owner" }` (`skills/deploy/origin.ts:21`); `via.channel` carries the `identityId` that `SkillActor` and `skill_deploys.approved_by` need.
 - A channel-minted principal is valid only on its channel: `Transport` methods on channel B reject a principal whose `via.channelId` is A with `identity_rejected`. An owner principal is valid on the operator only; no `Transport` method accepts one, since no caller needs that.
-- `ownerPrincipal` is not on `Operator` and not reachable from `AdapterDeps`. `TransportDeps.defaultUserId`, which `createTransport` never reads today, is the owner id the loaders pass.
+- `ownerPrincipal` is not on `Operator` and not reachable from `AdapterDeps`. `TransportDeps.defaultUserId` is the owner id the loaders pass; `resolveOwner` (`transport/namespaces/context.ts`) compares a caller with it.
 - `principal.ts` lives in `src/operator/` and transport imports its class and minter as values; `src/operator/` imports from `src/transport/` as types only (stores are injected), so the two modules do not form a value cycle.
 - What this does and does not close: adapters cannot read a principal's id. They still receive a `CodingStore` through `AdapterDeps` (`codingProgress`) and profile DTOs that carry `userId`; removing those is follow-up work outside this plan, and the `identity.md` rewrite says so.
 

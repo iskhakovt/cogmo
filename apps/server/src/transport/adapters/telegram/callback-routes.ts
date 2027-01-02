@@ -13,7 +13,7 @@ import { sendQuestion } from "./question-poster.js";
 /**
  * Regex matched against `callback_data` for boundary prompt taps. UUIDv7
  * format (`[0-9a-f-]{36}`) keeps the pattern unambiguous against other
- * `…:…` callback shapes (`resume:`, `plan:`, `pipe:`, `skill:`, `mcp:`).
+ * callback shapes: `resume:`, and a question's codes, which the last route takes.
  *
  * **Budget:** Telegram caps `callback_data` at 64 bytes. The longest shape
  * here is `boundary:<36-char-uuid>:resume` = 51 bytes, leaving ~13 bytes
@@ -76,8 +76,7 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
       reason: isResume ? "user_resume" : "user_fresh",
     });
 
-    // Drop the keyboard so the buttons can't be tapped twice. Same pattern
-    // as the plan / pipeline-gate / skill deploy callback handlers.
+    // Drop the keyboard so the buttons can't be tapped twice.
     await editTappedMessage(
       () => ctx.editMessageReplyMarkup({ reply_markup: clearedKeyboard() }),
       "clear boundary keyboard",

@@ -112,11 +112,9 @@ export function createScheduling(deps: TransportContext): SchedulingNamespace {
   };
 
   /**
-   * Variant of `checkSkillsTapper` that returns the resolved userId,
-   * for operations on per-user rows. Takes an existing `tx` so the
-   * identity check shares a transaction with the main operation —
-   * one BEGIN/COMMIT pair, atomic snapshot. Same identity-rejection
-   * semantics.
+   * Resolves the caller to their user id, for operations on per-user rows.
+   * Takes an existing `tx` so the identity check shares a transaction with the
+   * main operation: one BEGIN/COMMIT pair, atomic snapshot.
    */
   async function resolveTapperToUser(
     tx: Transaction,

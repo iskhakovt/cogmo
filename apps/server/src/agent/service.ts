@@ -143,7 +143,7 @@ export interface Service {
    */
   coding?: CodingService;
   /**
-   * Skills authoring surface — register / approve / deny / rollback.
+   * Skills authoring surface — register a branch, or draft a new skill.
    * Optional because some tests skip the skills runner; production wiring
    * always populates it.
    */

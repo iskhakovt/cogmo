@@ -49,8 +49,8 @@ import type { ScheduledSkill, SkillRow, SkillRunIdentity, SkillStore } from "./s
 /**
  * Hard cap on fires per tick; rows that can't fire are passed over on top of it.
  * Personal-scale single-user usage is dozens-not-hundreds; 100 bounds the
- * owed events the transaction records. Matches the `scheduled-task-ticker` cap by design — the two cron
- * systems share a load profile and we want one knob to tune.
+ * owed events the transaction records. `agent/scheduling/ticker.ts` has its own
+ * cap of the same size, since the two share a load profile.
  */
 const TICK_BATCH_SIZE = 100;
 
