@@ -1,6 +1,6 @@
 # Boundaries
 
-Which code may import which, which feature owns a rule, and the steps that get there. Steps A to J and L to N are `[confirmed]`. K and O to Q are `[proposed]`: the owner looks again after J. `todo.md` lists what isn't built. Paths are relative to `apps/server/src/`.
+Which code may import which, which feature owns a rule, and the steps that get there. Steps A to J and L to N are `[confirmed]`. O to Q are `[proposed]`: the owner looks again after J. There is no step K ([why](#no-step-k-confirmed)). `todo.md` lists what isn't built. Paths are relative to `apps/server/src/`.
 
 ## The answer `[confirmed]`
 
@@ -88,9 +88,12 @@ Two change what the owner notices. After I, the agent hears that a coding task f
 
 | Step | What it means | Size | Needs | Stops if |
 |-|-|-|-|-|
-| **K. Work tells whoever asked** | Coding tasks and skill approvals report to their asker. Coding loses its skill cases, and a draft no longer operates its task from inside. The asker keeps one check, on the pushed commit before the pull request opens, with refusal and repair. | large | J | — |
 | **O. Waiting and resending** | The turn owns whether an arrival still waits. Then a resend reads the stored reply. | 2 × medium | — | stored messages lose content that a replay rebuilds |
 | **P. Messages have one home** | Sessions, arrivals and delivery records leave the channels' store: first the files, then the behaviour. | medium, large | O | — |
-| **Q. The rest** | Each feature re-arms its own open work after a rebuild. Direct clients and connectors share one client registry, and the browser stops hosting Direct and health. A command is defined once, on the plan of [operator-facade.md](operator-facade.md), and so works on more surfaces, except the rebuild, which needs the server stopped. | medium, small, large | K, P | — |
+| **Q. The rest** | Each feature re-arms its own open work after a rebuild. Direct clients and connectors share one client registry, and the browser stops hosting Direct and health. A command is defined once, on the plan of [operator-facade.md](operator-facade.md), and so works on more surfaces, except the rebuild, which needs the server stopped. | medium, small, large | P | — |
 
 Registering a provider account once for text, images and speech waits until one credential has to serve several kinds.
+
+### No step K `[confirmed]`
+
+Coding tasks and skill approvals reporting to whoever asked is not a step. A draft already starts, follows and cancels its task through what coding offers everyone, and an approval already wakes the draft that waits for it. The rest would move code without changing what the owner sees, and [drafts that edit a skill](skills-authoring.md#editing-a-live-skill) moves the check before the pull request opens and deletes the registration.
