@@ -169,7 +169,7 @@ export function formatEvolutionDetail(event: EvolutionEventEntry, now: Date): st
       lines.push(`  withheld by a memory rule: ${payload.drained.withheld}`);
     }
     if (deferredToFirstParty > 0) {
-      lines.push(`  deferred to a first-party fire: ${deferredToFirstParty}`);
+      lines.push(`  deferred to a later fire: ${deferredToFirstParty}`);
     }
     if (unclassified > 0) {
       lines.push(`  classification failed, still pending: ${unclassified}`);

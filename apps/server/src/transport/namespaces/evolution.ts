@@ -42,7 +42,7 @@ export type TriggerReflectionOutcome =
       withheld: number;
       /** Turns whose memories were held for a user's memory rule the profile can't see. */
       skippedForUnseenRules: number;
-      /** Staged rows left pending for a first-party fire. */
+      /** Staged rows left pending for a later fire. */
       deferredToFirstParty: number;
       /** Staged rows whose classification failed, left pending. */
       unclassified: number;

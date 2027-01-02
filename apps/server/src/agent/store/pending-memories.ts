@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNull, notExists, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notExists, or, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -41,24 +41,14 @@ export interface PendingMemory {
   createdAt: Date;
 }
 
-/** Which of a user's pending rows a read takes. */
-export interface PendingMemoryFilter {
-  /** Only rows staged by this profile. */
-  stagedBy?: string;
-  /** Only rows of these sources. */
-  sources?: ReadonlyArray<PendingMemorySource>;
-  /** Only these rows. */
-  ids?: ReadonlyArray<string>;
-}
-
 /**
- * A user's pending rows, narrowed by `filter`, without those a private profile
- * staged: they never leave the table for the shared memory bank.
+ * A user's pending rows, only those of `ids` if given, without those a private
+ * profile staged: they never leave the table for the shared memory bank.
  */
 function pendingRowsOf(
   tx: Transaction,
   userId: string,
-  filter: PendingMemoryFilter | undefined,
+  ids: ReadonlyArray<string> | undefined,
 ): SQL | undefined {
   const stagers = alias(profiles, "stagers");
   return and(
@@ -69,11 +59,7 @@ function pendingRowsOf(
         .from(stagers)
         .where(and(eq(stagers.id, pendingMemories.profileId), eq(stagers.private, true))),
     ),
-    filter?.stagedBy === undefined ? undefined : eq(pendingMemories.profileId, filter.stagedBy),
-    filter?.sources === undefined
-      ? undefined
-      : inArray(pendingMemories.source, [...filter.sources]),
-    filter?.ids === undefined ? undefined : inArray(pendingMemories.id, [...filter.ids]),
+    ids === undefined ? undefined : inArray(pendingMemories.id, [...ids]),
   );
 }
 
@@ -99,26 +85,14 @@ export interface PendingMemoryStore {
   ): Promise<{ id: string }>;
 
   /**
-   * Read pending rows for a user, oldest first (FIFO drain order). A row a
-   * private profile staged is never returned, by id either.
-   *
-   * `limit` caps the result size — the drain passes a bounded value
-   * so one pass stays small. Omit to read every pending row (tests, ad-hoc tooling).
-   * `filter` narrows the rows before the limit applies.
+   * Read a user's pending rows, oldest first (FIFO drain order), only those of
+   * `ids` if given. A row a private profile staged is never returned, by id either.
    */
   getPendingMemories(
     tx: Transaction,
     userId: string,
-    limit?: number,
-    filter?: PendingMemoryFilter,
+    ids?: ReadonlyArray<string>,
   ): Promise<ReadonlyArray<PendingMemory>>;
-
-  /** Count the user's pending rows `getPendingMemories` would read, before its limit. */
-  countPendingMemories(
-    tx: Transaction,
-    userId: string,
-    filter?: PendingMemoryFilter,
-  ): Promise<number>;
 
   /** Delete pending rows by id. Used by the Observer drain step after successful retain. */
   deletePendingMemories(tx: Transaction, ids: ReadonlyArray<string>): Promise<void>;
@@ -151,27 +125,14 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
     );
   }
 
-  async countPendingMemories(
-    tx: Transaction,
-    userId: string,
-    filter?: PendingMemoryFilter,
-  ): Promise<number> {
-    const rows = await tx
-      .select({ value: count() })
-      .from(pendingMemories)
-      .where(pendingRowsOf(tx, userId, filter));
-    return rows[0]?.value ?? 0;
-  }
-
   async getPendingMemories(
     tx: Transaction,
     userId: string,
-    limit?: number,
-    filter?: PendingMemoryFilter,
+    ids?: ReadonlyArray<string>,
   ): Promise<ReadonlyArray<PendingMemory>> {
     const stagingProfiles = alias(profiles, "staging_profiles");
     // LEFT, so a row without a staging profile still drains.
-    const base = tx
+    const rows = await tx
       .select({
         id: pendingMemories.id,
         content: pendingMemories.content,
@@ -193,12 +154,11 @@ export class DrizzlePendingMemoryStore implements PendingMemoryStore {
           or(isNull(stagingProfiles.userId), eq(stagingProfiles.userId, pendingMemories.userId)),
         ),
       )
-      .where(pendingRowsOf(tx, userId, filter))
+      .where(pendingRowsOf(tx, userId, ids))
       // Secondary sort by id breaks createdAt ties — bulk inserts share a
       // timestamp, but UUIDv7 ids are time-ordered, so the tiebreak preserves
       // insertion order for callers that care (drain FIFO, tests).
       .orderBy(asc(pendingMemories.createdAt), asc(pendingMemories.id));
-    const rows = await (limit !== undefined ? base.limit(limit) : base);
     return rows.map((row) => ({ ...row, origin: originFrom(row.origin) }));
   }
 

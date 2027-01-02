@@ -14,6 +14,7 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockProvider, mockResolver, mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { loadConversationContext } from "../conversation/load-conversation-context.js";
+import { admitsFirstParty } from "../core-memory/scope.js";
 import { originOf, recordedOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
@@ -24,6 +25,7 @@ import {
   steeringRules,
 } from "../store/schema.js";
 import { consolidateRules } from "./consolidate-rules.js";
+import { loadPendingBatch } from "./drain-pending-memories.js";
 import { observerSteps, runObserver } from "./observer.js";
 import { createObserverCalls, observerLog } from "./observer-function.js";
 import { loadMemoryRuleBindings } from "./rule-access.js";
@@ -458,6 +460,41 @@ describe("the merge", () => {
 });
 
 describe("a learned memory rule", () => {
+  it("leaves the staged rows it binds to a fire of a profile that may be shown it", async () => {
+    await learn("sealed", "Don't save sealed things");
+    await db.update(steeringRules).set({ category: "memory" });
+    const stage = (name: ReaderName) =>
+      tx((trx) =>
+        store.stagePendingMemory(trx, {
+          userId,
+          profileId: ids[name],
+          origin: originOf(PROFILES[name].profileClass),
+          content: "a fact",
+          source: "live_retain",
+        }),
+      );
+    const { id: bound } = await stage("sealed");
+    const { id: unbound } = await stage("thirdParty");
+    const { id: conversationId } = await tx((trx) =>
+      store.createConversation(trx, { userId, profileId: ids.plain, isPrivate: true }),
+    );
+
+    const taken = await Promise.all(
+      READERS.map(async (reader) => {
+        const seesUserRules = admitsFirstParty(PROFILES[reader]);
+        const fire = { conversationId, userId, profileId: ids[reader], seesUserRules };
+        const batch = await loadPendingBatch(fire, 100, { runInTx: tx, store });
+        return [reader, batch.pending.map((p) => p.id), batch.deferredToFirstParty];
+      }),
+    );
+
+    expect(taken).toEqual(
+      READERS.map((r) =>
+        MAY_READ_SEALED.includes(r) ? [r, [bound, unbound], 0] : [r, [unbound], 1],
+      ),
+    );
+  });
+
   it("binds what a profile stores only where it may be shown", async () => {
     await learn("sealed", "Don't save sealed things");
     await learn("open", "Don't save prices");

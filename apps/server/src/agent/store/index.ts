@@ -275,9 +275,6 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getPendingMemories = this.#pendingMemories.getPendingMemories.bind(
     this.#pendingMemories,
   );
-  readonly countPendingMemories = this.#pendingMemories.countPendingMemories.bind(
-    this.#pendingMemories,
-  );
   readonly deletePendingMemories = this.#pendingMemories.deletePendingMemories.bind(
     this.#pendingMemories,
   );

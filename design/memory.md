@@ -240,8 +240,8 @@ pending_memories (
 )
 ```
 
-- **Freshness.** A live retain isn't searchable from another conversation until a drain runs: at the next idle, an hour after a reply by default (`SESSION_IDLE_TIMEOUT_MINUTES`), or on `/reflect`. In its own conversation the fact is in context already. Rows are per user, so they survive `/reset`, and any of the user's fires takes them, at most 100 at a time. A scheduled skill's row waits for the user's next fire, however long.
-- **Which fires drain.** A private profile's fire doesn't. A third-party profile's takes only the rows its own profile staged that no rule of the user's binds.
+- **Freshness.** A live retain isn't searchable from another conversation until a drain runs: at the next idle, an hour after a reply by default (`SESSION_IDLE_TIMEOUT_MINUTES`), or on `/reflect`. In its own conversation the fact is in context already. Rows are per user, so they survive `/reset`, and a fire that may classify them takes them, at most 100 at a time. A scheduled skill's row waits for the user's next such fire, however long.
+- **Which fires drain.** A private profile's fire doesn't. A third-party profile's takes only the rows its own profile staged that no rule of the user's binds. No fire takes a row bound by a learned rule its profile may not be shown ([evolution.md](evolution.md#scope)).
 - **Rules withhold a row.** A `live_retain` or `skill` row is classified under the live `memory`-category rules its staging profile sees ("Don't save anything about my health"). A withheld one is deleted without a retain and counted ([evolution.md](evolution.md#observer-and-consolidation-confirmed) → Observer and Consolidation).
 - **A failed classification** leaves the row pending for a later fire that may classify it, and the fire counts it (`unclassified`), so an outage doesn't read as nothing to drain.
 - **Repeats are safe.** Retain and delete span two systems, so a delete that fails repeats the retain. Each row goes under its id as `document_id`, which Hindsight upserts, and its content never changes, so one copy remains.

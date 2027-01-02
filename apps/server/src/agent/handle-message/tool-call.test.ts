@@ -749,7 +749,7 @@ describe("toolCall", () => {
     }
 
     async function pendingRows(userId: string) {
-      return tx((trx) => store.getPendingMemories(trx, userId, 100));
+      return tx((trx) => store.getPendingMemories(trx, userId));
     }
 
     /** The Observer's drain: reads the pending rows and deletes them. */
@@ -817,7 +817,7 @@ describe("toolCall", () => {
       const settle = store.settleToolCall.bind(store);
       const atSettle: number[] = [];
       vi.spyOn(store, "settleToolCall").mockImplementationOnce(async (trx, args) => {
-        atSettle.push((await store.getPendingMemories(trx, userId, 100)).length);
+        atSettle.push((await store.getPendingMemories(trx, userId)).length);
         return settle(trx, args);
       });
 

@@ -5,7 +5,7 @@
  * The Observer runs the drain as steps that pass ids and the classifier's
  * verdicts, a custom compartment by its row's id, never a row's content (design/observation.md → Steps):
  *
- *   1. `loadPendingBatch` — reads the rows the fire may classify.
+ *   1. `loadPendingBatch` — picks the rows the fire may classify.
  *   2. `classifyPendingIds` — reads those rows again by id and runs the
  *      classifier prompt over them (`classifyPendingMemories`), bounded
  *      concurrency, withholding a row a `memory`-category rule forbids.
@@ -23,7 +23,7 @@
 
 import * as R from "remeda";
 import { match } from "ts-pattern";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { chatTyped } from "../../llm/typed.js";
 import { logger } from "../../logger.js";
@@ -35,7 +35,6 @@ import {
   bindsUnseenUserRule,
   type MemoryRule,
   type PendingMemory,
-  type PendingMemoryFilter,
   type PendingMemorySource,
 } from "../store/index.js";
 import {
@@ -47,7 +46,7 @@ import {
   type CoreCompartment,
   isCoreCompartment,
 } from "./memory-extraction-schema.js";
-import { loadMemoryRuleBindings, type RuleAccessStore } from "./rule-access.js";
+import { loadFireRuleScope, loadMemoryRuleBindings, type RuleAccessStore } from "./rule-access.js";
 
 /**
  * Max in-flight classifier calls per chunk. Bounds parallelism so a
@@ -66,7 +65,7 @@ export interface ObserverFire {
    * Whether that profile sees the user's instruction rules and first-party
    * staged facts (`admitsFirstParty`). A third-party fire's model classifies
    * only rows its own profile staged, and none a user's rule it can't see
-   * binds; the rest wait for a first-party fire.
+   * binds; the rest wait for a later fire.
    */
   seesUserRules: boolean;
 }
@@ -92,10 +91,7 @@ export interface ClassifyDeps {
 
 export interface DrainPendingDeps extends ClassifyDeps {
   memory: Pick<MemoryProvider, "retainBatch">;
-  store: Pick<
-    AgentStore,
-    "getPendingMemories" | "countPendingMemories" | "deletePendingMemories" | "getMemoryRules"
-  > &
+  store: Pick<AgentStore, "getPendingMemories" | "deletePendingMemories" | "getMemoryRules"> &
     RuleAccessStore;
 }
 
@@ -104,7 +100,7 @@ export interface DrainPendingResult {
   byNetwork: Record<string, number>;
   /** Rows a memory rule forbids, deleted without a retain. */
   withheld: number;
-  /** Rows left pending for a first-party fire: see `ObserverFire.seesUserRules`. */
+  /** Rows left pending for a fire whose profile's model may classify them: see `RowPolicy.defers`. */
   deferredToFirstParty: number;
   /** Rows whose classification failed. They stay pending for a later drain that may classify them. */
   unclassified: number;
@@ -131,13 +127,13 @@ export interface ClassifyPendingResult {
   /** Ids of rows a memory rule forbids: deleted without a retain. */
   withheld: string[];
   byNetwork: Record<string, number>;
-  /** Rows of the batch left pending for a first-party fire, no classification tried. */
+  /** Rows of the batch left pending for a later fire, no classification tried. */
   deferredToFirstParty: number;
   /** Rows whose classification failed. They stay pending for a later drain that may classify them. */
   unclassified: number;
 }
 
-/** The rows one drain classifies, and how many it leaves for a first-party fire. */
+/** The rows one drain classifies, and how many it leaves for a later fire. */
 export interface PendingBatch {
   pending: ReadonlyArray<PendingMemory>;
   deferredToFirstParty: number;
@@ -169,7 +165,7 @@ export interface PendingClassification {
   classified: ClassifiedPending[];
   /** Ids of rows a memory rule forbids: deleted without a retain. */
   withheld: string[];
-  /** Rows of the batch left pending for a first-party fire, no classification tried. */
+  /** Rows of the batch left pending for a later fire, no classification tried. */
   deferredToFirstParty: number;
   /** Rows whose classification failed: they stay pending. A result recorded without it says nothing of them. */
   unclassified?: number;
@@ -186,11 +182,8 @@ export type ClassifierInput = Pick<
 >;
 
 /**
- * Read the oldest `limit` rows the fire may classify. A first-party fire takes
- * every row of the user. A third-party fire takes only rows its own profile
- * staged, and none of those a user's rule its model can't see binds; it
- * counts the rest as deferred. The filter applies before the limit, so
- * deferred rows never fill a third-party fire's batch.
+ * The oldest `limit` rows the fire may classify, and how many it defers. All
+ * the user's rows are read, so deferred ones never fill a batch.
  */
 export async function loadPendingBatch(
   fire: ObserverFire,
@@ -198,42 +191,29 @@ export async function loadPendingBatch(
   deps: { runInTx: Transactor; store: DrainPendingDeps["store"] },
 ): Promise<PendingBatch> {
   return deps.runInTx(async (tx) => {
-    if (fire.seesUserRules) {
-      return {
-        pending: await deps.store.getPendingMemories(tx, fire.userId, limit),
-        deferredToFirstParty: 0,
-      };
-    }
-    const bindings = await loadMemoryRuleBindings(tx, deps.store, {
-      profileIds: [fire.profileId],
-      userId: fire.userId,
-    });
-    const rules = bindings(fire.profileId);
-    const filter: PendingMemoryFilter = {
-      stagedBy: fire.profileId,
-      ...(bindsUnseenUserRule(rules, fire.seesUserRules) && { sources: ["migration"] as const }),
-    };
-    const pending = await deps.store.getPendingMemories(tx, fire.userId, limit, filter);
-    const all = await deps.store.countPendingMemories(tx, fire.userId);
-    const eligible = await deps.store.countPendingMemories(tx, fire.userId, filter);
-    const deferredToFirstParty = all - eligible;
-    if (deferredToFirstParty > 0) {
-      logger.info(
-        { ...fire, deferredToFirstParty },
-        "pending rows left for a first-party fire — a third-party profile's model doesn't classify them",
-      );
-    }
-    return { pending, deferredToFirstParty };
+    const rows = await deps.store.getPendingMemories(tx, fire.userId);
+    const { defers } = await loadRowPolicy(tx, rows, { fire, store: deps.store });
+    const [deferred, eligible] = R.partition(rows, defers);
+    logDeferred(fire, deferred.length);
+    return { pending: eligible.slice(0, limit), deferredToFirstParty: deferred.length };
   });
+}
+
+function logDeferred(fire: ObserverFire, deferredToFirstParty: number): void {
+  if (deferredToFirstParty === 0) return;
+  logger.info(
+    { ...fire, deferredToFirstParty },
+    "pending rows left for a later fire — this profile's model may not classify them",
+  );
 }
 
 /**
  * Run the classifier prompt over a batch of pending rows. A `live_retain` or
  * `skill` row is classified under the `memory`-category rules its staging
  * profile sees, and withheld when one forbids it; a `migration` row is a
- * restaged memory and passes. A row a third-party fire may not classify (as
- * `loadPendingBatch` filters, for a batch read without that filter) is
- * deferred. Single-row failures are counted, not propagated.
+ * restaged memory and passes. The rules and the fire's access are read before
+ * each chunk's calls, and a row the fire may no longer classify is deferred.
+ * Single-row failures are counted, not propagated.
  */
 export async function classifyPendingMemories(
   pending: ReadonlyArray<ClassifierInput>,
@@ -245,23 +225,17 @@ export async function classifyPendingMemories(
     plain: buildClassifiedMemorySchema(customNames),
     withholding: buildWithholdingClassifiedMemorySchema(customNames),
   };
-  const rulesOf = await loadMemoryRules(pending, deps);
-  const [deferred, classifiable] = R.partition(pending, (p) => {
-    if (fire.seesUserRules) return false;
-    return p.profileId !== fire.profileId || bindsUnseenUserRule(rulesOf(p), fire.seesUserRules);
-  });
-  if (deferred.length > 0) {
-    logger.info(
-      { ...fire, pendingIds: deferred.map((p) => p.id) },
-      "pending rows left for a first-party fire — a third-party profile's model doesn't classify them",
-    );
-  }
   const classified: Array<ClassifiedOutcome | null> = [];
-  for (const chunk of R.chunk(classifiable, CLASSIFIER_CONCURRENCY)) {
+  let deferredToFirstParty = 0;
+  for (const chunk of R.chunk(pending, CLASSIFIER_CONCURRENCY)) {
+    const { rulesOf, defers } = await deps.runInTx((tx) => loadRowPolicy(tx, chunk, deps));
+    const [deferred, classifiable] = R.partition(chunk, defers);
+    deferredToFirstParty += deferred.length;
     classified.push(
-      ...(await Promise.all(chunk.map((p) => classifyOne(p, rulesOf(p), schemas, deps)))),
+      ...(await Promise.all(classifiable.map((p) => classifyOne(p, rulesOf(p), schemas, deps)))),
     );
   }
+  logDeferred(fire, deferredToFirstParty);
   const [withheldOutcomes, retained] = R.partition(
     R.filter(classified, (c) => c !== null),
     (c) => c.withhold,
@@ -272,31 +246,48 @@ export async function classifyPendingMemories(
     successful,
     withheld: withheldOutcomes.map((c) => c.row.id),
     byNetwork,
-    deferredToFirstParty: deferred.length,
+    deferredToFirstParty,
     unclassified: classified.filter((c) => c === null).length,
   };
 }
 
-/**
- * The memory rules each row is classified under, from one read: none for a
- * `migration` row or one with no staging profile, its staging profile's for
- * the rest.
- */
-async function loadMemoryRules(
+/** What one fire does with each pending row. */
+interface RowPolicy {
+  /**
+   * The memory rules the row is classified under: none for a `migration` row or
+   * one with no staging profile, its staging profile's for the rest.
+   */
+  rulesOf: (p: ClassifierInput) => ReadonlyArray<MemoryRule>;
+  /**
+   * Whether the row waits for another fire, since classifying it would show
+   * this one's model what its profile may not see: another profile's fact or a
+   * user's rule in a third-party fire, or a learned rule of a restricted class.
+   */
+  defers: (p: ClassifierInput) => boolean;
+}
+
+async function loadRowPolicy(
+  tx: Transaction,
   pending: ReadonlyArray<ClassifierInput>,
-  deps: Pick<ClassifyDeps, "fire" | "runInTx" | "store">,
-): Promise<(p: ClassifierInput) => ReadonlyArray<MemoryRule>> {
-  const { userId } = deps.fire;
+  { fire, store }: Pick<ClassifyDeps, "fire" | "store">,
+): Promise<RowPolicy> {
   const stagerOf = (p: ClassifierInput) => (p.source === "migration" ? null : p.profileId);
   const profileIds = pending.map(stagerOf).filter(R.isNonNull);
-  if (profileIds.length === 0) return () => [];
-  const bindings = await deps.runInTx((tx) =>
-    loadMemoryRuleBindings(tx, deps.store, { profileIds, userId }),
-  );
-  return (p) => {
+  const bindings = await loadMemoryRuleBindings(tx, store, { profileIds, userId: fire.userId });
+  const { mayBeShown } = await loadFireRuleScope(tx, store, fire);
+  const rulesOf = (p: ClassifierInput) => {
     const stager = stagerOf(p);
     return stager === null ? [] : bindings(stager);
   };
+  const defers = (p: ClassifierInput) => {
+    const rules = rulesOf(p);
+    return (
+      (!fire.seesUserRules && p.profileId !== fire.profileId) ||
+      bindsUnseenUserRule(rules, fire.seesUserRules) ||
+      rules.some((r) => r.origin !== null && !mayBeShown(r.origin))
+    );
+  };
+  return { rulesOf, defers };
 }
 
 /** The reference to a compartment the classifier's schema allowed, so one of `customs` or core. */
@@ -330,7 +321,7 @@ export async function classifyPendingIds(
   args: { ids: ReadonlyArray<string> },
 ): Promise<PendingClassification> {
   const pending = await deps.runInTx((tx) =>
-    deps.store.getPendingMemories(tx, deps.fire.userId, undefined, { ids: args.ids }),
+    deps.store.getPendingMemories(tx, deps.fire.userId, args.ids),
   );
   const result = await classifyPendingMemories(pending, deps);
   return {
@@ -362,9 +353,7 @@ export async function retainClassifiedPending(
 ): Promise<string[]> {
   const tags = new Map(args.rows.map((r) => [r.id, r.tags]));
   const { pending, customs } = await deps.runInTx(async (tx) => ({
-    pending: await deps.store.getPendingMemories(tx, args.userId, undefined, {
-      ids: [...tags.keys()],
-    }),
+    pending: await deps.store.getPendingMemories(tx, args.userId, [...tags.keys()]),
     customs: await deps.store.listCustomCompartments(tx, args.userId),
   }));
   const rows = pending.flatMap((p): ClassifiedRow[] => {
