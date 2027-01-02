@@ -15,6 +15,7 @@ import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import { toolQuestions } from "../mcp/tool-question.js";
 import { deployQuestions } from "../skills/deploy/deploy-question.js";
+import { waitingDeploys } from "../skills/deploy/waiting-deploys.js";
 import { draftQuestion } from "../skills/draft/draft-question.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
@@ -83,6 +84,15 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     runStore: core.pipelineRunStore,
     agentStore: core.agentStore,
   };
+  const deployDeps = {
+    ownerUserId: core.user.id,
+    runInTx: core.runInTx,
+    skillRunner: wiring.skillRunner,
+    skillStore: core.skillStore,
+    draftStore: core.skillDraftStore,
+    agentStore: core.agentStore,
+    relay: wiring.owedRelay,
+  };
   // What every channel's Transport and the web UI's share.
   const transportDeps = {
     defaultUserId: core.user.id,
@@ -107,15 +117,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         owedEvents: core.owedEventStore,
         relay: wiring.owedRelay,
       }),
-      ...deployQuestions({
-        ownerUserId: core.user.id,
-        runInTx: core.runInTx,
-        skillRunner: wiring.skillRunner,
-        skillStore: core.skillStore,
-        draftStore: core.skillDraftStore,
-        agentStore: core.agentStore,
-        relay: wiring.owedRelay,
-      }),
+      ...deployQuestions({ ...deployDeps, answeredFrom: "chat" }),
       ...toolQuestions({ ownerUserId: core.user.id, mcpRegistry: wiring.mcpRegistry }),
       ...gateQuestions({ ...gateDeps, answeredFrom: "chat" }),
       ...activationQuestions({ runInTx: core.runInTx, store: core.pipelineStore }),
@@ -161,14 +163,16 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         channelId: webChannel.id,
         // Tabs watch the whole conversation, not just turns they sent.
         sessionReceive: "all",
-        // The chat page lists what waits for an answer, and answers nothing else.
+        // The pages list what waits for an answer, and answer nothing else.
         waitingQuestions: [
           waitingPlans({ codingStore: core.codingStore }),
           waitingGates({ runStore: core.pipelineRunStore }),
         ],
+        ownerQuestions: [() => waitingDeploys(deployDeps)],
         questions: new Map([
           ...planQuestions({ ...planDeps, answeredFrom: "page" }),
           ...gateQuestions({ ...gateDeps, answeredFrom: "page" }),
+          ...deployQuestions({ ...deployDeps, answeredFrom: "page" }),
         ]),
       })
     : null;

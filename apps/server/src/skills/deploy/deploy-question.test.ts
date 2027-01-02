@@ -1,7 +1,12 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { AnswerQuestion, AnswerSource, QuestionOutcome } from "../../agent/question.js";
+import type {
+  AnsweredFrom,
+  AnswerQuestion,
+  AnswerSource,
+  QuestionOutcome,
+} from "../../agent/question.js";
 import type { AgentStore } from "../../agent/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
@@ -58,7 +63,9 @@ function makeDeployRow(overrides: Partial<SkillDeployRow> = {}): SkillDeployRow 
   };
 }
 
-function setup(opts: { draftOf?: string; deploy?: SkillDeployRow | undefined } = {}) {
+function setup(
+  opts: { draftOf?: string; deploy?: SkillDeployRow | undefined; answeredFrom?: AnsweredFrom } = {},
+) {
   const runner = mock<SkillRunner>();
   const skillStore = mock<Pick<SkillStore, "getDeployById" | "getSkillById">>();
   skillStore.getDeployById.mockResolvedValue("deploy" in opts ? opts.deploy : makeDeployRow());
@@ -89,6 +96,7 @@ function setup(opts: { draftOf?: string; deploy?: SkillDeployRow | undefined } =
     draftStore,
     agentStore,
     relay: { wake },
+    answeredFrom: opts.answeredFrom ?? "chat",
   });
   const answer: AnswerQuestion = (code, ...from) =>
     expectDefined(answerers.get(code.split(":")[0] ?? ""), "the answerer")(code, ...from);
@@ -130,6 +138,29 @@ describe("who may answer", () => {
   it("reads no code it doesn't know", async () => {
     expect(await setup().answer("skill:x:approve", "u-owner", FROM)).toBeNull();
   });
+});
+
+describe("from a page, which lists pending deploys whole", () => {
+  it("approves and denies, with no conversation to name", async () => {
+    const { runner, tap } = setup({ answeredFrom: "page" });
+    const page = { ...FROM, conversationId: null };
+    runner.approveDeploy.mockResolvedValue(liveRegisterResult({}));
+    runner.denyDeploy.mockResolvedValue(ok(undefined));
+
+    expect((await tap("approve", DEPLOY, page))?.toast).toBe("Approved");
+    expect((await tap("deny", DEPLOY, page))?.toast).toBe("Denied");
+  });
+
+  it.each([`skill2:${SKILL}:disable`, `skill2:${DEPLOY}:rollback`, `skill:${DEPLOY}:approve`])(
+    "doesn't read %s, which no page shows",
+    async (code) => {
+      const { runner, answer } = setup({ answeredFrom: "page" });
+      expect(await answer(code, "u-owner", FROM)).toBeNull();
+      expect(runner.deregister).not.toHaveBeenCalled();
+      expect(runner.rollbackDeploy).not.toHaveBeenCalled();
+      expect(runner.approveDeploy).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("Approve", () => {

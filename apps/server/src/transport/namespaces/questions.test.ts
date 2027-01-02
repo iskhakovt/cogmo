@@ -4,6 +4,7 @@ import { mock } from "vitest-mock-extended";
 import {
   type AnswerQuestion,
   NOT_AUTHORIZED,
+  type OwnerQuestions,
   type QuestionOutcome,
   type WaitingQuestions,
 } from "../../agent/question.js";
@@ -28,8 +29,10 @@ const CONVERSATIONS: Record<string, ReturnType<typeof conversation>> = {
 function setup() {
   const transportStore = mockTransportStore();
   const owner = { identityId: "identity-1", userId: "u-owner" };
+  const other = { identityId: "identity-2", userId: "u-other" };
+  const identities: Record<string, typeof owner> = { "tg-owner": owner, "tg-other": other };
   const resolve = async (_tx: unknown, channelId: string, handle: string) =>
-    channelId === "ch-1" && handle === "tg-owner" ? owner : undefined;
+    channelId === "ch-1" ? identities[handle] : undefined;
   vi.mocked(transportStore.resolveUser).mockImplementation(resolve);
   vi.mocked(transportStore.resolveIdentity).mockImplementation(resolve);
   vi.mocked(transportStore.resolveSession).mockImplementation(async (_tx, channelId, address) =>
@@ -41,6 +44,7 @@ function setup() {
   const pipe2 = vi.fn<AnswerQuestion>().mockResolvedValue(ANSWERED);
   const plans = vi.fn<WaitingQuestions>().mockResolvedValue([asked("plan")]);
   const gates = vi.fn<WaitingQuestions>().mockResolvedValue([asked("gate")]);
+  const deploys = vi.fn<OwnerQuestions>().mockResolvedValue([asked("deploy")]);
   const questions = createQuestions({
     channelId: "ch-1",
     runInTx: fakeRunInTx,
@@ -49,12 +53,14 @@ function setup() {
       getConversation: vi.fn(async (_tx, id) => CONVERSATIONS[id]),
     }),
     waiting: [plans, gates],
+    defaultUserId: "u-owner",
+    ownerWaiting: [deploys],
     answerers: new Map([
       ["pipe", pipe],
       ["pipe2", pipe2],
     ]),
   });
-  return { questions, pipe, pipe2, plans };
+  return { questions, pipe, pipe2, plans, deploys };
 }
 
 describe("questions.answer", () => {
@@ -108,6 +114,21 @@ describe("questions.waiting", () => {
     const { questions, plans } = setup();
     expect(await questions.waiting("tg-owner", "own")).toEqual(ok([asked("plan"), asked("gate")]));
     expect(plans).toHaveBeenCalledExactlyOnceWith(expect.anything(), "own");
+  });
+
+  it("lists, outside any conversation, what waits for the installation's owner", async () => {
+    const { questions, plans } = setup();
+    expect(await questions.waiting("tg-owner", null)).toEqual(ok([asked("deploy")]));
+    expect(plans).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["tg-other", "access_denied"],
+    ["tg-stranger", "identity_rejected"],
+  ])("reads none of it for %s", async (handle, code) => {
+    const { questions, deploys } = setup();
+    expect((await questions.waiting(handle, null))._unsafeUnwrapErr()).toMatchObject({ code });
+    expect(deploys).not.toHaveBeenCalled();
   });
 
   it.each([

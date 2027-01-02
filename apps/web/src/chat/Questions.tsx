@@ -2,21 +2,25 @@ import type { Question, QuestionOutcome } from "@cogmo/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../orpc.js";
 
-/** How often the open chat asks what waits, told or not: a question may be answered elsewhere. */
+/** How often the open page asks what waits, told or not: a question may be answered elsewhere. */
 const READ_EVERY_MS = 10_000;
 
 /**
- * What waits for the owner in this conversation, each question whole over its
+ * What waits for the owner in this conversation, or outside any, each question whole over its
  * buttons. A press sends the button's code to the feature that asked, and its
  * answer stands here until the next one.
  */
 export function Questions({
   conversationId,
   changes,
+  onAnswer,
 }: {
-  conversationId: string;
+  /** Null: what belongs to the whole installation. */
+  conversationId: string | null;
   /** Counts the server's word that the conversation changed; each is read at once. */
   changes: number;
+  /** An answer was sent, and what it changed can be read again. */
+  onAnswer?: () => void;
 }) {
   const [waiting, setWaiting] = useState<readonly Question[]>([]);
   const [said, setSaid] = useState<string | null>(null);
@@ -67,6 +71,7 @@ export function Questions({
       );
     }
     setAnswering(false);
+    onAnswer?.();
     void read();
   };
 
