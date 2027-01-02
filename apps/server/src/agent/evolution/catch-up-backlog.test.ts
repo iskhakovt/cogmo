@@ -65,7 +65,9 @@ describe("a conversation with only held turns", () => {
   it("is left out while a rule holds them", async () => {
     const getMemoryRules = vi
       .fn()
-      .mockResolvedValue([{ rule: "Don't save my health.", profileId: null, fromUser: true }]);
+      .mockResolvedValue([
+        { rule: "Don't save my health.", profileId: null, fromUser: true, origin: null },
+      ]);
 
     expect(await plan(HELD, {}, { ...restricted, getMemoryRules })).toEqual([]);
   });

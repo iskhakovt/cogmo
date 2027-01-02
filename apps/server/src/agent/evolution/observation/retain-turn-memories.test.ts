@@ -43,6 +43,7 @@ const USER_RULE: MemoryRule = {
   rule: "Don't save anything about my health.",
   profileId: null,
   fromUser: true,
+  origin: null,
 };
 
 const HOMELAB: StoredMemory = {

@@ -2,13 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
-import { mockProvider } from "../../test/factories.js";
-import type {
-  CustomCompartment,
-  MemoryRule,
-  PendingMemory,
-  PendingMemoryFilter,
-} from "../store/index.js";
+import { mockAgentStore, mockProvider } from "../../test/factories.js";
+import type { CustomCompartment, MemoryRule, PendingMemory } from "../store/index.js";
 import {
   buildRetainItems,
   type ClassifiedRow,
@@ -45,23 +40,11 @@ const FIRE: ObserverFire = {
   seesUserRules: true,
 };
 
-/** The store's pending-row reads over `rows`, filtered as the store filters them. */
+/** The store's pending-row read over `rows`. */
 function pendingStore(rows: ReadonlyArray<PendingMemory>) {
-  const matching = (filter: PendingMemoryFilter | undefined) =>
-    rows.filter(
-      (r) =>
-        (filter?.stagedBy === undefined || r.profileId === filter.stagedBy) &&
-        (filter?.sources === undefined || filter.sources.includes(r.source)) &&
-        (filter?.ids === undefined || filter.ids.includes(r.id)),
-    );
   return {
-    getPendingMemories: vi.fn(
-      async (_tx: unknown, _userId: string, limit?: number, filter?: PendingMemoryFilter) =>
-        matching(filter).slice(0, limit),
-    ),
-    countPendingMemories: vi.fn(
-      async (_tx: unknown, _userId: string, filter?: PendingMemoryFilter) =>
-        matching(filter).length,
+    getPendingMemories: vi.fn(async (_tx: unknown, _userId: string, ids?: ReadonlyArray<string>) =>
+      rows.filter((r) => ids === undefined || ids.includes(r.id)),
     ),
   };
 }
@@ -97,6 +80,8 @@ function mockDeps(
     runInTx: fakeRunInTx,
     memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
     store: {
+      getProfile: vi.fn().mockResolvedValue(undefined),
+      listProfileClasses: vi.fn().mockResolvedValue([]),
       ...pendingStore(pendingRows),
       deletePendingMemories: vi.fn().mockResolvedValue(undefined),
       // What the store returns: global rules and those of the profiles asked about.
@@ -113,7 +98,7 @@ function mockDeps(
 const HEALTH_RULE = "Don't save anything about my health.";
 
 function memoryRule(rule: string, overrides: Partial<MemoryRule> = {}): MemoryRule {
-  return { rule, profileId: null, fromUser: true, ...overrides };
+  return { rule, profileId: null, fromUser: true, origin: null, ...overrides };
 }
 
 function systemPrompts(deps: DrainPendingDeps): string[] {
@@ -182,7 +167,7 @@ describe("drainPendingMemories — memory rules", () => {
     expect(deps.store.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), ["pm-health"]);
   });
 
-  it("lists the rules each row's staging profile sees, from one read", async () => {
+  it("lists the rules each row's staging profile sees, from one read a step", async () => {
     const rows = [
       pending({ id: "pm-1", profileId: "profile-a", source: "skill", skillName: "notes" }),
       pending({ id: "pm-2", profileId: "profile-b" }),
@@ -199,8 +184,10 @@ describe("drainPendingMemories — memory rules", () => {
     const result = await drainPendingMemories(deps);
 
     expect(result.drained).toBe(4);
-    expect(vi.mocked(deps.store.getMemoryRules).mock.calls.map(([, scope]) => scope)).toEqual([
-      { profileIds: ["profile-a", "profile-b"], userId: "user-1" },
+    const scope = { profileIds: ["profile-a", "profile-b"], userId: "user-1" };
+    expect(vi.mocked(deps.store.getMemoryRules).mock.calls.map(([, s]) => s)).toEqual([
+      scope,
+      scope,
     ]);
     expect(systemPrompts(deps).map((s) => s.includes(HEALTH_RULE))).toEqual([
       true,
@@ -210,7 +197,7 @@ describe("drainPendingMemories — memory rules", () => {
     ]);
   });
 
-  it("passes a migration row without consulting the rules", async () => {
+  it("passes a migration row under no rule", async () => {
     const deps = mockDeps(
       [pending({ id: "pm-1", source: "migration" })],
       [{ network: "world", compartment: "technical", trust: "first-party" }],
@@ -226,14 +213,13 @@ describe("drainPendingMemories — memory rules", () => {
       deferredToFirstParty: 0,
       unclassified: 0,
     });
-    expect(deps.store.getMemoryRules).not.toHaveBeenCalled();
     expect(systemPrompts(deps)[0]).not.toContain("withhold");
   });
 
   describe("a third-party fire", () => {
     const answer = { network: "world", compartment: "technical", trust: "first-party" };
 
-    it("classifies only rows its own profile staged, deferring the rest to a first-party fire", async () => {
+    it("classifies only rows its own profile staged, deferring the rest to a later fire", async () => {
       const rows = [
         pending({ id: "pm-other", profileId: "profile-b" }),
         pending({ id: "pm-migrated", profileId: null, source: "migration" }),
@@ -257,12 +243,6 @@ describe("drainPendingMemories — memory rules", () => {
         unclassified: 0,
       });
       expect(deps.provider.chat).toHaveBeenCalledOnce();
-      expect(deps.store.getPendingMemories).toHaveBeenCalledWith(
-        expect.anything(),
-        "user-1",
-        undefined,
-        { stagedBy: "profile-1" },
-      );
       expect(deps.store.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), ["pm-own"]);
       expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
@@ -304,7 +284,7 @@ describe("drainPendingMemories — memory rules", () => {
       expect(batch.deferredToFirstParty).toBe(150);
     });
 
-    it("defers a row of another profile in a batch read without the filter", async () => {
+    it("defers a row of another profile in a batch it was handed", async () => {
       const deps = mockDeps(
         [],
         [{ ...answer, withhold: false }],
@@ -320,6 +300,105 @@ describe("drainPendingMemories — memory rules", () => {
       expect(result.deferredToFirstParty).toBe(1);
       expect(result.successful.map((r) => r.id)).toEqual(["pm-own"]);
     });
+  });
+});
+
+describe("a learned memory rule of a restricted class", () => {
+  const RULE = "Don't save sealed things.";
+  const learned = memoryRule(RULE, {
+    fromUser: false,
+    origin: { kind: "class", name: "sealed" },
+  });
+  const answer = { network: "world", compartment: "technical", trust: "first-party" };
+  const rows = [
+    ...Array.from({ length: 150 }, (_, i) =>
+      pending({ id: `pm-sealed-${i}`, profileId: "profile-sealed" }),
+    ),
+    pending({ id: "pm-migrated", profileId: "profile-sealed", source: "migration" }),
+    pending({ id: "pm-own" }),
+  ];
+
+  /** A first-party fire of `profile-1`, of class `profileClass`, over rows a sealed profile staged too. */
+  function fireOf(profileClass: string | null, over: ReadonlyArray<PendingMemory> = rows) {
+    const deps = mockDeps(
+      [...over],
+      over.map(() => ({ ...answer, withhold: false })),
+      [learned],
+    );
+    deps.store.listProfileClasses = vi
+      .fn()
+      .mockResolvedValue([{ name: "sealed", restricted: true }]);
+    deps.store.getProfile = vi.fn(async (_tx: unknown, id: string) => ({
+      ...expectDefined(await mockAgentStore().getProfile(FAKE_TX, id), "profile"),
+      id,
+      profileClass: id === "profile-sealed" ? "sealed" : profileClass,
+    }));
+    return deps;
+  }
+
+  it("leaves the rows it binds to a fire that may be shown it, past a batch of them", async () => {
+    const deps = fireOf(null);
+
+    const batch = await loadPendingBatch(deps.fire, 100, deps);
+
+    expect(batch.pending.map((p) => p.id)).toEqual(["pm-migrated", "pm-own"]);
+    expect(batch.deferredToFirstParty).toBe(150);
+  });
+
+  it("fills a batch with the oldest rows the fire may classify, and defers none beyond it", async () => {
+    const own = [1, 2, 3].map((n) => pending({ id: `pm-${n}` }));
+    const deps = fireOf(null, own);
+
+    const batch = await loadPendingBatch(deps.fire, 2, deps);
+
+    expect(batch.pending.map((p) => p.id)).toEqual(["pm-1", "pm-2"]);
+    expect(batch.deferredToFirstParty).toBe(0);
+  });
+
+  it("is taken by a fire of its class, which classifies them under it", async () => {
+    const two = [pending({ id: "pm-sealed", profileId: "profile-sealed" }), pending({})];
+    const deps = fireOf("sealed", two);
+
+    const result = await drainPendingMemories(deps);
+
+    expect(result).toMatchObject({ drained: 2, deferredToFirstParty: 0 });
+    expect(systemPrompts(deps).filter((p) => p.includes(RULE))).toHaveLength(2);
+  });
+
+  it.each([
+    { access: "kept", taken: 9, deferred: 0 },
+    { access: "lost while the first eight were classified", taken: 8, deferred: 1 },
+  ])("is shown to the ninth row's call as the fire's access stands then: $access", async (c) => {
+    const nine = [
+      ...Array.from({ length: 8 }, (_, i) => pending({ id: `pm-${i}` })),
+      pending({ id: "pm-sealed", profileId: "profile-sealed" }),
+    ];
+    const deps = fireOf("sealed", nine);
+    const before = deps.store.getProfile;
+    const after = fireOf(null, nine).store.getProfile;
+    deps.store.getProfile = vi.fn((trx, id) =>
+      (c.deferred > 0 && systemPrompts(deps).length >= 8 ? after : before)(trx, id),
+    );
+
+    const result = await classifyPendingMemories(nine, deps);
+
+    expect(result.successful).toHaveLength(c.taken);
+    expect(result.deferredToFirstParty).toBe(c.deferred);
+    expect(systemPrompts(deps)[8]?.includes(RULE) ?? false).toBe(c.deferred === 0);
+  });
+
+  it("reaches no other model when the row was picked before the class was restricted", async () => {
+    const two = [
+      pending({ id: "pm-sealed", profileId: "profile-sealed" }),
+      pending({ id: "pm-own" }),
+    ];
+    const deps = fireOf(null, two);
+
+    const result = await classifyPendingMemories(two, deps);
+
+    expect(result.successful.map((r) => r.id)).toEqual(["pm-own"]);
+    expect(result.deferredToFirstParty).toBe(1);
+    expect(systemPrompts(deps).join()).not.toContain(RULE);
   });
 });
 
@@ -457,6 +536,8 @@ describe("drainPendingMemories", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -484,6 +565,8 @@ describe("drainPendingMemories", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -530,6 +613,8 @@ describe("drainPendingMemories", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -572,6 +657,8 @@ describe("drainPendingMemories — customCompartments threading", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -612,6 +699,8 @@ describe("drainPendingMemories — customCompartments threading", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -669,6 +758,8 @@ describe("drainPendingMemories — customCompartments threading", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -701,12 +792,10 @@ describe("classifyPendingIds", () => {
       { ids: ["pm-1", "pm-3"] },
     );
 
-    expect(deps.store.getPendingMemories).toHaveBeenCalledWith(
-      expect.anything(),
-      "user-1",
-      undefined,
-      { ids: ["pm-1", "pm-3"] },
-    );
+    expect(deps.store.getPendingMemories).toHaveBeenCalledWith(expect.anything(), "user-1", [
+      "pm-1",
+      "pm-3",
+    ]);
     expect(result).toEqual({
       classified: [
         {

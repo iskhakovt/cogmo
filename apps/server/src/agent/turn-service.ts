@@ -99,13 +99,13 @@ export async function buildTurnService(
 ): Promise<Service> {
   const { userId, profile } = args;
 
-  const { readers, classes } = await deps.runInTx((tx) => loadReaders(tx, deps, userId, profile));
+  const reading = await deps.runInTx((tx) => loadReaders(tx, deps, userId, profile));
 
   const service = createService(
     deps.memory,
     userId,
-    readers,
-    classes,
+    reading.readers,
+    reading.classes,
     args.conversationId !== null
       ? deps.fileWorkspace.forConversation(args.conversationId)
       : deps.fileWorkspace.forRun(),
@@ -125,7 +125,7 @@ export async function buildTurnService(
     },
     args.features?.({
       spokenOrigin: (tx) => stagedOrigin(deps, tx, args),
-      mayBeShown: (origin) => readers.every((reader) => mayBeShown(reader, origin, classes)),
+      mayBeShown: reading.mayBeShown,
     }),
   );
   return profile?.private === true ? withoutSharedWrites(service) : service;
@@ -149,6 +149,10 @@ async function stagedOrigin(
   return commonOrigin([begun, now]);
 }
 
+export interface ReaderDeps {
+  agentStore: Pick<AgentStore, "getProfile" | "listProfileClasses">;
+}
+
 /**
  * Whom the turn reads for: the profile as its caller loaded it, and as it is in
  * the registry's snapshot. Its tools and skills came with the first, so a grant
@@ -158,16 +162,33 @@ async function stagedOrigin(
  */
 export async function loadReaders(
   tx: Transaction,
-  deps: Pick<TurnServiceDeps, "agentStore">,
+  deps: ReaderDeps,
   userId: string,
   loaded: Profile | undefined,
-): Promise<{ readers: ReadonlyArray<MemoryReader>; classes: ReadonlyArray<ClassPolicy> }> {
+): Promise<TurnReaders> {
   const classes = await deps.agentStore.listProfileClasses(tx, userId);
-  if (loaded === undefined) return { readers: [{ scope: null, speakerClass: null }], classes };
+  if (loaded === undefined) return readersOf([{ scope: null, speakerClass: null }], classes);
   const current = await deps.agentStore.getProfile(tx, loaded.id);
   // Its conversation or run refers to it, so it can't be deleted.
   if (current === undefined) throw new Error(`profile ${loaded.id} not found`);
-  return { readers: R.uniqueWith([loaded, current].map(readerOf), R.isDeepEqual), classes };
+  return readersOf(R.uniqueWith([loaded, current].map(readerOf), R.isDeepEqual), classes);
+}
+
+/** Whom a turn reads for, and what all of them may be shown. */
+export interface TurnReaders extends Pick<TurnAccess, "mayBeShown"> {
+  readers: ReadonlyArray<MemoryReader>;
+  classes: ReadonlyArray<ClassPolicy>;
+}
+
+function readersOf(
+  readers: ReadonlyArray<MemoryReader>,
+  classes: ReadonlyArray<ClassPolicy>,
+): TurnReaders {
+  return {
+    readers,
+    classes,
+    mayBeShown: (origin) => readers.every((reader) => mayBeShown(reader, origin, classes)),
+  };
 }
 
 function readerOf(profile: Profile): MemoryReader {

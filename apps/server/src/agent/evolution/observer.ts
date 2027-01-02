@@ -141,8 +141,10 @@ export interface ObserverCalls {
     model: string;
   }): Promise<Converted<TurnOutcome>>;
   recordObservationAttempt(args: TurnAttempt): Promise<TurnSettled>;
+  /** Merges nothing for a call an earlier release scheduled, which names no user. */
   consolidateCorrectionRules(args: {
     profileId: string;
+    userId?: string;
     model: string;
   }): Promise<Converted<ConsolidationResult>>;
   discoverMemoryTurns(args: { fire: ObserverFire; limit: number }): Promise<MemoryTurnPlan>;
@@ -557,7 +559,9 @@ export async function runObserver(
   let consolidation: SettledPhase<ConsolidationResult | null> | null = null;
   if (corrections.result.consolidationNeeded) {
     const consolidated = await steps.settle("consolidateCorrectionRules", (c) =>
-      c.consolidateCorrectionRules({ profileId: fire.profileId, model }).then(settledValue),
+      c
+        .consolidateCorrectionRules({ profileId: fire.profileId, userId: fire.userId, model })
+        .then(settledValue),
     );
     consolidation = consolidated.ok
       ? { phase: "consolidation", result: consolidated.value, failed: false }

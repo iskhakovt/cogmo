@@ -3,19 +3,17 @@ import type { ToolDefinition } from "../../llm/types.js";
 import { RENDERER_PLACEHOLDERS } from "../attachments/render-stored-content.js";
 import type { CoreMemoryScope, CoreMemoryView } from "../core-memory/scope.js";
 import type { PromptSource } from "../prompt.js";
-import type {
-  CoreMemoryStore,
-  Profile,
-  SteeringRuleStore,
-  TranscriptStore,
-} from "../store/index.js";
+import type { Profile, TranscriptStore } from "../store/index.js";
 import { configDigest, hasIdentityOverride } from "../system-prompt-snapshot.js";
-import { readConversationContext } from "./load-conversation-context.js";
+import {
+  type ConversationContextStore,
+  readConversationContext,
+} from "./load-conversation-context.js";
 
 /** What loading and opening a chat turn's system prompt epoch need. */
 export interface SystemPromptDeps {
   runInTx: Transactor;
-  agentStore: SteeringRuleStore & CoreMemoryStore & TranscriptStore;
+  agentStore: ConversationContextStore & TranscriptStore;
   promptSource: PromptSource;
 }
 

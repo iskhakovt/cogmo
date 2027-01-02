@@ -172,7 +172,7 @@ What a profile only heard doesn't become its own:
 
 ### Beyond memory `[confirmed]`
 
-A conversation's history, a scheduled task's prompt, a scheduled skill's result and a coding task's failure can hold the same words as the facts made from them. So a **restricted** class also decides which profile is shown those (`mayBeShown`, `src/agent/memory-access.ts`):
+A conversation's history, a scheduled task's prompt, a scheduled skill's result, a coding task's failure and a rule learned from a correction can hold the same words as the facts made from them. So a **restricted** class also decides which profile is shown those (`mayBeShown`, `src/agent/memory-access.ts`):
 
 | Words of | Shown to |
 |-|-|
@@ -183,8 +183,9 @@ A conversation's history, a scheduled task's prompt, a scheduled skill's result 
 - **Switching.** `/profile switch` checks the target against every origin the conversation's messages recorded, and, while a turn is held or a message waits, against the class of its present profile. A refusal says why and points to `/new <profile>`.
 - **Scheduled tasks.** `scheduled_tasks.origin` keeps the origin of the turn that made the task. `list_tasks` leaves out a task the profile may not be shown, and `remove_task` answers as for an id that doesn't exist. `/schedules` and the web UI's System page, which only the owner reads, list every task.
 - **Notices.** A turn is told of a scheduled skill's result or a coding task's failure only when its profile may be shown words of the notice's origin (`notices.origin`, `loadTurnNotices`): the class the skill's profile had when the result was written, or whose words the turn that delegated the task held (`coding_tasks.origin`). One it isn't told of is not counted either, and waits for a turn that may be told.
+- **Learned rules.** `steering_rules.origin` keeps the origin of the turn a rule was learned from. The prompt, the Observer and consolidation use it only for a profile that may be shown it ([evolution.md](evolution.md#scope)).
 
-**Residuals.** Messages and tasks from before the record are unknown. A skill's result from before it has the class its profile had at the upgrade. A profile moved out of a restricted class keeps its conversations, with what was said there. A scheduled task's prompt it made before the move is labelled as its present class's when it fires. What a cleared profile read of the class, its memories, its tasks, its skills' results and its coding tasks' failures alike, stays in that conversation under the profile's own label. Two switches during one turn check only the second one's present profile, and a tool call uses the grants it was loaded with.
+**Residuals.** Messages and tasks from before the record are unknown. A skill's result from before it, and a rule learned in a turn that recorded none, have the class the profile had at the upgrade. A profile moved out of a restricted class keeps its conversations, with what was said there. A scheduled task's prompt it made before the move is labelled as its present class's when it fires. What a cleared profile read of the class, its memories, its learned rules, its tasks, its skills' results and its coding tasks' failures alike, stays in that conversation under the profile's own label. Two switches during one turn check only the second one's present profile, and a tool call uses the grants it was loaded with.
 
 ### Restricted classes
 
@@ -206,10 +207,9 @@ A memory keeps its class tag after the class is gone, so a class made again unde
 
 ### What the labels don't cover
 
-Class labels govern Hindsight's facts and observations and, for a restricted class, [conversations and scheduled tasks](#beyond-memory-confirmed). These are shared, whatever class made them (`src/db/stored-words.test.ts` lists what guards each stored text):
+Class labels govern Hindsight's facts and observations and, for a restricted class, [what else holds the same words](#beyond-memory-confirmed). These are shared, whatever class made them (`src/db/stored-words.test.ts` lists what guards each stored text):
 
 - **Files, attachments, and skill and pipeline definitions** belong to the user, and every profile with the tools reads them.
-- **Learned rules** are extracted from any conversation and shown to all ([evolution.md](evolution.md#open-questions), `todo.md`).
 - **Core memory** has [scopes of its own](#core-memory-scope-by-profile-class-confirmed); blocks older than those carry no writer.
 - **What a cleared profile repeats** belongs to the conversation it repeats it in. So does what a skill or a sub-agent repeats of a memory it read.
 - **The bank itself.** Ranking, entity names and counts are computed over all of a user's facts, and the operator and Hindsight's model providers see everything.
@@ -240,8 +240,8 @@ pending_memories (
 )
 ```
 
-- **Freshness.** A live retain isn't searchable from another conversation until a drain runs: at the next idle, an hour after a reply by default (`SESSION_IDLE_TIMEOUT_MINUTES`), or on `/reflect`. In its own conversation the fact is in context already. Rows are per user, so they survive `/reset`, and any of the user's fires takes them, at most 100 at a time. A scheduled skill's row waits for the user's next fire, however long.
-- **Which fires drain.** A private profile's fire doesn't. A third-party profile's takes only the rows its own profile staged that no rule of the user's binds.
+- **Freshness.** A live retain isn't searchable from another conversation until a drain runs: at the next idle, an hour after a reply by default (`SESSION_IDLE_TIMEOUT_MINUTES`), or on `/reflect`. In its own conversation the fact is in context already. Rows are per user, so they survive `/reset`, and a fire that may classify them takes them, at most 100 at a time. A scheduled skill's row waits for the user's next such fire, however long.
+- **Which fires drain.** A private profile's fire doesn't. A third-party profile's takes only the rows its own profile staged that no rule of the user's binds. No fire takes a row bound by a learned rule its profile may not be shown ([evolution.md](evolution.md#scope)).
 - **Rules withhold a row.** A `live_retain` or `skill` row is classified under the live `memory`-category rules its staging profile sees ("Don't save anything about my health"). A withheld one is deleted without a retain and counted ([evolution.md](evolution.md#observer-and-consolidation-confirmed) → Observer and Consolidation).
 - **A failed classification** leaves the row pending for a later fire that may classify it, and the fire counts it (`unclassified`), so an outage doesn't read as nothing to drain.
 - **Repeats are safe.** Retain and delete span two systems, so a delete that fails repeats the retain. Each row goes under its id as `document_id`, which Hindsight upserts, and its content never changes, so one copy remains.

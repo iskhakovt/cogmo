@@ -172,7 +172,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | Way out | Closed by |
 |-|-|
 | Memories and learned rules the Observer extracts | The fire is skipped as `private_profile`; discovery checks again in its own transaction, so a fire already running when the chat switches to the profile finds none of its turns |
-| `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
+| `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included, leaves out rows a private profile staged, those from before the mark too |
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
 | Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
@@ -306,7 +306,7 @@ What limits the damage is what a tool may do: [Turn Authority](#turn-authority-c
 
 Behavioral instructions live in `steering_rules`, one row a rule, and render into the system prompt. A rule is scoped on two axes, `profile_id` and `channel_type`, where null means every one. Its sources, precedence, lifecycle and columns are [evolution.md](evolution.md#precedence-confirmed)'s.
 
-- **Loading.** `loadConversationContext` reads the `live` rules whose profile and user are null or the conversation's, every channel's included; none with a user where the turn's scope has no core memory. `DefaultPromptSource` renders them with the profile's base prompt.
+- **Loading.** `loadConversationContext` reads the `live` rules whose profile and user are null or the conversation's, every channel's included; none of the user's instructions where the turn's scope has no core memory, and a learned rule only where the profile may be shown [its origin](evolution.md#scope). `DefaultPromptSource` renders them with the profile's base prompt.
 - **Order** within a section is `safety` rules first, then scope, priority, the rule stated last (`stated_at`), then `id`. The `id` keeps the rendered bytes stable: priorities and dates can be shared, and an in-place update moves a row in the heap.
 - **Channel rules** carry their channel's label, and the turn context names the channels a reply goes to, so sessions coming and going leave the system prompt as it is. Defaults ("avoid tables on Telegram") are seeded as `seed` rows when a channel is configured. Adapters own only mechanical rendering ([transport/adapters.md](transport/adapters.md)).
 
@@ -317,7 +317,7 @@ A rule's channel comes from the conversation's sessions: the Observer reads its 
 - **Only a `new` correction carries `channelType`;** a reinforcement or contradiction takes the matched rule's scope. A value outside the active set is coerced to null with a warning.
 - **Existing rules are listed under labels** (`R1`…`Rn`), not ids. The extractor maps a label back, and skips with a warning one that names no listed rule. Labels follow priority, then text, then id, so the prompt is byte-stable and a label is easy to copy exactly.
 - **On a `new` correction, an omitted `channelType` or `matchedExistingRuleId` parses as null:** where decoding isn't constrained to the schema, a model can drop a field that only means "absent". The JSON Schema still lists both as required. A `reinforce` or `contradiction` without its `matchedExistingRuleId` fails validation.
-- **Consolidation merges within one channel scope at a time.** Learned rules, extracted or merged, apply to every profile (`profile_id` null).
+- **Consolidation merges within one user, origin and channel at a time.** Learned rules, extracted or merged, have no `profile_id`: their [origin](evolution.md#scope) says which profiles they apply to.
 
 If a rule graduated from mixed channels ever needs per-observation precision, the extension is a `steering_rule_observations` table.
 

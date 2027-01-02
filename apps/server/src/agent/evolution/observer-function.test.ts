@@ -121,6 +121,16 @@ describe("createObserverActivities", () => {
     expect(resolveProvider).not.toHaveBeenCalled();
   });
 
+  it("merges nothing for a call that names no user, as one scheduled before the field was", async () => {
+    const d = deps({});
+    const calls = createObserverCalls(d);
+
+    const result = await calls.consolidateCorrectionRules({ profileId: "p", model: "m" });
+
+    expect(result).toEqual({ ok: true, value: { mergedGroups: 0, rulesRemoved: 0 } });
+    expect(d.agentStore.getCorrections).not.toHaveBeenCalled();
+  });
+
   describe("a heartbeating step that throws", () => {
     const error = new Error('select failed: params: "Lives in Berlin"');
 

@@ -8,9 +8,10 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { err } from "neverthrow";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
+import { ruleScope } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { DrizzleProfileStore } from "./profiles.js";
@@ -27,6 +28,7 @@ import {
   type InstructionRuleRow,
   type MemoryRule,
   memoryRulesFor,
+  type RuleScope,
   type SetInstructionRuleResult,
   type UpsertCorrectionResult,
 } from "./steering-rules.js";
@@ -50,6 +52,13 @@ afterEach(async () => {
 
 afterAll(async () => {
   await close();
+});
+
+/** Whoever the learned rules come from, where a test isn't about it. */
+const LEARNER = "01900000-0000-7000-8000-00000000000a";
+
+beforeEach(async () => {
+  await db.insert(users).values({ id: LEARNER });
 });
 
 async function seedUser(): Promise<string> {
@@ -153,7 +162,9 @@ function applied(result: UpsertCorrectionResult): Extract<UpsertCorrectionResult
 }
 
 async function rendered(scope: { profileId: string; userId: string | null }) {
-  return (await tx((trx) => store.getActiveRules(trx, scope))).map((r) => r.rule);
+  return (
+    await tx((trx) => store.getActiveRules(trx, ruleScope(scope.profileId, scope.userId)))
+  ).map((r) => r.rule);
 }
 
 describe("getActiveRules", () => {
@@ -165,6 +176,8 @@ describe("getActiveRules", () => {
 
     await tx((trx) =>
       store.upsertCorrection(trx, {
+        userId: LEARNER,
+        origin: { kind: "unclassed" },
         saidAt: new Date(Date.now() + 60_000),
         rule: "older",
         category: "style",
@@ -485,8 +498,7 @@ describe("retireRulesByText", () => {
     return tx((trx) =>
       store.retireRulesByText(trx, {
         text: params.text,
-        userId: params.userId,
-        profileId: params.profileId,
+        scope: ruleScope(params.profileId, params.userId),
         restricted: params.restricted ?? false,
       }),
     );
@@ -649,7 +661,7 @@ describe("listRules", () => {
       status: "retired",
     });
 
-    const review = await tx((trx) => store.listRules(trx, { profileId, userId }));
+    const review = await tx((trx) => store.listRules(trx, ruleScope(profileId, userId)));
 
     expect(review.live.map((r) => [r.rule, r.section])).toEqual([
       ["Operator", "always"],
@@ -676,7 +688,7 @@ describe("listRules", () => {
       await row({ rule: `Retired ${i}`, source: "correction", status: "retired" });
     }
 
-    const { retired } = await tx((trx) => store.listRules(trx, { profileId, userId }));
+    const { retired } = await tx((trx) => store.listRules(trx, ruleScope(profileId, userId)));
 
     expect(retired).toHaveLength(20);
     expect(retired.map((r) => r.rule)).not.toContain("Retired 0");
@@ -715,7 +727,7 @@ describe("the lifecycle status", () => {
       channelType: "telegram",
     });
 
-    const review = await tx((trx) => store.listRules(trx, { profileId, userId }));
+    const review = await tx((trx) => store.listRules(trx, ruleScope(profileId, userId)));
 
     const listed = [...review.live, ...review.learning, ...review.retired].map((r) => r.id);
     expect(listed).not.toContain(operator);
@@ -738,7 +750,7 @@ describe("the lifecycle status", () => {
     ).rejects.toMatchObject({
       cause: { message: expect.stringMatching(/chk_steering_rules_lifecycle/) },
     });
-    const review = await tx((trx) => store.listRules(trx, { profileId, userId }));
+    const review = await tx((trx) => store.listRules(trx, ruleScope(profileId, userId)));
     expect(review.learning).toEqual([]);
     expect(await stateOf(id)).toBe("disabled");
   });
@@ -752,7 +764,7 @@ describe("learned rules skip a retired row", () => {
     await row({ rule: "Retired", source: "correction", status: "retired" });
     await row({ rule: "Retired merge", source: "evolution", status: "retired" });
 
-    const corrections = await tx((trx) => store.getCorrections(trx, profileId));
+    const corrections = await tx((trx) => store.getCorrections(trx, ruleScope(profileId, null)));
 
     expect(corrections.map((c) => c.rule)).toEqual(["Live", "Learning"]);
   });
@@ -767,6 +779,8 @@ describe("learned rules skip a retired row", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        userId: LEARNER,
+        origin: { kind: "unclassed" },
         saidAt: new Date(),
         rule: "Retired",
         category: "style",
@@ -795,7 +809,7 @@ describe("learned rules skip a retired row", () => {
     await row({ rule: "Operator", source: "manual", observationCount: 0 });
     await row({ rule: "Default", source: "seed", channelType: "telegram" });
 
-    expect(await tx((trx) => store.countLiveLearnedRules(trx, profileId))).toBe(2);
+    expect(await tx((trx) => store.countLiveLearnedRules(trx, ruleScope(profileId, null)))).toBe(2);
   });
 
   describe("replaceRules", () => {
@@ -806,6 +820,8 @@ describe("learned rules skip a retired row", () => {
       channelType: null,
       priority: 100,
       observationCount: 4,
+      userId: null,
+      origin: null,
     };
 
     it("rolls back when a rule in the group was retired, and every row survives", async () => {
@@ -880,7 +896,11 @@ describe("the Observer's rule reads", () => {
   describe("wasRuleRetiredSince", () => {
     const BEFORE = new Date("2026-05-01T10:00:00Z");
 
-    async function retiredSince(params: {
+    async function retiredSince({
+      userId,
+      profileId,
+      ...rest
+    }: {
       userId: string;
       profileId: string;
       text?: string;
@@ -892,7 +912,8 @@ describe("the Observer's rule reads", () => {
           text: "Use  EMOJI",
           channelType: null,
           since: BEFORE,
-          ...params,
+          ...rest,
+          scope: ruleScope(profileId, userId),
         }),
       );
     }
@@ -903,7 +924,11 @@ describe("the Observer's rule reads", () => {
       expect(await retiredSince({ userId, profileId })).toBe(false);
 
       await tx((trx) =>
-        store.retireRulesByText(trx, { text: "Use emoji", userId, profileId, restricted: false }),
+        store.retireRulesByText(trx, {
+          text: "Use emoji",
+          scope: ruleScope(profileId, userId),
+          restricted: false,
+        }),
       );
 
       expect(await retiredSince({ userId, profileId })).toBe(true);
@@ -914,12 +939,98 @@ describe("the Observer's rule reads", () => {
     });
   });
 
+  describe("a learned rule of an origin", () => {
+    const SEALED = { kind: "class", name: "sealed" } as const;
+
+    async function seedSealed(userId: string): Promise<string> {
+      return applied(
+        await tx((trx) =>
+          store.upsertCorrection(trx, {
+            userId,
+            origin: SEALED,
+            rule: "Use emoji",
+            category: "style",
+            profileId: null,
+            saidAt: new Date("2026-05-01"),
+          }),
+        ),
+      ).id;
+    }
+
+    async function scopes() {
+      const profileId = await seedProfile();
+      return {
+        allowed: ruleScope(profileId, LEARNER),
+        denied: ruleScope(profileId, LEARNER, (origin) => origin.kind !== "class"),
+      };
+    }
+
+    it("is listed for review only to a scope that may be shown it, in every status", async () => {
+      const { allowed, denied } = await scopes();
+      const id = await seedSealed(LEARNER);
+      for (const status of ["learning", "live", "retired"] as const) {
+        const retired = status === "retired";
+        await db.update(steeringRules).set({
+          status,
+          retractedAt: retired ? new Date() : null,
+          retiredReason: retired ? "removed_by_user" : null,
+        });
+
+        const shown = await tx((trx) => store.listRules(trx, allowed));
+        expect(shown[status].map((r) => r.id)).toEqual([id]);
+        expect(await tx((trx) => store.listRules(trx, denied))).toEqual({
+          live: [],
+          learning: [],
+          retired: [],
+        });
+      }
+    });
+
+    it("is retired, and counts as withdrawn, only in a scope that may be shown it", async () => {
+      const { allowed, denied } = await scopes();
+      const id = await seedSealed(LEARNER);
+      await db.update(steeringRules).set({ status: "live" });
+      const retire = (scope: RuleScope) =>
+        tx((trx) => store.retireRulesByText(trx, { text: "Use emoji", scope, restricted: false }));
+      const withdrawn = (scope: RuleScope) =>
+        tx((trx) =>
+          store.wasRuleRetiredSince(trx, {
+            text: "Use emoji",
+            channelType: null,
+            since: new Date("2026-05-02"),
+            scope,
+          }),
+        );
+
+      expect(await retire(denied)).toEqual({ retired: [], alreadyRetired: [], notRemovable: [] });
+      expect(await stateOf(id)).toBe("live");
+
+      expect((await retire(allowed)).retired.map((r) => r.id)).toEqual([id]);
+      expect(await withdrawn(allowed)).toBe(true);
+      expect(await withdrawn(denied)).toBe(false);
+      expect((await retire(denied)).alreadyRetired).toEqual([]);
+    });
+
+    it("is superseded by its user's instruction whatever its origin, and by no other user's", async () => {
+      const other = await seedUser();
+      const mine = await seedSealed(LEARNER);
+      const theirs = await seedSealed(other);
+
+      await set({ rule: "Use emoji", userId: LEARNER });
+
+      expect(await stateOf(mine)).toBe("retired");
+      expect(await stateOf(theirs)).toBe("learning");
+    });
+  });
+
   it("replaceRules dates the merged rule by the part stated last", async () => {
     const profileId = await seedProfile();
     const insert = async (rule: string, saidOn: string) =>
       applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             rule,
             category: "style",
             profileId: null,
@@ -941,6 +1052,8 @@ describe("the Observer's rule reads", () => {
           priority: 100,
           observationCount: 2,
           profileId,
+          userId: LEARNER,
+          origin: "origin:unclassed",
           channelType: null,
         },
       }),
@@ -995,6 +1108,8 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        userId: LEARNER,
+        origin: { kind: "unclassed" },
         saidAt: new Date(),
         rule: "Mine",
         category: "style",
@@ -1022,6 +1137,8 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        userId: LEARNER,
+        origin: { kind: "unclassed" },
         saidAt: new Date(),
         rule: "Off",
         category: "style",
@@ -1045,6 +1162,8 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        userId: LEARNER,
+        origin: { kind: "unclassed" },
         saidAt: new Date(),
         rule: "Merged",
         category: "style",
@@ -1067,6 +1186,8 @@ describe("the Observer's rule reads", () => {
 
     const result = await tx((trx) =>
       store.upsertCorrection(trx, {
+        userId: LEARNER,
+        origin: { kind: "unclassed" },
         saidAt: new Date(),
         rule: "Learning",
         category: "style",
@@ -1145,6 +1266,8 @@ describe("the Observer's rule reads", () => {
       const id = await row({ rule: "Learning", source: "correction", status: "learning" });
       await tx((trx) =>
         store.upsertCorrection(trx, {
+          userId: LEARNER,
+          origin: { kind: "unclassed" },
           saidAt: new Date(Date.now() + 60_000),
           rule: "Learning",
           category: "style",
@@ -1164,6 +1287,8 @@ describe("the Observer's rule reads", () => {
       const reinforce = (saidAt: Date) =>
         tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt,
             rule: "Learning",
             category: "style",
@@ -1186,6 +1311,8 @@ describe("the Observer's rule reads", () => {
       const said = (saidAt: Date | undefined, existingRuleId?: string) =>
         tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt: expectDefined(saidAt, "day"),
             rule: "Bullet points",
             category: "style",
@@ -1216,6 +1343,8 @@ describe("the Observer's rule reads", () => {
 
       const reinforced = await tx((trx) =>
         store.upsertCorrection(trx, {
+          userId: LEARNER,
+          origin: { kind: "unclassed" },
           saidAt,
           rule: "Learning",
           category: "style",
@@ -1234,6 +1363,8 @@ describe("the Observer's rule reads", () => {
       expect(await contradict(id, turnA, new Date(saidAt.getTime() + 1000))).toBe("reset");
       await tx((trx) =>
         store.upsertCorrection(trx, {
+          userId: LEARNER,
+          origin: { kind: "unclassed" },
           saidAt: new Date(saidAt.getTime() + 2000),
           rule: "Learning",
           category: "style",
@@ -1275,6 +1406,8 @@ describe("the Observer's rule reads", () => {
       for (let i = 0; i < 2; i++) {
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt: new Date(),
             rule: "Short replies",
             category: "style",
@@ -1287,8 +1420,7 @@ describe("the Observer's rule reads", () => {
       await tx((trx) =>
         store.retireRulesByText(trx, {
           text: "Short replies",
-          userId,
-          profileId,
+          scope: ruleScope(profileId, userId),
           restricted: false,
         }),
       );
@@ -1304,6 +1436,8 @@ describe("the Observer's rule reads", () => {
       await contradict(id, turnA);
       await tx((trx) =>
         store.upsertCorrection(trx, {
+          userId: LEARNER,
+          origin: { kind: "unclassed" },
           saidAt: new Date(),
           rule: "Learning",
           category: "style",
@@ -1325,6 +1459,8 @@ describe("the Observer's rule reads", () => {
       const reinforce = () =>
         tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt: new Date(),
             rule: "Learning",
             category: "style",
@@ -1482,7 +1618,7 @@ describe("DrizzleSteeringRuleStore", () => {
         },
       ]);
 
-      const rules = await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }));
+      const rules = await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, null)));
       expect(rules).toEqual([
         { rule: "Global safety rule", section: "always", channelType: null },
         { rule: "Be concise", section: "always", channelType: null },
@@ -1519,7 +1655,7 @@ describe("DrizzleSteeringRuleStore", () => {
           rule("Operator", "manual", 200, null),
         ]);
 
-      const rules = await tx((trx) => store.getActiveRules(trx, { profileId, userId }));
+      const rules = await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, userId)));
       expect(Object.fromEntries(rules.map((r) => [r.rule, r.section]))).toEqual({
         Operator: "always",
         Stated: "from_user",
@@ -1558,7 +1694,7 @@ describe("DrizzleSteeringRuleStore", () => {
         ]);
 
       expect(
-        (await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }))).map(
+        (await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, null)))).map(
           (r) => r.rule,
         ),
       ).toEqual([
@@ -1594,7 +1730,7 @@ describe("DrizzleSteeringRuleStore", () => {
         },
       ]);
 
-      expect(await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }))).toEqual([
+      expect(await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, null)))).toEqual([
         { rule: "Global safety rule", section: "always", channelType: null },
         { rule: "Profile style rule", section: "always", channelType: null },
       ]);
@@ -1667,6 +1803,8 @@ describe("DrizzleSteeringRuleStore", () => {
         applied(
           await tx((trx) =>
             store.upsertCorrection(trx, {
+              userId: LEARNER,
+              origin: { kind: "unclassed" },
               saidAt: new Date(saidOn),
               rule,
               category: "style",
@@ -1680,19 +1818,20 @@ describe("DrizzleSteeringRuleStore", () => {
       await observe("Second rule", "2026-05-04", second.id);
       await observe("First rule", "2026-05-03", first.id);
 
-      expect(await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }))).toEqual([
+      expect(await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, LEARNER)))).toEqual([
         { rule: "Second rule", section: "learned", channelType: null },
         { rule: "First rule", section: "learned", channelType: null },
       ]);
-      expect((await tx((trx) => store.getCorrections(trx, profileId))).map((c) => c.rule)).toEqual([
-        "First rule",
-        "Second rule",
-      ]);
+      expect(
+        (await tx((trx) => store.getCorrections(trx, ruleScope(profileId, LEARNER)))).map(
+          (c) => c.rule,
+        ),
+      ).toEqual(["First rule", "Second rule"]);
     });
 
     it("returns empty array when no live rules", async () => {
       const profileId = await seedProfile();
-      expect(await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }))).toEqual([]);
+      expect(await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, null)))).toEqual([]);
     });
 
     it("returns every channel's rules with their channel, the narrower scope first", async () => {
@@ -1731,7 +1870,7 @@ describe("DrizzleSteeringRuleStore", () => {
         },
       ]);
 
-      expect(await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }))).toEqual([
+      expect(await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, null)))).toEqual([
         { rule: "Telegram rule", section: "always", channelType: "telegram" },
         { rule: "Slack rule", section: "always", channelType: "slack" },
         { rule: "Global rule", section: "always", channelType: null },
@@ -1775,7 +1914,7 @@ describe("DrizzleSteeringRuleStore", () => {
         },
       ]);
 
-      const corrections = await tx((trx) => store.getCorrections(trx, profileId));
+      const corrections = await tx((trx) => store.getCorrections(trx, ruleScope(profileId, null)));
       expect(corrections).toHaveLength(2);
       expect(
         corrections.map((c) => ({
@@ -1793,6 +1932,8 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt: new Date(),
             rule: "Prefer bullet points",
             category: "style",
@@ -1830,6 +1971,8 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt: new Date(),
             rule: "Skip markdown headings here",
             category: "style",
@@ -1868,6 +2011,8 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt: new Date(),
             rule: "Test rule",
             category: "style",
@@ -1908,6 +2053,8 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt: new Date(),
             rule: "Be concise",
             category: "style",
@@ -1948,6 +2095,8 @@ describe("DrizzleSteeringRuleStore", () => {
       const result = applied(
         await tx((trx) =>
           store.upsertCorrection(trx, {
+            userId: LEARNER,
+            origin: { kind: "unclassed" },
             saidAt,
             rule: "Already active",
             category: "domain",
@@ -2004,7 +2153,9 @@ describe("DrizzleSteeringRuleStore", () => {
         },
       ]);
 
-      expect(await tx((trx) => store.countLiveLearnedRules(trx, profileId))).toBe(2);
+      expect(await tx((trx) => store.countLiveLearnedRules(trx, ruleScope(profileId, null)))).toBe(
+        2,
+      );
     });
 
     it("replaceRules deletes old and inserts new atomically", async () => {
@@ -2044,6 +2195,8 @@ describe("DrizzleSteeringRuleStore", () => {
               channelType: null,
               priority: 100,
               observationCount: 5,
+              userId: null,
+              origin: null,
             },
           })
           .then(expectOk),
@@ -2114,6 +2267,8 @@ describe("DrizzleSteeringRuleStore", () => {
               channelType: "telegram",
               priority: 100,
               observationCount: 5,
+              userId: null,
+              origin: null,
             },
           })
           .then(expectOk),
@@ -2165,12 +2320,14 @@ describe("DrizzleSteeringRuleStore", () => {
               channelType: null,
               priority: 100,
               observationCount: 2,
+              userId: null,
+              origin: null,
             },
           })
           .then(expectOk),
       );
 
-      const rules = await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }));
+      const rules = await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, null)));
       expect(rules).toEqual([
         { rule: "New consolidated rule", section: "learned", channelType: null },
       ]);

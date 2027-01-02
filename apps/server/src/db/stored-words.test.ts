@@ -24,6 +24,8 @@ const WORDS = {
       "pending_memories.content",
       "pending_memories.context",
       "scheduled_tasks.prompt",
+      // Learned from a conversation; a rule the user or the owner set has no label.
+      "steering_rules.rule",
     ],
     profile_class: ["core_memory_blocks.content", "core_memory_blocks.key"],
   },
@@ -94,7 +96,6 @@ const WORDS = {
     "skills.name",
     "skills.outputs",
     "steering_rules.quote",
-    "steering_rules.rule",
   ],
 };
 

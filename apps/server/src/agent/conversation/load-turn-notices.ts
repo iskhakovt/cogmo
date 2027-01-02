@@ -1,5 +1,4 @@
 import type { Transactor } from "../../db/index.js";
-import { mayBeShown } from "../memory-access.js";
 import type { AgentStore, Profile, ToldKind } from "../store/index.js";
 import { NOTICES_SHOWN, type TurnNotices, type UnshownNotices } from "../turn-context.js";
 import { loadReaders } from "../turn-service.js";
@@ -26,7 +25,7 @@ export async function loadTurnNotices(
   const { conversationId, userId, turnRowId, profileId, profile } = args;
   return deps.runInTx(async (tx) => {
     // In the notices' snapshot, so none is judged by rules older than it.
-    const { readers, classes } = await loadReaders(tx, deps, userId, profile);
+    const { mayBeShown } = await loadReaders(tx, deps, userId, profile);
     const ofKind = async (kind: ToldKind): Promise<UnshownNotices> => {
       const unshown = await deps.agentStore.listUnshownNotices(tx, {
         conversationId,
@@ -35,7 +34,7 @@ export async function loadTurnNotices(
       });
       const told = unshown
         .filter(({ profile: madeFor }) => madeFor.id === profileId || !madeFor.private)
-        .filter(({ origin }) => readers.every((reader) => mayBeShown(reader, origin, classes)))
+        .filter(({ origin }) => mayBeShown(origin))
         .map(({ id }) => id);
       const latest = told.slice(-NOTICES_SHOWN);
       return {

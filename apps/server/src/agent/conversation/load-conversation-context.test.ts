@@ -33,7 +33,7 @@ function profile(overrides: Partial<Profile> = {}): Profile {
 }
 
 describe("loadConversationContext", () => {
-  it("does not re-read the profile — uses the row passed in by the caller", async () => {
+  it("loads the rules and core memory its turn may be shown", async () => {
     const agentStore = mockAgentStore({
       getActiveRules: vi
         .fn()
@@ -56,10 +56,11 @@ describe("loadConversationContext", () => {
       },
     });
 
-    expect(agentStore.getProfile).not.toHaveBeenCalled();
     expect(agentStore.getActiveRules).toHaveBeenCalledWith(FAKE_TX, {
       profileId: "p1",
       userId: "u1",
+      seesUserRules: true,
+      mayBeShown: expect.any(Function),
     });
     expect(agentStore.getCoreMemoryBlocks).toHaveBeenCalledWith(FAKE_TX, "u1", null);
   });
@@ -109,6 +110,8 @@ describe("loadConversationContext core memory scope", () => {
     expect(agentStore.getActiveRules).toHaveBeenCalledWith(FAKE_TX, {
       profileId: "p1",
       userId: "u1",
+      seesUserRules: true,
+      mayBeShown: expect.any(Function),
     });
   });
 
@@ -122,7 +125,9 @@ describe("loadConversationContext core memory scope", () => {
 
     expect(agentStore.getActiveRules).toHaveBeenCalledWith(FAKE_TX, {
       profileId: "p1",
-      userId: null,
+      userId: "u1",
+      seesUserRules: false,
+      mayBeShown: expect.any(Function),
     });
   });
 

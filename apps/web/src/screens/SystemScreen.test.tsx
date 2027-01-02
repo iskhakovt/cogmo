@@ -90,7 +90,7 @@ describe("SystemScreen", () => {
     // Drawer header uses the 8-char id prefix; detail lists the source ids.
     await expect.element(page.getByText("event e1abc234")).toBeVisible();
     await expect.element(page.getByText("conv-123")).toBeVisible();
-    await expect.element(page.getByText("deferred to a first-party fire")).toBeVisible();
+    await expect.element(page.getByText("deferred to a later fire")).toBeVisible();
     await expect.element(page.getByText("classification failed, still pending")).toBeVisible();
     await expect.element(page.getByText("prof-9")).toBeVisible();
 
