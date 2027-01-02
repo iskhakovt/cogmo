@@ -1,4 +1,5 @@
 import type { McpServerSummary, Profile, SkillListEntry } from "@cogmo/contracts";
+import { useState } from "react";
 import { Questions } from "../chat/Questions.js";
 import { api } from "../orpc.js";
 import {
@@ -17,13 +18,14 @@ import { useResource } from "./use-resource.js";
 
 /** AGENT — profiles, models, MCP servers, and the skills library, under what waits for the owner. */
 export function AgentScreen() {
+  const [answers, setAnswers] = useState(0);
   return (
     <Screen title="Agent">
-      <Questions conversationId={null} changes={0} />
+      <Questions conversationId={null} changes={0} onAnswer={() => setAnswers((n) => n + 1)} />
       <ProfilesPanel />
       <ModelsPanel />
       <McpPanel />
-      <SkillsPanel />
+      <SkillsPanel answers={answers} />
     </Screen>
   );
 }
@@ -143,8 +145,9 @@ function McpPanel() {
 
 const SKILL_RISK_TONE = { auto: "ok", notify: "warn", approve: "bad" } as const;
 
-function SkillsPanel() {
-  const state = useResource(() => api.skills.list(), []);
+/** `answers` counts those sent from this page; each may change a skill, so the list is read again. */
+function SkillsPanel({ answers }: { answers: number }) {
+  const state = useResource(() => api.skills.list(), [answers]);
   return (
     <PanelResource title="Skills" state={state}>
       {(skills) => (

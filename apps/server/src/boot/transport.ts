@@ -168,7 +168,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
           waitingPlans({ codingStore: core.codingStore }),
           waitingGates({ runStore: core.pipelineRunStore }),
         ],
-        ownerQuestions: [() => waitingDeploys(wiring.skillRunner)],
+        ownerQuestions: [() => waitingDeploys(deployDeps)],
         questions: new Map([
           ...planQuestions({ ...planDeps, answeredFrom: "page" }),
           ...gateQuestions({ ...gateDeps, answeredFrom: "page" }),

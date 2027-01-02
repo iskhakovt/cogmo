@@ -60,9 +60,10 @@ export function deployQuestion(outcome: DeployOutcome): Question {
 export function unreadableDeployQuestion({
   skillName,
   deployId,
-}: Pick<DeployOutcome, "skillName" | "deployId">): Question {
+  gitSha,
+}: Pick<DeployOutcome, "skillName" | "deployId" | "gitSha">): Question {
   return {
-    text: `🛡️ Skill deploy awaiting approval: ${skillName}\nThis version couldn't be read, so it can't be approved here. Deny turns it down.`,
+    text: `🛡️ Skill deploy awaiting approval: ${skillName}\nCommit: ${shortSha(gitSha)}\nThis version couldn't be read, so it can't be approved here. Deny turns it down.`,
     buttons: [denyButton(deployId)],
   };
 }
