@@ -327,7 +327,11 @@ export class McpRegistryImpl implements McpRegistry {
       match(toolChange(serverName, pin))
         .returnType<Promise<ToolApprovalOrQuestion>>()
         // A transaction of its own, whose retry still approves the definition read above.
-        .with({ kind: "none" }, () => this.approveTool({ pinId: pin.id, revision: pin.schemaHash }))
+        .with({ kind: "none" }, () =>
+          this.#runInTx((tx) =>
+            this.#store.approveTool(tx, { pinId: pin.id, revision: pin.schemaHash }),
+          ),
+        )
         .with({ kind: "changed" }, async (changed) => changed)
         .with({ kind: "too_long" }, async ({ kind }) => ({ kind, serverName, toolName }))
         .exhaustive()
