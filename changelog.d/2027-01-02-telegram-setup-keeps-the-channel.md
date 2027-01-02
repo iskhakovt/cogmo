@@ -1,0 +1,1 @@
+`cogmo setup` → Telegram → Reconfigure replaces the channel only once Telegram has accepted the new bot token and the allowed user ids are entered. A refused token, or cancelling at either prompt, keeps the channel with its token, allowed accounts and sessions. The new token, channel and accounts are written in one transaction.

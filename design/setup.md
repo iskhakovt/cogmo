@@ -25,7 +25,7 @@ cogmo gen-key                 # print a fresh master key to stdout
 
 ### Interactive flow
 
-The wizard is a linear sequence of steps. Most name what is configured and offer to keep, add or replace it (the Tavily and fal.ai prompts don't say whether a key is stored), and an optional one can be skipped. A credential with a live check is checked first. A Telegram, Tavily or GitHub one that fails is not stored, and the wizard moves on. The LLM provider, Claude Code token and voice steps can save one that failed (the provider is stored before the check's result is shown, `todo.md`). fal.ai and image-provider keys get no live check.
+The wizard is a linear sequence of steps. Most name what is configured and offer to keep, add or replace it (the Tavily and fal.ai prompts don't say whether a key is stored), and an optional one can be skipped. A credential with a live check is checked first. A Telegram, Tavily or GitHub one that fails is not stored, and the wizard moves on. Reconfiguring Telegram replaces the channel, in one transaction, only once the new token has passed and the user ids are entered; until then the old one stays with its token, allowed accounts and sessions. The LLM provider, Claude Code token and voice steps can save one that failed (the provider is stored before the check's result is shown, `todo.md`). fal.ai and image-provider keys get no live check.
 
 Before the first step, the wizard needs the master key and the environment `cogmo serve` needs, migrates the database and seeds the default user, profile and channels.
 
