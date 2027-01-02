@@ -179,49 +179,50 @@ describe("Approve", () => {
   });
 
   describe("with a button of 4.2.0 or before, whose message may have been cut", () => {
-    const pending = (description: string): DeployOutcome => ({
-      status: "pending_approval",
+    const outcome = (status: DeployOutcome["status"]): DeployOutcome => ({
+      status,
       skillId: SKILL,
       deployId: DEPLOY,
       skillName: "echo",
       riskTier: "approve",
       gitSha: "abc1234",
-      facts: { ...deployFactsFixture(), description },
+      facts: deployFactsFixture(),
     });
     const OLD = `skill:${DEPLOY}:approve`;
 
-    it("approves one that its message showed whole", async () => {
+    it("asks again, whole, and approves nothing", async () => {
       const { runner, answer } = setup();
-      runner.loadDeployOutcome.mockResolvedValue(pending("Echoes."));
-      runner.approveDeploy.mockResolvedValue(liveRegisterResult({}));
-      expect((await answer(OLD, "u-owner", FROM))?.toast).toBe("Approved");
+      const pending = outcome("pending_approval");
+      runner.loadDeployOutcome.mockResolvedValue(pending);
+
+      expect((await answer(OLD, "u-owner", FROM))?.question).toEqual({
+        kind: "ask",
+        text: expect.stringContaining("nothing was approved"),
+        asked: deployQuestion(pending),
+      });
+      expect(runner.approveDeploy).not.toHaveBeenCalled();
     });
 
-    // 3,900 characters fit one message today; older wording around them didn't.
-    it.each([3_900, 5_000])(
-      "asks about one of %i again, whole, and approves nothing",
-      async (n) => {
-        const { runner, answer } = setup();
-        const long = pending("x".repeat(n));
-        runner.loadDeployOutcome.mockResolvedValue(long);
+    it.each([
+      ["approved", outcome("live")],
+      ["denied", null],
+    ])("ends the question for one %s meanwhile", async (_case, now) => {
+      const { runner, answer } = setup();
+      runner.loadDeployOutcome.mockResolvedValue(now);
+      expect(await answer(OLD, "u-owner", FROM)).toEqual(
+        replaced("This deploy no longer waits for approval."),
+      );
+      expect(runner.approveDeploy).not.toHaveBeenCalled();
+    });
 
-        expect((await answer(OLD, "u-owner", FROM))?.question).toEqual({
-          kind: "ask",
-          text: expect.stringContaining("wasn't approved"),
-          asked: deployQuestion(long),
-        });
-        expect(runner.approveDeploy).not.toHaveBeenCalled();
-      },
-    );
-  });
-
-  it("keeps an older button, and approves nothing, when the version can't be read", async () => {
-    const { runner, answer } = setup();
-    runner.loadDeployOutcome.mockRejectedValue(new Error("no such commit"));
-    expect(await answer(`skill:${DEPLOY}:approve`, "u-owner", FROM)).toEqual(
-      kept(expect.stringContaining("couldn't be read")),
-    );
-    expect(runner.approveDeploy).not.toHaveBeenCalled();
+    it("keeps the button when the version can't be read", async () => {
+      const { runner, answer } = setup();
+      runner.loadDeployOutcome.mockRejectedValue(new Error("no such commit"));
+      expect(await answer(OLD, "u-owner", FROM)).toEqual(
+        kept(expect.stringContaining("couldn't be read")),
+      );
+      expect(runner.approveDeploy).not.toHaveBeenCalled();
+    });
   });
 
   it("takes no profile from a chat with no session", async () => {
