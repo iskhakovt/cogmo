@@ -58,11 +58,16 @@ const dummySecrets = {} as SecretsStore;
 /** What each test's registries told of tools that lost their approval. */
 const onApprovalsWithdrawn = vi.fn();
 
-function makeRegistry(runner: Runner, toolBudget = 25, maxSessionsPerServer = 10) {
+function makeRegistry(
+  runner: Runner,
+  toolBudget = 25,
+  maxSessionsPerServer = 10,
+  runInTx: Transactor = tx,
+) {
   return new McpRegistryImpl({
     store,
     secrets: dummySecrets,
-    runInTx: tx,
+    runInTx,
     runner,
     callTimeoutMs: 30_000,
     idleEvictionMs: 60_000,
@@ -936,6 +941,41 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     );
     expect(await pin("echo")).toEqual(before);
     await reg.stop();
+  });
+
+  it("doesn't approve, on a retry, a definition that arrived after it read the tool", async () => {
+    const { reg: first, server } = await approved();
+    const NEW: McpToolDescriptor = { ...ECHO, name: "new" };
+    const list = (description: string) =>
+      tx((trx) =>
+        store.syncServerApproval(trx, {
+          serverId: server.id,
+          snapshots: [snapshotOf({ ...NEW, description })],
+        }),
+      );
+    await list("As first listed");
+    const conflict = new Error("could not serialize access");
+    const approving = vi.spyOn(store, "approveTool").mockRejectedValueOnce(conflict);
+    const retrying: Transactor = async (cb) => {
+      try {
+        return await tx(cb);
+      } catch (error) {
+        if (error !== conflict) throw error;
+        await list("As listed since");
+        return tx(cb);
+      }
+    };
+
+    const answer = await makeRegistry(makeRunner({}), 25, 10, retrying).approveToolOrAsk(
+      server.id,
+      "new",
+    );
+    approving.mockRestore();
+
+    expect(answer).toEqual({ kind: "stale", toolName: "new" });
+    const pin = await tx((trx) => store.getToolPin(trx, server.id, "new"));
+    expect(pin?.approvalStatus).toBe("pending");
+    await first.stop();
   });
 
   it("doesn't approve a definition other than the one shown", async () => {
