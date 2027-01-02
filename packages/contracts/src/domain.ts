@@ -149,7 +149,7 @@ export interface EvolutionEventPayload {
   memories: { extracted: number; byNetwork: Record<string, number>; skippedForUnseenRules: number };
   /**
    * `withheld`: staged rows a `memory`-category rule forbade, deleted unretained.
-   * `deferredToFirstParty`: rows left pending for a later fire, whose profile's model may classify them.
+   * `deferredToFirstParty`: rows left pending for a later fire whose profile's model may classify them.
    * `unclassified`: rows whose classification failed, left pending.
    */
   drained: {

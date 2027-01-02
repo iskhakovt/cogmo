@@ -277,7 +277,7 @@ describe("handleReflect", () => {
     expect(digest).toContain("0 extracted, 0 drained, 2 withheld");
   });
 
-  it("reports turns held and rows deferred for a first-party fire", async () => {
+  it("reports turns held and rows deferred to a later fire", async () => {
     const transport = transportWith({
       evolution: {
         triggerReflection: vi.fn().mockResolvedValue(

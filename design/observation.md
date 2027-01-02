@@ -17,7 +17,7 @@ The Observer extracts corrections and memories from a conversation one **turn** 
 - **What starts a fire.** One chat reply arms one idle timer. A pipeline stage's reply arms none. A fire that leaves turns starts the next, and `/reflect` and a [catch-up](#catch-up) start one too.
 - **How to recover turns left behind.** `cogmo observer backlog` lists them and `--send` has them read; or `/resume` the conversation and send `/reflect` or a message.
 - **What shows it.** The audit row records the turns left and what reads them, `/learned` and `/reflect`'s reply say so, and a budget that stops a chain logs a warning.
-- **What isn't affected.** Discovery inserts rows for every undiscovered turn, so the cap limits extraction only. Held turns take no place in it. The drain of [staged memories](memory.md#live-retains-via-staging-confirmed) is per user, so any later fire of the user's picks those up.
+- **What isn't affected.** Discovery inserts rows for every undiscovered turn, so the cap limits extraction only. Held turns take no place in it. The drain of [staged memories](memory.md#live-retains-via-staging-confirmed) is per user, so a later fire that may classify those picks them up.
 
 ## The Unit `[confirmed]`
 

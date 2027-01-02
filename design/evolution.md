@@ -253,7 +253,7 @@ A rule follows the user across personas, except in a restricted class, whose ins
 | `# Rules`, `/status` | Those the turn's profile may be shown |
 | Extraction: the list, and what a turn reinforces, contradicts or repeats | Those the fire's profile may be shown that are also of the turn's own origin, or open to a profile of the turn's class alone. So a restricted turn still reinforces an open rule, and a cleared profile's open turn learns an open rule instead of reinforcing a restricted one |
 | Consolidation, its model call included | Those the fire's profile may be shown, merged within one user, origin and channel. The merged rule keeps all three |
-| `memory` rules on what is stored | Those the profile that stored it may be shown. The drain leaves a row they bind to a fire whose profile may be shown them too |
+| `memory` rules on what is stored | Those the profile that stored it may be shown. In the drain, a row they bind waits for a fire whose profile may be shown them too |
 
 - **The same words in two origins are two rules.** A contradiction counts against the one the turn matched. An instruction for every profile with those words retires both.
 - **A change applies from the next turn on:** a class restricted or opened, a grant, a profile's class, an `origin` set by hand. A turn already running keeps its prompt. Rules stay with their class when a profile leaves it.

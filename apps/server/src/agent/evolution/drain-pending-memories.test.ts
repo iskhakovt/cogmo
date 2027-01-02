@@ -345,6 +345,16 @@ describe("a learned memory rule of a restricted class", () => {
     expect(batch.deferredToFirstParty).toBe(150);
   });
 
+  it("fills a batch with the oldest rows the fire may classify, and defers none beyond it", async () => {
+    const own = [1, 2, 3].map((n) => pending({ id: `pm-${n}` }));
+    const deps = fireOf(null, own);
+
+    const batch = await loadPendingBatch(deps.fire, 2, deps);
+
+    expect(batch.pending.map((p) => p.id)).toEqual(["pm-1", "pm-2"]);
+    expect(batch.deferredToFirstParty).toBe(0);
+  });
+
   it("is taken by a fire of its class, which classifies them under it", async () => {
     const two = [pending({ id: "pm-sealed", profileId: "profile-sealed" }), pending({})];
     const deps = fireOf("sealed", two);

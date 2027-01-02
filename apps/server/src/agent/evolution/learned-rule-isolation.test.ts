@@ -24,6 +24,7 @@ import {
   steeringRules,
 } from "../store/schema.js";
 import { consolidateRules } from "./consolidate-rules.js";
+import { loadPendingBatch } from "./drain-pending-memories.js";
 import { observerSteps, runObserver } from "./observer.js";
 import { createObserverCalls, observerLog } from "./observer-function.js";
 import { loadMemoryRuleBindings } from "./rule-access.js";
@@ -458,6 +459,35 @@ describe("the merge", () => {
 });
 
 describe("a learned memory rule", () => {
+  it("leaves the staged rows it binds to a fire of a profile that may be shown it", async () => {
+    await learn("sealed", "Don't save sealed things");
+    await db.update(steeringRules).set({ category: "memory" });
+    const { id } = await tx((trx) =>
+      store.stagePendingMemory(trx, {
+        userId,
+        profileId: ids.sealed,
+        origin: originOf("sealed"),
+        content: "a fact",
+        source: "live_retain",
+      }),
+    );
+    const { id: conversationId } = await tx((trx) =>
+      store.createConversation(trx, { userId, profileId: ids.plain, isPrivate: true }),
+    );
+
+    const taken = await Promise.all(
+      READERS.map(async (reader) => {
+        const fire = { conversationId, userId, profileId: ids[reader], seesUserRules: true };
+        const batch = await loadPendingBatch(fire, 100, { runInTx: tx, store });
+        return [reader, batch.pending.map((p) => p.id), batch.deferredToFirstParty];
+      }),
+    );
+
+    expect(taken).toEqual(
+      READERS.map((r) => (MAY_READ_SEALED.includes(r) ? [r, [id], 0] : [r, [], 1])),
+    );
+  });
+
   it("binds what a profile stores only where it may be shown", async () => {
     await learn("sealed", "Don't save sealed things");
     await learn("open", "Don't save prices");
