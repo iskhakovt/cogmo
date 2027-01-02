@@ -197,18 +197,31 @@ describe("Approve", () => {
       expect((await answer(OLD, "u-owner", FROM))?.toast).toBe("Approved");
     });
 
-    it("asks about a longer one again, whole, and approves nothing", async () => {
-      const { runner, answer } = setup();
-      const long = pending("x".repeat(5_000));
-      runner.loadDeployOutcome.mockResolvedValue(long);
+    // 3,900 characters fit one message today; older wording around them didn't.
+    it.each([3_900, 5_000])(
+      "asks about one of %i again, whole, and approves nothing",
+      async (n) => {
+        const { runner, answer } = setup();
+        const long = pending("x".repeat(n));
+        runner.loadDeployOutcome.mockResolvedValue(long);
 
-      expect((await answer(OLD, "u-owner", FROM))?.question).toEqual({
-        kind: "ask",
-        text: expect.stringContaining("wasn't approved"),
-        asked: deployQuestion(long),
-      });
-      expect(runner.approveDeploy).not.toHaveBeenCalled();
-    });
+        expect((await answer(OLD, "u-owner", FROM))?.question).toEqual({
+          kind: "ask",
+          text: expect.stringContaining("wasn't approved"),
+          asked: deployQuestion(long),
+        });
+        expect(runner.approveDeploy).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it("keeps an older button, and approves nothing, when the version can't be read", async () => {
+    const { runner, answer } = setup();
+    runner.loadDeployOutcome.mockRejectedValue(new Error("no such commit"));
+    expect(await answer(`skill:${DEPLOY}:approve`, "u-owner", FROM)).toEqual(
+      kept(expect.stringContaining("couldn't be read")),
+    );
+    expect(runner.approveDeploy).not.toHaveBeenCalled();
   });
 
   it("takes no profile from a chat with no session", async () => {
