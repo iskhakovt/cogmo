@@ -91,7 +91,9 @@ describe("AgentScreen", () => {
     expect(vi.mocked(api.questions.waiting)).toHaveBeenCalledWith({ conversationId: null });
     await page.getByRole("button", { name: "✅ Approve" }).click();
 
-    await expect.element(page.getByRole("status")).toHaveTextContent(/is now live/);
+    await expect
+      .element(page.getByRole("status"))
+      .toHaveTextContent("✅ Approved: 'echo' is now live (abc1234).");
     expect(vi.mocked(api.questions.answer).mock.calls).toEqual([[{ code: "skill2:d-1:approve" }]]);
   });
 
