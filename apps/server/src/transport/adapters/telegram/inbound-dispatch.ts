@@ -178,8 +178,11 @@ async function doDispatch(
 
   const pending = await transport.boundary.findActive(addr);
   if (pending) {
-    const appended = await transport.boundary.append(pending.id, buffered);
-    if (appended.kind === "appended") return;
+    const held = match(await transport.boundary.append(pending.id, buffered))
+      .with({ kind: "appended" }, () => true)
+      .with({ kind: "not_found" }, () => false)
+      .exhaustive();
+    if (held) return;
   }
 
   let session = await transport.resolveSession(addr);
