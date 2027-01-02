@@ -14,6 +14,7 @@ import type {
 } from "../../agent/store/index.js";
 import type { CooldownState, ProfileMemoryScope } from "../../agent/store/schema.js";
 import { recordTurnResume } from "../../agent/turn/record-turn-resume.js";
+import { loadReaders } from "../../agent/turn-service.js";
 import { AllProvidersFailedError, extractStatus } from "../../llm/fallback.js";
 import { computeBudget, resolveLimits } from "../../llm/models.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
@@ -309,6 +310,7 @@ export function createConversations(
           const profile = await agentStore.getProfile(tx, conv.profileId);
           if (!profile) return err({ code: "profile_not_found" as const });
 
+          const readers = await loadReaders(tx, { agentStore }, identity.userId, profile);
           // Independent reads — fan out so /status doesn't pay six round-trips
           // sequentially. Each query is cheap on its own; the user is waiting
           // on the slowest one.
@@ -319,7 +321,9 @@ export function createConversations(
             // The rules `# Rules` renders for this conversation.
             agentStore.getActiveRules(tx, {
               profileId: conv.profileId,
-              userId: admitsFirstParty(profile) ? identity.userId : null,
+              userId: identity.userId,
+              seesUserRules: admitsFirstParty(profile),
+              mayBeShown: readers.mayBeShown,
             }),
             mcpRegistry ? mcpRegistry.listServers() : Promise.resolve(null),
           ]);

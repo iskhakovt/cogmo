@@ -14,8 +14,9 @@ import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { chatTyped } from "../../llm/typed.js";
 import { logger } from "../../logger.js";
-import type { AgentStore } from "../store/index.js";
+import type { AgentStore, ExtractionRule } from "../store/index.js";
 import { labelRules } from "./extraction-schema.js";
+import { loadFireRuleScope, type RuleAccessStore } from "./rule-access.js";
 
 // --- Consolidation schema ---
 
@@ -70,7 +71,7 @@ export interface ConsolidationDeps {
   provider: LlmProvider;
   model: string;
   runInTx: Transactor;
-  store: Pick<AgentStore, "getCorrections" | "replaceRules">;
+  store: Pick<AgentStore, "getCorrections" | "replaceRules"> & RuleAccessStore;
 }
 
 export interface ConsolidationResult {
@@ -79,26 +80,35 @@ export interface ConsolidationResult {
 }
 
 export async function consolidateRules(
-  profileId: string,
+  fire: { profileId: string; userId: string },
   deps: ConsolidationDeps,
 ): Promise<ConsolidationResult> {
-  const allRules = await deps.runInTx((tx) => deps.store.getCorrections(tx, profileId));
-  // Group by channel scope so each LLM invocation only sees rules of one
-  // scope. `replaceRules` writes the merged row with the same channelType
-  // it was called with, so per-scope runs preserve scope without giving
-  // the LLM any opportunity to propose a cross-scope merge.
+  const allRules = await deps.runInTx(async (tx) =>
+    // Learned rules only, which don't ask whether the user's instructions are seen.
+    deps.store.getCorrections(
+      tx,
+      await loadFireRuleScope(tx, deps.store, { ...fire, seesUserRules: false }),
+    ),
+  );
+  // Group by user, origin and channel so each LLM invocation only sees rules
+  // of one scope. `replaceRules` writes the merged row with the scope it was
+  // called with, so per-scope runs preserve it without giving the LLM any
+  // opportunity to propose a cross-scope merge.
   const liveRules = allRules.filter((r) => r.status === "live");
-  const byChannel = R.groupBy(liveRules, (r) => r.channelType ?? "");
+  const byScope = R.groupBy(liveRules, (r) => JSON.stringify([r.userId, r.origin, r.channelType]));
 
   let mergedGroups = 0;
   let rulesRemoved = 0;
 
-  for (const [channelKey, rules] of Object.entries(byChannel)) {
+  for (const rules of Object.values(byScope)) {
     if (rules.length < 2) {
       continue;
     }
-    const channelType = channelKey === "" ? null : channelKey;
-    const result = await consolidateChannelGroup(rules, channelType, deps);
+    const result = await consolidateScope(
+      rules,
+      R.pick(rules[0], ["userId", "origin", "channelType"]),
+      deps,
+    );
     mergedGroups += result.mergedGroups;
     rulesRemoved += result.rulesRemoved;
   }
@@ -108,7 +118,7 @@ export async function consolidateRules(
   return { mergedGroups, rulesRemoved };
 }
 
-async function consolidateChannelGroup(
+async function consolidateScope(
   rules: ReadonlyArray<{
     id: string;
     rule: string;
@@ -116,9 +126,10 @@ async function consolidateChannelGroup(
     observationCount: number;
     priority: number;
   }>,
-  channelType: string | null,
+  scope: Pick<ExtractionRule, "userId" | "origin" | "channelType">,
   deps: ConsolidationDeps,
 ): Promise<ConsolidationResult> {
+  const { channelType } = scope;
   // The prompt lists each rule under a short label rather than its id; a
   // group's `originalIds` carries labels back.
   const byLabel = labelRules(rules);
@@ -174,7 +185,7 @@ async function consolidateChannelGroup(
           rule: group.mergedRule,
           category: group.category,
           profileId: null,
-          channelType,
+          ...scope,
           priority: 100,
           observationCount: totalObservations,
         },

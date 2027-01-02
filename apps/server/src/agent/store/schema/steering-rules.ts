@@ -95,7 +95,8 @@ export const LIVE_INSTRUCTION_RULE: SQL = sql`source = 'instruction' AND status 
  * disabled or retired; an instruction is live or retired. `retracted_at` and
  * `retired_reason` are set on a retired row and on no other;
  * `contradicted_in_turn_id` only on a learning or retired one.
- * `user_id` and `quote` belong to `instruction` rows.
+ * `quote` belongs to `instruction` rows, `user_id` to those and learned ones,
+ * and `origin` to learned ones with a user, in whose registry its class is named.
  */
 export const steeringRules = pgTable(
   "steering_rules",
@@ -111,9 +112,13 @@ export const steeringRules = pgTable(
     channelType: text("channel_type"), // NULL = applies to all channels
     retractedAt: timestamp("retracted_at", { withTimezone: true }), // when a retired row was retired; NULL otherwise
     retiredReason: steeringRuleRetiredReason("retired_reason"), // why a retired row was retired; NULL otherwise
-    // NULL = every user; set on every instruction row, so one user's
-    // instructions stay out of another's prompt.
+    // Whose rule it is: set on every instruction row and on a learned one, NULL
+    // on an older learned one whose user nothing recorded, and on every other row.
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    // Whose words a learned rule came from, as in `messages.origin`: it is shown
+    // only where they may be (`mayBeShown`). NULL on a learned rule is unknown; on
+    // any other, no label applies.
+    origin: text("origin"),
     quote: text("quote"), // the user's words `rule_set` quoted; set on every instruction row
     // NULL = never contradicted while learning. The latest turn, by its first
     // message, to contradict the rule while it was learning, whether that reset the count, retired the rule or, for a turn
@@ -138,7 +143,10 @@ export const steeringRules = pgTable(
         AND (${t.contradictedInTurnId} IS NULL OR ${t.status} IN ('learning', 'retired'))
         AND (${t.status} <> 'learning' OR ${t.source} IN ('correction', 'evolution'))
         AND (${t.status} <> 'disabled' OR ${t.source} IN ('manual', 'seed'))
-        AND ((${t.source} = 'instruction') = (${t.userId} IS NOT NULL))
+        AND (${t.source} <> 'instruction' OR ${t.userId} IS NOT NULL)
+        AND (${t.userId} IS NULL OR ${t.source} IN ('instruction', 'correction', 'evolution'))
+        AND (${t.origin} IS NULL OR (${t.source} <> 'instruction' AND ${t.userId} IS NOT NULL
+          AND (${t.origin} = 'origin:unclassed' OR ${t.origin} ~ '^profile_class:.+')))
         AND ((${t.source} = 'instruction') = (${t.quote} IS NOT NULL))`,
     ),
     uniqueIndex("uq_steering_rules_instruction")

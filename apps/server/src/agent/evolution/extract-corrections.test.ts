@@ -11,9 +11,9 @@ import {
   applyCorrections,
   type ExtractionDeps,
   type ExtractionResult,
-  type ExtractionScope,
   extractTurnCorrections,
   formatTranscript,
+  type TurnScope,
 } from "./extract-corrections.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -29,6 +29,8 @@ function ruleRow(id: string, rule: string): ExtractionRule {
     observationCount: 1,
     priority: 100,
     channelType: null,
+    userId: "user-1",
+    origin: "origin:unclassed",
   };
 }
 
@@ -42,6 +44,8 @@ const LABELLED_RULES: ExtractionRule[] = [
     observationCount: 2,
     priority: 100,
     channelType: null,
+    userId: "user-1",
+    origin: "origin:unclassed",
   },
   {
     id: "rule-b",
@@ -51,6 +55,8 @@ const LABELLED_RULES: ExtractionRule[] = [
     observationCount: 1,
     priority: 100,
     channelType: null,
+    userId: "user-1",
+    origin: "origin:unclassed",
   },
 ];
 
@@ -250,6 +256,8 @@ function mockExtractionDeps(
     model: "test-model",
     runInTx: fakeRunInTx,
     store: {
+      getProfile: vi.fn().mockResolvedValue(undefined),
+      listProfileClasses: vi.fn().mockResolvedValue([]),
       getCorrections: vi.fn().mockResolvedValue([]),
       getInstructionRules: vi.fn().mockResolvedValue([]),
       hasInstructionRule: vi.fn().mockResolvedValue(false),
@@ -268,7 +276,7 @@ const SAID_AT = new Date("2026-05-05T10:00:00Z");
 /** Extract `history` as one turn, then apply what came back, as the Observer's turn step does. */
 async function extractAndApply(
   history: ReadonlyArray<StoredMessage>,
-  scope: ExtractionScope,
+  scope: TurnScope,
   deps: TestDeps,
 ): Promise<ExtractionResult> {
   const corrections = await extractTurnCorrections(
@@ -287,7 +295,8 @@ async function extractAndApply(
   });
 }
 
-const SCOPE: ExtractionScope = {
+const SCOPE: TurnScope = {
+  origin: { kind: "unclassed" },
   profileId: "profile-1",
   userId: "user-1",
   seesUserRules: true,
@@ -708,6 +717,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
 
     expect(result.extracted).toBe(1);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Use fetch_url for weather lookups",
       category: "domain",
       profileId: null,
@@ -792,6 +803,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
 
     expect(result.extracted).toBe(1);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Use fetch_url for weather lookups",
       category: "domain",
       profileId: null,
@@ -821,6 +834,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
     expect(result.reinforced).toBe(1);
     expect(result.unknownRuleReinforcementsSkipped).toBe(0);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Keep replies short",
       category: "style",
       profileId: null,
@@ -961,6 +976,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 1,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ]),
       },
@@ -970,6 +987,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
 
     expect(result.reinforced).toBe(1);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Use fetch_url for weather",
       category: "domain",
       profileId: null,
@@ -1029,6 +1048,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 1,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ]),
         upsertCorrection: vi.fn().mockResolvedValue({ kind: "promoted", id: "rule-1" }),
@@ -1049,7 +1070,10 @@ describe("extractTurnCorrections and applyCorrections", () => {
 
     const result = await extractAndApply(sampleHistory, SCOPE, deps);
     expect(result.consolidationNeeded).toBe(true);
-    expect(deps.store.countLiveLearnedRules).toHaveBeenCalledWith(FAKE_TX, "profile-1");
+    expect(deps.store.countLiveLearnedRules).toHaveBeenCalledWith(
+      FAKE_TX,
+      expect.objectContaining({ profileId: "profile-1", userId: "user-1" }),
+    );
   });
 
   it("does not flag consolidation at 20", async () => {
@@ -1135,6 +1159,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 1,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           ruleRow("rule-3", "Search the web first"),
         ]),
@@ -1172,6 +1198,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
 
     expect(result.extracted).toBe(1);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Avoid voice notes longer than 60s",
       category: "style",
       profileId: null,
@@ -1202,6 +1230,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
 
     expect(result.extracted).toBe(1);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Hallucinated channel rule",
       category: "style",
       profileId: null,
@@ -1233,6 +1263,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 1,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ]),
       },
@@ -1245,6 +1277,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
     expect(result.outOfScopeReinforcementsSkipped).toBe(0);
     expect(result.unknownRuleReinforcementsSkipped).toBe(0);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Be concise",
       category: "style",
       profileId: null,
@@ -1277,6 +1311,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 1,
             priority: 100,
             channelType: "telegram",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ]),
       },
@@ -1289,6 +1325,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
     expect(result.outOfScopeReinforcementsSkipped).toBe(0);
     expect(result.unknownRuleReinforcementsSkipped).toBe(0);
     expect(deps.store.upsertCorrection).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      origin: { kind: "unclassed" },
       rule: "Avoid markdown headings",
       category: "style",
       profileId: null,
@@ -1321,6 +1359,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 1,
             priority: 100,
             channelType: "slack",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ]),
       },
@@ -1375,6 +1415,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 3,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "rule-2",
@@ -1384,6 +1426,8 @@ describe("extractTurnCorrections and applyCorrections", () => {
             observationCount: 2,
             priority: 100,
             channelType: "telegram",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ]),
       },

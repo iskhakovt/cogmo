@@ -26,6 +26,7 @@ import * as R from "remeda";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { ruleScope } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, messages, profiles, steeringRules, users } from "../store/schema.js";
@@ -125,12 +126,12 @@ async function read(
       if (event.kind === "W") {
         const { retired } = await store.retireRulesByText(trx, {
           text: RULE,
-          ...R.pick(scope, ["userId", "profileId"]),
+          scope: ruleScope(scope.profileId, scope.userId),
           restricted: false,
         });
         return retired.length > 0;
       }
-      const [listed] = await store.getCorrections(trx, scope.profileId);
+      const [listed] = await store.getCorrections(trx, ruleScope(scope.profileId, scope.userId));
       if (event.kind === "C" && listed === undefined) return true;
       if (event.kind === "C" && listed?.status === "learning") acting.push(event);
       const base = { rule: RULE, category: "style" as const, reasoning: "r", evidence: "e" };
@@ -152,7 +153,7 @@ async function read(
           turnObservationId: randomUUID(),
           firstMessageId: event.turnId,
           saidAt: event.at,
-          scope,
+          scope: { ...scope, origin: { kind: "unclassed" } },
           activeChannelTypes: [],
           store,
         },

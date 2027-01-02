@@ -17,6 +17,8 @@ const RULE: ExtractionRule = {
   observationCount: 2,
   priority: 100,
   channelType: null,
+  userId: "user-1",
+  origin: "origin:unclassed",
 };
 
 const REINFORCE: CorrectionItem = {
@@ -38,7 +40,12 @@ function args() {
       rulesByLabel: new Map([["R1", { ...RULE, setByUser: false }]]),
     },
     droppedNoEvidence: 1,
-    scope: { profileId: "profile-1", userId: "user-1", seesUserRules: true },
+    scope: {
+      profileId: "profile-1",
+      userId: "user-1",
+      seesUserRules: true,
+      origin: { kind: "unclassed" as const },
+    },
     activeChannelTypes: [],
   };
 }

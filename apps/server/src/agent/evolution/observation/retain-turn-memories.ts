@@ -15,6 +15,7 @@ import { type MemoryOrigin, memoryLabels } from "../../memory-tags.js";
 import { type AgentStore, bindsUnseenUserRule, type OpenTurn } from "../../store/index.js";
 import type { ObservationStatusValue } from "../../store/schema.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
+import { loadMemoryRuleBindings } from "../rule-access.js";
 import type { ObserverStepError } from "./step-error.js";
 import type { TurnExtraction } from "./turn-extraction.js";
 import type { MemoryTurnOutcome } from "./turn-outcome.js";
@@ -26,6 +27,8 @@ export interface RetainTurnMemoriesDeps {
     AgentStore,
     | "getTurnObservation"
     | "getMemoryRules"
+    | "getProfile"
+    | "listProfileClasses"
     | "getMessageCreatedAt"
     | "listTurnMessages"
     | "transitionExtractedTurn"
@@ -61,10 +64,11 @@ export async function retainTurnMemories(
     if (row.status !== "extracted") return { kind: "moved", status: row.status };
     const { extraction } = row;
     // The extracting profile's rules, not the fire's: the prompt was its.
-    const rules = await deps.store.getMemoryRules(tx, {
+    const bindings = await loadMemoryRuleBindings(tx, deps.store, {
       profileIds: [extraction.profileId],
       userId: fire.userId,
     });
+    const rules = bindings(extraction.profileId);
     // An extraction with no facts has nothing a rule could forbid.
     if (extraction.items.length > 0 && bindsUnseenUserRule(rules, extraction.seesUserRules)) {
       return { kind: "hold" };

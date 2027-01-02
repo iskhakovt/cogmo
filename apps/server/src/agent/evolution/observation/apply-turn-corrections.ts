@@ -10,8 +10,8 @@ import type { AgentStore } from "../../store/index.js";
 import {
   type ApplyCorrectionsStore,
   applyCorrections,
-  type ExtractionScope,
   type TurnCorrections,
+  type TurnScope,
 } from "../extract-corrections.js";
 import type { TurnOutcome } from "./turn-outcome.js";
 
@@ -29,7 +29,7 @@ export async function applyTurnCorrections(
     saidAt: Date;
     corrections: TurnCorrections;
     droppedNoEvidence: number;
-    scope: ExtractionScope;
+    scope: TurnScope;
     activeChannelTypes: ReadonlyArray<string>;
   },
 ): Promise<TurnOutcome> {

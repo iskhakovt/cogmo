@@ -685,6 +685,45 @@ describe("prepareTurn's head check across turns", () => {
     expect(add.mock.calls).toEqual([[1, { site: "turn" }]]);
   });
 
+  it("freezes the prompt it rendered, not one an overlapping attempt replaced it with", async () => {
+    const mine = withDeps(await turnPreparation(tx), { promptSource: promptSource("mine", "a") });
+    const turnId = await admitScheduledTurn(db, tx, mine.conversationId, "question");
+    const dying = withDeps(mine, {
+      promptSource: promptSource("theirs", "b"),
+      agentStore: {
+        ...mine.deps.agentStore,
+        insertOrRecoverTurnInputs: () => Promise.reject(new Error("connection lost")),
+      },
+    });
+    let opened = false;
+    let overlapped = false;
+    const agentStore = {
+      ...mine.deps.agentStore,
+      insertOrRecoverSystemPromptSnapshot: (
+        ...args: Parameters<typeof store.insertOrRecoverSystemPromptSnapshot>
+      ) => {
+        opened = true;
+        return store.insertOrRecoverSystemPromptSnapshot(...args);
+      },
+    };
+    const runInTx: Transactor = async (cb) => {
+      const result = await tx(cb);
+      if (opened && !overlapped) {
+        overlapped = true;
+        await expect(prepareTurn(dying.deps, { turnId, generation: 0 })).rejects.toThrow(
+          "connection lost",
+        );
+        expect(await epochs(mine)).toMatchObject([{ rendered: "theirs" }]);
+      }
+      return result;
+    };
+
+    expectOk(await prepareTurn({ ...mine.deps, agentStore, runInTx }, { turnId, generation: 0 }));
+
+    expect(overlapped).toBe(true);
+    expect(await epochs(mine)).toMatchObject([{ rendered: "mine" }]);
+  });
+
   it("opens a compaction epoch after a compacted head, counting nothing", async () => {
     const add = vi.spyOn(promptPrefixViolations, "add");
     const prep = await turnPreparation(tx);

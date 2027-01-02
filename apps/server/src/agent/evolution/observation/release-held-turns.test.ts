@@ -16,11 +16,21 @@ const FIRE: ObserverFire = {
 };
 
 function userRule(profileId: string | null): MemoryRule {
-  return { rule: `Don't save my health (${profileId ?? "all"})`, profileId, fromUser: true };
+  return {
+    rule: `Don't save my health (${profileId ?? "all"})`,
+    profileId,
+    fromUser: true,
+    origin: null,
+  };
 }
 
 /** An operator's rule every profile sees: it binds no one. */
-const OPERATOR_RULE: MemoryRule = { rule: "Keep facts short", profileId: null, fromUser: false };
+const OPERATOR_RULE: MemoryRule = {
+  rule: "Keep facts short",
+  profileId: null,
+  fromUser: false,
+  origin: null,
+};
 
 function heldExtracted(
   id: string,

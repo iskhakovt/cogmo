@@ -52,6 +52,20 @@ export function turnOriginOf(rows: ReadonlyArray<SpokenMessage>, cursor: string)
 }
 
 /**
+ * Whether the turn before may be the context: only where both hold the words of
+ * one known origin. Read beside another class's words, a pronoun of this turn
+ * can stand for a detail of theirs, which a fact or a rule would then state as this turn's.
+ */
+export function sharesOrigin(
+  rows: ReadonlyArray<SpokenMessage>,
+  cursor: string,
+  previous: string | undefined,
+): previous is string {
+  if (previous === undefined) return false;
+  return commonOrigin([cursor, previous].map((c) => turnOriginOf(rows, c))).kind !== "unknown";
+}
+
+/**
  * The rows without what the turn recalled from memory: a fact read back from it
  * would come to have been said here, under this turn's origin.
  */

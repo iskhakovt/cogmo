@@ -1853,13 +1853,33 @@ describe("system prompt snapshots", () => {
     );
 
     const retry = await tx((trx) =>
-      store.insertOrRecoverSystemPromptSnapshot(trx, snapshot(conversationId, opener, "retry")),
+      store.insertOrRecoverSystemPromptSnapshot(trx, {
+        ...snapshot(conversationId, opener, "first"),
+        rendered: "rendered a second later",
+      }),
     );
 
     expect(first.kind).toBe("new");
     expect(retry).toEqual({ kind: "recovered", row: first.row });
-    const rows = await db.select().from(systemPromptSnapshots);
-    expect(rows).toHaveLength(1);
+    await expect(db.select().from(systemPromptSnapshots)).resolves.toHaveLength(1);
+  });
+
+  it("replaces the stored row's prompt when the turn opens it again on other settings", async () => {
+    const { conversationId, stamp } = await seedConversation(tx);
+    const opener = await userRow(conversationId, stamp);
+    const first = await tx((trx) =>
+      store.insertOrRecoverSystemPromptSnapshot(trx, snapshot(conversationId, opener, "first")),
+    );
+
+    const retry = await tx((trx) =>
+      store.insertOrRecoverSystemPromptSnapshot(trx, snapshot(conversationId, opener, "other")),
+    );
+
+    expect(retry).toMatchObject({
+      kind: "recovered",
+      row: { ...snapshot(conversationId, opener, "other"), id: first.row.id },
+    });
+    await expect(db.select().from(systemPromptSnapshots)).resolves.toEqual([retry.row]);
   });
 
   it("returns the epoch opened latest in the transcript, and only the conversation's own", async () => {

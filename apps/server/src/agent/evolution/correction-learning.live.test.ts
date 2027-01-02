@@ -50,6 +50,7 @@ import { isTurnRowContent } from "../../llm/content.js";
 import { seedChannelRules } from "../../setup/seed.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { REPLY_CHECKS, type ReplyCheck, wordCount } from "../../test/eval-checks.js";
+import { ruleScope } from "../../test/factories.js";
 import {
   CoreMemoryBlocksSchema,
   coreMemoryWrites,
@@ -312,9 +313,9 @@ describe.skipIf(LIVE_API_KEY === undefined)(
           const store = new DrizzleAgentStore();
           await seedChannelRules(db.tx, store, CHANNEL);
           const activeRules = () =>
-            db.tx((tx) => store.getActiveRules(tx, { profileId: EVAL_PROFILE.id, userId: null }));
+            db.tx((tx) => store.getActiveRules(tx, ruleScope(EVAL_PROFILE.id, null)));
           const corrections = async () =>
-            (await db.tx((tx) => store.getCorrections(tx, EVAL_PROFILE.id))).map(
+            (await db.tx((tx) => store.getCorrections(tx, ruleScope(EVAL_PROFILE.id, null)))).map(
               ({ id: _id, ...row }) => row,
             );
           const channelRules = await activeRules();

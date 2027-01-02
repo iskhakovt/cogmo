@@ -44,10 +44,16 @@ const USER_RULE: MemoryRule = {
   rule: "Don't save anything about my health.",
   profileId: null,
   fromUser: true,
+  origin: null,
 };
 
 /** An operator's rule: it binds no profile. */
-const OPERATOR_RULE: MemoryRule = { rule: "Keep facts short.", profileId: null, fromUser: false };
+const OPERATOR_RULE: MemoryRule = {
+  rule: "Keep facts short.",
+  profileId: null,
+  fromUser: false,
+  origin: null,
+};
 
 const SAID = "My homelab IP is 10.0.10.10, and where is the NAS?";
 

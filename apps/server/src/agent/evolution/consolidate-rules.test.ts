@@ -10,6 +10,8 @@ import { type ConsolidationDeps, consolidateRules } from "./consolidate-rules.js
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
+const FIRE = { profileId: "profile-1", userId: "user-1" };
+
 /** Three global rules whose ids look nothing like the labels the prompt gives them. */
 const LABELLED_RULES: ExtractionRule[] = [
   {
@@ -20,6 +22,8 @@ const LABELLED_RULES: ExtractionRule[] = [
     observationCount: 3,
     priority: 100,
     channelType: null,
+    userId: "user-1",
+    origin: "origin:unclassed",
   },
   {
     id: "rule-b",
@@ -29,6 +33,8 @@ const LABELLED_RULES: ExtractionRule[] = [
     observationCount: 4,
     priority: 100,
     channelType: null,
+    userId: "user-1",
+    origin: "origin:unclassed",
   },
   {
     id: "rule-c",
@@ -38,6 +44,8 @@ const LABELLED_RULES: ExtractionRule[] = [
     observationCount: 2,
     priority: 100,
     channelType: null,
+    userId: "user-1",
+    origin: "origin:unclassed",
   },
 ];
 
@@ -72,6 +80,8 @@ function mockConsolidationDeps(
       observationCount: 3,
       priority: 100,
       channelType: null,
+      userId: "user-1",
+      origin: "origin:unclassed",
     },
     {
       id: "r2",
@@ -81,6 +91,8 @@ function mockConsolidationDeps(
       observationCount: 2,
       priority: 100,
       channelType: null,
+      userId: "user-1",
+      origin: "origin:unclassed",
     },
     {
       id: "r3",
@@ -90,6 +102,8 @@ function mockConsolidationDeps(
       observationCount: 4,
       priority: 100,
       channelType: null,
+      userId: "user-1",
+      origin: "origin:unclassed",
     },
   ];
 
@@ -98,6 +112,8 @@ function mockConsolidationDeps(
     model: "test-model",
     runInTx: fakeRunInTx,
     store: {
+      getProfile: vi.fn().mockResolvedValue(undefined),
+      listProfileClasses: vi.fn().mockResolvedValue([]),
       getCorrections: vi.fn().mockResolvedValue(defaultRules),
       replaceRules: vi.fn().mockResolvedValue(ok({ id: "new-rule-1" })),
       ...storeOverrides,
@@ -119,7 +135,7 @@ describe("consolidateRules", () => {
       },
     ]);
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(1);
     expect(result.rulesRemoved).toBe(1); // 2 rules → 1 = 1 removed
@@ -129,6 +145,8 @@ describe("consolidateRules", () => {
         rule: "Be concise and brief in responses",
         category: "style",
         profileId: null,
+        userId: "user-1",
+        origin: "origin:unclassed",
         channelType: null,
         priority: 100,
         observationCount: 5, // 3 + 2
@@ -162,7 +180,7 @@ describe("consolidateRules", () => {
       });
       const warn = vi.spyOn(logger, "warn");
 
-      const result = await consolidateRules("profile-1", deps);
+      const result = await consolidateRules(FIRE, deps);
 
       expect(result).toEqual({ mergedGroups: 1, rulesRemoved: 1 });
       expect(replaceRules.mock.calls.map(([, params]) => params.oldIds)).toEqual([
@@ -182,14 +200,14 @@ describe("consolidateRules", () => {
         replaceRules: vi.fn().mockRejectedValue(new Error("connection reset")),
       });
 
-      await expect(consolidateRules("profile-1", deps)).rejects.toThrow("connection reset");
+      await expect(consolidateRules(FIRE, deps)).rejects.toThrow("connection reset");
     });
   });
 
   it("returns zeros when no merges needed", async () => {
     const deps = mockConsolidationDeps([{ groups: [] }]);
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(0);
     expect(result.rulesRemoved).toBe(0);
@@ -207,11 +225,13 @@ describe("consolidateRules", () => {
           observationCount: 1,
           priority: 100,
           channelType: null,
+          userId: "user-1",
+          origin: "origin:unclassed",
         },
       ] satisfies ExtractionRule[]),
     });
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(0);
     // chatTyped should not have been called
@@ -228,7 +248,7 @@ describe("consolidateRules", () => {
     ]);
     vi.mocked(deps.store.getCorrections).mockResolvedValue(LABELLED_RULES);
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(1);
     expect(deps.store.replaceRules).toHaveBeenCalledWith(expect.anything(), {
@@ -237,6 +257,8 @@ describe("consolidateRules", () => {
         rule: "Be brief and concise",
         category: "style",
         profileId: null,
+        userId: "user-1",
+        origin: "origin:unclassed",
         channelType: null,
         priority: 100,
         observationCount: 5, // 3 + 2
@@ -258,7 +280,7 @@ describe("consolidateRules", () => {
     ]);
     vi.mocked(deps.store.getCorrections).mockResolvedValue(rules);
 
-    await consolidateRules("profile-1", deps);
+    await consolidateRules(FIRE, deps);
 
     const system = expectDefined(vi.mocked(deps.provider.chat).mock.calls[0], "chat call")[0]
       .system;
@@ -280,7 +302,7 @@ describe("consolidateRules", () => {
     vi.mocked(deps.store.getCorrections).mockResolvedValue(LABELLED_RULES);
     const warn = vi.spyOn(logger, "warn");
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(0);
     expect(deps.store.replaceRules).not.toHaveBeenCalled();
@@ -295,7 +317,7 @@ describe("consolidateRules", () => {
     const deps = mockConsolidationDeps([{ groups: [] }]);
     vi.mocked(deps.store.getCorrections).mockResolvedValue(LABELLED_RULES);
 
-    await consolidateRules("profile-1", deps);
+    await consolidateRules(FIRE, deps);
 
     const system = expectDefined(vi.mocked(deps.provider.chat).mock.calls[0], "chat call")[0]
       .system;
@@ -317,7 +339,7 @@ describe("consolidateRules", () => {
       },
     ]);
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(0);
     expect(result.rulesRemoved).toBe(0);
@@ -335,6 +357,8 @@ describe("consolidateRules", () => {
           observationCount: 2,
           priority: 100,
           channelType: null,
+          userId: "user-1",
+          origin: "origin:unclassed",
         },
         {
           id: "r2",
@@ -344,11 +368,13 @@ describe("consolidateRules", () => {
           observationCount: 1,
           priority: 100,
           channelType: null,
+          userId: "user-1",
+          origin: "origin:unclassed",
         },
       ] satisfies ExtractionRule[]),
     });
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     // Only 1 active rule — below threshold of 2, skips LLM call
     expect(result.mergedGroups).toBe(0);
@@ -378,6 +404,8 @@ describe("consolidateRules", () => {
             observationCount: 3,
             priority: 100,
             channelType: "telegram",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "r2",
@@ -387,12 +415,14 @@ describe("consolidateRules", () => {
             observationCount: 2,
             priority: 100,
             channelType: "telegram",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ] satisfies ExtractionRule[]),
       },
     );
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(1);
     expect(result.rulesRemoved).toBe(1);
@@ -403,6 +433,8 @@ describe("consolidateRules", () => {
         rule: "Avoid markdown headings in Telegram replies",
         category: "style",
         profileId: null,
+        userId: "user-1",
+        origin: "origin:unclassed",
         channelType: "telegram",
         priority: 100,
         observationCount: 5,
@@ -449,6 +481,8 @@ describe("consolidateRules", () => {
       model: "test-model",
       runInTx: fakeRunInTx,
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         getCorrections: vi.fn().mockResolvedValue([
           {
             id: "g1",
@@ -458,6 +492,8 @@ describe("consolidateRules", () => {
             observationCount: 3,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "g2",
@@ -467,6 +503,8 @@ describe("consolidateRules", () => {
             observationCount: 2,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "t1",
@@ -476,6 +514,8 @@ describe("consolidateRules", () => {
             observationCount: 4,
             priority: 100,
             channelType: "telegram",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "t2",
@@ -485,13 +525,15 @@ describe("consolidateRules", () => {
             observationCount: 1,
             priority: 100,
             channelType: "telegram",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ] satisfies ExtractionRule[]),
         replaceRules: vi.fn().mockResolvedValue(ok({ id: "new-rule-1" })),
       },
     };
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(2);
     expect(result.rulesRemoved).toBe(2);
@@ -509,6 +551,8 @@ describe("consolidateRules", () => {
               rule: "Be concise globally",
               category: "style",
               profileId: null,
+              userId: "user-1",
+              origin: "origin:unclassed",
               channelType: null,
               priority: 100,
               observationCount: 5,
@@ -523,6 +567,8 @@ describe("consolidateRules", () => {
               rule: "Avoid markdown headings on Telegram",
               category: "style",
               profileId: null,
+              userId: "user-1",
+              origin: "origin:unclassed",
               channelType: "telegram",
               priority: 100,
               observationCount: 5,
@@ -558,6 +604,8 @@ describe("consolidateRules", () => {
             observationCount: 3,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "g2",
@@ -567,6 +615,8 @@ describe("consolidateRules", () => {
             observationCount: 2,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "t1",
@@ -576,12 +626,14 @@ describe("consolidateRules", () => {
             observationCount: 4,
             priority: 100,
             channelType: "telegram",
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ] satisfies ExtractionRule[]),
       },
     );
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(1);
     expect(result.rulesRemoved).toBe(1);
@@ -609,6 +661,8 @@ describe("consolidateRules", () => {
       model: "test-model",
       runInTx: fakeRunInTx,
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         getCorrections: vi.fn().mockResolvedValue([
           {
             id: "r1",
@@ -618,6 +672,8 @@ describe("consolidateRules", () => {
             observationCount: 3,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
           {
             id: "r2",
@@ -627,13 +683,15 @@ describe("consolidateRules", () => {
             observationCount: 2,
             priority: 100,
             channelType: null,
+            userId: "user-1",
+            origin: "origin:unclassed",
           },
         ] satisfies ExtractionRule[]),
         replaceRules: vi.fn().mockResolvedValue(ok({ id: "new-rule-1" })),
       },
     };
 
-    const result = await consolidateRules("profile-1", deps);
+    const result = await consolidateRules(FIRE, deps);
 
     expect(result.mergedGroups).toBe(1);
     expect(chatMock).toHaveBeenCalledTimes(1);

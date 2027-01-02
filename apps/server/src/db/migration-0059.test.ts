@@ -16,6 +16,7 @@ import { z } from "zod";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import { profiles } from "../agent/store/schema.js";
 import { expectDefined } from "../test/assertions.js";
+import { ruleScope } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { Database, Transactor } from "./index.js";
 
@@ -190,7 +191,7 @@ describe("migration 0059 — steering rule source", () => {
 
     const profileId = await seedProfile();
     const store = new DrizzleAgentStore();
-    const rules = await tx((trx) => store.getActiveRules(trx, { profileId, userId: null }));
+    const rules = await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, null)));
     expect(Object.fromEntries(rules.map((r) => [r.rule, r.section]))).toEqual({
       [OPERATOR]: "always",
       [TABLES]: "channel_defaults",

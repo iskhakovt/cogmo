@@ -15,6 +15,7 @@ import { isHarnessPrompt } from "../../llm/content.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { chatTyped } from "../../llm/typed.js";
 import { logger } from "../../logger.js";
+import type { MemoryOrigin } from "../memory-tags.js";
 import type { AgentStore, ExtractionRule, UpsertCorrectionResult } from "../store/index.js";
 import type { StoredContentBlock, StoredMessage } from "../stored-content.js";
 import {
@@ -23,6 +24,7 @@ import {
   type CorrectionItem,
   labelRules,
 } from "./extraction-schema.js";
+import { loadFireRuleScope, loadTurnRuleScope, type RuleAccessStore } from "./rule-access.js";
 
 /**
  * Consolidation runs once the live learned rules pass this, matching the
@@ -35,7 +37,7 @@ export interface ExtractionDeps {
   provider: LlmProvider;
   model: string;
   runInTx: Transactor;
-  store: Pick<AgentStore, "getCorrections" | "getInstructionRules">;
+  store: Pick<AgentStore, "getCorrections" | "getInstructionRules"> & RuleAccessStore;
 }
 
 /** The store calls `applyCorrections` makes, all on the caller's transaction. */
@@ -46,7 +48,8 @@ export type ApplyCorrectionsStore = Pick<
   | "upsertCorrection"
   | "contradictLearningRule"
   | "countLiveLearnedRules"
->;
+> &
+  RuleAccessStore;
 
 export interface ExtractionResult {
   extracted: number;
@@ -92,20 +95,28 @@ export interface TurnText {
   context: string | null;
 }
 
+/** The turn a fire reads corrections from: whose rules it matches, and whose words it holds. */
+export interface TurnScope extends ExtractionScope {
+  origin: MemoryOrigin;
+}
+
 /**
  * Ask the model for one turn's corrections. Provider failures throw, for the
  * caller to classify.
  */
 export async function extractTurnCorrections(
   text: TurnText,
-  scope: ExtractionScope,
+  turn: TurnScope,
   activeChannelTypes: ReadonlyArray<string>,
   deps: ExtractionDeps,
 ): Promise<TurnCorrections> {
-  const { learned, instructions } = await deps.runInTx(async (tx) => ({
-    learned: await deps.store.getCorrections(tx, scope.profileId),
-    instructions: scope.seesUserRules ? await deps.store.getInstructionRules(tx, scope) : [],
-  }));
+  const { learned, instructions } = await deps.runInTx(async (tx) => {
+    const scope = await loadTurnRuleScope(tx, deps.store, turn, turn.origin);
+    return {
+      learned: await deps.store.getCorrections(tx, scope),
+      instructions: scope.seesUserRules ? await deps.store.getInstructionRules(tx, scope) : [],
+    };
+  });
   // The prompt lists each rule under a short label rather than its id; the
   // model's `matchedExistingRuleId` carries the label back.
   const rulesByLabel = labelRules<LabelledRule>([
@@ -218,7 +229,7 @@ export async function applyCorrections(
     turnObservationId: string;
     firstMessageId: string;
     saidAt: Date;
-    scope: ExtractionScope;
+    scope: TurnScope;
     activeChannelTypes: ReadonlyArray<string>;
     store: ApplyCorrectionsStore;
   },
@@ -226,14 +237,14 @@ export async function applyCorrections(
   const { store, scope } = args;
   const { rulesByLabel } = corrections;
   const activeChannelSet = new Set(args.activeChannelTypes);
+  const ruleScope = await loadTurnRuleScope(tx, store, scope, scope.origin);
 
   /** Whether the rule was withdrawn after the turn, which then says nothing about one learned again since. */
   const withdrawnSince = (rule: { text: string; channelType: string | null }) =>
     store.wasRuleRetiredSince(tx, {
       ...rule,
       since: args.saidAt,
-      profileId: scope.profileId,
-      userId: scope.userId,
+      scope: ruleScope,
     });
 
   let extracted = 0;
@@ -399,6 +410,7 @@ export async function applyCorrections(
       channelType,
       existingRuleId: existingRule?.id ?? null,
       saidAt: args.saidAt,
+      scope,
       store,
     });
     const countApplied = () => {
@@ -421,7 +433,11 @@ export async function applyCorrections(
       .exhaustive();
   }
 
-  const activeCount = await store.countLiveLearnedRules(tx, scope.profileId);
+  // What consolidation would read, which for a cleared profile is more than its turn matched.
+  const activeCount = await store.countLiveLearnedRules(
+    tx,
+    await loadFireRuleScope(tx, store, scope),
+  );
   const consolidationNeeded = activeCount > CONSOLIDATION_THRESHOLD;
 
   const result: ExtractionResult = {
@@ -456,14 +472,17 @@ async function applyCorrection(
     channelType: string | null;
     existingRuleId: string | null;
     saidAt: Date;
+    scope: TurnScope;
     store: Pick<AgentStore, "upsertCorrection">;
   },
 ): Promise<UpsertCorrectionResult> {
-  const { channelType, existingRuleId, saidAt, store } = args;
+  const { channelType, existingRuleId, saidAt, scope, store } = args;
   return store.upsertCorrection(tx, {
     rule: correction.rule,
     category: correction.category,
-    profileId: null, // global — industry standard for personal assistants
+    profileId: null, // every profile that may be shown its origin
+    userId: scope.userId,
+    origin: scope.origin,
     channelType,
     saidAt,
     ...(existingRuleId !== null && { existingRuleId }),

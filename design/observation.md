@@ -52,7 +52,7 @@ Residual: a conversation with turns from before the `turns` table may hold two a
 
 `renderTurn` (`observation/turns.ts`) includes the turn row, the tool rounds (`[Tool: name(input)] → result`) and the replies, with the truncation notice. Images and documents render as `[Image: name]` and `[Document: name]`. Forwarded text stays inside its `<forwarded_message>` element. Left out: harness prompts, thinking, the turn context, and the results of `memory_recall` and `memory_reflect`, since extracting recalled memories would feed them back into themselves.
 
-**Context.** The prompt holds the turn in `<turn>`, after an `<earlier_conversation>` holding the one answered turn before it: that turn's user text and final reply, each cut to 1,500 characters, head and tail. The memories prompt gets it only when both turns hold [the words of one known origin](memory.md#whose-words-a-turn-holds-confirmed). A correction in turn N reacts to turn N−1's reply.
+**Context.** The prompt holds the turn in `<turn>`, after an `<earlier_conversation>` holding the one answered turn before it: that turn's user text and final reply, each cut to 1,500 characters, head and tail. Either prompt gets it only when both turns hold [the words of one known origin](memory.md#whose-words-a-turn-holds-confirmed). A correction in turn N reacts to turn N−1's reply.
 
 **Evidence.** Each extracted item carries a short verbatim quote, compared with case, whitespace and quote marks folded:
 
@@ -192,7 +192,7 @@ Nothing leaves `applied`, `failed` or `skipped`, and no store method expresses a
 | 1 | `loadObserverFire` | Reads the conversation, its profile and channel types, and resolves the model. No conversation, or a [private profile](#private-profiles-confirmed): the fire returns `skipped`. A model that doesn't resolve fails the run, with no audit row |
 | 2 | `discoverCorrectionTurns` | In one transaction, inserts the undiscovered turns' rows and plans the oldest `pending` ones |
 | 3 | `observeCorrectionTurn`, per planned turn | Extraction and apply |
-| 4 | `consolidateCorrectionRules` | Only when the last applied turn saw more than 20 live learned rules |
+| 4 | `consolidateCorrectionRules` | Only when, after the last applied turn, the fire's profile may be shown more than 20 live learned rules. It merges those ([evolution.md](evolution.md#scope)) |
 | 5 | `discoverMemoryTurns` | Releases held turns, then discovers and plans `pending` and `extracted` ones |
 | 6 | `observeMemoryTurn`, per planned turn | Holds, skips or extracts; then retains, outside any transaction, waiting at most two minutes. The wait ends and the request goes on, so Hindsight can still accept a retain the fire reported as `retain_unavailable`; the re-send names the same documents |
 | 7 | `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The [drain](memory.md#live-retains-via-staging-confirmed) of at most 100 staged rows. Classifying and retaining re-read their rows by id |

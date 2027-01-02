@@ -58,6 +58,8 @@ export type BuiltTurn =
   | {
       kind: "built";
       inputs: FrozenTurnInputsValue;
+      /** The configuration digest the view's epoch had; null for a turn with its own prompt. */
+      epochDigest: string | null;
       transcript: Transcript;
       /** The originals the view sent as attachments, none of them rejected when it loaded. */
       sentOriginals: string[];
@@ -154,8 +156,8 @@ async function buildAndFreeze(
     .returnType<Promise<Result<PreparedTurn, PrepareTurnError> | null>>()
     .with({ kind: "turn_failed" }, async () => ok({ kind: "turn_failed" }))
     .with({ kind: "superseded" }, async () => null)
-    .with({ kind: "built" }, async ({ inputs, sentOriginals }) => {
-      const frozen = await freezeInputs(deps, turn, inputs, sentOriginals);
+    .with({ kind: "built" }, async (view) => {
+      const frozen = await freezeInputs(deps, turn, view);
       return frozen === null ? null : ok(frozen);
     })
     .exhaustive();
@@ -166,15 +168,15 @@ async function buildAndFreeze(
  * under the conversation's lock, which a turn's failure, a pause and another
  * attempt's freeze take too: `turn_failed` once it failed or paused since,
  * the stored decision once another attempt froze it (a completed turn
- * included), and null,
- * to build again, when an original the view sent was marked rejected since it
- * loaded, since every rebuild renders that original's placeholder.
+ * included), and null, to build again, when an original the view sent was
+ * marked rejected since it loaded, since every rebuild renders that original's
+ * placeholder, or when an overlapping attempt replaced the epoch's prompt with
+ * one rendered under another configuration.
  */
 async function freezeInputs(
   deps: SettleTurnInputsDeps,
   turn: OpenTurn,
-  inputs: FrozenTurnInputsValue,
-  sentOriginals: ReadonlyArray<string>,
+  { inputs, epochDigest, sentOriginals }: Extract<BuiltTurn, { kind: "built" }>,
 ): Promise<PreparedTurn | null> {
   return deps.runInTx(async (tx) => {
     const locked = await deps.agentStore.lockConversationForTurn(tx, turn.conversationId);
@@ -199,6 +201,11 @@ async function freezeInputs(
             ? []
             : await deps.transportStore.listRejectedAttachmentOriginals(tx, [...sentOriginals]);
         if (rejected.length > 0) return null;
+        const { prompt } = inputs.pins;
+        if (prompt.kind === "epoch") {
+          const epoch = await deps.agentStore.getSystemPromptSnapshot(tx, prompt.snapshotId);
+          if (epoch?.configDigest !== epochDigest) return null;
+        }
         const stored = await deps.agentStore.insertOrRecoverTurnInputs(tx, turn.id, inputs);
         return { kind: "prepared", voice: stored.voiceMode };
       })

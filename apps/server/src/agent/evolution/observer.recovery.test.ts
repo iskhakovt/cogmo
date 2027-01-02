@@ -476,6 +476,8 @@ describe("two fires at once", () => {
               to: { status: "applied" },
             });
             await store.upsertCorrection(trx, {
+              userId: "01900000-0000-7000-8000-00000000000a",
+              origin: { kind: "unclassed" },
               saidAt: new Date(),
               rule: "Be concise",
               category: "style",

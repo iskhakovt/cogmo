@@ -28,6 +28,7 @@ import {
   users,
 } from "../agent/store/schema.js";
 import { expectDefined } from "../test/assertions.js";
+import { ruleScope } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { Database, Transactor } from "./index.js";
 
@@ -507,13 +508,13 @@ describe("migration steering_rule_status", () => {
     await applyMigration();
 
     const profileId = await seedProfile();
-    const rendered = await tx((trx) => store.getActiveRules(trx, { profileId, userId }));
+    const rendered = await tx((trx) => store.getActiveRules(trx, ruleScope(profileId, userId)));
     expect(rendered.map((r) => r.rule).sort()).toEqual([
       "Keep it short.",
       "Never share the address.",
       "Reply in British English.",
     ]);
-    const review = await tx((trx) => store.listRules(trx, { profileId, userId }));
+    const review = await tx((trx) => store.listRules(trx, ruleScope(profileId, userId)));
     expect(review.learning.map((r) => r.rule)).toEqual(["Use metric units."]);
     expect(review.retired.map((r) => r.rule)).toEqual(["No headings."]);
     const set = await tx((trx) =>
