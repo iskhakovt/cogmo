@@ -4,9 +4,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { Database, Transactor } from "../../db/index.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../../secrets/store/index.js";
+import { skillDeploys } from "../../skills/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
-import { runClackValidate } from "../../test/assertions.js";
+import { expectDefined, runClackValidate } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { seedDeploy } from "../../test/skill-drafts.js";
 import { buildWizardDeps, FAKE_TX, resetClackPrompts } from "../../test/wizard.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { channelSessions, channels, userIdentities } from "../../transport/store/schema.js";
@@ -256,6 +258,34 @@ describe("stepConfigureTelegram over an existing channel (real stores)", () => {
     vi.mocked(p.text).mockResolvedValueOnce(CANCEL);
 
     await expect(reconfigure()).rejects.toBeInstanceOf(WizardCancelled);
+
+    expect(await stored()).toEqual(before);
+  });
+
+  it("keeps the channel and its token when a later write of the replacement fails", async () => {
+    const before = await stored();
+    vi.mocked(p.password).mockResolvedValueOnce("2:NEW");
+    validateTelegramTokenSpy.mockResolvedValueOnce({ valid: true, meta: { botUsername: "new" } });
+    // The second identity breaks the unique index on a channel's handles.
+    vi.mocked(p.text).mockResolvedValueOnce("42,42");
+
+    await expect(reconfigure()).rejects.toThrow();
+
+    expect(await stored()).toEqual(before);
+  });
+
+  it("keeps the channel and its token when the channel can't be removed", async () => {
+    const [identity] = await db.select().from(userIdentities);
+    await seedDeploy(db, "approved-from-telegram", "live");
+    await db
+      .update(skillDeploys)
+      .set({ approvedBy: expectDefined(identity, "the allowed account").id });
+    const before = await stored();
+    vi.mocked(p.password).mockResolvedValueOnce("2:NEW");
+    validateTelegramTokenSpy.mockResolvedValueOnce({ valid: true, meta: { botUsername: "new" } });
+    vi.mocked(p.text).mockResolvedValueOnce("222");
+
+    await expect(reconfigure()).rejects.toThrow();
 
     expect(await stored()).toEqual(before);
   });
