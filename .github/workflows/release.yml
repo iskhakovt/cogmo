@@ -94,7 +94,7 @@ jobs:
             -p @semantic-release/commit-analyzer@14.0.0 \
             -p @semantic-release/release-notes-generator@15.0.1 \
             -p @semantic-release/github@13.0.2 \
-            -p conventional-changelog-conventionalcommits@10.4.1 \
+            -p conventional-changelog-conventionalcommits@10.4.3 \
             semantic-release
           if [[ -n "$(release_tag)" ]]; then
             echo "published=true" >> "$GITHUB_OUTPUT"
