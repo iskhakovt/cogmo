@@ -238,6 +238,7 @@ async function build(
         }),
       },
     },
+    epochDigest: finalized.epoch.configDigest,
     transcript: finalized.transcript,
     sentOriginals: R.unique(history.messages.flatMap(({ content }) => refOriginals(content))),
   };

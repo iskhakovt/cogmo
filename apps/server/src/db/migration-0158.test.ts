@@ -230,6 +230,9 @@ it("lets an origin be set by hand on a learned rule with a user, and only as a l
   await place("learned", "profile_class:sealed");
   await place("learned", "origin:unclassed");
   await expect(place("learned", "sealed")).rejects.toThrow("chk_steering_rules_lifecycle");
+  await expect(place("learned", "profile-class:sealed")).rejects.toThrow(
+    "chk_steering_rules_lifecycle",
+  );
   await expect(place("learned", "profile_class:")).rejects.toThrow("chk_steering_rules_lifecycle");
   await expect(place("manual", "origin:unclassed")).rejects.toThrow("chk_steering_rules_lifecycle");
   await expect(place("instruction", "origin:unclassed")).rejects.toThrow(

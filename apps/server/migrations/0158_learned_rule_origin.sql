@@ -43,5 +43,5 @@ ALTER TABLE "steering_rules" ADD CONSTRAINT "chk_steering_rules_lifecycle" CHECK
         AND ("steering_rules"."source" <> 'instruction' OR "steering_rules"."user_id" IS NOT NULL)
         AND ("steering_rules"."user_id" IS NULL OR "steering_rules"."source" IN ('instruction', 'correction', 'evolution'))
         AND ("steering_rules"."origin" IS NULL OR ("steering_rules"."source" <> 'instruction' AND "steering_rules"."user_id" IS NOT NULL
-          AND ("steering_rules"."origin" = 'origin:unclassed' OR "steering_rules"."origin" LIKE 'profile_class:_%')))
+          AND ("steering_rules"."origin" = 'origin:unclassed' OR "steering_rules"."origin" ~ '^profile_class:.+')))
         AND (("steering_rules"."source" = 'instruction') = ("steering_rules"."quote" IS NOT NULL)));

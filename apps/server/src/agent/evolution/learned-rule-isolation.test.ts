@@ -406,6 +406,32 @@ describe("the merge", () => {
     );
   });
 
+  it("is due by every live rule the fire's profile may be shown, its turn's own class or not", async () => {
+    // Four live already, two of them sealed.
+    await db.insert(steeringRules).values(
+      Array.from({ length: 17 }, (_, i) => ({
+        rule: `Filler ${i}`,
+        category: "style",
+        status: "live" as const,
+        source: "correction" as const,
+        priority: 100,
+        observationCount: 2,
+        profileId: null,
+        channelType: null,
+        userId,
+        origin: "profile_class:open",
+      })),
+    );
+    const merges = async (reader: ReaderName) => {
+      const provider = scriptedProvider(null);
+      await observeTurnOf(reader, provider);
+      return promptsTo(provider).filter((p) => p.includes("consolidat")).length;
+    };
+
+    expect(await merges("plain")).toBe(0);
+    expect(await merges("cleared")).toBe(2);
+  });
+
   it("is refused by the store for a group of two origins", async () => {
     const rows = await db.select().from(steeringRules);
     const firsts = rows.filter((r) => r.rule.startsWith("First"));

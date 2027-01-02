@@ -146,7 +146,7 @@ export const steeringRules = pgTable(
         AND (${t.source} <> 'instruction' OR ${t.userId} IS NOT NULL)
         AND (${t.userId} IS NULL OR ${t.source} IN ('instruction', 'correction', 'evolution'))
         AND (${t.origin} IS NULL OR (${t.source} <> 'instruction' AND ${t.userId} IS NOT NULL
-          AND (${t.origin} = 'origin:unclassed' OR ${t.origin} LIKE 'profile_class:_%')))
+          AND (${t.origin} = 'origin:unclassed' OR ${t.origin} ~ '^profile_class:.+')))
         AND ((${t.source} = 'instruction') = (${t.quote} IS NOT NULL))`,
     ),
     uniqueIndex("uq_steering_rules_instruction")

@@ -210,6 +210,7 @@ async function build(
         viewRewrite: await rewriteOf(deps, conversationId, history, compacted),
       },
     },
+    epochDigest: null,
     transcript: openTranscript(
       { system, tools: toolDefs, epoch: "opened" },
       {

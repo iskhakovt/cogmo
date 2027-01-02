@@ -1,5 +1,5 @@
 {
-  "id": "1c18f337-17fb-445d-9177-40cf5cf9d67f",
+  "id": "a74ea613-abda-436d-a375-3fb4f0398563",
   "prevId": "36c74891-c110-4970-9721-d2e479e436c0",
   "version": "7",
   "dialect": "postgresql",
@@ -2664,7 +2664,7 @@
       "checkConstraints": {
         "chk_steering_rules_lifecycle": {
           "name": "chk_steering_rules_lifecycle",
-          "value": "((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retracted_at\" IS NOT NULL))\n        AND ((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retired_reason\" IS NOT NULL))\n        AND (\"steering_rules\".\"contradicted_in_turn_id\" IS NULL OR \"steering_rules\".\"status\" IN ('learning', 'retired'))\n        AND (\"steering_rules\".\"status\" <> 'learning' OR \"steering_rules\".\"source\" IN ('correction', 'evolution'))\n        AND (\"steering_rules\".\"status\" <> 'disabled' OR \"steering_rules\".\"source\" IN ('manual', 'seed'))\n        AND (\"steering_rules\".\"source\" <> 'instruction' OR \"steering_rules\".\"user_id\" IS NOT NULL)\n        AND (\"steering_rules\".\"user_id\" IS NULL OR \"steering_rules\".\"source\" IN ('instruction', 'correction', 'evolution'))\n        AND (\"steering_rules\".\"origin\" IS NULL OR (\"steering_rules\".\"source\" <> 'instruction' AND \"steering_rules\".\"user_id\" IS NOT NULL\n          AND (\"steering_rules\".\"origin\" = 'origin:unclassed' OR \"steering_rules\".\"origin\" LIKE 'profile_class:_%')))\n        AND ((\"steering_rules\".\"source\" = 'instruction') = (\"steering_rules\".\"quote\" IS NOT NULL))"
+          "value": "((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retracted_at\" IS NOT NULL))\n        AND ((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retired_reason\" IS NOT NULL))\n        AND (\"steering_rules\".\"contradicted_in_turn_id\" IS NULL OR \"steering_rules\".\"status\" IN ('learning', 'retired'))\n        AND (\"steering_rules\".\"status\" <> 'learning' OR \"steering_rules\".\"source\" IN ('correction', 'evolution'))\n        AND (\"steering_rules\".\"status\" <> 'disabled' OR \"steering_rules\".\"source\" IN ('manual', 'seed'))\n        AND (\"steering_rules\".\"source\" <> 'instruction' OR \"steering_rules\".\"user_id\" IS NOT NULL)\n        AND (\"steering_rules\".\"user_id\" IS NULL OR \"steering_rules\".\"source\" IN ('instruction', 'correction', 'evolution'))\n        AND (\"steering_rules\".\"origin\" IS NULL OR (\"steering_rules\".\"source\" <> 'instruction' AND \"steering_rules\".\"user_id\" IS NOT NULL\n          AND (\"steering_rules\".\"origin\" = 'origin:unclassed' OR \"steering_rules\".\"origin\" ~ '^profile_class:.+')))\n        AND ((\"steering_rules\".\"source\" = 'instruction') = (\"steering_rules\".\"quote\" IS NOT NULL))"
         }
       },
       "isRLSEnabled": false

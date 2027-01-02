@@ -24,7 +24,7 @@ import {
   type CorrectionItem,
   labelRules,
 } from "./extraction-schema.js";
-import { loadTurnRuleScope, type RuleAccessStore } from "./rule-access.js";
+import { loadFireRuleScope, loadTurnRuleScope, type RuleAccessStore } from "./rule-access.js";
 
 /**
  * Consolidation runs once the live learned rules pass this, matching the
@@ -433,7 +433,11 @@ export async function applyCorrections(
       .exhaustive();
   }
 
-  const activeCount = await store.countLiveLearnedRules(tx, ruleScope);
+  // What consolidation would read, which for a cleared profile is more than its turn matched.
+  const activeCount = await store.countLiveLearnedRules(
+    tx,
+    await loadFireRuleScope(tx, store, scope),
+  );
   const consolidationNeeded = activeCount > CONSOLIDATION_THRESHOLD;
 
   const result: ExtractionResult = {
