@@ -35,12 +35,6 @@ export interface DeployQuestionDeps {
   relay: Pick<OwedEventRelay, "wake">;
 }
 
-/**
- * A deploy written longer than this may have been cut above a `skill:` button:
- * one Telegram message, less room for the longer wording of 3.1.0 and before.
- */
-const CUT_ABOVE = 3_500;
-
 /** What the owner decides on a deploy's message: Approve, Deny, Disable or Roll back. */
 export function deployQuestions(deps: DeployQuestionDeps): QuestionAnswerers {
   const answer = ownerOnly(deps.ownerUserId, async (code, userId, source) => {
@@ -92,8 +86,7 @@ async function approve(
   if (!deploy) return notFound(pendingId);
   if (deploy.status !== "pending_approval") return notPending(deploy.status);
 
-  const reasked = whole ? null : await askWhole(deps, pendingId);
-  if (reasked !== null) return reasked;
+  if (!whole) return askWhole(deps, pendingId);
 
   const draftName = await draftAwaiting(deps, pendingId);
   const result = await deps.skillRunner.approveDeploy({ pendingId, origin });
@@ -120,11 +113,11 @@ async function approve(
   return stillOpen(`Approve failed: ${advice}`);
 }
 
-/** Asks about a pending deploy again if its message may have been cut; null when it was whole. */
+/** Asks about a pending deploy again, in place of a message that may have been cut. */
 async function askWhole(
   { skillRunner }: DeployQuestionDeps,
   pendingId: string,
-): Promise<QuestionOutcome | null> {
+): Promise<QuestionOutcome> {
   let outcome: DeployOutcome | null;
   try {
     outcome = await skillRunner.loadDeployOutcome(pendingId);
@@ -132,11 +125,12 @@ async function askWhole(
     logger.warn({ err: loggableError(error), pendingId }, "a pending deploy's version didn't read");
     return stillOpen("Approve failed: this version couldn't be read, so nothing was approved.");
   }
-  if (outcome?.status !== "pending_approval") return null;
-  const asked = deployQuestion(outcome);
-  if (asked.text.length <= CUT_ABOVE) return null;
-  const text = "This deploy may be cut short here, so it wasn't approved. It follows in full.";
-  return { toast: text, question: { kind: "ask", text, asked } };
+  if (outcome?.status !== "pending_approval") {
+    return replacedBy("This deploy no longer waits for approval.");
+  }
+  const text =
+    "An earlier version wrote this message, so nothing was approved. The deploy follows in full.";
+  return { toast: text, question: { kind: "ask", text, asked: deployQuestion(outcome) } };
 }
 
 async function deny(deps: DeployQuestionDeps, pendingId: string): Promise<QuestionOutcome> {
