@@ -145,13 +145,4 @@ export class ImageToolsLoader implements ToolProvider {
         ),
     });
   }
-
-  /**
-   * Drop the cached adapter map. Tests use this between runs; production has
-   * no caller — eviction-on-delete + fingerprint-driven rebuild in `resolveTools`
-   * is sufficient there.
-   */
-  clearCache(): void {
-    this.#providers.clear();
-  }
 }

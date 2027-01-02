@@ -272,5 +272,4 @@ export interface SandboxClient {
 export type SessionSandbox = Pick<SandboxClient, "ensureImagePresent" | "create" | "delete">;
 
 export { CogmoSocketProxy } from "./proxy/index.js";
-export { LocalDockerSandboxClient } from "./supervisor.js";
 export type { TeardownFence } from "./teardown-fence.js";

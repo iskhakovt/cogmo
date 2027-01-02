@@ -1,8 +1,8 @@
 import { hostname } from "node:os";
 import Docker from "dockerode";
-import { LocalDockerSandboxClient } from "../sandbox/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
+import { LocalDockerSandboxClient } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { createTestDatabase } from "./pglite.js";
 import { insertSandboxInstance } from "./sandbox-instance.js";

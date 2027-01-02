@@ -15,7 +15,7 @@ import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { sessionNetwork } from "../test/session-network.js";
-import { CogmoSocketProxy, LocalDockerSandboxClient } from "./index.js";
+import { CogmoSocketProxy } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./labels.js";
 import { runReap } from "./reaper.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -23,6 +23,7 @@ import { storeChildContainers } from "./store-child-containers.js";
 import { storeContainerRows } from "./store-container-rows.js";
 import { storeTaskNetworks } from "./store-task-networks.js";
 import { storeTaskVolumes } from "./store-task-volumes.js";
+import { LocalDockerSandboxClient } from "./supervisor.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 

@@ -7,10 +7,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type { DockerContainer, DockerFacade, DockerVolume } from "../../sandbox/docker-facade.js";
-import { LocalDockerSandboxClient } from "../../sandbox/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "../../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import { containers, sandboxObjects } from "../../sandbox/store/schema.js";
+import { LocalDockerSandboxClient } from "../../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import { handoverWork } from "../../test/handover-work.js";
 import { handoverAfter } from "../../test/handovers.js";

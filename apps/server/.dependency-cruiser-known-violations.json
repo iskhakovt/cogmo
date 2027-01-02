@@ -126,66 +126,6 @@
     }
   },
   {
-    "type": "cycle",
-    "from": "src/sandbox/index.ts",
-    "to": "src/sandbox/supervisor.ts",
-    "unresolvedTo": "./supervisor.js",
-    "dependencyTypes": [
-      "local",
-      "require"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "no-runtime-loop"
-    },
-    "cycle": [
-      {
-        "name": "src/sandbox/supervisor.ts",
-        "dependencyTypes": [
-          "local",
-          "require"
-        ]
-      },
-      {
-        "name": "src/sandbox/index.ts",
-        "dependencyTypes": [
-          "local",
-          "require"
-        ]
-      }
-    ]
-  },
-  {
-    "type": "cycle",
-    "from": "src/skills/worker-container/host.ts",
-    "to": "src/skills/worker-container/worker.ts",
-    "unresolvedTo": "./worker.js",
-    "dependencyTypes": [
-      "local",
-      "require"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "no-runtime-loop"
-    },
-    "cycle": [
-      {
-        "name": "src/skills/worker-container/worker.ts",
-        "dependencyTypes": [
-          "local",
-          "require"
-        ]
-      },
-      {
-        "name": "src/skills/worker-container/host.ts",
-        "dependencyTypes": [
-          "local",
-          "require"
-        ]
-      }
-    ]
-  },
-  {
     "type": "dependency",
     "from": "src/agent/coding/check-git-remote-tasks.ts",
     "to": "src/agent/coding/store/schema.ts",

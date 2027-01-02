@@ -19,8 +19,8 @@ import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import {
   type KeyValidation,
-  validateAnthropicKey,
-  validateOpenAICompatibleKey,
+  type ProviderEndpoint,
+  validateProviderKey,
 } from "../llm/validate-provider-key.js";
 import { logger } from "../logger.js";
 import {
@@ -46,16 +46,14 @@ import {
 
 /** Injectable validator set. */
 export interface Validators {
-  llmAnthropic: (apiKey: string, baseUrl?: string) => Promise<KeyValidation>;
-  llmOpenAICompatible: (apiKey: string, baseUrl: string) => Promise<KeyValidation>;
+  llm: (endpoint: ProviderEndpoint) => Promise<KeyValidation>;
   telegram: (token: string) => Promise<ValidationResult>;
   tavily: (apiKey: string) => Promise<ValidationResult>;
   githubPat: (pat: string) => Promise<ValidationResult>;
 }
 
 export const defaultValidators: Validators = {
-  llmAnthropic: validateAnthropicKey,
-  llmOpenAICompatible: validateOpenAICompatibleKey,
+  llm: validateProviderKey,
   telegram: validateTelegramToken,
   tavily: validateTavilyKey,
   githubPat: validateGitHubPat,
@@ -221,15 +219,12 @@ async function validateAll(
   let telegramBotUsername: string | undefined;
 
   // LLM provider
-  const adapterType = adapterTypeFor(answers.llmProviderType);
   const baseUrl = answers.llmBaseUrl ?? PROVIDER_BASE_URLS[answers.llmProviderType];
-  const llm =
-    adapterType === "anthropic"
-      ? await validators.llmAnthropic(answers.llmApiKey, baseUrl)
-      : await validators.llmOpenAICompatible(
-          answers.llmApiKey,
-          baseUrl ?? "", // superRefine already guarantees baseUrl for custom
-        );
+  const llm = await validators.llm({
+    type: adapterTypeFor(answers.llmProviderType),
+    ...(baseUrl !== undefined && { baseUrl }),
+    apiKey: answers.llmApiKey,
+  });
   if (!llm.valid) {
     failures.push(`LLM provider (${answers.llmProviderType}): ${llm.error ?? "invalid"}`);
   }
