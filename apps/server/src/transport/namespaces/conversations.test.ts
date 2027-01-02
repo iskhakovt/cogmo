@@ -186,7 +186,7 @@ describe("conversations.getMessages", () => {
       listMessages: vi
         .fn()
         .mockResolvedValue([{ id: "m2", role: "user", content: "and in euros?" }]),
-      listSkillResults: vi
+      listPlacedNotices: vi
         .fn()
         .mockResolvedValue([{ id: "m1", skillName: "rates", text: "USD 1.17" }]),
     });

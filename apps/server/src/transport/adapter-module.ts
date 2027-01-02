@@ -146,8 +146,9 @@ export interface AdapterModule {
   /** Convert canonical markdown to channel-specific format. Undefined = identity (raw markdown). */
   renderOutput?: (markdown: string) => RenderedMessage;
   /**
-   * The adapter performs the `post_question` channel action, so a question to
-   * the owner can be answered through a channel of this type.
+   * The adapter performs the `post_question` channel action, at least for a
+   * question its feature lists, so that one can be answered through a channel
+   * of this type.
    */
   questions?: true;
   /**

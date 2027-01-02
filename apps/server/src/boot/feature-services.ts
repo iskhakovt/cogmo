@@ -66,8 +66,10 @@ export function createFeatureServices(
       questionReached(
         await postQuestion(
           { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
+          // No row says which conversation asked to activate a version.
           {
             ...args,
+            listed: false,
             ids: { question: "pipeline_activation", conversationId: args.conversationId },
           },
         ),

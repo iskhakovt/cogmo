@@ -116,6 +116,8 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("post_question"),
     platformAddress: z.string(),
+    /** The conversation whose `WaitingQuestions` list it until it is answered; null for one that is only posted. */
+    listedIn: z.string().nullable(),
     question: z.object({
       text: z.string().min(1),
       buttons: z

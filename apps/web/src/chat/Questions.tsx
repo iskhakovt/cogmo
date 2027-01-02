@@ -2,7 +2,7 @@ import type { Question, QuestionOutcome } from "@cogmo/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../orpc.js";
 
-/** How often the open chat asks what waits: a question comes with no turn, and may be answered elsewhere. */
+/** How often the open chat asks what waits, told or not: a question may be answered elsewhere. */
 const READ_EVERY_MS = 10_000;
 
 /**
@@ -10,7 +10,14 @@ const READ_EVERY_MS = 10_000;
  * buttons. A press sends the button's code to the feature that asked, and its
  * answer stands here until the next one.
  */
-export function Questions({ conversationId }: { conversationId: string }) {
+export function Questions({
+  conversationId,
+  changes,
+}: {
+  conversationId: string;
+  /** Counts the server's word that the conversation changed; each is read at once. */
+  changes: number;
+}) {
   const [waiting, setWaiting] = useState<readonly Question[]>([]);
   const [said, setSaid] = useState<string | null>(null);
   const [answering, setAnswering] = useState(false);
@@ -41,6 +48,10 @@ export function Questions({ conversationId }: { conversationId: string }) {
       shown.current = sent.current;
     };
   }, [read]);
+
+  useEffect(() => {
+    if (changes > 0) void read();
+  }, [changes, read]);
 
   const answer = async (question: Question, code: string) => {
     setAnswering(true);

@@ -30,13 +30,23 @@ beforeEach(() => {
 describe("Questions", () => {
   it("shows nothing while nothing waits", async () => {
     waiting.mockResolvedValue([]);
-    const { container } = await render(<Questions conversationId="c-1" />);
+    const { container } = await render(<Questions conversationId="c-1" changes={0} />);
     await expect.poll(() => waiting.mock.calls).toEqual([[{ conversationId: "c-1" }]]);
     expect(container.textContent).toBe("");
   });
 
+  it("shows a question at once when told the conversation changed", async () => {
+    waiting.mockResolvedValue([]);
+    const { rerender } = await render(<Questions conversationId="c-1" changes={0} />);
+    await expect.poll(() => waiting.mock.calls.length).toBe(1);
+    waiting.mockResolvedValue([PLAN]);
+    await rerender(<Questions conversationId="c-1" changes={1} />);
+    await expect.poll(() => waiting.mock.calls.length, { timeout: 2_000 }).toBe(2);
+    await expect.element(button("✅ Approve"), { timeout: 2_000 }).toBeVisible();
+  });
+
   it("shows a question whole over its buttons", async () => {
-    const { container } = await render(<Questions conversationId="c-1" />);
+    const { container } = await render(<Questions conversationId="c-1" changes={0} />);
     await expect.element(button("✅ Approve")).toBeVisible();
     expect(container.querySelector("article p")?.textContent).toBe(PLAN.text);
   });
@@ -49,7 +59,7 @@ describe("Questions", () => {
         question: { kind: "replace", text: "Plan revised.", followUp: "What should change?" },
       };
     });
-    await render(<Questions conversationId="c-1" />);
+    await render(<Questions conversationId="c-1" changes={0} />);
 
     await button("✏️ Revise").click();
 
@@ -70,7 +80,7 @@ describe("Questions", () => {
       waiting.mockImplementation(next);
       return { toast: "Approved", question: { kind: "replace", text: "Plan approved." } };
     });
-    await render(<Questions conversationId="c-1" />);
+    await render(<Questions conversationId="c-1" changes={0} />);
 
     await button("✅ Approve").click();
 
@@ -84,7 +94,7 @@ describe("Questions", () => {
     try {
       const first = Promise.withResolvers<(typeof PLAN)[]>();
       waiting.mockReturnValueOnce(first.promise).mockReturnValue(new Promise(() => {}));
-      await render(<Questions conversationId="c-1" />);
+      await render(<Questions conversationId="c-1" changes={0} />);
       vi.advanceTimersByTime(10_000);
       await expect.poll(() => waiting.mock.calls.length).toBe(2);
       first.resolve([PLAN]);
@@ -97,7 +107,7 @@ describe("Questions", () => {
   it("keeps the question when the answer was refused or its request failed", async () => {
     answer.mockResolvedValueOnce({ toast: "Not yours.", question: { kind: "keep" } });
     answer.mockRejectedValueOnce(new Error("offline"));
-    await render(<Questions conversationId="c-1" />);
+    await render(<Questions conversationId="c-1" changes={0} />);
 
     await button("✅ Approve").click();
     await expect.element(page.getByText("Not yours.")).toBeVisible();
@@ -112,7 +122,7 @@ describe("Questions", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       waiting.mockResolvedValue([]);
-      await render(<Questions conversationId="c-1" />);
+      await render(<Questions conversationId="c-1" changes={0} />);
       await expect.poll(() => waiting.mock.calls.length).toBe(1);
       waiting.mockResolvedValue([PLAN]);
       vi.advanceTimersByTime(10_000);

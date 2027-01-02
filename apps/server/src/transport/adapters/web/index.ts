@@ -239,16 +239,29 @@ class WebUiAdapter implements StreamingAdapter {
   /**
    * A scheduled skill's result is posted whether or not a tab is connected:
    * the conversation's history lists it, and the frame only tells the tab to
-   * read it there (design/skills-runs.md → Scheduled results).
+   * read it there (design/skills-runs.md → Scheduled results). A question its
+   * feature lists is likewise posted without a tab: the conversation's page
+   * lists it, and the same frame has an open tab read the list
+   * (design/web-ui.md → What waits for an answer). One that isn't
+   * listed has nowhere to stand here.
    */
   async act(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>> {
+    if (action.kind === "post_question") {
+      if (action.listedIn === null) return { kind: "unsupported" };
+      await this.#tellToRead(action.platformAddress, action.listedIn);
+      return { kind: "performed", action: action.kind, outcome: "posted" };
+    }
     if (action.kind !== "post_skill_result") return { kind: "unsupported" };
-    const { platformAddress, conversationId } = action;
+    await this.#tellToRead(action.platformAddress, action.conversationId);
+    return { kind: "performed", action: action.kind, outcome: "posted" };
+  }
+
+  /** Tell the tab, once it shows the conversation, to read its history and what waits in it. */
+  async #tellToRead(platformAddress: string, conversationId: string): Promise<void> {
     await this.#followMove(platformAddress, conversationId);
     this.#registry
       .streamFor(platformAddress, conversationId)
       ?.connection.send({ event: HISTORY_CHANGED, data: conversationId });
-    return { kind: "performed", action: action.kind, outcome: "posted" };
   }
 
   historyChanged(conversationId: string): void {
@@ -275,6 +288,7 @@ class WebUiAdapter implements StreamingAdapter {
  */
 const web: AdapterModule = {
   channelType: "web",
+  questions: true,
   // A tab whose stream has ended shows nothing, whatever session its address still has.
   isSomeoneThere: (platformAddress, streams) => streams.has(platformAddress),
   setup: async (deps) => {

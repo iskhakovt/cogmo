@@ -3,7 +3,12 @@ import { mock } from "vitest-mock-extended";
 import { pipelineGateKey } from "../../temporal/events.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import { gateButtons } from "./gate-keyboard.js";
-import { formatGateTimeout, loadGateQuestion } from "./gate-question.js";
+import {
+  formatGateTimeout,
+  gateQuestion,
+  loadGateQuestion,
+  waitingGates,
+} from "./gate-question.js";
 import type {
   PipelineRunRow,
   PipelineRunStore,
@@ -45,6 +50,19 @@ function load(loaded: PipelineRunWithDefinition | undefined) {
 
 const textOf = (instructions: string) =>
   `🚦 Pipeline "issue-to-pr" — checkpoint "approve"\n\n${instructions}\n\nWaiting up to 3d for your decision.`;
+
+describe("waitingGates", () => {
+  it("asks at each gate a run of the conversation is parked at", async () => {
+    const parked = pinned(parkedAt(APPROVE, 1), [approve]);
+    const runStore = mock<Pick<PipelineRunStore, "listRunsParkedIn">>();
+    runStore.listRunsParkedIn.mockResolvedValue([parked]);
+
+    const asked = await fakeRunInTx((tx) => waitingGates({ runStore })(tx, "conv-1"));
+
+    expect(asked).toEqual([gateQuestion(parked)]);
+    expect(runStore.listRunsParkedIn).toHaveBeenCalledWith(expect.anything(), "conv-1");
+  });
+});
 
 describe("loadGateQuestion", () => {
   it.each([0, 3])(

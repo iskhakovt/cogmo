@@ -1,6 +1,6 @@
 import type { Transactor } from "../../db/index.js";
 import { pipelineGateKey } from "../../temporal/events.js";
-import type { Question } from "../question.js";
+import type { Question, WaitingQuestions } from "../question.js";
 import { gateButtons } from "./gate-keyboard.js";
 import type { PipelineRunStore, PipelineRunWithDefinition } from "./store/index.js";
 import { parseDurationMs } from "./types.js";
@@ -22,6 +22,14 @@ export async function loadGateQuestion(
     run.status === "waiting_gate" &&
     pipelineGateKey(run.id, run.stageIndex, run.iteration) === args.gateKey;
   return parked ? gateQuestion(loaded) : null;
+}
+
+/** The gates a conversation's runs are parked at, oldest run first. */
+export function waitingGates(deps: {
+  runStore: Pick<PipelineRunStore, "listRunsParkedIn">;
+}): WaitingQuestions {
+  return async (tx, conversationId) =>
+    (await deps.runStore.listRunsParkedIn(tx, conversationId)).map(gateQuestion);
 }
 
 /**

@@ -16,7 +16,7 @@ The turn's `batch_source` picks the routing (`turnRouting`, `src/agent/handle-me
 - **A batch holds one source class**, so a scheduled fire never decides where a user's answer goes.
 - **`receive: 'all'` sessions are added to both** on a private conversation, so a web tab showing it always gets the reply. A session reached both ways gets it once.
 - **A non-private conversation uses `reply` only.** A `broadcast` on one throws, and the `receive: 'all'` overlay is skipped: anything else would carry a group's context into a private chat.
-- **Notices bypass both.** `notifyConversation` sends a text to the same sessions as a broadcast, and `notifyTurn` adds the chats that asked for the turn. Neither reads `receive`, and both skip an adapter with no batch `deliver`, so a web tab gets none.
+- **Notices bypass both.** `notifyConversation` sends a text to the same sessions as a broadcast, and `notifyTurn` adds the chats that asked for the turn. Neither reads `receive`, and both skip an adapter with no batch `deliver`, so a web tab gets none. A pipeline gate's is in the conversation's history, which the tab is told to read.
 
 ## Source Routing
 

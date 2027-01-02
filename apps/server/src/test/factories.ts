@@ -299,7 +299,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getToldNotices: vi.fn().mockResolvedValue([]),
     markNoticesShown: vi.fn().mockResolvedValue(undefined),
     listTurnRequests: vi.fn().mockResolvedValue([]),
-    listSkillResults: vi.fn().mockResolvedValue([]),
+    listPlacedNotices: vi.fn().mockResolvedValue([]),
     getMessage: vi.fn().mockResolvedValue(undefined),
     insertOrRecoverPipelineTurn: vi.fn(),
     insertMessages: vi.fn().mockResolvedValue({ id: "msg-1" }),

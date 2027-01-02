@@ -255,7 +255,7 @@ function pipelinesRejection(error: PipelinesError): ToolRejection {
     .with(
       { kind: "no_gate_channel" },
       () =>
-        "This pipeline has approval checkpoints, and none of the user's reachable channels can show them (approval buttons appear on Telegram), so it was not started.",
+        "This pipeline has approval checkpoints, and none of the user's reachable channels can show them (approval buttons appear on Telegram and in the web UI), so it was not started.",
     )
     .with(
       { kind: "chat_left" },

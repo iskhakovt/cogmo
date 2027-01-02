@@ -1,0 +1,1 @@
+**A pipeline's checkpoint can be decided in the browser.** The page of the run's conversation in the web UI shows the checkpoint whole, with Approve and Cancel, and what became of it, and a pipeline with checkpoints can be started from the web UI with no Telegram chat.

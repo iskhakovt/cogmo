@@ -23,7 +23,8 @@ const row = (id: string, role: "user" | "assistant", text: string) => ({
 
 async function openChat() {
   const onMoved = vi.fn();
-  const { result, act } = await renderHook(() => useChat("c-1", "tab-1", onMoved));
+  const onChanged = vi.fn();
+  const { result, act } = await renderHook(() => useChat("c-1", "tab-1", onMoved, onChanged));
   const receive = (frame: Frame) =>
     act(async () => {
       createEventSource.mock.calls.at(-1)?.[0].onMessage(frame);
@@ -37,7 +38,7 @@ async function openChat() {
       );
   const isRunning = () => result.current.thread.getState().isRunning;
   const send = (text: string) => act(async () => result.current.thread.append(text));
-  return { onMoved, receive, ids, texts, isRunning, send };
+  return { onMoved, onChanged, receive, ids, texts, isRunning, send };
 }
 
 const READY: Frame = { event: "ready", data: JSON.stringify({ conversationId: "c-1" }) };
@@ -84,6 +85,15 @@ describe("useChat and a scheduled skill's result", () => {
     await receive(READY);
     first.resolve([HI]);
     await expect.poll(ids).toEqual(["m-1", "r-1"]);
+  });
+});
+
+describe("useChat and what waits for an answer", () => {
+  it.each([READY, CHANGED])("says to read it again on $event", async (frame) => {
+    const { onChanged, receive } = await openChat();
+    expect(onChanged).not.toHaveBeenCalled();
+    await receive(frame);
+    expect(onChanged).toHaveBeenCalledOnce();
   });
 });
 
