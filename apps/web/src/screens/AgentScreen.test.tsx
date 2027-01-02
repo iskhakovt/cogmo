@@ -85,15 +85,31 @@ describe("AgentScreen", () => {
       toast: "Approved",
       question: { kind: "replace", text: "✅ Approved: 'echo' is now live (abc1234)." },
     });
+    const echo = {
+      name: "echo",
+      tier: "wasm",
+      riskTier: "approve",
+      gitSha: "abc12345",
+      pendingDeploy: null,
+    } as const;
+    vi.mocked(api.skills.list)
+      .mockResolvedValueOnce([{ ...echo, disabled: true }])
+      .mockResolvedValue([{ ...echo, disabled: false }]);
+    vi.mocked(api.mcp.listServers)
+      .mockResolvedValueOnce([makeServer()])
+      .mockResolvedValue([makeServer({ approvedToolCount: 4 })]);
     await render(<AgentScreen />);
 
     await expect.element(page.getByText(deploy.text)).toBeVisible();
+    await expect.element(page.getByText("disabled", { exact: true })).toBeVisible();
     expect(vi.mocked(api.questions.waiting)).toHaveBeenCalledWith({ conversationId: null });
     await page.getByRole("button", { name: "✅ Approve" }).click();
 
     await expect
       .element(page.getByRole("status"))
       .toHaveTextContent("✅ Approved: 'echo' is now live (abc1234).");
+    await expect.element(page.getByText("enabled", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("4/5")).toBeVisible();
     expect(vi.mocked(api.questions.answer).mock.calls).toEqual([[{ code: "skill2:d-1:approve" }]]);
   });
 

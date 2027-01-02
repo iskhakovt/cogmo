@@ -170,7 +170,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
           waitingGates({ runStore: core.pipelineRunStore }),
         ],
         ownerQuestions: [
-          () => waitingDeploys(wiring.skillRunner),
+          () => waitingDeploys(deployDeps),
           () => wiring.mcpRegistry.waitingToolChanges(),
         ],
         questions: new Map([

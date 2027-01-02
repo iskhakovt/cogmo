@@ -13,11 +13,14 @@ const READ_EVERY_MS = 10_000;
 export function Questions({
   conversationId,
   changes,
+  onAnswer,
 }: {
   /** Null: what belongs to the whole installation. */
   conversationId: string | null;
   /** Counts the server's word that the conversation changed; each is read at once. */
   changes: number;
+  /** An answer was sent, and what it changed can be read again. */
+  onAnswer?: () => void;
 }) {
   const [waiting, setWaiting] = useState<readonly Question[]>([]);
   const [said, setSaid] = useState<string | null>(null);
@@ -68,6 +71,7 @@ export function Questions({
       );
     }
     setAnswering(false);
+    onAnswer?.();
     void read();
   };
 
