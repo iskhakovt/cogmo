@@ -17,7 +17,6 @@ export const MAX_MISSED_SLOTS = 1_000;
 
 /** Where a fire is: waiting for its admission, or resolved one of two ways. */
 export const scheduleFireStatus = pgEnum("schedule_fire_status", ["owed", "dispatched", "skipped"]);
-export type ScheduleFireStatusValue = (typeof scheduleFireStatus.enumValues)[number];
 
 /** Why a fire was skipped (design/scheduling.md → Fires → Transitions). */
 export const scheduleFireSkipReason = pgEnum("schedule_fire_skip_reason", [

@@ -11,7 +11,6 @@ import { jsonbZod, pk, ts } from "../../../db/helpers.js";
  * design/scheduling.md → One-offs.
  */
 export const scheduleKind = pgEnum("schedule_kind", ["recurring", "one_off"]);
-export type ScheduleKindValue = (typeof scheduleKind.enumValues)[number];
 
 /** Shortest and longest `grace`: five minutes, and a year. */
 export const MIN_GRACE_SECONDS = 300;

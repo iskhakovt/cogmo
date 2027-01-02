@@ -134,12 +134,9 @@ export interface McpStore {
     listed: ReadonlyArray<PinnedToolSnapshot>,
   ): Promise<ReadonlyArray<string>>;
 
-  /** Remove a single pin (when a tool disappears from the server's listTools). */
-  deleteToolPin(tx: Transaction, serverId: string, toolName: string): Promise<void>;
-
   /**
-   * Atomic counterpart to the per-row `upsertToolPin` / `deleteToolPin` /
-   * `setServerApprovalStatus` triplet. In a single transaction:
+   * Brings a server's pins in line with its tool list and approves it. In a
+   * single transaction:
    *   1. read existing pins for `serverId`,
    *   2. for each incoming snapshot — upsert with `approvalStatus = "pending"`
    *      unless the existing pin's `schemaHash` matches (in which case the
@@ -434,12 +431,6 @@ export class DrizzleMcpStore implements McpStore {
     return R.unique(
       changed.filter(({ pin }) => pin.approvalStatus === "approved").map(({ pin }) => pin.toolName),
     );
-  }
-
-  async deleteToolPin(tx: Transaction, serverId: string, toolName: string): Promise<void> {
-    await tx
-      .delete(mcpServerTools)
-      .where(and(eq(mcpServerTools.serverId, serverId), eq(mcpServerTools.toolName, toolName)));
   }
 
   async syncServerApproval(

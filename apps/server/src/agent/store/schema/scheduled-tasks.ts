@@ -12,7 +12,6 @@ import { users } from "./users.js";
  * per source, and UI grouping in `/schedules`.
  */
 export const scheduleSource = pgEnum("schedule_source", ["agent", "wizard", "manual"]);
-export type ScheduleSourceValue = (typeof scheduleSource.enumValues)[number];
 
 /**
  * User/agent-defined scheduled tasks: a prompt, whose it is, and the

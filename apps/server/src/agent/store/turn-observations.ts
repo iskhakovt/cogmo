@@ -39,7 +39,7 @@ const REANSWERED_SOURCES = turnBatchSource.enumValues.filter((source) => REANSWE
  * (design/turn-batching.md → What reads the turn), though it shares their
  * cursor. A failed pipeline turn's is: a restarted stage's turns are one unit.
  */
-export function belongsToTurn(tx: Transaction): SQL {
+function belongsToTurn(tx: Transaction): SQL {
   return notExists(
     tx
       .select({ id: turns.id })

@@ -292,7 +292,7 @@ describe("DrizzleMcpStore", () => {
     });
   });
 
-  describe("approveTool / rejectTool / recordToolChanges / deleteToolPin", () => {
+  describe("approveTool / rejectTool / recordToolChanges", () => {
     const OLD = { description: "old", inputSchema: {} };
     const NEW = { description: "new", inputSchema: {} };
 
@@ -402,31 +402,6 @@ describe("DrizzleMcpStore", () => {
 
       await tx((trx) => store.approveTool(trx, { pinId: pin.id, revision: "cc33" }));
       expect(await current()).toMatchObject({ approvalStatus: "approved", approvedSnapshot: null });
-    });
-
-    it("deletes a single pin without affecting siblings", async () => {
-      const server = await seedServer();
-      await tx((trx) =>
-        store.upsertToolPin(trx, {
-          serverId: server.id,
-          toolName: "a",
-          schemaHash: "h",
-          schemaSnapshot: { description: "d", inputSchema: {} },
-          approvalStatus: "approved",
-        }),
-      );
-      await tx((trx) =>
-        store.upsertToolPin(trx, {
-          serverId: server.id,
-          toolName: "b",
-          schemaHash: "h",
-          schemaSnapshot: { description: "d", inputSchema: {} },
-          approvalStatus: "approved",
-        }),
-      );
-      await tx((trx) => store.deleteToolPin(trx, server.id, "a"));
-      const remaining = await tx((trx) => store.getToolPins(trx, server.id));
-      expect(remaining.map((p) => p.toolName)).toEqual(["b"]);
     });
   });
 

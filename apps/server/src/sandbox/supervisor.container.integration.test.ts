@@ -12,9 +12,9 @@ import type { Transactor } from "../db/index.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { sessionNetwork } from "../test/session-network.js";
-import { LocalDockerSandboxClient } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
 import { DrizzleSandboxStore } from "./store/index.js";
+import { LocalDockerSandboxClient } from "./supervisor.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 

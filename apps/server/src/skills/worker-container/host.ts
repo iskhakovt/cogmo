@@ -10,24 +10,6 @@ import { ContainerSkillWorker, type InvokeResult } from "./worker.js";
 const log = logger.child({ component: "skills.worker.container" });
 
 /**
- * Default resource caps for container skills — overridden by manifest declarations.
- *
- * `pids: 1024` is generous enough for ordinary Python workloads (stdlib
- * threading + a couple of `concurrent.futures` pools + a `requests` /
- * `urllib3` connection pool clear ~50-100 threads alone; an
- * import-heavy data skill can sit at 200+ before doing real work). Tight
- * caps (we initially picked 256) risk surprising `Resource temporarily
- * unavailable` failures inside otherwise harmless skills. The real ceiling
- * is the per-task systemd slice; this is a per-container fence to catch
- * fork bombs, not a budget.
- */
-export const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
-  cpus: 1,
-  memory_bytes: 512 * 1024 * 1024,
-  pids: 1024,
-};
-
-/**
  * Buffer added to the per-task wall-clock cap when computing the sandbox
  * `expiresAt` reaper backstop for one-shot workers. The supervisor's
  * timer kills the child first; this gives the reaper a 30 s margin to

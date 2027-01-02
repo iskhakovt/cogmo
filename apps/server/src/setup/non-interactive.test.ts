@@ -59,8 +59,7 @@ afterAll(async () => {
 function validators(overrides?: Partial<Validators>): Validators {
   const okResult: ValidationResult = { valid: true };
   return {
-    llmAnthropic: vi.fn().mockResolvedValue(okResult),
-    llmOpenAICompatible: vi.fn().mockResolvedValue(okResult),
+    llm: vi.fn().mockResolvedValue(okResult),
     telegram: vi.fn().mockResolvedValue({ valid: true, meta: { botUsername: "cogmo_test_bot" } }),
     tavily: vi.fn().mockResolvedValue(okResult),
     githubPat: vi
@@ -153,7 +152,7 @@ describe("non-interactive setup", () => {
     const mpRows = await db.select().from(modelProviders);
     expect(mpRows).toHaveLength(1);
 
-    expect(v.llmAnthropic).toHaveBeenCalledWith("sk-ant-test-key-abc123xyz", undefined);
+    expect(v.llm).toHaveBeenCalledWith({ type: "anthropic", apiKey: "sk-ant-test-key-abc123xyz" });
     expect(v.telegram).not.toHaveBeenCalled();
   });
 
@@ -168,7 +167,7 @@ describe("non-interactive setup", () => {
       v,
     );
 
-    expect(v.llmAnthropic).toHaveBeenCalledWith("sk-from-secret-file-xxxxx", undefined);
+    expect(v.llm).toHaveBeenCalledWith({ type: "anthropic", apiKey: "sk-from-secret-file-xxxxx" });
     const stored = await tx((trx) => secretsStore.getSecret(trx, "llm_provider:anthropic"));
     expect(stored).toBe("sk-from-secret-file-xxxxx");
   });
@@ -203,7 +202,7 @@ describe("non-interactive setup", () => {
 
   it("fails validation when the LLM key is rejected", async () => {
     const v = validators({
-      llmAnthropic: vi.fn().mockResolvedValue({ valid: false, error: "Invalid API key" }),
+      llm: vi.fn().mockResolvedValue({ valid: false, error: "Invalid API key" }),
     });
 
     expect(await rejection(baseEnv(), v)).toBeInstanceOf(NonInteractiveValidationError);
@@ -242,11 +241,12 @@ describe("non-interactive setup", () => {
     expect(rows[0]?.baseUrl).toBe("https://openrouter.ai/api/v1");
     expect(rows[0]?.attrs).toEqual({ cacheDialect: "openrouter" });
     // Validated once, up front — persisting through addProvider checks nothing again.
-    expect(v.llmOpenAICompatible).toHaveBeenCalledOnce();
-    expect(v.llmOpenAICompatible).toHaveBeenCalledWith(
-      "sk-or-test-0123456789",
-      "https://openrouter.ai/api/v1",
-    );
+    expect(v.llm).toHaveBeenCalledOnce();
+    expect(v.llm).toHaveBeenCalledWith({
+      type: "openai_compatible",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-test-0123456789",
+    });
   });
 
   it.each([
@@ -307,10 +307,11 @@ describe("non-interactive setup", () => {
 
     const rows = await db.select().from(llmProviders);
     expect(rows[0]?.baseUrl).toBe("https://my.llm.test/v1");
-    expect(v.llmOpenAICompatible).toHaveBeenCalledWith(
-      "sk-custom-0123456789",
-      "https://my.llm.test/v1",
-    );
+    expect(v.llm).toHaveBeenCalledWith({
+      type: "openai_compatible",
+      baseUrl: "https://my.llm.test/v1",
+      apiKey: "sk-custom-0123456789",
+    });
   });
 
   it("persists COGMO_CLAUDE_CODE_OAUTH_TOKEN as the claude_code_oauth_token secret", async () => {

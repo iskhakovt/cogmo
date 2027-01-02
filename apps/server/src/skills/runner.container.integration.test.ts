@@ -21,7 +21,6 @@ import type { Transactor } from "../db/index.js";
 import {
   CogmoSocketProxy,
   DEPS_CACHE_VOLUME_TARGET,
-  LocalDockerSandboxClient,
   type SandboxClient,
   type SandboxSession,
   type SessionSpec,
@@ -32,6 +31,7 @@ import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
 import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
+import { LocalDockerSandboxClient } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";

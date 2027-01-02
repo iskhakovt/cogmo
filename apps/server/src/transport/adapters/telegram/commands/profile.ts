@@ -36,7 +36,7 @@ const USAGE =
   "                                                          'chunk 500' without = becomes part of the name)\n" +
   "  /profile autoapprove <name>                             → show current coding-delegation plan autoapprove\n" +
   "  /profile autoapprove <name> on                          → auto-approve plans (skip Telegram round trip)\n" +
-  "  /profile autoapprove <name> off                         → require Telegram approve tap before execute (default)\n" +
+  "  /profile autoapprove <name> off                         → ask you to approve each plan before it runs (default)\n" +
   `  Compartments: ${CORE_LIST}\n` +
   "  Trust:        first-party, any";
 
@@ -447,7 +447,7 @@ function formatAutoapprove(name: string, mode: "off" | "on"): string {
   const tail =
     mode === "on"
       ? "on — plans auto-approve once persisted (no Telegram round trip)"
-      : "off — Telegram approve tap required before execute";
+      : "off — you approve each plan before it runs";
   return `Autoapprove for "${name}": ${tail}`;
 }
 

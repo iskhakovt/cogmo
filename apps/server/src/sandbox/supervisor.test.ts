@@ -21,7 +21,7 @@ import type {
   ExecInspect,
 } from "./docker-facade.js";
 import type { ExecOutcome } from "./exec-state.js";
-import { LocalDockerSandboxClient, type SessionSpec } from "./index.js";
+import type { SessionSpec } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
 import {
   type ChildContainers,
@@ -33,6 +33,7 @@ import {
 import type { TaskAnchor, TaskScope } from "./proxy/types.js";
 import { runReap } from "./reaper.js";
 import { DrizzleSandboxStore } from "./store/index.js";
+import { LocalDockerSandboxClient } from "./supervisor.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock, type VolumeNameLock } from "./volume-name-lock.js";
 

@@ -11,8 +11,9 @@ import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
 import { egressInstanceDir, listEgressSocketInstances } from "./egress-sockets.js";
-import { LocalDockerSandboxClient, type SessionSpec } from "./index.js";
+import type { SessionSpec } from "./index.js";
 import { DrizzleSandboxStore } from "./store/index.js";
+import { LocalDockerSandboxClient } from "./supervisor.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
 /**

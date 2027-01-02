@@ -31,7 +31,6 @@ import {
 } from "../protocol.js";
 import { timeoutSignal } from "../wall-clock.js";
 import type { Death, StartFailure, TaskFailure, WorkerFrame } from "../worker-state.js";
-import { DEFAULT_RESOURCE_LIMITS } from "./host.js";
 import type { SkillsSessionHost } from "./one-shot-session.js";
 import { populateInOwnSession } from "./populate-session.js";
 import { taskIsolation } from "./task-isolation.js";
@@ -67,6 +66,24 @@ const MAX_STDERR_LINE_CHARS = 64 * 1024;
  * leave `skipOverflow` out and a literal argument may not add it.
  */
 const STDERR_LINES = { maxLength: MAX_STDERR_LINE_CHARS + 1, skipOverflow: true };
+
+/**
+ * Default resource caps for container skills — overridden by manifest declarations.
+ *
+ * `pids: 1024` is generous enough for ordinary Python workloads (stdlib
+ * threading + a couple of `concurrent.futures` pools + a `requests` /
+ * `urllib3` connection pool clear ~50-100 threads alone; an
+ * import-heavy data skill can sit at 200+ before doing real work). Tight
+ * caps (we initially picked 256) risk surprising `Resource temporarily
+ * unavailable` failures inside otherwise harmless skills. The real ceiling
+ * is the per-task systemd slice; this is a per-container fence to catch
+ * fork bombs, not a budget.
+ */
+const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
+  cpus: 1,
+  memory_bytes: 512 * 1024 * 1024,
+  pids: 1024,
+};
 
 /** A worker as the pool sees it: its channel's state, or `disposed` once its teardown has started. */
 export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";

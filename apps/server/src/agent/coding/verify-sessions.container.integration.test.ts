@@ -32,12 +32,9 @@ import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { askpassMaterialsFor } from "../../sandbox/askpass.js";
-import {
-  LocalDockerSandboxClient,
-  type SandboxSession,
-  type SandboxSessionState,
-} from "../../sandbox/index.js";
+import type { SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
+import { LocalDockerSandboxClient } from "../../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
 import { generateSshKeyPair, SIGNING_KEY_TYPES } from "../../secrets/ssh-keygen.js";
