@@ -6,7 +6,7 @@ Which code may import which, which feature owns a rule, and the steps that get t
 
 Cogmo has the outer half of an onion architecture. Its use cases receive storage, models and channels as interfaces, and each outside library stays in its adapter. The inner half, domain objects with a repository and a mapping per table, is not built: every repository would have one implementation, and it would hide the shared database transaction that crash recovery and "a notice is never sent twice" rest on.
 
-Three things are missing, and the steps below add them. Every feature stays.
+The steps below add three things. Every feature stays.
 
 - **A checked direction.** CI refuses an import that points outwards.
 - **Rules with their feature.** Some rules sit in the code that receives a command, so a second caller has to copy them. Each moves to the feature that owns it when a second caller exists.
@@ -19,7 +19,7 @@ Three things are missing, and the steps below add them. Every feature stays.
 | Ring | What | Rule |
 |-|-|-|
 | Features | `agent/`, `skills/`, `mcp/`, `secrets/`, `voice/`, `liveness/`, `serve/`, and the sessions, arrivals and delivery records under `transport/` | A use case owns its transaction and states what it needs as narrow interfaces. Decisions inside it work on values. It imports no entry point and no adapter code, only their types. |
-| Adapters and entry points | Stores (`*/store/`), the SDK files in `llm/`, `memory/`, `sandbox/`, `db/`, `temporal/`, `transport/adapters/`, `connector/`, `web/`, `cli/`, `setup/` | They import inwards. An entry point resolves who is calling, calls a use case and maps the error. It holds no rule. |
+| Adapters and entry points | Stores (`*/store/`), the SDK files in `llm/`, `memory/`, `sandbox/`, `db/`, `temporal/`, `transport/adapters/`, `transport/namespaces/`, `transport/transport.ts`, `transport/registry.ts`, `connector/`, `web/`, `cli/`, `setup/` | They import inwards. An entry point resolves who is calling, calls a use case and maps the error. It holds no rule. |
 | Wiring | `boot/`, `main.ts`, `db/schemas.ts`, `temporal/workflows.ts` | Exempt. |
 
 Some couplings are kept on purpose:
@@ -59,7 +59,7 @@ Nothing changes for the owner except in F. A step stops when its last column com
 | **E. Sessions own "the chat used last"** | Scheduled messages and skill results ask sessions where to go, and each channel answers "can somebody read this now?" for itself. The choice, its locks and the dispatch stay in one transaction. A pipeline's start keeps its own rule. | medium | — | schedules still need a second answer |
 | **F. One schedule** | Scheduled skills move onto the scheduler that fires prompts ([scheduling.md](scheduling.md#skills-on-this-scheduler-confirmed)). A late skill then fires its latest slot, as a prompt does. | medium | E | — |
 | **G. The label travels** | Everything derived from a labelled source carries the source's label, and a missing label stays hidden in memory. Tested after the real writers ([access-labels.md](../.agents/rules/access-labels.md)). No central service. | medium | B | a derivative can't carry a label |
-| **H. Learning runs one way** | The Observer holds its own inbox, and a steering rule names the turn that contradicted it. Today each points at the other. | small | — | — |
+| **H. Learning runs one way** | The Observer holds its own inbox, and a steering rule names the turn that contradicted it. | small | — | — |
 
 ### The doubles of step D
 
@@ -80,7 +80,7 @@ Two change what the owner notices. After I, the agent hears that a coding task f
 |-|-|-|-|-|
 | **I. Notice** | A text Cogmo itself puts into a chat is one thing. It is claimed before it is sent, and an unknown outcome is recorded as lost and not resent. Only an agent that may see it is told, and coding failures then reach the agent, as skill results do. The warning about an unreadable schedule stays a prompt, because it asks the agent for a correction. Replies keep their retries and can still repeat after a crash. | medium | — | — |
 | **J. Decision** | A question to the owner is shown and answered one way in every channel, first with plan approval decided in coding, then in the browser per feature. Questions derive from existing rows, the exact version is rechecked before the effect, and a repeated tap still records the owed event with the first stamp. No decision is offered where the channel had to cut what is being approved. Trusting a program stays on the command line. | medium, then small each | I | a preview can't be rebuilt exactly |
-| **L. The network gate's query** | The query that decides whether a skill run may use the network lives in the store that owns runs, and the gate's store reads no run. It is asked once per request. | small | — | — |
+| **L. The network gate's query** | The query that decides whether a skill run may use the network lives in the store that owns runs, and the gate's store reads no run. Each admission check asks it afresh. | small | — | — |
 | **M. Tool sources** | Every source of tools offers them the same way, and the turn stops building other features' services. | medium | — | — |
 | **N. A turn doesn't know who asked when it ends** | The turn offers one hook, called inside its commit, and the pipeline implements it. A retry after a lost result reads the committed stage verdict through the same hook and advances nothing. A cut-off or degraded answer fails the run. Failing and preparing a turn get no hook: few lines and imports would go, and the one for failing would sit in the write that must always end. | medium | F, M | — |
 
