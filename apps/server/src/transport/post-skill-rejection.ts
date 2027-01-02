@@ -2,7 +2,7 @@ import type { SkillRejection } from "../agent/coding/auto-register-skill.js";
 import { type PostNoticeDeps, postNotice } from "./post-notice.js";
 import type { ChannelAction } from "./types.js";
 
-type PostSkillDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_outcome" }>;
+type PostNotice = Extract<ChannelAction, { kind: "post_notice" }>;
 
 /**
  * Post a coding task's rejected register to every active session on its
@@ -15,7 +15,7 @@ export async function postSkillRejection(
   { conversationId, taskId, skillName, gitSha, errors }: SkillRejection,
 ): Promise<void> {
   const text = [
-    `Skill register rejected: ${skillName || gitSha || "unknown branch"}`,
+    `Skill register rejected: ${skillName || gitSha.slice(0, 7) || "unknown branch"}`,
     ...errors,
   ].join("\n");
   await postNotice(
@@ -25,10 +25,10 @@ export async function postSkillRejection(
       conversationId,
       text,
       about: null,
-      actionFor: (platformAddress): PostSkillDeployOutcome => ({
-        kind: "post_skill_deploy_outcome",
+      actionFor: (platformAddress): PostNotice => ({
+        kind: "post_notice",
         platformAddress,
-        outcome: { status: "rejected", taskId, skillName, gitSha, errors },
+        text: `❌ ${text}`,
       }),
       ids: { taskId },
     },

@@ -1,16 +1,12 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, the skill deploy and changed-tool keyboards, and every other question by its code. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, the changed-tool keyboard, and every other question by its code. */
 
 import type { Bot, Context } from "grammy";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
 import { MCP_TOOL_CALLBACK_REGEX, parseMcpToolTap } from "../../../mcp/tool-keyboard.js";
-import {
-  parseSkillsDeployCallback,
-  SKILLS_DEPLOY_CALLBACK_REGEX,
-} from "../../../skills/skills-keyboard.js";
 import { loggableError } from "../../../util/loggable-error.js";
 import type { Transport } from "../../transport.js";
-import { handleMcpToolTap, handleSkillsDeployCallback } from "./commands/keyboard-callbacks.js";
+import { handleMcpToolTap } from "./commands/keyboard-callbacks.js";
 import { toCmdCtx } from "./commands/reply.js";
 import { handleResumeCallback } from "./commands/sessions.js";
 import { fitTelegramToast } from "./message-limit.js";
@@ -107,37 +103,6 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     await ctx.answerCallbackQuery();
   });
 
-  // Skill deploy keyboards: Approve / Deny on a pending deploy, Disable and
-  // Roll back on a live one — callback_data = "skill:<pendingId>:<approve|deny>",
-  // "skill:<skillId>:disable" or "skill:<deployId>:rollback"
-  bot.callbackQuery(SKILLS_DEPLOY_CALLBACK_REGEX, async (ctx) => {
-    const data = ctx.callbackQuery?.data;
-    const fromId = ctx.from?.id;
-    if (!data || fromId === undefined) return;
-    const parsed = parseSkillsDeployCallback(data);
-    if (!parsed) return;
-    const chatId = ctx.chat?.id;
-    if (chatId === undefined) {
-      // No chat, no conversation to act from; answer so the button stops spinning.
-      await answerTap(ctx, "Open this message in its chat.");
-      return;
-    }
-
-    const outcome = await handleSkillsDeployCallback(
-      transport,
-      parsed,
-      String(fromId),
-      String(chatId),
-    );
-    if (outcome.clearKeyboard) {
-      await editTappedMessage(
-        () => ctx.editMessageText(outcome.editText, { reply_markup: clearedKeyboard() }),
-        "edit skill deploy message",
-      );
-    }
-    await answerTap(ctx, outcome.toast);
-  });
-
   // What changed in an MCP tool — callback_data = "mcp:<pinId>:<definition>"
   bot.callbackQuery(MCP_TOOL_CALLBACK_REGEX, async (ctx) => {
     const tap = parseMcpToolTap(ctx.callbackQuery.data);
@@ -159,6 +124,7 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     const { toast, question } = await transport.questions.answer(
       ctx.callbackQuery.data,
       String(ctx.from.id),
+      ctx.chat ? String(ctx.chat.id) : null,
     );
     // First, so that a message that can't be shown leaves no tap unanswered.
     await answerTap(ctx, toast);

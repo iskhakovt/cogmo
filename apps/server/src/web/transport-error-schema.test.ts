@@ -12,7 +12,7 @@ const SAMPLES: TransportError[] = [
   { code: "compartment_cap_exceeded", limit: 5, current: 5 },
   { code: "repo_in_use", name: "r", activeTasks: 1 },
   { code: "mcp_tool_not_found", serverId: "srv", toolName: "t" },
-  { code: "skill_deploy_register_failed", pendingId: "p", reason: "boom" },
+  { code: "mcp_connection_failed", serverId: "s", reason: "boom" },
   { code: "evolution_unavailable" },
 ];
 

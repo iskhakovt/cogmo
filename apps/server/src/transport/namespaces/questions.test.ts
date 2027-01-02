@@ -10,6 +10,7 @@ import {
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
+import type { ActiveSession } from "../store/index.js";
 import { createQuestions } from "./questions.js";
 
 const fakeRunInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
@@ -26,8 +27,15 @@ const CONVERSATIONS: Record<string, ReturnType<typeof conversation>> = {
 
 function setup() {
   const transportStore = mockTransportStore();
-  vi.mocked(transportStore.resolveUser).mockImplementation(async (_tx, channelId, handle) =>
-    channelId === "ch-1" && handle === "tg-owner" ? { userId: "u-owner" } : undefined,
+  const owner = { identityId: "identity-1", userId: "u-owner" };
+  const resolve = async (_tx: unknown, channelId: string, handle: string) =>
+    channelId === "ch-1" && handle === "tg-owner" ? owner : undefined;
+  vi.mocked(transportStore.resolveUser).mockImplementation(resolve);
+  vi.mocked(transportStore.resolveIdentity).mockImplementation(resolve);
+  vi.mocked(transportStore.resolveSession).mockImplementation(async (_tx, channelId, address) =>
+    channelId === "ch-1" && address === "chat-1"
+      ? mock<ActiveSession>({ conversationId: "conv-1" })
+      : undefined,
   );
   const pipe = vi.fn<AnswerQuestion>().mockResolvedValue(ANSWERED);
   const pipe2 = vi.fn<AnswerQuestion>().mockResolvedValue(ANSWERED);
@@ -53,16 +61,30 @@ describe("questions.answer", () => {
   it("hands the whole code and the tapper's user to the feature its prefix names", async () => {
     const { questions, pipe, pipe2 } = setup();
 
-    expect(await questions.answer("pipe2:run:approve", "tg-owner")).toEqual(ANSWERED);
+    expect(await questions.answer("pipe2:run:approve", "tg-owner", "chat-1")).toEqual(ANSWERED);
 
-    expect(pipe2).toHaveBeenCalledExactlyOnceWith("pipe2:run:approve", "u-owner");
+    expect(pipe2).toHaveBeenCalledExactlyOnceWith("pipe2:run:approve", "u-owner", {
+      identityId: "identity-1",
+      conversationId: "conv-1",
+    });
     expect(pipe).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "chat-2"])("names no conversation for an answer from %j", async (address) => {
+    const { questions, pipe } = setup();
+    await questions.answer("pipe:run:approve", "tg-owner", address);
+    expect(pipe).toHaveBeenCalledExactlyOnceWith("pipe:run:approve", "u-owner", {
+      identityId: "identity-1",
+      conversationId: null,
+    });
   });
 
   it("refuses a sender the channel doesn't know before any feature reads the code", async () => {
     const { questions, pipe } = setup();
 
-    expect(await questions.answer("pipe:run:approve", "tg-stranger")).toEqual(NOT_AUTHORIZED);
+    expect(await questions.answer("pipe:run:approve", "tg-stranger", "chat-1")).toEqual(
+      NOT_AUTHORIZED,
+    );
     expect(pipe).not.toHaveBeenCalled();
   });
 
@@ -72,7 +94,7 @@ describe("questions.answer", () => {
       const { questions, pipe, pipe2 } = setup();
       pipe.mockResolvedValue(null);
 
-      expect(await questions.answer(code, "tg-owner")).toEqual({
+      expect(await questions.answer(code, "tg-owner", "chat-1")).toEqual({
         toast: expect.stringContaining("out of date"),
         question: { kind: "keep" },
       });

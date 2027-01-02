@@ -10,7 +10,7 @@ import type { Transactor } from "../../db/index.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockAgentStore } from "../../test/factories.js";
-import { NOT_AUTHORIZED } from "../question.js";
+import { type AnswerSource, NOT_AUTHORIZED } from "../question.js";
 import { planQuestion } from "./plan-keyboard.js";
 import { planQuestions, waitingPlans } from "./plan-question.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
@@ -21,6 +21,7 @@ const OWNER = "user-owner";
 
 // Callback data as 4.1.0 posted it, written out: keyboards already in a chat
 // carry these bytes.
+const FROM: AnswerSource = { identityId: "identity-1", conversationId: null };
 const APPROVE = `plan:${TASK_ID}:approve`;
 const REVISE = `plan:${TASK_ID}:revise`;
 const CANCEL = `plan:${TASK_ID}:cancel`;
@@ -57,7 +58,7 @@ function answer(code: string, userId: string) {
     answeredFrom: "chat",
     relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
   });
-  return expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId);
+  return expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId, FROM);
 }
 
 const replaced = (text: string) => ({ toast: text, question: { kind: "replace", text } });

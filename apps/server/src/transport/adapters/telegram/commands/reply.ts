@@ -6,7 +6,6 @@ import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
 import { describeDraftRefusal } from "../../../../skills/draft/describe-status.js";
 import type { TransportError } from "../../../transport.js";
 import type { InlineButton } from "../sessions-ux.js";
-import { tooLongToApprove } from "../skills-deploy-outcome-poster.js";
 
 /**
  * Minimal Telegram context shape used by the commands. Modelled after grammY's `Context` but
@@ -104,22 +103,8 @@ export function errorMessage(err: TransportError): string {
       return "Skills runtime is unavailable — bootstrap missing skillRunner wiring.";
     case "skill_not_found":
       return `No skill named "${err.name}". Use /skills to list.`;
-    case "skill_id_not_found":
-      return `Skill ${shortenId(err.skillId)} no longer exists. Use /skills to list.`;
     case "skill_no_live_deploy":
       return `Skill "${err.name}" has no live deploy at its current sha — re-register the source via the agent or \`cogmo skills register\` first.`;
-    case "skill_deploy_not_found":
-      return `Skill deploy ${shortenId(err.pendingId)} not found.`;
-    case "skill_deploy_not_pending":
-      return `This deploy can't be acted on (status: ${err.status}).`;
-    case "skill_deploy_register_failed":
-      return `Approve failed: ${err.reason}`;
-    case "skill_deploy_too_long":
-      return tooLongToApprove(err);
-    case "skill_deploy_superseded":
-      return "A later deploy or rollback replaced this version; roll back with `cogmo skills rollback`, or from the newer deploy's message.";
-    case "skill_rollback_failed":
-      return `Roll back failed: ${err.reason}`;
     case "skill_draft_not_found":
       return describeDraftRefusal({ kind: "not_found" });
     case "skill_draft_none_open":

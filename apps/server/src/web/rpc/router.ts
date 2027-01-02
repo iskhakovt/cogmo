@@ -68,7 +68,7 @@ export const webRouter = os.router({
       ),
     ),
     answer: os.questions.answer.handler(({ context, input }) =>
-      context.transport.questions.answer(input.code, context.platformUserHandle),
+      context.transport.questions.answer(input.code, context.platformUserHandle, null),
     ),
   },
   profiles: {

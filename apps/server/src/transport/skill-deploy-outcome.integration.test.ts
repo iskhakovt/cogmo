@@ -239,7 +239,7 @@ const outcomeRun = (deployId: string) =>
 
 const performed = (outcome: "posted" | "post_failed") => ({
   kind: "performed",
-  action: "post_skill_deploy_outcome",
+  action: "post_question",
   outcome,
 });
 
@@ -269,7 +269,7 @@ describe("skillDeployOutcomeWorkflow", () => {
       { channelId: "stopped", result: { kind: "no_channel" } },
       { channelId: "tg", result: performed("posted") },
     ]);
-    const buttons = [`skill:${deployId}:approve`, `skill:${deployId}:deny`];
+    const buttons = [`skill2:${deployId}:approve`, `skill2:${deployId}:deny`];
     expect(sent.map(({ chatId }) => chatId)).toEqual([42, 45]);
     for (const { text, buttons: keyboard } of sent) {
       expect(text).toContain(`awaiting approval: ${NAME}\nPLANTED-DESCRIPTION`);
@@ -296,7 +296,7 @@ describe("skillDeployOutcomeWorkflow", () => {
       expect(history).toContain(deployId);
       expect(history).not.toContain(PLANTED);
     }
-    const poster = lines.filter((line) => line.includes("failed to post a skill deploy outcome"));
+    const poster = lines.filter((line) => line.includes("failed to post a question"));
     expect(poster).toHaveLength(1);
     expect(poster.join("")).not.toContain(PLANTED);
     expect(workerLines.join("")).toContain("postSkillDeployOutcome");

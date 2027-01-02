@@ -35,8 +35,20 @@ export interface QuestionOutcome {
   >;
 }
 
+/** Where an answer was given, for a feature that records who decided and from where. */
+export interface AnswerSource {
+  /** The `user_identities` row that answered. */
+  identityId: string;
+  /** What the chat's session is on; null without one. */
+  conversationId: string | null;
+}
+
 /** Answers one of a feature's codes for `userId`; null for a code it can't read. */
-export type AnswerQuestion = (code: string, userId: string) => Promise<QuestionOutcome | null>;
+export type AnswerQuestion = (
+  code: string,
+  userId: string,
+  source: AnswerSource,
+) => Promise<QuestionOutcome | null>;
 
 /**
  * Where a feature's answers come from. A `chat` shows its message to whoever
@@ -63,3 +75,17 @@ export const NOT_AUTHORIZED: QuestionOutcome = {
   toast: "You're not authorized on this bot.",
   question: { kind: "keep" },
 };
+
+/**
+ * `answer` for the installation's owner alone, for what belongs to the whole
+ * installation (design/transport/identity.md → Allowlist Enforcement).
+ */
+export function ownerOnly(ownerUserId: string, answer: AnswerQuestion): AnswerQuestion {
+  return async (code, userId, source) =>
+    userId === ownerUserId
+      ? answer(code, userId, source)
+      : {
+          toast: "Access denied — only the owner of this installation can decide this.",
+          question: { kind: "keep" },
+        };
+}

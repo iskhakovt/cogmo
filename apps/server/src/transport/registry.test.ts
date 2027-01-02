@@ -6,7 +6,6 @@ import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry
 import { logger } from "../logger.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillDraftStore } from "../skills/store/drafts.js";
-import type { SkillStore } from "../skills/store/index.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
@@ -248,12 +247,11 @@ describe("startChannels", () => {
     expect(modules.alpha.setup).toHaveBeenCalledTimes(1);
   });
 
-  it("hands the Transport every store its skills and skill drafts read", async () => {
+  it("hands the Transport what its skills and skill drafts read", async () => {
     modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
     const wired = {
       codingStore: mock<CodingStore>(),
       skillRunner: mock<SkillRunner>(),
-      skillStore: mock<SkillStore>(),
       skillDraftStore: mock<SkillDraftStore>(),
     };
 

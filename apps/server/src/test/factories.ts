@@ -1002,22 +1002,9 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       remove: vi.fn().mockResolvedValue(ok(undefined)),
     },
     skills: {
-      approveDeploy: vi
-        .fn()
-        .mockResolvedValue(ok({ pendingId: "p-1", skillName: "echo", gitSha: "abc1234" })),
-      denyDeploy: vi.fn().mockResolvedValue(ok({ pendingId: "p-1", draftName: null })),
       list: vi.fn().mockResolvedValue(ok([])),
       disable: vi.fn().mockResolvedValue(ok({ name: "echo" })),
-      disableById: vi.fn().mockResolvedValue(ok({ name: "echo" })),
       mirrorStatus: vi.fn().mockResolvedValue(ok(null)),
-      rollbackDeploy: vi.fn().mockResolvedValue(
-        ok({
-          kind: "restored",
-          skillName: "echo",
-          restoredGitSha: "a".repeat(40),
-          gitSha: "b".repeat(40),
-        }),
-      ),
       enable: vi.fn().mockResolvedValue(ok({ name: "echo", alreadyEnabled: false })),
     },
     skillDrafts: {

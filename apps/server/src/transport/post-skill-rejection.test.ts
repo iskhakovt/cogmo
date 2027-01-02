@@ -32,16 +32,10 @@ it("posts the rejection's name and errors to every chat on the conversation", as
     expect.anything(),
     "conv-1",
   );
-  const outcome = {
-    status: "rejected",
-    taskId: "task-1",
-    skillName: "echo",
-    gitSha: "abc1234",
-    errors: ["ruff: E501"],
-  };
+  const text = "❌ Skill register rejected: echo\nruff: E501";
   expect(channelActions.perform.mock.calls).toEqual([
-    ["tg", { kind: "post_skill_deploy_outcome", platformAddress: "42", outcome }],
-    ["tg", { kind: "post_skill_deploy_outcome", platformAddress: "43", outcome }],
+    ["tg", { kind: "post_notice", platformAddress: "42", text }],
+    ["tg", { kind: "post_notice", platformAddress: "43", text }],
   ]);
   expect([...agentStore.rows.values()]).toEqual([
     expect.objectContaining({
@@ -51,4 +45,32 @@ it("posts the rejection's name and errors to every chat on the conversation", as
       reason: "no_open_chat",
     }),
   ]);
+});
+
+it.each([
+  ["def5678def5678", "❌ Skill register rejected: def5678"],
+  ["", "❌ Skill register rejected: unknown branch"],
+])("names an unread skill by its branch's sha %j", async (gitSha, headline) => {
+  const channelActions = mock<ChannelActions>();
+  channelActions.perform.mockResolvedValue({ kind: "unsupported" });
+
+  await postSkillRejection(
+    {
+      runInTx: fakeRunInTx,
+      agentStore: fakeNoticeStore(),
+      transportStore: mockTransportStore({
+        getActiveSessionsForConversation: vi
+          .fn()
+          .mockResolvedValue([{ channelId: "tg", platformAddress: "42" }]),
+      }),
+      channelActions,
+    },
+    { conversationId: "conv-1", taskId: "task-1", skillName: "", gitSha, errors: ["missing"] },
+  );
+
+  expect(channelActions.perform).toHaveBeenCalledExactlyOnceWith("tg", {
+    kind: "post_notice",
+    platformAddress: "42",
+    text: `${headline}\nmissing`,
+  });
 });

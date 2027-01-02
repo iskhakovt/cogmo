@@ -4,14 +4,8 @@ import { err, ok } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { logger } from "../../../logger.js";
-import { buildSkillsApprovalKeyboard } from "../../../skills/skills-keyboard.js";
 import { assertKind, expectDefined, resolvesWithin } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
-import {
-  deployFactsFixture,
-  FIXTURE_DEPLOY_ID,
-  FIXTURE_SKILL_ID,
-} from "../../../test/skills-fixtures.js";
 import {
   botApiError,
   botLifecycle,
@@ -2417,36 +2411,6 @@ describe("TelegramAdapter", () => {
       expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
         42,
         "❌ The pre-submit refused the skill: ruff: E501\nBranch: cogmo/abc12345",
-      );
-    });
-
-    it("posts a skill deploy outcome with its buttons", async () => {
-      const adapter = new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), null);
-      const act = expectDefined(adapter.act, "act").bind(adapter);
-
-      const verdict = await act({
-        kind: "post_skill_deploy_outcome",
-        platformAddress: "42",
-        outcome: {
-          status: "pending_approval",
-          skillId: FIXTURE_SKILL_ID,
-          deployId: FIXTURE_DEPLOY_ID,
-          skillName: "echo",
-          riskTier: "approve",
-          gitSha: "abc1234",
-          facts: deployFactsFixture(),
-        },
-      });
-
-      expect(verdict).toEqual({
-        kind: "performed",
-        action: "post_skill_deploy_outcome",
-        outcome: "posted",
-      });
-      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
-        42,
-        expect.stringContaining("Skill deploy awaiting approval: echo"),
-        { reply_markup: buildSkillsApprovalKeyboard(FIXTURE_DEPLOY_ID) },
       );
     });
 

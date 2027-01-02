@@ -4,6 +4,7 @@ import type { Question } from "../agent/question.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { deployQuestion } from "../skills/deploy/deploy-card.js";
 import { specCard, stuckCard } from "../skills/draft/draft-card.js";
 import { specPermissions } from "../skills/draft/spec-permissions.js";
 import type { SkillRunner } from "../skills/runner.js";
@@ -28,7 +29,6 @@ export interface PostDraftCardDeps {
 }
 
 type PostQuestion = Extract<ChannelAction, { kind: "post_question" }>;
-type PostDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_outcome" }>;
 
 export type DraftCardPost =
   | "posted"
@@ -102,10 +102,7 @@ type ParkedDraft = Omit<SkillDraftRow, "state"> & {
 };
 
 /** The card of `draft`'s park; null when its deploy is no longer pending. */
-async function cardOf(
-  deps: PostDraftCardDeps,
-  draft: ParkedDraft,
-): Promise<PostQuestion | PostDeployOutcome | null> {
+async function cardOf(deps: PostDraftCardDeps, draft: ParkedDraft): Promise<PostQuestion | null> {
   const { id: draftId, platformAddress, skillName, parkSeq, spec } = draft;
   const park = { draftId, parkSeq, skillName };
   const ask = (question: Question): PostQuestion => ({
@@ -115,7 +112,7 @@ async function cardOf(
     question,
   });
   return match(draft.state)
-    .returnType<Promise<PostQuestion | PostDeployOutcome | null>>()
+    .returnType<Promise<PostQuestion | null>>()
     .with({ status: "specifying" }, async () =>
       ask(
         specCard(
@@ -148,9 +145,7 @@ async function cardOf(
     })
     .with({ status: "awaiting_approval" }, async ({ deployId }) => {
       const outcome = await deps.skillRunner.loadDeployOutcome(deployId);
-      return outcome?.status === "pending_approval"
-        ? { kind: "post_skill_deploy_outcome", platformAddress, outcome }
-        : null;
+      return outcome?.status === "pending_approval" ? ask(deployQuestion(outcome)) : null;
     })
     .exhaustive();
 }

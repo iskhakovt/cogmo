@@ -12,7 +12,6 @@ import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillDraftStore } from "../skills/store/drafts.js";
-import type { SkillStore } from "../skills/store/index.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
@@ -54,13 +53,10 @@ export interface RegistryDeps {
   /** Host root for git clones registered via `/repo add`. */
   reposDir?: string;
   /**
-   * Skills runner — wired into `transport.skills.{approveDeploy,denyDeploy}`
-   * so the Telegram approve-tier callback handler can drive the registered
-   * RPCs. Optional only because some test setups skip skills wiring.
+   * Skills runner — wired into `transport.skills`, for `/skills`, `/disable`
+   * and `/enable`. Optional only because some test setups skip skills wiring.
    */
   skillRunner?: SkillRunner;
-  /** Skills store — paired with `skillRunner` for the Transport identity check. */
-  skillStore?: SkillStore;
   /** Skill drafts — paired with `codingStore`, for the cards' buttons and `/skills`. */
   skillDraftStore?: SkillDraftStore;
   /** Who answers the taps on each feature's questions (`transport.questions`). */
@@ -151,7 +147,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       secretsStore: deps.secretsStore,
       ...(deps.reposDir && { reposDir: deps.reposDir }),
       ...(deps.skillRunner && { skillRunner: deps.skillRunner }),
-      ...(deps.skillStore && { skillStore: deps.skillStore }),
       ...(deps.skillDraftStore && { skillDraftStore: deps.skillDraftStore }),
       ...(deps.questions && { questions: deps.questions }),
       ...(deps.mcpRegistry && { mcpRegistry: deps.mcpRegistry }),

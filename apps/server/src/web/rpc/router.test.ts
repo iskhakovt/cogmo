@@ -59,7 +59,7 @@ describe("webRouter", () => {
     expect(await client.questions.waiting({ conversationId: "c-1" })).toEqual([question]);
     expect(await client.questions.answer({ code: "plan2:t:approve" })).toEqual(outcome);
     expect(waiting).toHaveBeenCalledExactlyOnceWith(OWNER_HANDLE, "c-1");
-    expect(answer).toHaveBeenCalledExactlyOnceWith("plan2:t:approve", OWNER_HANDLE);
+    expect(answer).toHaveBeenCalledExactlyOnceWith("plan2:t:approve", OWNER_HANDLE, null);
   });
 
   it("passes the sync mcp.toolBudget through", async () => {

@@ -26,7 +26,6 @@ import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { channels, userIdentities } from "../transport/store/schema.js";
 import type { CpythonChecks } from "./cpython-checks.js";
-import { MORE_THAN_SHOWN_AT_APPROVE } from "./deploy/approve.js";
 import {
   hashLockfileContents,
   type LockfileCompiler,
@@ -2903,34 +2902,11 @@ effects:
         );
       });
 
-      const result = await runner.approveDeploy({
-        pendingId,
-        origin: OWNER,
-        showsWhole: () => false,
-      });
+      const result = await runner.approveDeploy({ pendingId, origin: OWNER });
       assertStatus(result, "rejected");
       expect(result.errors?.[0]).toMatch(/target_missing_source/);
       const deploy = await tx((trx) => store.getDeployById(trx, pendingId));
       expect(deploy?.status).toBe("pending_approval");
-    });
-
-    it("leaves a deploy its message could not show whole pending, until one that asks nothing of a message approves it", async () => {
-      const runner = await makeRunner();
-      const pendingId = await makePendingDeploy(runner);
-      const shown = await runner.loadDeployOutcome(pendingId);
-      const main = await getMainSha(repo.bare);
-      const showsWhole = vi.fn().mockReturnValue(false);
-
-      const refused = await runner.approveDeploy({ pendingId, origin: OWNER, showsWhole });
-
-      assertStatus(refused, "rejected");
-      expect(refused).toMatchObject({ name: "notifier", errors: [MORE_THAN_SHOWN_AT_APPROVE] });
-      expect(showsWhole).toHaveBeenCalledExactlyOnceWith(shown);
-      expect(await getMainSha(repo.bare)).toBe(main);
-      const deploy = await tx((trx) => store.getDeployById(trx, pendingId));
-      expect(deploy?.status).toBe("pending_approval");
-
-      assertStatus(await runner.approveDeploy({ pendingId, origin: OWNER }), "live");
     });
 
     it("an approve answers at its 240 s deadline while the compile's sandbox is still starting", async () => {

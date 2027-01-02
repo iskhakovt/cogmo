@@ -13,6 +13,7 @@ import { waitingGates } from "../agent/pipeline/gate-question.js";
 import { activationQuestions, gateQuestions } from "../agent/pipeline/pipeline-questions.js";
 import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
+import { deployQuestions } from "../skills/deploy/deploy-question.js";
 import { draftQuestion } from "../skills/draft/draft-question.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
@@ -92,7 +93,6 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     secretsStore: core.secretsStore,
     reposDir: env.COGMO_REPOS_DIR,
     skillRunner: wiring.skillRunner,
-    skillStore: core.skillStore,
     skillDraftStore: core.skillDraftStore,
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
@@ -104,6 +104,15 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         draftStore: core.skillDraftStore,
         codingStore: core.codingStore,
         owedEvents: core.owedEventStore,
+        relay: wiring.owedRelay,
+      }),
+      ...deployQuestions({
+        ownerUserId: core.user.id,
+        runInTx: core.runInTx,
+        skillRunner: wiring.skillRunner,
+        skillStore: core.skillStore,
+        draftStore: core.skillDraftStore,
+        agentStore: core.agentStore,
         relay: wiring.owedRelay,
       }),
       ...gateQuestions({ ...gateDeps, answeredFrom: "chat" }),

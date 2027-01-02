@@ -19,7 +19,7 @@ import { codingAuthSecrets, parkCodingTaskAt } from "../../test/coding-fixtures.
 import { mockAgentStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { insertSandboxInstance } from "../../test/sandbox-instance.js";
-import { NOT_AUTHORIZED } from "../question.js";
+import { type AnswerSource, NOT_AUTHORIZED } from "../question.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 import type { CodingBackend, CodingEvent } from "./backend.js";
@@ -50,6 +50,7 @@ import { type CodingStreamEvent, CodingStreamingRegistry } from "./streaming-reg
 import { tryResumeTaskSandbox } from "./task-sandbox.js";
 
 /** An attempt whose activity is live: its cancellation never fires. */
+const FROM: AnswerSource = { identityId: "identity-1", conversationId: null };
 const LIVE = new AbortController().signal;
 
 const execFileP = promisify(execFile);
@@ -453,7 +454,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       owedEvents,
       relay,
     }).get("plan2");
-    const approved = await answer?.(`plan2:${taskId}:approve`, ownerUserId);
+    const approved = await answer?.(`plan2:${taskId}:approve`, ownerUserId, FROM);
     expect(approved?.toast).toBe("Approved");
     // The tap owes the execute run's trigger with its stamp.
     expect(await owedNames()).toEqual(["coding/task/start", "coding/task/plan-approved"]);
@@ -584,7 +585,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       owedEvents,
       relay,
     }).get("plan2");
-    const refused = await answer?.(`plan2:${task.id}:approve`, "different-user");
+    const refused = await answer?.(`plan2:${task.id}:approve`, "different-user", FROM);
     expect(refused).toEqual(NOT_AUTHORIZED);
     expect(await owedNames()).toEqual([]);
 
