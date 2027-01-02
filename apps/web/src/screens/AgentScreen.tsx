@@ -1,4 +1,5 @@
 import type { McpServerSummary, Profile, SkillListEntry } from "@cogmo/contracts";
+import { Questions } from "../chat/Questions.js";
 import { api } from "../orpc.js";
 import {
   EmptyRow,
@@ -14,10 +15,11 @@ import {
 } from "./screen-kit.js";
 import { useResource } from "./use-resource.js";
 
-/** AGENT — profiles, models, MCP servers, and the skills library (read-only). */
+/** AGENT — profiles, models, MCP servers, and the skills library, under what waits for the owner. */
 export function AgentScreen() {
   return (
     <Screen title="Agent">
+      <Questions conversationId={null} changes={0} />
       <ProfilesPanel />
       <ModelsPanel />
       <McpPanel />

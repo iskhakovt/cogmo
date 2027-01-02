@@ -9,6 +9,7 @@ vi.mock("../orpc.js", () => ({
     models: { list: vi.fn() },
     mcp: { listServers: vi.fn() },
     skills: { list: vi.fn() },
+    questions: { waiting: vi.fn(), answer: vi.fn() },
   },
 }));
 
@@ -71,6 +72,27 @@ describe("AgentScreen", () => {
     vi.mocked(api.models.list).mockResolvedValue([]);
     vi.mocked(api.mcp.listServers).mockResolvedValue([]);
     vi.mocked(api.skills.list).mockResolvedValue([]);
+    vi.mocked(api.questions.waiting).mockResolvedValue([]);
+  });
+
+  it("shows what waits for the installation's owner, and sends the answer", async () => {
+    const deploy = {
+      text: "Skill deploy awaiting approval: echo",
+      buttons: [{ label: "✅ Approve", code: "skill2:d-1:approve" }],
+    };
+    vi.mocked(api.questions.waiting).mockResolvedValue([deploy]);
+    vi.mocked(api.questions.answer).mockResolvedValue({
+      toast: "Approved",
+      question: { kind: "replace", text: "✅ Approved: 'echo' is now live (abc1234)." },
+    });
+    await render(<AgentScreen />);
+
+    await expect.element(page.getByText(deploy.text)).toBeVisible();
+    expect(vi.mocked(api.questions.waiting)).toHaveBeenCalledWith({ conversationId: null });
+    await page.getByRole("button", { name: "✅ Approve" }).click();
+
+    await expect.element(page.getByRole("status")).toHaveTextContent(/is now live/);
+    expect(vi.mocked(api.questions.answer).mock.calls).toEqual([[{ code: "skill2:d-1:approve" }]]);
   });
 
   it("renders rows for each panel once the reads resolve", async () => {

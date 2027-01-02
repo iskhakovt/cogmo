@@ -52,8 +52,8 @@ export type AnswerQuestion = (
 
 /**
  * Where a feature's answers come from. A `chat` shows its message to whoever
- * it was posted to. A `page` answers only what it lists, in a conversation
- * `findPageConversation` finds.
+ * it was posted to. A `page` answers only what it lists: in a conversation,
+ * one `findPageConversation` finds.
  */
 export type AnsweredFrom = "chat" | "page";
 
@@ -69,6 +69,9 @@ export type WaitingQuestions = (
   tx: Transaction,
   conversationId: string,
 ) => Promise<readonly Question[]>;
+
+/** The same for what belongs to the whole installation, which only its owner is asked. */
+export type OwnerQuestions = () => Promise<readonly Question[]>;
 
 /** Someone without the right to answer: the buttons stay for whoever has it. */
 export const NOT_AUTHORIZED: QuestionOutcome = {

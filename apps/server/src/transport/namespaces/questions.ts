@@ -2,13 +2,14 @@ import { err, ok, type Result } from "neverthrow";
 import { findPageConversation } from "../../agent/conversation/find-page-conversation.js";
 import {
   NOT_AUTHORIZED,
+  type OwnerQuestions,
   type Question,
   type QuestionAnswerers,
   type QuestionOutcome,
   type WaitingQuestions,
 } from "../../agent/question.js";
 import type { TransportError } from "../transport-error.js";
-import type { TransportContext } from "./context.js";
+import { resolveOwner, type TransportContext } from "./context.js";
 
 /** The questions Cogmo puts to its owner, and their answers, whichever feature asked. */
 export interface QuestionsNamespace {
@@ -18,10 +19,13 @@ export interface QuestionsNamespace {
    * sender is refused before the code is read.
    */
   answer(code: string, handle: string, platformAddress: string | null): Promise<QuestionOutcome>;
-  /** What waits for an answer in the sender's own private conversation. */
+  /**
+   * What waits for an answer in the sender's own private conversation; with
+   * null, what waits for the installation's owner.
+   */
   waiting(
     handle: string,
-    conversationId: string,
+    conversationId: string | null,
   ): Promise<Result<readonly Question[], TransportError>>;
 }
 
@@ -35,9 +39,12 @@ export function createQuestions(
   deps: TransportContext & {
     answerers: QuestionAnswerers;
     waiting: readonly WaitingQuestions[];
+    /** The installation's owner, whom `ownerWaiting` asks. */
+    defaultUserId: string;
+    ownerWaiting: readonly OwnerQuestions[];
   },
 ): QuestionsNamespace {
-  const { channelId, runInTx, transportStore, agentStore, answerers, waiting } = deps;
+  const { channelId, runInTx, transportStore, agentStore, answerers, waiting, ownerWaiting } = deps;
   return {
     async answer(code, handle, platformAddress) {
       const { tapper, session } = await runInTx(async (tx) => ({
@@ -57,6 +64,11 @@ export function createQuestions(
     },
 
     async waiting(handle, conversationId) {
+      if (conversationId === null) {
+        const owner = await runInTx((tx) => resolveOwner(deps, tx, handle));
+        if (owner.isErr()) return err(owner.error);
+        return ok((await Promise.all(ownerWaiting.map((read) => read()))).flat());
+      }
       return runInTx(async (tx) => {
         const user = await transportStore.resolveUser(tx, channelId, handle);
         if (!user) return err({ code: "identity_rejected" as const });

@@ -39,8 +39,9 @@ export const webContract = {
       .output(type<readonly ChatHistoryMessage[]>()),
   },
   questions: {
+    // Null: what waits for the installation's owner, in no conversation.
     waiting: base
-      .input(z.object({ conversationId: z.string() }))
+      .input(z.object({ conversationId: z.string().nullable() }))
       .output(type<readonly Question[]>()),
     // What the answer did, a refusal included; no Result.
     answer: oc.input(z.object({ code: z.string() })).output(type<QuestionOutcome>()),

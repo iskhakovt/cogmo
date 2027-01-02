@@ -1,7 +1,7 @@
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflection.js";
-import type { QuestionAnswerers, WaitingQuestions } from "../agent/question.js";
+import type { OwnerQuestions, QuestionAnswerers, WaitingQuestions } from "../agent/question.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { McpRegistry } from "../mcp/registry.js";
@@ -113,6 +113,8 @@ export interface TransportDeps {
   questions?: QuestionAnswerers;
   /** What each feature waits for an answer to, for a channel that lists it. */
   waitingQuestions?: readonly WaitingQuestions[];
+  /** The same for what only the installation's owner decides. */
+  ownerQuestions?: readonly OwnerQuestions[];
   /**
    * MCP client registry. Production bootstrap always supplies it (the
    * registry is lazy-connect, so it carries zero cost when unused).
@@ -209,6 +211,8 @@ export function createTransport(deps: TransportDeps): Transport {
       ...ctx,
       answerers: deps.questions ?? new Map(),
       waiting: deps.waitingQuestions ?? [],
+      defaultUserId: deps.defaultUserId,
+      ownerWaiting: deps.ownerQuestions ?? [],
     }),
     skills: createSkills({
       ...ctx,

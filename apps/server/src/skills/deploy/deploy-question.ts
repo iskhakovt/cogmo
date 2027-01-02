@@ -1,5 +1,6 @@
 import { match } from "ts-pattern";
 import {
+  type AnsweredFrom,
   type AnswerSource,
   ownerOnly,
   type Question,
@@ -14,7 +15,7 @@ import type { SkillDraftStore } from "../store/drafts.js";
 import type { SkillStore } from "../store/index.js";
 import { NON_FAST_FORWARD_AT_APPROVE } from "./approve.js";
 import { deployQuestion, shortSha } from "./deploy-card.js";
-import { parseDeployCode } from "./deploy-code.js";
+import { type DeployTap, parseDeployCode } from "./deploy-code.js";
 import type { SkillDeployOrigin } from "./origin.js";
 import type { RolledBack } from "./rollback-deploy.js";
 
@@ -31,6 +32,8 @@ export interface DeployQuestionDeps {
   agentStore: Pick<AgentStore, "getConversation">;
   /** Hurries the wake an approve or deny owes a draft. */
   relay: Pick<OwedEventRelay, "wake">;
+  /** A `page` lists pending deploys whole (`waitingDeploys`), and answers those alone. */
+  answeredFrom: AnsweredFrom;
 }
 
 /** The most a message with a `skill:` button held of a deploy. */
@@ -40,7 +43,7 @@ const CUT_ABOVE = 4096;
 export function deployQuestions(deps: DeployQuestionDeps): QuestionAnswerers {
   const answer = ownerOnly(deps.ownerUserId, async (code, userId, source) => {
     const tap = parseDeployCode(code);
-    if (tap === null) return null;
+    if (tap === null || (deps.answeredFrom === "page" && !listedOnPage(tap))) return null;
     const origin = () => originOf(deps, userId, source);
     return match(tap)
       .with({ action: "approve" }, async (approval) => approve(deps, approval, await origin()))
@@ -55,6 +58,10 @@ export function deployQuestions(deps: DeployQuestionDeps): QuestionAnswerers {
     ["skill2", answer],
     ["skill", answer],
   ]);
+}
+
+function listedOnPage(tap: DeployTap): boolean {
+  return tap.action === "deny" || (tap.action === "approve" && tap.whole);
 }
 
 /** Who a schedule the answer puts live runs as: the owner, as the chat's conversation has them. */
