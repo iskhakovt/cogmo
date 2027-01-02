@@ -1,13 +1,13 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import type { Question } from "../../agent/question.js";
 import {
   type McpServer,
   McpServerConfigSchema,
   type McpServerSpecInput,
   type McpServerStatus,
-  type McpToolPin,
 } from "../../mcp/config.js";
-import type { McpRegistry, ShowsToolChangeWhole } from "../../mcp/registry.js";
+import type { McpRegistry } from "../../mcp/registry.js";
 import type { TransportError } from "../transport-error.js";
 import { resolveOwner, type TransportContext } from "./context.js";
 
@@ -21,8 +21,8 @@ import { resolveOwner, type TransportContext } from "./context.js";
  * `mcp_invalid_config` on parse failure) and creates the row in
  * `pending` state. `approveServer` connects, snapshots tools, and flips
  * the server to `approved` in one transaction. `approveTool` /
- * `rejectTool` flip individual pin status; an approval names the definition
- * it is for, read with `getTool`, and any other is refused.
+ * `rejectTool` flip individual pin status; a tap on a changed tool's question
+ * is answered by `mcp/tool-question.ts`.
  * Approving and rejecting are the installation's owner's alone; anyone else
  * the channel admits gets `access_denied`.
  */
@@ -45,20 +45,15 @@ export interface McpNamespace {
     platformUserHandle: string,
     serverId: string,
   ): Promise<Result<void, TransportError>>;
-  getTool(
-    platformUserHandle: string,
-    serverId: string,
-    toolName: string,
-  ): Promise<Result<McpToolPin, TransportError>>;
   /**
-   * `revision` is the start of the approved definition's hash. A change the
-   * channel can't show whole, by `showsWhole`, is `mcp_tool_change_too_long`.
+   * Null once the tool is approved. One that changed since it was approved is
+   * left as it is, and the answer is the question to show the owner.
    */
   approveTool(
     platformUserHandle: string,
-    tool: { pinId: string; revision: string },
-    showsWhole: ShowsToolChangeWhole,
-  ): Promise<Result<{ toolName: string }, TransportError>>;
+    serverId: string,
+    toolName: string,
+  ): Promise<Result<Question | null, TransportError>>;
   rejectTool(
     platformUserHandle: string,
     serverId: string,
@@ -156,27 +151,17 @@ export function createMcp(
       );
     },
 
-    async getTool(platformUserHandle, serverId, toolName) {
-      const identity = await runInTx((tx) =>
-        transportStore.resolveUser(tx, channelId, platformUserHandle),
-      );
-      if (!identity) return err({ code: "identity_rejected" as const });
-      if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
-      const pin = await mcpRegistry.getTool(serverId, toolName);
-      if (!pin) return err({ code: "mcp_tool_not_found" as const, serverId, toolName });
-      return ok(pin);
-    },
-
-    async approveTool(platformUserHandle, tool, showsWhole) {
+    async approveTool(platformUserHandle, serverId, toolName) {
       const owner = await runInTx((tx) => resolveOwner(deps, tx, platformUserHandle));
       if (owner.isErr()) return err(owner.error);
       if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
-      return match(await mcpRegistry.approveTool(tool, showsWhole))
-        .returnType<Result<{ toolName: string }, TransportError>>()
-        .with({ kind: "approved" }, ({ toolName }) => ok({ toolName }))
-        .with({ kind: "stale" }, ({ toolName }) => err({ code: "mcp_tool_changed", toolName }))
-        .with({ kind: "not_found" }, () => err({ code: "mcp_tool_removed" }))
-        .with({ kind: "too_long" }, ({ serverName, toolName }) =>
+      return match(await mcpRegistry.approveToolOrAsk(serverId, toolName))
+        .returnType<Result<Question | null, TransportError>>()
+        .with({ kind: "approved" }, () => ok(null))
+        .with({ kind: "changed" }, ({ question }) => ok(question))
+        .with({ kind: "stale" }, () => err({ code: "mcp_tool_changed", toolName }))
+        .with({ kind: "not_found" }, () => err({ code: "mcp_tool_not_found", serverId, toolName }))
+        .with({ kind: "too_long" }, ({ serverName }) =>
           err({ code: "mcp_tool_change_too_long", serverName, toolName }),
         )
         .exhaustive();

@@ -13,6 +13,7 @@ import { waitingGates } from "../agent/pipeline/gate-question.js";
 import { activationQuestions, gateQuestions } from "../agent/pipeline/pipeline-questions.js";
 import { env } from "../env.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
+import { toolQuestions } from "../mcp/tool-question.js";
 import { deployQuestions } from "../skills/deploy/deploy-question.js";
 import { draftQuestion } from "../skills/draft/draft-question.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
@@ -115,6 +116,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         agentStore: core.agentStore,
         relay: wiring.owedRelay,
       }),
+      ...toolQuestions({ ownerUserId: core.user.id, mcpRegistry: wiring.mcpRegistry }),
       ...gateQuestions({ ...gateDeps, answeredFrom: "chat" }),
       ...activationQuestions({ runInTx: core.runInTx, store: core.pipelineStore }),
     ]),

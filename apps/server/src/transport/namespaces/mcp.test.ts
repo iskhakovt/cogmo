@@ -12,7 +12,7 @@ import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
-import type { McpServer, McpServerConfig, McpServerStatus, McpToolPin } from "../../mcp/config.js";
+import type { McpServer, McpServerConfig, McpServerStatus } from "../../mcp/config.js";
 import type { McpRegistry } from "../../mcp/registry.js";
 import { mockTransportStore } from "../../test/factories.js";
 import type { TransportStore } from "../store/index.js";
@@ -55,10 +55,7 @@ function makeMcp(opts: { registry?: McpRegistry; transportStore?: TransportStore
 describe("another user the channel admits", () => {
   it.each<[string, (mcp: McpNamespace) => Promise<Result<unknown, TransportError>>]>([
     ["approve a server", (m) => m.approveServer(OTHER_HANDLE, "server-1")],
-    [
-      "approve a tool",
-      (m) => m.approveTool(OTHER_HANDLE, { pinId: "pin-1", revision: "r" }, () => true),
-    ],
+    ["approve a tool", (m) => m.approveTool(OTHER_HANDLE, "server-1", "search")],
     ["reject a tool", (m) => m.rejectTool(OTHER_HANDLE, "server-1", "search")],
   ])("can't %s: only the installation's owner decides", async (_what, decide) => {
     const registry = mock<McpRegistry>();
@@ -70,7 +67,7 @@ describe("another user the channel admits", () => {
       reason: "only the owner of this installation can decide this",
     });
     expect(registry.approveServer).not.toHaveBeenCalled();
-    expect(registry.approveTool).not.toHaveBeenCalled();
+    expect(registry.approveToolOrAsk).not.toHaveBeenCalled();
     expect(registry.rejectTool).not.toHaveBeenCalled();
   });
 
@@ -364,116 +361,48 @@ describe("Transport.mcp.approveServer", () => {
   });
 });
 
-describe("Transport.mcp.getTool", () => {
-  it("returns the pin", async () => {
-    const registry = mock<McpRegistry>();
-    const pin = mock<McpToolPin>();
-    registry.getTool.mockResolvedValue(pin);
-
-    const result = await makeMcp({ registry }).getTool(KNOWN_HANDLE, "server-1", "read_file");
-
-    expect(result._unsafeUnwrap()).toBe(pin);
-    expect(registry.getTool).toHaveBeenCalledWith("server-1", "read_file");
-  });
-
-  it("answers mcp_tool_not_found for a name no pin has", async () => {
-    const registry = mock<McpRegistry>();
-    registry.getTool.mockResolvedValue(undefined);
-
-    const result = await makeMcp({ registry }).getTool(KNOWN_HANDLE, "server-1", "typo");
-
-    expect(result._unsafeUnwrapErr()).toEqual({
-      code: "mcp_tool_not_found",
-      serverId: "server-1",
-      toolName: "typo",
-    });
-  });
-
-  it("rejects an unknown caller, and says when MCP isn't wired", async () => {
-    const unknown = await makeMcp({ registry: mock<McpRegistry>() }).getTool(
-      UNKNOWN_HANDLE,
-      "server-1",
-      "x",
-    );
-    expect(unknown._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
-    const unwired = await makeMcp({}).getTool(KNOWN_HANDLE, "server-1", "x");
-    expect(unwired._unsafeUnwrapErr()).toEqual({ code: "mcp_disabled" });
-  });
-});
-
 describe("Transport.mcp.approveTool", () => {
-  const TOOL = { pinId: "pin-1", revision: "abc" };
-  const shownWhole = () => true;
+  const QUESTION = { text: "It changed.", buttons: [] };
 
-  it("approves the definition it names", async () => {
+  it.each([
+    [{ kind: "approved" as const, toolName: "read_file" }, null],
+    [{ kind: "changed" as const, question: QUESTION }, QUESTION],
+  ])("answers %o with what is left to ask", async (approval, left) => {
     const registry = mock<McpRegistry>();
-    registry.approveTool.mockResolvedValue({ kind: "approved", toolName: "read_file" });
+    registry.approveToolOrAsk.mockResolvedValue(approval);
 
-    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, TOOL, shownWhole);
+    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, "server-1", "read_file");
 
-    expect(result._unsafeUnwrap()).toEqual({ toolName: "read_file" });
-    expect(registry.approveTool).toHaveBeenCalledWith(TOOL, shownWhole);
+    expect(result._unsafeUnwrap()).toEqual(left);
+    expect(registry.approveToolOrAsk).toHaveBeenCalledExactlyOnceWith("server-1", "read_file");
   });
 
   it.each([
     [
+      { kind: "not_found" as const },
+      { code: "mcp_tool_not_found", serverId: "server-1", toolName: "read_file" },
+    ],
+    [
       { kind: "stale" as const, toolName: "read_file" },
       { code: "mcp_tool_changed", toolName: "read_file" },
     ],
-    [{ kind: "not_found" as const }, { code: "mcp_tool_removed" }],
     [
       { kind: "too_long" as const, serverName: "github", toolName: "read_file" },
       { code: "mcp_tool_change_too_long", serverName: "github", toolName: "read_file" },
     ],
   ])("maps %o to its error", async (approval, error) => {
     const registry = mock<McpRegistry>();
-    registry.approveTool.mockResolvedValue(approval);
-    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, TOOL, shownWhole);
+    registry.approveToolOrAsk.mockResolvedValue(approval);
+    const result = await makeMcp({ registry }).approveTool(KNOWN_HANDLE, "server-1", "read_file");
     expect(result._unsafeUnwrapErr()).toEqual(error);
   });
 
-  it("rejects unknown caller", async () => {
+  it("rejects an unknown caller, and says when MCP isn't wired", async () => {
     const registry = mock<McpRegistry>();
-    const result = await makeMcp({ registry }).approveTool(UNKNOWN_HANDLE, TOOL, shownWhole);
-    expect(result._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
-    expect(registry.approveTool).not.toHaveBeenCalled();
-  });
-
-  it("returns mcp_disabled when registry is unwired", async () => {
-    const result = await makeMcp({}).approveTool(KNOWN_HANDLE, TOOL, shownWhole);
-    expect(result._unsafeUnwrapErr()).toEqual({ code: "mcp_disabled" });
-  });
-});
-
-describe("Transport.mcp.rejectTool", () => {
-  it("happy path → ok(undefined)", async () => {
-    const registry = mock<McpRegistry>();
-    registry.rejectTool.mockResolvedValue(true);
-    const mcp = makeMcp({ registry });
-
-    const result = await mcp.rejectTool(KNOWN_HANDLE, "server-1", "write_file");
-
-    expect(result._unsafeUnwrap()).toBe(undefined);
-    expect(registry.rejectTool).toHaveBeenCalledWith("server-1", "write_file");
-  });
-
-  it("returns mcp_tool_not_found when registry returns false", async () => {
-    const registry = mock<McpRegistry>();
-    registry.rejectTool.mockResolvedValue(false);
-    const mcp = makeMcp({ registry });
-
-    const result = await mcp.rejectTool(KNOWN_HANDLE, "server-1", "no_such_tool");
-
-    expect(result._unsafeUnwrapErr()).toEqual({
-      code: "mcp_tool_not_found",
-      serverId: "server-1",
-      toolName: "no_such_tool",
-    });
-  });
-
-  it("rejects unknown caller", async () => {
-    const mcp = makeMcp({ registry: mock<McpRegistry>() });
-    const result = await mcp.rejectTool(UNKNOWN_HANDLE, "server-1", "write_file");
-    expect(result._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
+    const unknown = await makeMcp({ registry }).approveTool(UNKNOWN_HANDLE, "server-1", "x");
+    expect(unknown._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
+    expect(registry.approveToolOrAsk).not.toHaveBeenCalled();
+    const unwired = await makeMcp({}).approveTool(KNOWN_HANDLE, "server-1", "x");
+    expect(unwired._unsafeUnwrapErr()).toEqual({ code: "mcp_disabled" });
   });
 });

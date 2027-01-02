@@ -75,7 +75,6 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
     serverName: z.string(),
     toolName: z.string(),
   }),
-  z.object({ code: z.literal("mcp_tool_removed") }),
   z.object({ code: z.literal("mcp_untrusted_stdio"), name: z.string() }),
   z.object({ code: z.literal("mcp_connection_failed"), serverId: z.string(), reason: z.string() }),
   z.object({ code: z.literal("schedule_not_found"), id: z.string() }),

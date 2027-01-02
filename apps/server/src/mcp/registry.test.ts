@@ -16,6 +16,7 @@ import type { Runner } from "./client/runner.js";
 import type { McpServer, McpToolDescriptor } from "./config.js";
 import { McpRegistryImpl } from "./registry.js";
 import { DrizzleMcpStore } from "./store/index.js";
+import { toolChange } from "./tool-change.js";
 
 let db: Database;
 let tx: Transactor;
@@ -57,11 +58,16 @@ const dummySecrets = {} as SecretsStore;
 /** What each test's registries told of tools that lost their approval. */
 const onApprovalsWithdrawn = vi.fn();
 
-function makeRegistry(runner: Runner, toolBudget = 25, maxSessionsPerServer = 10) {
+function makeRegistry(
+  runner: Runner,
+  toolBudget = 25,
+  maxSessionsPerServer = 10,
+  runInTx: Transactor = tx,
+) {
   return new McpRegistryImpl({
     store,
     secrets: dummySecrets,
-    runInTx: tx,
+    runInTx,
     runner,
     callTimeoutMs: 30_000,
     idleEvictionMs: 60_000,
@@ -772,7 +778,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await call("echo");
     const { id, schemaHash } = await pin("echo");
 
-    expect(await reg.approveTool({ pinId: id, revision: schemaHash }, () => true)).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: schemaHash })).toEqual({
       kind: "approved",
       toolName: "echo",
     });
@@ -822,7 +828,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [CHANGED, OTHER];
     await call("echo");
     const { id, schemaHash } = await pin("echo");
-    await reg.approveTool({ pinId: id, revision: schemaHash }, () => true);
+    await reg.approveTool({ pinId: id, revision: schemaHash });
 
     expect((await older()).isOk()).toBe(true);
     expect((await pin("echo")).approvalStatus).toBe("approved");
@@ -898,7 +904,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [{ ...ECHO, description: "Something else again" }, OTHER];
     await call("other");
 
-    expect(await reg.approveTool({ pinId: id, revision: shown }, () => true)).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: shown })).toEqual({
       kind: "stale",
       toolName: "echo",
     });
@@ -910,20 +916,66 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await reg.stop();
   });
 
-  it("doesn't approve a change the channel could not show whole", async () => {
-    const { reg, listing, call, pin } = await approved();
+  it("asks about a tool that changed, and approves nothing", async () => {
+    const { reg, server, listing, call, pin } = await approved();
     listing.tools = [CHANGED, OTHER];
     await call("echo");
     const before = await pin("echo");
-    const showsWhole = vi.fn().mockReturnValue(false);
 
-    expect(
-      await reg.approveTool({ pinId: before.id, revision: before.schemaHash }, showsWhole),
-    ).toEqual({ kind: "too_long", serverName: "github", toolName: "echo" });
+    expect(await reg.approveToolOrAsk(server.id, "echo")).toEqual(toolChange("github", before));
+    expect(await pin("echo")).toEqual(before);
+    expect(await reg.approveToolOrAsk(server.id, "typo")).toEqual({ kind: "not_found" });
+    await reg.stop();
+  });
 
-    expect(showsWhole).toHaveBeenCalledExactlyOnceWith("github", before);
+  it("neither asks about a change longer than a question shows, nor approves it", async () => {
+    const { reg, server, listing, call, pin } = await approved();
+    listing.tools = [{ ...ECHO, description: "x".repeat(21_000) }, OTHER];
+    await call("echo");
+    const before = await pin("echo");
+    const tooLong = { kind: "too_long", serverName: "github", toolName: "echo" };
+
+    expect(await reg.approveToolOrAsk(server.id, "echo")).toEqual(tooLong);
+    expect(await reg.approveTool({ pinId: before.id, revision: before.schemaHash })).toEqual(
+      tooLong,
+    );
     expect(await pin("echo")).toEqual(before);
     await reg.stop();
+  });
+
+  it("doesn't approve, on a retry, a definition that arrived after it read the tool", async () => {
+    const { reg: first, server } = await approved();
+    const NEW: McpToolDescriptor = { ...ECHO, name: "new" };
+    const list = (description: string) =>
+      tx((trx) =>
+        store.syncServerApproval(trx, {
+          serverId: server.id,
+          snapshots: [snapshotOf({ ...NEW, description })],
+        }),
+      );
+    await list("As first listed");
+    const conflict = new Error("could not serialize access");
+    const approving = vi.spyOn(store, "approveTool").mockRejectedValueOnce(conflict);
+    const retrying: Transactor = async (cb) => {
+      try {
+        return await tx(cb);
+      } catch (error) {
+        if (error !== conflict) throw error;
+        await list("As listed since");
+        return tx(cb);
+      }
+    };
+
+    const answer = await makeRegistry(makeRunner({}), 25, 10, retrying).approveToolOrAsk(
+      server.id,
+      "new",
+    );
+    approving.mockRestore();
+
+    expect(answer).toEqual({ kind: "stale", toolName: "new" });
+    const pin = await tx((trx) => store.getToolPin(trx, server.id, "new"));
+    expect(pin?.approvalStatus).toBe("pending");
+    await first.stop();
   });
 
   it("doesn't approve a definition other than the one shown", async () => {
@@ -932,7 +984,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [CHANGED, OTHER];
     await call("echo");
 
-    expect(await reg.approveTool({ pinId: id, revision: shown }, () => true)).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: shown })).toEqual({
       kind: "stale",
       toolName: "echo",
     });

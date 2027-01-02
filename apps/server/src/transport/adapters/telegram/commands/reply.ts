@@ -2,7 +2,7 @@
 
 import { CORE_COMPARTMENTS } from "../../../../agent/evolution/memory-extraction-schema.js";
 import { describeUntrustedStdio } from "../../../../mcp/errors.js";
-import { reviewToolChangeCommand } from "../../../../mcp/review-tool-change.js";
+import { describeTooLongChange } from "../../../../mcp/tool-change.js";
 import { describeDraftRefusal } from "../../../../skills/draft/describe-status.js";
 import type { TransportError } from "../../../transport.js";
 import type { InlineButton } from "../sessions-ux.js";
@@ -16,30 +16,17 @@ export interface TelegramCommandContext {
   from: { id: number | string };
   /** Trailing text after the command, e.g. `/profile switch foo` → `"switch foo"`. */
   match: string | undefined;
-  reply(text: string, options?: ReplyOptions): Promise<unknown>;
+  reply(text: string, options?: ReplyOptions): Promise<{ message_id: number }>;
 }
 
 export interface ReplyOptions {
   reply_markup?: {
     inline_keyboard: ReadonlyArray<ReadonlyArray<{ text: string; callback_data: string }>>;
   };
+  reply_parameters?: { message_id: number };
 }
 
 export const CORE_LIST = CORE_COMPARTMENTS.join(", ");
-
-/** The most messages a tool's change is shown in. */
-export const MAX_CHANGE_MESSAGES = 5;
-
-/** The longest command a reply has room for whole, beside the text around it and the tool's name. */
-const MAX_COMMAND_LENGTH = 1_500;
-
-/** Where to approve a tool whose change is more than a chat shows. */
-export function toolChangeTooLong(tool: { serverName: string; toolName: string }): string {
-  const command = reviewToolChangeCommand(tool);
-  return command.length > MAX_COMMAND_LENGTH
-    ? `This tool changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. Its name is too long to show here too: on the server, \`cogmo mcp approve\` takes it.`
-    : `Tool "${tool.serverName}.${tool.toolName}" changed since you approved it, by more than ${MAX_CHANGE_MESSAGES} messages can show, so it can't be approved here. It stays hidden from the agent. To see it all, run this on the server; it prints the command that approves it:\n${command}`;
-}
 
 export function errorMessage(err: TransportError): string {
   switch (err.code) {
@@ -124,11 +111,9 @@ export function errorMessage(err: TransportError): string {
     case "mcp_tool_not_found":
       return `Tool "${err.toolName}" not found on server ${shortenId(err.serverId)}.`;
     case "mcp_tool_changed":
-      return `Tool "${err.toolName}" changed again after this message. See what changed with /mcp approve <server> ${err.toolName}.`;
+      return `Tool "${err.toolName}" changed just now, so it wasn't approved. Run the command again.`;
     case "mcp_tool_change_too_long":
-      return toolChangeTooLong(err);
-    case "mcp_tool_removed":
-      return "This tool's server was removed, or no longer lists it.";
+      return describeTooLongChange(err);
     case "mcp_untrusted_stdio":
       return describeUntrustedStdio(err.name);
     case "mcp_connection_failed":
@@ -201,6 +186,7 @@ export function toReplyOptions(
 /** The part of grammY's `Other` for `sendMessage` that `ReplyOptions` maps onto. */
 interface GrammyReplyOptions {
   reply_markup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+  reply_parameters?: { message_id: number };
 }
 
 /**
@@ -211,7 +197,7 @@ interface GrammyCtxLite {
   chat: { id: number } | undefined;
   from: { id: number | string } | undefined;
   match?: unknown;
-  reply: (text: string, other?: GrammyReplyOptions) => Promise<unknown>;
+  reply: (text: string, other?: GrammyReplyOptions) => Promise<{ message_id: number }>;
 }
 
 /** `ReplyOptions` in grammY's shape, whose keyboard rows are mutable arrays. */

@@ -1041,8 +1041,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       removeServer: vi.fn().mockResolvedValue(ok(undefined)),
       listServers: vi.fn().mockResolvedValue(ok([])),
       approveServer: vi.fn().mockResolvedValue(ok(undefined)),
-      getTool: vi.fn(),
-      approveTool: vi.fn().mockResolvedValue(ok(undefined)),
+      approveTool: vi.fn().mockResolvedValue(ok(null)),
       rejectTool: vi.fn().mockResolvedValue(ok(undefined)),
     },
     evolution: {

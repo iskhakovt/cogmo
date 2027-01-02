@@ -1,12 +1,10 @@
 import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuestionOutcome } from "../../../agent/question.js";
-import { buildMcpToolKeyboard, MCP_TOOL_CALLBACK_REGEX } from "../../../mcp/tool-keyboard.js";
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
 import { botApiError, handlers, resetGrammyMock } from "../../../test/telegram/grammy-mock.js";
 import { captureLogLines, createAdapter } from "../../../test/telegram/harness.js";
-import { showsToolChangeWhole } from "./commands/mcp.js";
 import { setup } from "./index.js";
 
 vi.mock("grammy", async () => (await import("../../../test/telegram/grammy-mock.js")).grammyModule);
@@ -16,10 +14,10 @@ describe("registerCallbackQueries", () => {
     resetGrammyMock();
   });
 
-  // The MCP tool's button has a route of its own and every other button one last
-  // route. This block covers the adapter's side: the registered handler calls
-  // the right transport method, edits the tapped message, sends the toast and,
-  // where the outcome has one, a follow-up.
+  // One last route takes every button that isn't the boundary prompt's or
+  // `/sessions`'. This block covers the adapter's side: it calls the right
+  // transport method, edits the tapped message, sends the toast and, where the
+  // outcome has one, a follow-up.
   describe("callback query dispatch", () => {
     // Pinned UUIDs for callback data — must match the regex shape.
     const TASK_ID = "00000000-0000-0000-0000-000000000001";
@@ -40,34 +38,6 @@ describe("registerCallbackQueries", () => {
         reply: vi.fn().mockResolvedValue({}),
       };
     }
-
-    it("changed MCP tool: a tap approves that version, and the change stays readable", async () => {
-      const { transport } = await createAdapter();
-      vi.mocked(transport.mcp.approveTool).mockResolvedValue(ok({ toolName: "create_pr" }));
-      const { inline_keyboard } = buildMcpToolKeyboard({
-        pinId: PENDING_ID,
-        schemaHash: "ab".repeat(32),
-      });
-      const data = expectDefined(inline_keyboard[0]?.[0], "button").callback_data;
-      const ctx = {
-        ...makeCallbackCtx(data),
-        editMessageReplyMarkup: vi.fn().mockResolvedValue({}),
-      };
-
-      await handlers.get(`callbackQuery:${MCP_TOOL_CALLBACK_REGEX.source}`)(ctx);
-
-      expect(transport.mcp.approveTool).toHaveBeenCalledWith(
-        "111",
-        { pinId: PENDING_ID, revision: "ab".repeat(20) },
-        showsToolChangeWhole,
-      );
-      expect(ctx.editMessageReplyMarkup).toHaveBeenCalledWith({
-        reply_markup: { inline_keyboard: [] },
-      });
-      expect(ctx.editMessageText).not.toHaveBeenCalled();
-      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: 'Tool "create_pr" approved.' });
-      expect(ctx.reply).toHaveBeenCalledWith('Tool "create_pr" approved.');
-    });
 
     // Telegram refuses an answer over 200 characters, leaving the button
     // spinning; a refusal that keeps the buttons has no other feedback.
@@ -107,6 +77,7 @@ describe("registerCallbackQueries", () => {
       ["a gate's in the slug form", `pipe:${TASK_ID}:cancel:0a1b2c3d`],
       ["an activation's", `pipeact:${TASK_ID}:0123456789abcdef`],
       ["a deploy's", `skill:${PENDING_ID}:approve`],
+      ["a changed tool's", "mcp:019d0000000070008000000000000060:x"],
       ["one no feature reads", "gone:1"],
     ])("hands a button to whoever asked: %s", async (_what, data) => {
       const { transport } = await createAdapter();
