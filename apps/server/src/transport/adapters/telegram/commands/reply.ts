@@ -110,6 +110,8 @@ export function errorMessage(err: TransportError): string {
       return `Invalid MCP server config: ${err.reason}`;
     case "mcp_tool_not_found":
       return `Tool "${err.toolName}" not found on server ${shortenId(err.serverId)}.`;
+    case "mcp_tool_changed":
+      return `Tool "${err.toolName}" changed just now, so it wasn't approved. Run the command again.`;
     case "mcp_tool_change_too_long":
       return describeTooLongChange(err);
     case "mcp_untrusted_stdio":

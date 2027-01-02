@@ -5,8 +5,8 @@ import { reviewToolChangeCommand } from "./review-tool-change.js";
 import { toolCode } from "./tool-code.js";
 
 /**
- * The longest question about a change, five full Telegram messages: the server
- * writes the text, and a chat isn't the place to read more of it.
+ * The longest question about a change, in characters: the server writes the
+ * text, and a chat isn't the place to read more of it.
  */
 const MAX_QUESTION_LENGTH = 20_500;
 

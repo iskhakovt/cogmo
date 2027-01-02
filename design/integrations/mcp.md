@@ -62,8 +62,8 @@ A tool that loses its approval this way is also named to the owner, once, in the
 
 | Approval | Guard | Does |
 |-|-|-|
-| `/mcp approve <server> <tool>`, never approved, or as it was approved | read in the same transaction | approves it |
-| `/mcp approve <server> <tool>`, changed since it was approved | none | shows each value that differs, before and after, with characters that don't show written as escapes, and an Approve button, as a question (`src/mcp/tool-change.ts`). A change of more than 20,500 characters, five full Telegram messages, isn't asked about, and the reply names the next row's command. |
+| `/mcp approve <server> <tool>`, never approved, or as it was approved | the definition read just before is still the pinned one | approves it |
+| `/mcp approve <server> <tool>`, changed since it was approved | none | shows each value that differs, before and after, with characters that don't show written as escapes, and an Approve button, as a question (`src/mcp/tool-change.ts`). A change of more than 20,500 characters isn't asked about, and the reply names the next row's command. |
 | `cogmo mcp approve <server> <tool>`, on the server | `--revision` is the whole pinned hash | prints the whole change and its revision; with `--revision`, approves that revision |
 | the button (`src/mcp/tool-question.ts`), in a chat or on the web UI's [Agent page](../web-ui.md#what-waits-for-an-answer-confirmed), which lists every tool that waits | the pinned hash starts with the 160 bits it carries, and the change is no longer than that, in the same transaction | approves it and clears `approved_snapshot`; on a tool that changed again it is refused |
 

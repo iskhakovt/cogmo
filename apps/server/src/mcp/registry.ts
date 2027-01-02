@@ -77,6 +77,7 @@ export interface McpRegistry extends ToolProvider {
   /**
    * Approve a server's tool, unless it changed since it was approved: then
    * nothing is approved, and the answer is the question to put to the owner.
+   * `stale` when its definition changed while this approved it.
    */
   approveToolOrAsk(serverId: string, toolName: string): Promise<ToolApprovalOrQuestion>;
   /**
@@ -106,10 +107,7 @@ export interface TooLongChange {
 }
 
 export type ToolApprovalOrQuestion =
-  | { kind: "approved" }
-  | { kind: "changed"; question: Question }
-  | TooLongChange
-  | { kind: "not_found" };
+  ToolApproval | { kind: "changed"; question: Question } | TooLongChange;
 
 /** The most a page of an approval's listing may take. */
 const LIST_TIMEOUT_MS = 60_000;
@@ -319,22 +317,21 @@ export class McpRegistryImpl implements McpRegistry {
   }
 
   async approveToolOrAsk(serverId: string, toolName: string): Promise<ToolApprovalOrQuestion> {
-    return this.#runInTx(async (tx) => {
+    const found = await this.#runInTx(async (tx) => {
       const pin = await this.#store.getToolPin(tx, serverId, toolName);
-      const found = pin && (await this.#store.getToolPinById(tx, pin.id));
-      if (!found) return { kind: "not_found" };
-      const { serverName } = found;
-      return match(toolChange(serverName, found.pin))
+      return pin && (await this.#store.getToolPinById(tx, pin.id));
+    });
+    if (!found) return { kind: "not_found" };
+    const { serverName, pin } = found;
+    return (
+      match(toolChange(serverName, pin))
         .returnType<Promise<ToolApprovalOrQuestion>>()
-        .with({ kind: "none" }, async () => {
-          const { id, schemaHash } = found.pin;
-          await this.#store.approveTool(tx, { pinId: id, revision: schemaHash });
-          return { kind: "approved" };
-        })
+        // A transaction of its own, whose retry still approves the definition read above.
+        .with({ kind: "none" }, () => this.approveTool({ pinId: pin.id, revision: pin.schemaHash }))
         .with({ kind: "changed" }, async (changed) => changed)
         .with({ kind: "too_long" }, async ({ kind }) => ({ kind, serverName, toolName }))
-        .exhaustive();
-    });
+        .exhaustive()
+    );
   }
 
   async waitingToolChanges(): Promise<readonly Question[]> {

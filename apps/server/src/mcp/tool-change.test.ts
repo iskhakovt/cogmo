@@ -42,12 +42,16 @@ describe("toolChange", () => {
     ]);
   });
 
-  it("asks about a change of five Telegram messages whole, and about none longer", () => {
-    const text = "x".repeat(20_000);
-    const change = toolChange("github", changedTo(text));
-    assertKind(change, "changed");
-    expect(change.question.text).toContain(text);
-    expect(toolChange("github", changedTo("x".repeat(21_000)))).toEqual({ kind: "too_long" });
+  it("asks about a change of up to 20,500 characters whole, and about none longer", () => {
+    const short = toolChange("github", changedTo("x"));
+    assertKind(short, "changed");
+    const room = 20_500 - short.question.text.length + 1;
+
+    const longest = toolChange("github", changedTo("x".repeat(room)));
+    assertKind(longest, "changed");
+    expect(longest.question.text).toHaveLength(20_500);
+    expect(longest.question.text).toContain("x".repeat(room));
+    expect(toolChange("github", changedTo("x".repeat(room + 1)))).toEqual({ kind: "too_long" });
   });
 });
 

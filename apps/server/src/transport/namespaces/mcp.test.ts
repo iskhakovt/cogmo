@@ -365,7 +365,7 @@ describe("Transport.mcp.approveTool", () => {
   const QUESTION = { text: "It changed.", buttons: [] };
 
   it.each([
-    [{ kind: "approved" as const }, null],
+    [{ kind: "approved" as const, toolName: "read_file" }, null],
     [{ kind: "changed" as const, question: QUESTION }, QUESTION],
   ])("answers %o with what is left to ask", async (approval, left) => {
     const registry = mock<McpRegistry>();
@@ -381,6 +381,10 @@ describe("Transport.mcp.approveTool", () => {
     [
       { kind: "not_found" as const },
       { code: "mcp_tool_not_found", serverId: "server-1", toolName: "read_file" },
+    ],
+    [
+      { kind: "stale" as const, toolName: "read_file" },
+      { code: "mcp_tool_changed", toolName: "read_file" },
     ],
     [
       { kind: "too_long" as const, serverName: "github", toolName: "read_file" },
