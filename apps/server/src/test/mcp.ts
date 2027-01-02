@@ -1,14 +1,13 @@
 /** Tool servers in tests. */
 
 import type { McpRegistry } from "../mcp/registry.js";
-import { expectDefined } from "./assertions.js";
 
-/** Approve a tool as it is pinned now, as `/mcp approve <server> <tool>` does. */
+/** Approve a tool that waits for its first approval, as `/mcp approve <server> <tool>` does. */
 export async function approvePinnedTool(
-  registry: Pick<McpRegistry, "getTool" | "approveTool">,
+  registry: Pick<McpRegistry, "approveToolOrAsk">,
   serverId: string,
   toolName: string,
-): ReturnType<McpRegistry["approveTool"]> {
-  const pin = expectDefined(await registry.getTool(serverId, toolName), toolName);
-  return registry.approveTool({ pinId: pin.id, revision: pin.schemaHash }, () => true);
+): Promise<void> {
+  const { kind } = await registry.approveToolOrAsk(serverId, toolName);
+  if (kind !== "approved") throw new Error(`approving ${toolName} came to ${kind}`);
 }

@@ -12,7 +12,7 @@ export function mkCtx(match?: string): TelegramCommandContext & {
     chat: { id: 42 },
     from: { id: 1 },
     match,
-    reply: vi.fn().mockResolvedValue(undefined),
+    reply: vi.fn().mockResolvedValue({ message_id: 1 }),
   };
 }
 

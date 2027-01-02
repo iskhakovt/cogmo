@@ -69,13 +69,11 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("mcp_server_name_taken"), name: z.string() }),
   z.object({ code: z.literal("mcp_invalid_config"), reason: z.string() }),
   z.object({ code: z.literal("mcp_tool_not_found"), serverId: z.string(), toolName: z.string() }),
-  z.object({ code: z.literal("mcp_tool_changed"), toolName: z.string() }),
   z.object({
     code: z.literal("mcp_tool_change_too_long"),
     serverName: z.string(),
     toolName: z.string(),
   }),
-  z.object({ code: z.literal("mcp_tool_removed") }),
   z.object({ code: z.literal("mcp_untrusted_stdio"), name: z.string() }),
   z.object({ code: z.literal("mcp_connection_failed"), serverId: z.string(), reason: z.string() }),
   z.object({ code: z.literal("schedule_not_found"), id: z.string() }),

@@ -1,11 +1,9 @@
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
-import type { McpToolPin } from "../../../../mcp/config.js";
-import { parseMcpToolTap } from "../../../../mcp/tool-keyboard.js";
-import { expectDefined } from "../../../../test/assertions.js";
+import type { Question } from "../../../../agent/question.js";
 import { mkCtx, transportWith } from "../../../../test/telegram/command-fixtures.js";
 import type { TransportError } from "../../../transport-error.js";
-import { handleMcp, showsToolChangeWhole } from "./mcp.js";
+import { handleMcp } from "./mcp.js";
 
 describe("handleMcp", () => {
   function mcpServerStatus(overrides: {
@@ -55,7 +53,6 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn().mockResolvedValue(ok([])),
         approveServer: vi.fn(),
-        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -90,7 +87,6 @@ describe("handleMcp", () => {
           ]),
         ),
         approveServer: vi.fn(),
-        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -119,7 +115,6 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn(),
         approveServer: vi.fn(),
-        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -151,7 +146,6 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })])),
         approveServer,
-        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -161,56 +155,39 @@ describe("handleMcp", () => {
     expect(approveServer).toHaveBeenCalledWith("1", "id-github");
   });
 
-  function pinned(overrides: Partial<McpToolPin>): McpToolPin {
-    return {
-      id: "019d0000-0000-7000-8000-000000000060",
-      serverId: "id-github",
-      toolName: "create_pr",
-      schemaHash: "ab".repeat(32),
-      schemaSnapshot: { description: "Open a PR", inputSchema: {} },
-      approvalStatus: "pending",
-      approvedSnapshot: null,
-      createdAt: new Date(0),
-      ...overrides,
-    };
-  }
-
-  async function approveTool(tool: Result<McpToolPin, TransportError>, server = "github") {
-    const approve = vi.fn().mockResolvedValue(ok({ toolName: "create_pr" }));
-    const getTool = vi.fn().mockResolvedValue(tool);
-    const listServers = vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: server })]));
-    const ctx = mkCtx(`approve ${server} create_pr`);
-    await handleMcp(transportWith({ mcp: { listServers, getTool, approveTool: approve } }), ctx);
+  async function approveTool(approval: Result<Question | null, TransportError>) {
+    const approve = vi.fn().mockResolvedValue(approval);
+    const listServers = vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })]));
+    const ctx = mkCtx("approve github create_pr");
+    await handleMcp(transportWith({ mcp: { listServers, approveTool: approve } }), ctx);
     return { approve, reply: ctx.reply };
   }
 
-  it("approve <name> <tool> approves the definition it read", async () => {
-    const { approve, reply } = await approveTool(ok(pinned({})));
-    expect(approve).toHaveBeenCalledWith(
-      "1",
-      { pinId: pinned({}).id, revision: pinned({}).schemaHash },
-      showsToolChangeWhole,
-    );
+  it("approve <name> <tool> approves the tool", async () => {
+    const { approve, reply } = await approveTool(ok(null));
+    expect(approve).toHaveBeenCalledExactlyOnceWith("1", "id-github", "create_pr");
     expect(reply).toHaveBeenCalledWith(expect.stringMatching(/Tool "github\.create_pr" approved/));
   });
 
-  it("approve <name> <tool> only shows what changed in a tool approved before", async () => {
-    const { approve, reply } = await approveTool(
-      ok(pinned({ approvedSnapshot: { description: "Open a pull request", inputSchema: {} } })),
-    );
+  it("approve <name> <tool> shows a changed tool's question whole, its button last", async () => {
+    const text = `${"x".repeat(9_000)}END`;
+    const { reply } = await approveTool(ok({ text, buttons: [{ label: "Yes", code: "mcp:1" }] }));
 
-    expect(approve).not.toHaveBeenCalled();
-    const [text, options] = expectDefined(reply.mock.calls[0], "reply");
-    expect(text).toContain('was: "Open a pull request"\n  now: "Open a PR"');
-    const data = options.reply_markup.inline_keyboard[0][0].callback_data;
-    expect(parseMcpToolTap(data)).toEqual({ pinId: pinned({}).id, revision: "ab".repeat(20) });
+    expect(reply.mock.calls.map(([part]) => part).join("")).toBe(text);
+    expect(reply.mock.calls.map(([, options]) => options?.reply_markup)).toEqual([
+      undefined,
+      undefined,
+      { inline_keyboard: [[{ text: "Yes", callback_data: "mcp:1" }]] },
+    ]);
   });
 
-  it("approve <name> <tool> approves at once what is as it was approved before", async () => {
-    const { approve } = await approveTool(
-      ok(pinned({ approvalStatus: "rejected", approvedSnapshot: pinned({}).schemaSnapshot })),
+  it("approve <name> <tool> says where to approve a change too long to ask about", async () => {
+    const { reply } = await approveTool(
+      err({ code: "mcp_tool_change_too_long", serverName: "github", toolName: "create_pr" }),
     );
-    expect(approve).toHaveBeenCalledOnce();
+    expect(reply).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/\ncogmo mcp approve github create_pr$/),
+    );
   });
 
   it("pending lists more changed tools than one message holds", async () => {
@@ -227,73 +204,10 @@ describe("handleMcp", () => {
     expect(sent.join("")).toContain("_119");
   });
 
-  it.each([
-    ["an unapproved tool", null, true],
-    ["a change of five messages", "x".repeat(15_000), true],
-    ["a change of more", "x".repeat(50_000), false],
-  ])("offers and allows the same: %s", async (_what, description, whole) => {
-    const tool = pinned(
-      description === null
-        ? {}
-        : {
-            schemaSnapshot: { description, inputSchema: {} },
-            approvedSnapshot: { description: "short", inputSchema: {} },
-          },
-    );
-    expect(showsToolChangeWhole("github", tool)).toBe(whole);
-    if (description === null) return;
-    const { reply } = await approveTool(ok(tool));
-    expect(reply.mock.calls.some(([, options]) => options !== undefined)).toBe(whole);
-  });
-
-  it("shows a long change whole, with the button under its last part", async () => {
-    const description = `${"x".repeat(9_000)}END`;
-    const { reply } = await approveTool(
-      ok(
-        pinned({
-          schemaSnapshot: { description, inputSchema: {} },
-          approvedSnapshot: { description: "short", inputSchema: {} },
-        }),
-      ),
-    );
-    const sent = reply.mock.calls.map(([text]) => String(text));
-    expect(sent.every((text) => text.length <= 4096)).toBe(true);
-    expect(sent.join("").replaceAll("\n", "")).toContain(description);
-    expect(reply.mock.calls.map(([, options]) => options !== undefined)).toEqual(
-      sent.map((_, i) => i === sent.length - 1),
-    );
-  });
-
-  it.each([
-    ["github", "report$year", "\ncogmo mcp approve -- github 'report$year'"],
-    ["github", "'".repeat(1_018), "on the server, `cogmo mcp approve` takes it."],
-    ["a".repeat(3_900), "create_pr", "on the server, `cogmo mcp approve` takes it."],
-  ])(
-    "names the server's command for a change too long to show: %.12s %.12s",
-    async (server, toolName, ending) => {
-      const { reply } = await approveTool(
-        ok(
-          pinned({
-            toolName,
-            schemaSnapshot: { description: "x".repeat(50_000), inputSchema: {} },
-            approvedSnapshot: { description: "short", inputSchema: {} },
-          }),
-        ),
-        server,
-      );
-      const sent = reply.mock.calls.map(([text]) => String(text));
-      expect(sent).toEqual([expect.stringMatching(/can't be approved here/)]);
-      expect(sent[0]?.endsWith(ending)).toBe(true);
-      expect(sent.every((text) => text.length <= 4096)).toBe(true);
-      expect(reply.mock.calls.every(([, options]) => options === undefined)).toBe(true);
-    },
-  );
-
   it("approve <name> <typo> says there is no such tool", async () => {
-    const { approve, reply } = await approveTool(
+    const { reply } = await approveTool(
       err({ code: "mcp_tool_not_found", serverId: "id-github", toolName: "create_pr" }),
     );
-    expect(approve).not.toHaveBeenCalled();
     expect(reply).toHaveBeenCalledWith(
       expect.stringMatching(/Tool "create_pr" not found on server/),
     );
@@ -362,7 +276,6 @@ describe("handleMcp", () => {
         removeServer,
         listServers: vi.fn().mockResolvedValue(ok([mcpServerStatus({ name: "github" })])),
         approveServer: vi.fn(),
-        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -396,7 +309,6 @@ describe("handleMcp", () => {
           ]),
         ),
         approveServer: vi.fn(),
-        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },
@@ -417,7 +329,6 @@ describe("handleMcp", () => {
         removeServer: vi.fn(),
         listServers: vi.fn().mockResolvedValue(err({ code: "mcp_disabled" as const })),
         approveServer: vi.fn(),
-        getTool: vi.fn(),
         approveTool: vi.fn(),
         rejectTool: vi.fn(),
       },

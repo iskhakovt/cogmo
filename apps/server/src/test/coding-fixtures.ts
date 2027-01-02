@@ -410,11 +410,10 @@ export async function parkCodingTaskAt(
     .with(P.union(...FORWARD_STATUSES), (forward) => forward)
     .exhaustive();
   const path = FORWARD_PATH.slice(
-    FORWARD_PATH.findIndex((s) => s === row.status) + 1,
-    FORWARD_PATH.findIndex((s) => s === forwardTarget) + 1,
+    FORWARD_PATH.indexOf(row.status) + 1,
+    FORWARD_PATH.indexOf(forwardTarget) + 1,
   );
-  const approve =
-    FORWARD_PATH.findIndex((s) => s === forwardTarget) > FORWARD_PATH.indexOf("awaiting_approval");
+  const approve = FORWARD_PATH.indexOf(forwardTarget) > FORWARD_PATH.indexOf("awaiting_approval");
   let from = row.status;
   for (const to of path) {
     if (to === "awaiting_approval" && row.plan === null) {

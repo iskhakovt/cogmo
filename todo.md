@@ -130,7 +130,7 @@
 
 Steps by letter, one PR at a time. Q's commands are the operator facade's slices, below.
 
-- [ ] `p2` J `[confirmed]`, what is left: a changed MCP tool is still asked and answered by code of its own in the Telegram adapter (`commands/keyboard-callbacks.ts`), and only there. A skill deploy and a pipeline's Activate button aren't shown in the browser, since no row says which conversation asked.
+- [ ] `p2` J `[confirmed]`, what is left: a skill deploy, a changed MCP tool, a skill draft and a pipeline's Activate button aren't shown in the browser, since no row says which of its conversations asked.
 - [ ] `p2` K and O to Q `[proposed]`, after the owner's next look.
 
 ### Operator facade (design/operator-facade.md)

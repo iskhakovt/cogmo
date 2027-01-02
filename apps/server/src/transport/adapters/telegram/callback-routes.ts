@@ -1,12 +1,10 @@
-/** Inline-keyboard taps: the boundary prompt, `/sessions`, the changed-tool keyboard, and every other question by its code. */
+/** Inline-keyboard taps: the boundary prompt, `/sessions`, and every other button by its code. */
 
 import type { Bot, Context } from "grammy";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
-import { MCP_TOOL_CALLBACK_REGEX, parseMcpToolTap } from "../../../mcp/tool-keyboard.js";
 import { loggableError } from "../../../util/loggable-error.js";
 import type { Transport } from "../../transport.js";
-import { handleMcpToolTap } from "./commands/keyboard-callbacks.js";
 import { toCmdCtx } from "./commands/reply.js";
 import { handleResumeCallback } from "./commands/sessions.js";
 import { fitTelegramToast } from "./message-limit.js";
@@ -101,22 +99,6 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     if (!target) return;
     await handleResumeCallback(transport, toCmdCtx(ctx, ""), target);
     await ctx.answerCallbackQuery();
-  });
-
-  // What changed in an MCP tool — callback_data = "mcp:<pinId>:<definition>"
-  bot.callbackQuery(MCP_TOOL_CALLBACK_REGEX, async (ctx) => {
-    const tap = parseMcpToolTap(ctx.callbackQuery.data);
-    if (!tap) return;
-
-    const outcome = await handleMcpToolTap(transport, tap, String(ctx.from.id));
-    if (outcome.clearKeyboard) {
-      await editTappedMessage(
-        () => ctx.editMessageReplyMarkup({ reply_markup: clearedKeyboard() }),
-        "clear MCP tool keyboard",
-      );
-    }
-    await answerTap(ctx, outcome.toast);
-    if (outcome.clearKeyboard) await ctx.reply(outcome.toast);
   });
 
   // Every button no route above takes. Last, so it answers what they leave.

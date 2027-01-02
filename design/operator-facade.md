@@ -106,7 +106,7 @@ type OperatorError =
 ```
 
 - The shared set is derived from the emitters, not chosen: `profile_not_found` is raised by `chats.*` and `getCurrent` on the transport side and by `profiles.*` on the operator side; `alias_taken` and `operation_not_permitted` are raised only by operator-side code.
-- `identity_rejected` leaves the operator side: a `Principal` is the proof. This is a `data.code` change and lands in slice 2 with the Telegram renderers (`keyboard-callbacks.ts`, `profile-dialog.ts`) that print it.
+- `identity_rejected` leaves the operator side: a `Principal` is the proof. This is a `data.code` change and lands in slice 2 with the Telegram renderers (`commands/reply.ts`, `profile-dialog.ts`) that print it.
 - `schedule_id_malformed` is replaced by `invalid_id`. `evolution_unavailable`, `compaction_unavailable` become `feature_disabled`; `github_identity_unavailable` stays (it is a runtime condition, not a feature switch).
 - One union, mirrored in `packages/contracts` through the existing parity assert. The Telegram error renderers (`commands/reply.ts`, `repo-dialog.ts`) change in the same PR as the codes.
 

@@ -1,0 +1,1 @@
+**A changed MCP tool is asked about by the MCP module.** It writes what changed and answers the Approve button; the channel shows the question and hands over the button's code. Buttons already in a chat keep working. `/mcp approve <server> <tool>` answers only the installation's owner.

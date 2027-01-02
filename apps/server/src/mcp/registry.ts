@@ -1,6 +1,7 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { ToolProvider } from "../agent/live-tool-catalog.js";
+import type { Question } from "../agent/question.js";
 import { uniqueViolationAs } from "../agent/store/errors.js";
 import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import type { ToolSpec } from "../agent/tools.js";
@@ -19,7 +20,6 @@ import {
   type McpServerSpec,
   type McpServerStatus,
   type McpToolDescriptor,
-  type McpToolPin,
   validateServerName,
 } from "./config.js";
 import {
@@ -29,6 +29,7 @@ import {
   type McpSessionEnded,
 } from "./errors.js";
 import { MCP_SERVER_NAME_CONSTRAINT, type McpStore, type ToolApproval } from "./store/index.js";
+import { toolChange } from "./tool-change.js";
 import { checkToolDefinition, type ToolApprovalsWithdrawn } from "./tool-definitions.js";
 
 export interface ResolveToolsParams {
@@ -73,22 +74,32 @@ export interface McpRegistry extends ToolProvider {
    * intent to retry.
    */
   approveServer(id: string): Promise<Result<void, McpApproveServerError>>;
-  /** A server's tool as it is pinned. */
-  getTool(serverId: string, toolName: string): Promise<McpToolPin | undefined>;
+  /**
+   * Approve a server's tool, unless it changed since it was approved: then
+   * nothing is approved, and the answer is the question to put to the owner.
+   */
+  approveToolOrAsk(serverId: string, toolName: string): Promise<ToolApprovalOrQuestion>;
   /**
    * Approve the definition whose hash starts with `revision`, and no other,
-   * unless the surface it is approved on can't show its change whole.
+   * unless its change is longer than a question shows.
    */
-  approveTool(
-    params: { pinId: string; revision: string },
-    showsWhole: ShowsToolChangeWhole,
-  ): Promise<ToolApproval | { kind: "too_long"; serverName: string; toolName: string }>;
+  approveTool(params: { pinId: string; revision: string }): Promise<ToolApproval | TooLongChange>;
   /** Returns `false` if the server has no such tool. */
   rejectTool(serverId: string, toolName: string): Promise<boolean>;
 }
 
-/** Whether a surface shows all that changed in a tool since it was approved. */
-export type ShowsToolChangeWhole = (serverName: string, pin: McpToolPin) => boolean;
+/** A change too long to ask about, which only the CLI approves. */
+export interface TooLongChange {
+  kind: "too_long";
+  serverName: string;
+  toolName: string;
+}
+
+export type ToolApprovalOrQuestion =
+  | { kind: "approved" }
+  | { kind: "changed"; question: Question }
+  | TooLongChange
+  | { kind: "not_found" };
 
 /** The most a page of an approval's listing may take. */
 const LIST_TIMEOUT_MS = 60_000;
@@ -297,21 +308,35 @@ export class McpRegistryImpl implements McpRegistry {
     return ok(undefined);
   }
 
-  async getTool(serverId: string, toolName: string): Promise<McpToolPin | undefined> {
-    return this.#runInTx((tx) => this.#store.getToolPin(tx, serverId, toolName));
+  async approveToolOrAsk(serverId: string, toolName: string): Promise<ToolApprovalOrQuestion> {
+    return this.#runInTx(async (tx) => {
+      const pin = await this.#store.getToolPin(tx, serverId, toolName);
+      const found = pin && (await this.#store.getToolPinById(tx, pin.id));
+      if (!found) return { kind: "not_found" };
+      const { serverName } = found;
+      return match(toolChange(serverName, found.pin))
+        .returnType<Promise<ToolApprovalOrQuestion>>()
+        .with({ kind: "none" }, async () => {
+          const { id, schemaHash } = found.pin;
+          await this.#store.approveTool(tx, { pinId: id, revision: schemaHash });
+          return { kind: "approved" };
+        })
+        .with({ kind: "changed" }, async (changed) => changed)
+        .with({ kind: "too_long" }, async ({ kind }) => ({ kind, serverName, toolName }))
+        .exhaustive();
+    });
   }
 
-  async approveTool(
-    params: { pinId: string; revision: string },
-    showsWhole: ShowsToolChangeWhole,
-  ): Promise<ToolApproval | { kind: "too_long"; serverName: string; toolName: string }> {
+  async approveTool(params: {
+    pinId: string;
+    revision: string;
+  }): Promise<ToolApproval | TooLongChange> {
     return this.#runInTx(async (tx) => {
       const found = await this.#store.getToolPinById(tx, params.pinId);
-      if (
-        found?.pin.schemaHash.startsWith(params.revision) &&
-        !showsWhole(found.serverName, found.pin)
-      ) {
-        return { kind: "too_long", serverName: found.serverName, toolName: found.pin.toolName };
+      if (found?.pin.schemaHash.startsWith(params.revision)) {
+        const { serverName, pin } = found;
+        const { kind } = toolChange(serverName, pin);
+        if (kind === "too_long") return { kind, serverName, toolName: pin.toolName };
       }
       return this.#store.approveTool(tx, params);
     });
