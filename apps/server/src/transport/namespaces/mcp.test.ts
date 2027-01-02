@@ -8,7 +8,7 @@
  * branches, not the registry's own behaviour (covered in `mcp/registry.test.ts`).
  */
 
-import { err, ok } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
@@ -16,31 +16,70 @@ import type { McpServer, McpServerConfig, McpServerStatus, McpToolPin } from "..
 import type { McpRegistry } from "../../mcp/registry.js";
 import { mockTransportStore } from "../../test/factories.js";
 import type { TransportStore } from "../store/index.js";
-import { createMcp } from "./mcp.js";
+import type { TransportError } from "../transport-error.js";
+import { createMcp, type McpNamespace } from "./mcp.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
 const KNOWN_HANDLE = "tg-987";
 const UNKNOWN_HANDLE = "tg-impostor";
+/** Another person the channel admits, as a user of their own. */
+const OTHER_HANDLE = "tg-other";
 const USER_ID = "019d0000-0000-7000-8000-000000000001";
 
 function makeTransportStore(): TransportStore {
   const ts = mockTransportStore();
-  vi.mocked(ts.resolveUser).mockImplementation(async (_tx, _channelId, handle) =>
-    handle === KNOWN_HANDLE ? { userId: USER_ID } : undefined,
-  );
+  const users: Record<string, string> = { [KNOWN_HANDLE]: USER_ID, [OTHER_HANDLE]: "user-other" };
+  vi.mocked(ts.resolveUser).mockImplementation(async (_tx, _channelId, handle) => {
+    const userId = users[handle];
+    return userId === undefined ? undefined : { userId };
+  });
+  vi.mocked(ts.resolveIdentity).mockImplementation(async (_tx, _channelId, handle) => {
+    const userId = users[handle];
+    return userId === undefined ? undefined : { identityId: `identity-${handle}`, userId };
+  });
   return ts;
 }
 
 function makeMcp(opts: { registry?: McpRegistry; transportStore?: TransportStore }) {
   return createMcp({
     channelId: "ch-1",
+    defaultUserId: USER_ID,
     runInTx: fakeRunInTx,
     transportStore: opts.transportStore ?? makeTransportStore(),
     mcpRegistry: opts.registry,
   });
 }
+
+describe("another user the channel admits", () => {
+  it.each<[string, (mcp: McpNamespace) => Promise<Result<unknown, TransportError>>]>([
+    ["approve a server", (m) => m.approveServer(OTHER_HANDLE, "server-1")],
+    [
+      "approve a tool",
+      (m) => m.approveTool(OTHER_HANDLE, { pinId: "pin-1", revision: "r" }, () => true),
+    ],
+    ["reject a tool", (m) => m.rejectTool(OTHER_HANDLE, "server-1", "search")],
+  ])("can't %s: only the installation's owner decides", async (_what, decide) => {
+    const registry = mock<McpRegistry>();
+
+    const result = await decide(makeMcp({ registry }));
+
+    expect(result._unsafeUnwrapErr()).toEqual({
+      code: "access_denied",
+      reason: "only the owner of this installation can decide this",
+    });
+    expect(registry.approveServer).not.toHaveBeenCalled();
+    expect(registry.approveTool).not.toHaveBeenCalled();
+    expect(registry.rejectTool).not.toHaveBeenCalled();
+  });
+
+  it("still lists the servers", async () => {
+    const registry = mock<McpRegistry>();
+    registry.listServers.mockResolvedValue([]);
+    expect((await makeMcp({ registry }).listServers(OTHER_HANDLE)).isOk()).toBe(true);
+  });
+});
 
 const VALID_STDIO_CONFIG: McpServerConfig = {
   transport: "stdio",

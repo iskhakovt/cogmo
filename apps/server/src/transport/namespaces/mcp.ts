@@ -9,7 +9,7 @@ import {
 } from "../../mcp/config.js";
 import type { McpRegistry, ShowsToolChangeWhole } from "../../mcp/registry.js";
 import type { TransportError } from "../transport-error.js";
-import type { TransportContext } from "./context.js";
+import { resolveOwner, type TransportContext } from "./context.js";
 
 /**
  * MCP server admin surface. Identity-checked: every method takes a
@@ -23,6 +23,8 @@ import type { TransportContext } from "./context.js";
  * the server to `approved` in one transaction. `approveTool` /
  * `rejectTool` flip individual pin status; an approval names the definition
  * it is for, read with `getTool`, and any other is refused.
+ * Approving and rejecting are the installation's owner's alone; anyone else
+ * the channel admits gets `access_denied`.
  */
 export interface McpNamespace {
   /**
@@ -69,7 +71,11 @@ export interface McpNamespace {
 // probe whether MCP is wired in this deployment. `toolBudget` is the
 // exception — static config, no auth gate.
 export function createMcp(
-  deps: Omit<TransportContext, "agentStore"> & { mcpRegistry: McpRegistry | undefined },
+  deps: Omit<TransportContext, "agentStore"> & {
+    /** The installation's owner. */
+    defaultUserId: string;
+    mcpRegistry: McpRegistry | undefined;
+  },
 ): McpNamespace {
   const { channelId, runInTx, transportStore, mcpRegistry } = deps;
   return {
@@ -129,10 +135,8 @@ export function createMcp(
     },
 
     async approveServer(platformUserHandle, serverId) {
-      const identity = await runInTx((tx) =>
-        transportStore.resolveUser(tx, channelId, platformUserHandle),
-      );
-      if (!identity) return err({ code: "identity_rejected" as const });
+      const owner = await runInTx((tx) => resolveOwner(deps, tx, platformUserHandle));
+      if (owner.isErr()) return err(owner.error);
       if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
       const approved = await mcpRegistry.approveServer(serverId);
       return approved.mapErr((e) =>
@@ -164,10 +168,8 @@ export function createMcp(
     },
 
     async approveTool(platformUserHandle, tool, showsWhole) {
-      const identity = await runInTx((tx) =>
-        transportStore.resolveUser(tx, channelId, platformUserHandle),
-      );
-      if (!identity) return err({ code: "identity_rejected" as const });
+      const owner = await runInTx((tx) => resolveOwner(deps, tx, platformUserHandle));
+      if (owner.isErr()) return err(owner.error);
       if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
       return match(await mcpRegistry.approveTool(tool, showsWhole))
         .returnType<Result<{ toolName: string }, TransportError>>()
@@ -181,10 +183,8 @@ export function createMcp(
     },
 
     async rejectTool(platformUserHandle, serverId, toolName) {
-      const identity = await runInTx((tx) =>
-        transportStore.resolveUser(tx, channelId, platformUserHandle),
-      );
-      if (!identity) return err({ code: "identity_rejected" as const });
+      const owner = await runInTx((tx) => resolveOwner(deps, tx, platformUserHandle));
+      if (owner.isErr()) return err(owner.error);
       if (!mcpRegistry) return err({ code: "mcp_disabled" as const });
       const updated = await mcpRegistry.rejectTool(serverId, toolName);
       if (!updated) return err({ code: "mcp_tool_not_found" as const, serverId, toolName });

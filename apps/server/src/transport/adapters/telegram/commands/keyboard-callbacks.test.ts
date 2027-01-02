@@ -75,6 +75,28 @@ describe("handleSkillsDeployCallback", () => {
     expect(outcome.clearKeyboard).toBe(true);
   });
 
+  it.each(["approve", "deny"] as const)(
+    "leaves the owner's buttons when someone else taps %s",
+    async (action) => {
+      const refuse = vi
+        .fn()
+        .mockResolvedValue(err({ code: "access_denied", reason: "only the owner can" }));
+      const transport = transportWith({ skills: { approveDeploy: refuse, denyDeploy: refuse } });
+
+      const outcome = await handleSkillsDeployCallback(
+        transport,
+        { pendingId, action },
+        "someone-else",
+        "chat-1",
+      );
+
+      expect(outcome).toMatchObject({
+        toast: "Access denied — only the owner can.",
+        clearKeyboard: false,
+      });
+    },
+  );
+
   it("identity_rejected from Transport surfaces an unauthorized message", async () => {
     const approve = vi.fn().mockResolvedValue(err({ code: "identity_rejected" as const }));
     const transport = transportWith({
@@ -369,6 +391,7 @@ describe("handleMcpToolTap", () => {
       true,
     ],
     [{ code: "identity_rejected" }, /not authorized/, false],
+    [{ code: "access_denied", reason: "only the owner can" }, /only the owner can/, false],
   ] as const)("after %o answers %s, clearing the button: %s", async (error, text, clears) => {
     const approveTool = vi.fn().mockResolvedValue(err(error));
     const outcome = await handleMcpToolTap(transportWith({ mcp: { approveTool } }), tap, "tg-1");

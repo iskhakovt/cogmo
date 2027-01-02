@@ -189,11 +189,10 @@ Today an edit is a `delegate_coding` task on the skills repo that Cogmo register
 
 ## Waiting on people
 
-The built rules stay: a tap is a Postgres transition and then a wake, only the owner's counts, and only from a chat that tells its senders apart ([skill-drafts.md → Scope](skill-drafts.md#scope)). The steps add:
+The built rules stay: a tap is a Postgres transition and then a wake, only the owner's counts (the draft's on its spec and stuck cards, the installation's on a deploy's Approve and Deny), and only from a chat that tells its senders apart ([skill-drafts.md → Scope](skill-drafts.md#scope)). The steps add:
 
 - **A card carries no Approve when it can't show every permission**: `complete: false`, naming `cogmo skills drafts show <id>`, which prints it whole. `show` also prints the `park_seq`, and `approve` and `retry` take it (`--park <n>`) and are refused once it has moved, so the owner approves the text they read. Today such a spec is refused instead.
 - **The approval card** also shows each example with the output the [sample call](#verify-stage) produced, and what changed against the live version.
-- **The owner check covers a deploy's Approve and Deny too.** Today any identity the channel resolves may tap them (`todo.md`).
 - **Card posts back off**: 2 minutes, 10 minutes, then hourly, claimed on the row before each post. `[residual]` A crash between a post and its stamp posts twice; both cards carry the same `park_seq`, and one tap wins.
 
 <a id="status-message"></a>**One status message per draft.** In each private chat with an active session, one message is edited in place, so it does not notify: the skill, the round and attempt, the stage, when it last changed, and what it waits for (the owner, a slot and the task that holds it, a retry, a limit's reset, the index). No model text reaches it. `skill_draft_status_messages` holds a row per chat and not per session, since `/new` replaces the session. The workflow never awaits an edit while the draft is open, and a failed one is tried again at 2 minutes, 10 minutes, then hourly, and never parks the draft.

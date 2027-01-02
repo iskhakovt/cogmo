@@ -37,6 +37,7 @@ function keepsSkillsKeyboard(error: TransportError): boolean {
     .with(
       {
         code: P.union(
+          "access_denied",
           "identity_rejected",
           "skill_deploy_register_failed",
           "skill_rollback_failed",
@@ -170,7 +171,7 @@ export async function handleMcpToolTap(
     (error) => ({
       toast: errorMessage(error),
       clearKeyboard: match(error)
-        .with({ code: P.union("identity_rejected", "mcp_disabled") }, () => false)
+        .with({ code: P.union("access_denied", "identity_rejected", "mcp_disabled") }, () => false)
         .otherwise(() => true),
     }),
   );

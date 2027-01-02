@@ -418,6 +418,8 @@ They are checked in under `packages/skills-runtime/toolchain/`, derived files wi
 
 ## Notifications and undo
 
+Only the installation's owner may use the buttons ([identity.md](transport/identity.md#allowlist-enforcement-confirmed)).
+
 `announceDeployOutcome` serves `register_skill` and the coding-task auto-register. It emits `skills/deploy/outcome` for a live or pending deploy, and nothing for a `no_op`, an `auto` deploy or a rejection.
 
 `skill-deploy-outcome` reads the deploy and posts to every active session of the requester's conversation, in one attempt. **The row's status decides the message**, so a pending deploy approved in between posts as live and a denied one posts nothing. A live deploy posts only while it is the skill's current one, since its Disable button would act on the skill as it now is. The skill's name and facts stay out of Temporal's history.

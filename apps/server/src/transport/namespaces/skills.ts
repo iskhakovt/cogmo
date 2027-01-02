@@ -11,7 +11,7 @@ import type { SkillDraftStore } from "../../skills/store/drafts.js";
 import type { SkillRiskTier, SkillStore, SkillTier } from "../../skills/store/index.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { TransportError } from "../transport-error.js";
-import type { TransportContext } from "./context.js";
+import { resolveOwner, type TransportContext } from "./context.js";
 
 /**
  * One row of `skills.list` — the operator-facing projection. Carries the
@@ -34,6 +34,8 @@ export interface SkillListEntry {
 /**
  * Skills surface for the deploy message's keyboards (Approve, Deny, Disable,
  * Roll back) and the `/skills` commands.
+ * Whoever the channel admits may list the skills; everything that changes one
+ * is the installation's owner's alone, and `access_denied` to anyone else.
  * Mirrors the `coding` namespace shape: identity-checked, calls into the
  * existing `SkillRunner` RPCs, returns `Result` with skills-specific
  * error codes. Returns `skills_disabled` when the skills module isn't
@@ -134,6 +136,8 @@ export interface SkillsNamespace {
 
 export function createSkills(
   deps: TransportContext & {
+    /** The installation's owner. */
+    defaultUserId: string;
     skillRunner: SkillRunner | undefined;
     skillStore: SkillStore | undefined;
     draftStore: Pick<SkillDraftStore, "getDraftAwaiting"> | undefined;
@@ -146,7 +150,7 @@ export function createSkills(
     async approveDeploy(pendingId, tapperPlatformHandle, platformAddress, showsWhole) {
       if (!skillRunner || !skillStore) return err({ code: "skills_disabled" as const });
       const origin = await resolveSkillsActor(tapperPlatformHandle, platformAddress);
-      if (!origin) return err({ code: "identity_rejected" as const });
+      if (origin.isErr()) return err(origin.error);
 
       // Pre-read the row for a precise code without any git work. A
       // resolution landing between this read and the approve is caught by
@@ -162,7 +166,11 @@ export function createSkills(
       }
 
       const draftName = await draftAwaiting(pendingId);
-      const result = await skillRunner.approveDeploy({ pendingId, origin, showsWhole });
+      const result = await skillRunner.approveDeploy({
+        pendingId,
+        origin: origin.value,
+        showsWhole,
+      });
       if (result.status === "live") {
         if (draftName !== null) void relay.wake();
         return ok({
@@ -202,8 +210,8 @@ export function createSkills(
     },
     async denyDeploy(pendingId, tapperPlatformHandle, reason) {
       if (!skillRunner) return err({ code: "skills_disabled" as const });
-      const identityCheck = await checkSkillsTapper(tapperPlatformHandle);
-      if (identityCheck.isErr()) return err(identityCheck.error);
+      const owner = await runInTx((tx) => resolveOwner(deps, tx, tapperPlatformHandle));
+      if (owner.isErr()) return err(owner.error);
 
       const draftName = await draftAwaiting(pendingId);
       const denied = await skillRunner.denyDeploy({
@@ -229,7 +237,7 @@ export function createSkills(
     },
 
     async list(platformUserHandle) {
-      const identityCheck = await checkSkillsTapper(platformUserHandle);
+      const identityCheck = await checkSkillsReader(platformUserHandle);
       if (identityCheck.isErr()) return err(identityCheck.error);
       if (!skillRunner) return err({ code: "skills_disabled" as const });
       const rows = await skillRunner.listAll();
@@ -246,15 +254,15 @@ export function createSkills(
     },
 
     async mirrorStatus(platformUserHandle) {
-      const identityCheck = await checkSkillsTapper(platformUserHandle);
+      const identityCheck = await checkSkillsReader(platformUserHandle);
       if (identityCheck.isErr()) return err(identityCheck.error);
       if (!skillRunner) return err({ code: "skills_disabled" as const });
       return ok(await skillRunner.mirrorStatus());
     },
 
     async disable(platformUserHandle, name) {
-      const identityCheck = await checkSkillsTapper(platformUserHandle);
-      if (identityCheck.isErr()) return err(identityCheck.error);
+      const owner = await runInTx((tx) => resolveOwner(deps, tx, platformUserHandle));
+      if (owner.isErr()) return err(owner.error);
       if (!skillRunner) return err({ code: "skills_disabled" as const });
       const result = await skillRunner.deregister({ name });
       return match(result)
@@ -267,8 +275,8 @@ export function createSkills(
     },
 
     async disableById(skillId, tapperPlatformHandle) {
-      const identityCheck = await checkSkillsTapper(tapperPlatformHandle);
-      if (identityCheck.isErr()) return err(identityCheck.error);
+      const owner = await runInTx((tx) => resolveOwner(deps, tx, tapperPlatformHandle));
+      if (owner.isErr()) return err(owner.error);
       if (!skillRunner || !skillStore) return err({ code: "skills_disabled" as const });
       const skill = await runInTx((tx) => skillStore.getSkillById(tx, skillId));
       if (!skill) return err({ code: "skill_id_not_found" as const, skillId });
@@ -285,8 +293,8 @@ export function createSkills(
     async rollbackDeploy(deployId, tapperPlatformHandle, platformAddress) {
       if (!skillRunner) return err({ code: "skills_disabled" as const });
       const origin = await resolveSkillsActor(tapperPlatformHandle, platformAddress);
-      if (!origin) return err({ code: "identity_rejected" as const });
-      const result = await skillRunner.rollbackDeploy({ deployId, origin });
+      if (origin.isErr()) return err(origin.error);
+      const result = await skillRunner.rollbackDeploy({ deployId, origin: origin.value });
       return result.mapErr((e) =>
         match(e)
           .returnType<TransportError>()
@@ -311,9 +319,9 @@ export function createSkills(
 
     async enable(platformUserHandle, name, platformAddress) {
       const origin = await resolveSkillsActor(platformUserHandle, platformAddress);
-      if (!origin) return err({ code: "identity_rejected" as const });
+      if (origin.isErr()) return err(origin.error);
       if (!skillRunner) return err({ code: "skills_disabled" as const });
-      const result = await skillRunner.enable({ name, origin });
+      const result = await skillRunner.enable({ name, origin: origin.value });
       return match(result)
         .returnType<
           Result<{ name: string; alreadyEnabled: boolean; schedule?: string }, TransportError>
@@ -347,40 +355,29 @@ export function createSkills(
   /**
    * The origin of a skills action a user takes in a chat (an approval, a
    * rollback, an enable): their identity row, and the conversation the chat's active
-   * session points at. Undefined when the handle is not a known user.
+   * session points at. Only the installation's owner may.
    */
   async function resolveSkillsActor(
     platformUserHandle: string,
     platformAddress: string,
-  ): Promise<Extract<SkillDeployOrigin, { kind: "user" }> | undefined> {
+  ): Promise<Result<Extract<SkillDeployOrigin, { kind: "user" }>, TransportError>> {
     return runInTx(async (tx) => {
-      const actor = await transportStore.resolveIdentity(tx, channelId, platformUserHandle);
-      if (!actor) return undefined;
+      const owner = await resolveOwner(deps, tx, platformUserHandle);
+      if (owner.isErr()) return err(owner.error);
       const session = await transportStore.resolveSession(tx, channelId, platformAddress);
       const conv = session
         ? await agentStore.getConversation(tx, session.conversationId)
         : undefined;
-      return {
+      return ok({
         kind: "user" as const,
-        actor,
+        actor: owner.value,
         conversation: conv ? { userId: conv.userId, profileId: conv.profileId } : null,
-      };
+      });
     });
   }
 
-  /**
-   * Identity check for the rest of the skills admin surface (deny, list,
-   * disable, disableById). Skills are deployment-wide, so the check is "is the tapper a
-   * known user of this channel". `resolveUser` returns
-   * non-null iff the platform handle is allowlisted; that's the same gate
-   * the inbound message path already enforces.
-   *
-   * Caveat (same as checkTaskOwnership): single-user wildcard mode resolves
-   * any handle to the same userId, so this degenerates to "channel is
-   * known". Acceptable at personal scale; multi-user deployments get the
-   * stricter handle→userId mapping for free.
-   */
-  async function checkSkillsTapper(
+  /** Whether the channel admits the caller, which is all that reading the skills asks. */
+  async function checkSkillsReader(
     tapperPlatformHandle: string,
   ): Promise<Result<void, TransportError>> {
     const tapper = await runInTx((tx) =>
