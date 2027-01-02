@@ -60,7 +60,7 @@ A conversation's page lists the questions waiting in it, above the composer: eac
 What belongs to the whole installation is listed on the Agent page instead, above its tables, to the [installation's owner](transport/identity.md#allowlist-enforcement-confirmed) alone; `questions.waiting` reads it when no conversation is named, and the page answers nothing it doesn't list:
 
 - **Every skill deploy that waits for approval** (`waitingDeploys`), a skill draft's included, as its message in a chat asks. One whose version can't be read says so and can only be denied. Disable and Roll back stay under a live deploy's message in a chat. An approval here names no conversation, so a schedule it puts live runs with the default profile.
-- **Every MCP tool that changed since it was approved** ([mcp.md](integrations/mcp.md#schema-pins)), with its change whole.
+- **Every MCP tool that changed since it was approved** ([mcp.md](integrations/mcp.md#schema-pins)), with its change whole. One that changed back to what was approved has nothing to show; `/mcp approve` takes it.
 
 After an answer the page reads its tables of MCP servers and skills again.
 

@@ -39,6 +39,9 @@ export function Questions({
       if (mine <= shown.current) return;
       shown.current = mine;
       setWaiting(questions);
+      // One no longer listed was settled; listed again, it is asked anew.
+      const listed = new Set(questions.map(keyOf));
+      setAnswered((before) => new Set([...before].filter((key) => listed.has(key))));
     } catch {
       // The list stays as it is; the next read tries again.
     }

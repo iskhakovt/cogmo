@@ -5,7 +5,7 @@ import type { AnsweredFrom, Question } from "../agent/question.js";
 import { uniqueViolationAs } from "../agent/store/errors.js";
 import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import type { ToolSpec } from "../agent/tools.js";
-import type { Transactor } from "../db/index.js";
+import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
@@ -329,7 +329,7 @@ export class McpRegistryImpl implements McpRegistry {
         // A transaction of its own, whose retry still approves the definition read above.
         .with({ kind: "none" }, () =>
           this.#runInTx((tx) =>
-            this.#store.approveTool(tx, { pinId: pin.id, revision: pin.schemaHash }),
+            this.#approveShown(tx, { pinId: pin.id, revision: pin.schemaHash }),
           ),
         )
         .with({ kind: "changed" }, async (changed) => changed)
@@ -359,17 +359,28 @@ export class McpRegistryImpl implements McpRegistry {
   ): Promise<ToolApproval | TooLongChange | { kind: "not_waiting"; toolName: string }> {
     return this.#runInTx(async (tx) => {
       const found = await this.#store.getToolPinById(tx, params.pinId);
-      if (found?.pin.schemaHash.startsWith(params.revision)) {
+      if (answeredFrom === "page" && found?.pin.schemaHash.startsWith(params.revision)) {
         const { serverName, pin } = found;
-        const { kind } = toolChange(serverName, pin);
-        if (kind === "too_long") return { kind, serverName, toolName: pin.toolName };
-        const waits = kind === "changed" && pin.approvalStatus === "pending";
-        if (answeredFrom === "page" && !waits) {
-          return { kind: "not_waiting", toolName: pin.toolName };
-        }
+        const waits =
+          pin.approvalStatus === "pending" && toolChange(serverName, pin).kind !== "none";
+        if (!waits) return { kind: "not_waiting", toolName: pin.toolName };
       }
-      return this.#store.approveTool(tx, params);
+      return this.#approveShown(tx, params);
     });
+  }
+
+  /** Approve that definition, unless its change is longer than a question shows. */
+  async #approveShown(
+    tx: Transaction,
+    params: { pinId: string; revision: string },
+  ): Promise<ToolApproval | TooLongChange> {
+    const found = await this.#store.getToolPinById(tx, params.pinId);
+    if (found?.pin.schemaHash.startsWith(params.revision)) {
+      const { serverName, pin } = found;
+      const { kind } = toolChange(serverName, pin);
+      if (kind === "too_long") return { kind, serverName, toolName: pin.toolName };
+    }
+    return this.#store.approveTool(tx, params);
   }
 
   async rejectTool(serverId: string, toolName: string): Promise<boolean> {

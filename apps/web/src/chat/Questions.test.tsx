@@ -98,6 +98,22 @@ describe("Questions", () => {
     await expect.element(button("❌ Cancel")).toBeEnabled();
   });
 
+  it("asks again when an answered question was gone and is listed anew", async () => {
+    answer.mockImplementation(async () => {
+      waiting.mockResolvedValue([]);
+      return { toast: "Approved", question: { kind: "follow", text: "Approved." } };
+    });
+    const { rerender } = await render(<Questions conversationId="c-1" changes={0} />);
+    await button("✅ Approve").click();
+    await expect.element(button("✅ Approve")).not.toBeInTheDocument();
+    await expect.poll(() => waiting.mock.calls.length).toBe(2);
+
+    waiting.mockResolvedValue([PLAN]);
+    await rerender(<Questions conversationId="c-1" changes={1} />);
+
+    await expect.element(button("✅ Approve")).toBeVisible();
+  });
+
   it("shows a read that comes back after the next one was sent", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {

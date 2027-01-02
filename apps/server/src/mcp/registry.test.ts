@@ -982,39 +982,60 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await reg.stop();
   });
 
-  it("doesn't approve, on a retry, a definition that arrived after it read the tool", async () => {
-    const { reg: first, server } = await approved();
-    const NEW: McpToolDescriptor = { ...ECHO, name: "new" };
-    const list = (description: string) =>
-      tx((trx) =>
-        store.syncServerApproval(trx, {
-          serverId: server.id,
-          snapshots: [snapshotOf({ ...NEW, description })],
-        }),
-      );
-    await list("As first listed");
-    const conflict = new Error("could not serialize access");
-    const approving = vi.spyOn(store, "approveTool").mockRejectedValueOnce(conflict);
-    const retrying: Transactor = async (cb) => {
-      try {
-        return await tx(cb);
-      } catch (error) {
-        if (error !== conflict) throw error;
-        await list("As listed since");
-        return tx(cb);
-      }
-    };
+  describe("when the approval of a tool it read is retried", () => {
+    /** What the command answers about a tool first listed as "A" when `meanwhile` precedes its retry. */
+    async function retriedAfter(
+      meanwhile: (on: {
+        list: (description: string) => Promise<void>;
+        approve: () => Promise<void>;
+      }) => Promise<void>,
+    ) {
+      const { reg: first, server } = await approved();
+      const list = (description: string) =>
+        tx((trx) =>
+          store.syncServerApproval(trx, {
+            serverId: server.id,
+            snapshots: [snapshotOf({ ...ECHO, name: "new", description })],
+          }),
+        );
+      await list("A");
+      const conflict = new Error("could not serialize access");
+      const approving = vi.spyOn(store, "approveTool").mockRejectedValueOnce(conflict);
+      const retrying: Transactor = async (cb) => {
+        try {
+          return await tx(cb);
+        } catch (error) {
+          if (error !== conflict) throw error;
+          await meanwhile({ list, approve: () => approve(server.id, "new") });
+          return tx(cb);
+        }
+      };
+      const reg = makeRegistry(makeRunner({}), 25, 10, retrying);
+      const answer = await reg.approveToolOrAsk(server.id, "new");
+      approving.mockRestore();
+      await first.stop();
+      const pin = await tx((trx) => store.getToolPin(trx, server.id, "new"));
+      return { answer, status: pin?.approvalStatus };
+    }
 
-    const answer = await makeRegistry(makeRunner({}), 25, 10, retrying).approveToolOrAsk(
-      server.id,
-      "new",
-    );
-    approving.mockRestore();
+    it("doesn't approve a definition that arrived since", async () => {
+      expect(await retriedAfter(({ list }) => list("B"))).toEqual({
+        answer: { kind: "stale", toolName: "new" },
+        status: "pending",
+      });
+    });
 
-    expect(answer).toEqual({ kind: "stale", toolName: "new" });
-    const pin = await tx((trx) => store.getToolPin(trx, server.id, "new"));
-    expect(pin?.approvalStatus).toBe("pending");
-    await first.stop();
+    it("doesn't approve it once it differs from an approved one by more than a question shows", async () => {
+      const result = await retriedAfter(async ({ list, approve }) => {
+        await list("x".repeat(21_000));
+        await approve();
+        await list("A");
+      });
+      expect(result).toEqual({
+        answer: { kind: "too_long", serverName: "github", toolName: "new" },
+        status: "pending",
+      });
+    });
   });
 
   it("doesn't approve a definition other than the one shown", async () => {
