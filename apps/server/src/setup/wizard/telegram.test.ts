@@ -105,6 +105,21 @@ describe("stepConfigureTelegram", () => {
     expect(deps.secretsStore.putSecret).not.toHaveBeenCalled();
   });
 
+  it("stores nothing when a first channel's allowlist prompt is cancelled", async () => {
+    const deps = buildWizardDeps();
+    deps.transportStore.getChannelByType.mockResolvedValue(undefined);
+    vi.mocked(p.confirm).mockResolvedValueOnce(true);
+    vi.mocked(p.password).mockResolvedValueOnce("123:ABC");
+    validateTelegramTokenSpy.mockResolvedValueOnce({ valid: true, meta: { botUsername: "x" } });
+    vi.mocked(p.text).mockResolvedValueOnce("cancelled");
+    vi.mocked(p.isCancel).mockImplementation((value) => value === "cancelled");
+
+    await expect(stepConfigureTelegram(deps, "u-1")).rejects.toBeInstanceOf(WizardCancelled);
+
+    expect(deps.secretsStore.putSecret).not.toHaveBeenCalled();
+    expect(deps.transportStore.createChannel).not.toHaveBeenCalled();
+  });
+
   it("replaces an existing channel when 'replace' is selected, then prompts for new token", async () => {
     const deps = buildWizardDeps();
     deps.transportStore.getChannelByType.mockResolvedValue({
