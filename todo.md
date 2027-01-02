@@ -130,7 +130,7 @@
 
 Steps by letter, one PR at a time. Q's commands are the operator facade's slices, below.
 
-- [ ] `p2` J `[confirmed]`, what is left: a changed MCP tool isn't shown in the browser. Nor are a skill draft's cards, which belong to a private Telegram chat, and a pipeline's Activate button, since no row says which conversation asked.
+- [ ] `p2` J `[confirmed]`, what is left: a skill draft's cards, which belong to a private Telegram chat, and a pipeline's Activate button, since no row says which conversation asked, aren't shown in the browser.
 - [ ] `p2` K and O to Q `[proposed]`, after the owner's next look.
 
 ### Operator facade (design/operator-facade.md)

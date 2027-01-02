@@ -85,7 +85,7 @@ export function Questions({
             className="rounded-lg border border-line bg-surface px-3.5 py-2.5 text-ink"
           >
             <p className="whitespace-pre-wrap break-words leading-relaxed">{question.text}</p>
-            <div className="mt-2.5 flex flex-wrap gap-2">
+            <div className="mt-2.5 flex flex-wrap gap-2 empty:hidden">
               {question.buttons.map(({ label, code }) => (
                 <button
                   key={code}
@@ -108,9 +108,9 @@ export function Questions({
   );
 }
 
-/** A question's codes name what is asked, and no other question has them. */
-function keyOf({ buttons }: Question): string {
-  return buttons.map(({ code }) => code).join();
+/** A question's codes name what is asked, and no other question has them. One only the CLI answers has none. */
+function keyOf({ text, buttons }: Question): string {
+  return buttons.length === 0 ? text : buttons.map(({ code }) => code).join();
 }
 
 /** What the answer did, in the words a chat shows in the question's place. */

@@ -13,7 +13,7 @@ const FROM: AnswerSource = { identityId: "identity-1", conversationId: null };
 function setup() {
   const mcpRegistry = mock<Pick<McpRegistry, "approveTool">>();
   const answer = expectDefined(
-    toolQuestions({ ownerUserId: "u-owner", mcpRegistry }).get("mcp"),
+    toolQuestions({ ownerUserId: "u-owner", mcpRegistry, answeredFrom: "page" }).get("mcp"),
     "the answerer",
   );
   return { mcpRegistry, answer };
@@ -22,6 +22,7 @@ function setup() {
 it.each([
   [{ kind: "approved", toolName: "create_pr" }, /^Tool "create_pr" approved\.$/],
   [{ kind: "stale", toolName: "create_pr" }, /changed again/],
+  [{ kind: "not_waiting", toolName: "create_pr" }, /no longer waits/],
   [{ kind: "not_found" }, /removed/],
   [
     { kind: "too_long", serverName: "github", toolName: "create_pr" },
@@ -36,10 +37,10 @@ it.each([
     toast: said,
     question: { kind: "follow", text: said },
   });
-  expect(mcpRegistry.approveTool).toHaveBeenCalledExactlyOnceWith({
-    pinId: PIN,
-    revision: "ab".repeat(20),
-  });
+  expect(mcpRegistry.approveTool).toHaveBeenCalledExactlyOnceWith(
+    { pinId: PIN, revision: "ab".repeat(20) },
+    "page",
+  );
 });
 
 it("leaves the tool to the installation's owner, and the button with it", async () => {

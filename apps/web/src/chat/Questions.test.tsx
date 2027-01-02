@@ -51,6 +51,15 @@ describe("Questions", () => {
     expect(container.querySelector("article p")?.textContent).toBe(PLAN.text);
   });
 
+  it("shows each question that is decided elsewhere, with nothing to press", async () => {
+    const elsewhere = (tool: string) => ({ text: `Run this for ${tool}`, buttons: [] });
+    waiting.mockResolvedValue([elsewhere("a"), elsewhere("b")]);
+    const { container } = await render(<Questions conversationId={null} changes={0} />);
+    await expect.element(page.getByText("Run this for b")).toBeVisible();
+    expect(container.querySelectorAll("article")).toHaveLength(2);
+    expect(container.querySelector("button")).toBeNull();
+  });
+
   it("sends the pressed button's code, says what it did and drops the answered question", async () => {
     answer.mockImplementation(async () => {
       waiting.mockResolvedValue([]);

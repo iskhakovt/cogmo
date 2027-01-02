@@ -59,6 +59,9 @@ export interface McpStore {
    */
   listServerStatuses(tx: Transaction): Promise<readonly McpServerStatus[]>;
 
+  /** The tools that changed since they were approved and wait for it again, by server and name. */
+  listChangedTools(tx: Transaction): Promise<readonly { serverName: string; pin: McpToolPin }[]>;
+
   /**
    * The approved pins of every enabled, approved server, each with its server,
    * ordered by server name, then tool name. Hot path: called from resolveTools.
@@ -159,6 +162,12 @@ export interface McpStore {
 
 // --- Implementation ---
 
+/** A tool whose definition changed after it was approved, and that nobody has decided on since. */
+const AWAITS_REAPPROVAL = and(
+  eq(mcpServerTools.approvalStatus, "pending"),
+  isNotNull(mcpServerTools.approvedSnapshot),
+);
+
 export class DrizzleMcpStore implements McpStore {
   async addServer(tx: Transaction, spec: McpServerSpec): Promise<McpServer> {
     assertValidServerName(spec.name);
@@ -209,12 +218,7 @@ export class DrizzleMcpStore implements McpStore {
     const changed = await tx
       .select({ serverId: mcpServerTools.serverId, toolName: mcpServerTools.toolName })
       .from(mcpServerTools)
-      .where(
-        and(
-          eq(mcpServerTools.approvalStatus, "pending"),
-          isNotNull(mcpServerTools.approvedSnapshot),
-        ),
-      )
+      .where(AWAITS_REAPPROVAL)
       .orderBy(mcpServerTools.toolName);
     const changedByServer = R.groupBy(changed, (c) => c.serverId);
     return rows.map((r) => ({
@@ -223,6 +227,18 @@ export class DrizzleMcpStore implements McpStore {
       approvedToolCount: Number(r.approvedToolCount),
       changedTools: (changedByServer[r.server.id] ?? []).map((c) => c.toolName),
     }));
+  }
+
+  async listChangedTools(
+    tx: Transaction,
+  ): Promise<readonly { serverName: string; pin: McpToolPin }[]> {
+    const rows = await tx
+      .select({ serverName: mcpServers.name, pin: mcpServerTools })
+      .from(mcpServerTools)
+      .innerJoin(mcpServers, eq(mcpServers.id, mcpServerTools.serverId))
+      .where(AWAITS_REAPPROVAL)
+      .orderBy(mcpServers.name, mcpServerTools.toolName);
+    return rows.map(({ serverName, pin }) => ({ serverName, pin: rowToToolPin(pin) }));
   }
 
   async listApprovedToolPins(tx: Transaction): Promise<readonly ApprovedToolPin[]> {
