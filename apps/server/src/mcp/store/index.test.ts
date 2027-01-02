@@ -292,7 +292,7 @@ describe("DrizzleMcpStore", () => {
     });
   });
 
-  describe("approveTool / rejectTool / recordToolChanges / deleteToolPin", () => {
+  describe("approveTool / rejectTool / recordToolChanges", () => {
     const OLD = { description: "old", inputSchema: {} };
     const NEW = { description: "new", inputSchema: {} };
 

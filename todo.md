@@ -396,7 +396,6 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 - [ ] `p3` One name for the `fetch` function shape. `(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>` is written out across `src/`, named only by `FetchLike` in `src/voice/resolver.ts`, while other files say `typeof fetch` (`src/voice/elevenlabs.ts` does both). Export one from `src/util/`.
 - [ ] `p3` Move the git, GitHub identity and SSH-key utilities out of `secrets/` into the coding domain, keeping encryption, blobs, env files and the store there. (deep review A2)
 - [ ] `p3` Move the skills register, approve and rollback use cases out of the skills store, and the provider domain rules (adapter mapping, base-URL rule, cache dialect, extra body) out of the CLI and setup into use cases. (deep review A6)
-- [ ] `p3` Break the value cycle between `skills/worker-container/host.ts` and `worker.ts`. (deep review A7)
 - [ ] `p3` Split `transport/store/index.ts` and `skills/store/index.ts`, each several modules in one file. (deep review A8)
 - [ ] `p3` Decide the LLM layer's error channel: a sealed failure union returned as a value, or the exception recorded in `.agents/rules/code-style.md`, so `instanceof` dispatch and Results unwrapped into throws stop being relitigated. (deep review A9)
 - [ ] `p3` Delete what nothing consumes: `MemoryProvider.retain` and `Service.memory.retain`, and `updateChannelCredentials` (`src/transport/store/index.ts`). (deep review L1)
