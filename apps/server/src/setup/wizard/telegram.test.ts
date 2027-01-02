@@ -108,6 +108,7 @@ describe("stepConfigureTelegram", () => {
   it("stores nothing when a first channel's allowlist prompt is cancelled", async () => {
     const deps = buildWizardDeps();
     deps.transportStore.getChannelByType.mockResolvedValue(undefined);
+    deps.transportStore.createChannel.mockResolvedValue({ id: "ch-new" });
     vi.mocked(p.confirm).mockResolvedValueOnce(true);
     vi.mocked(p.password).mockResolvedValueOnce("123:ABC");
     validateTelegramTokenSpy.mockResolvedValueOnce({ valid: true, meta: { botUsername: "x" } });
@@ -284,7 +285,7 @@ describe("stepConfigureTelegram over an existing channel (real stores)", () => {
     // The second identity breaks the unique index on a channel's handles.
     vi.mocked(p.text).mockResolvedValueOnce("42,42");
 
-    await expect(reconfigure()).rejects.toThrow();
+    await expect(reconfigure()).rejects.toMatchObject({ cause: { code: "23505" } });
 
     expect(await stored()).toEqual(before);
   });
@@ -300,7 +301,7 @@ describe("stepConfigureTelegram over an existing channel (real stores)", () => {
     validateTelegramTokenSpy.mockResolvedValueOnce({ valid: true, meta: { botUsername: "new" } });
     vi.mocked(p.text).mockResolvedValueOnce("222");
 
-    await expect(reconfigure()).rejects.toThrow();
+    await expect(reconfigure()).rejects.toMatchObject({ cause: { code: "23503" } });
 
     expect(await stored()).toEqual(before);
   });
