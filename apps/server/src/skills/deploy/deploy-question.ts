@@ -2,19 +2,21 @@ import { match } from "ts-pattern";
 import {
   type AnswerSource,
   ownerOnly,
-  type Question,
   type QuestionAnswerers,
   type QuestionOutcome,
 } from "../../agent/question.js";
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { SkillRunner } from "../runner.js";
 import type { SkillDraftStore } from "../store/drafts.js";
 import type { SkillStore } from "../store/index.js";
 import { NON_FAST_FORWARD_AT_APPROVE } from "./approve.js";
 import { deployQuestion, shortSha } from "./deploy-card.js";
 import { parseDeployCode } from "./deploy-code.js";
+import type { DeployOutcome } from "./load-deploy-outcome.js";
 import type { SkillDeployOrigin } from "./origin.js";
 import type { RolledBack } from "./rollback-deploy.js";
 
@@ -33,8 +35,11 @@ export interface DeployQuestionDeps {
   relay: Pick<OwedEventRelay, "wake">;
 }
 
-/** The most a message with a `skill:` button held of a deploy. */
-const CUT_ABOVE = 4096;
+/**
+ * A deploy written longer than this may have been cut above a `skill:` button:
+ * one Telegram message, less room for the longer wording of 3.1.0 and before.
+ */
+const CUT_ABOVE = 3_500;
 
 /** What the owner decides on a deploy's message: Approve, Deny, Disable or Roll back. */
 export function deployQuestions(deps: DeployQuestionDeps): QuestionAnswerers {
@@ -87,11 +92,8 @@ async function approve(
   if (!deploy) return notFound(pendingId);
   if (deploy.status !== "pending_approval") return notPending(deploy.status);
 
-  const asked = whole ? null : await cutDeploy(deps, pendingId);
-  if (asked !== null) {
-    const text = "This deploy was cut short here, so it wasn't approved. It follows in full.";
-    return { toast: text, question: { kind: "ask", text, asked } };
-  }
+  const reasked = whole ? null : await askWhole(deps, pendingId);
+  if (reasked !== null) return reasked;
 
   const draftName = await draftAwaiting(deps, pendingId);
   const result = await deps.skillRunner.approveDeploy({ pendingId, origin });
@@ -118,15 +120,23 @@ async function approve(
   return stillOpen(`Approve failed: ${advice}`);
 }
 
-/** The pending deploy to ask about again, if it was too long for its message. */
-async function cutDeploy(
+/** Asks about a pending deploy again if its message may have been cut; null when it was whole. */
+async function askWhole(
   { skillRunner }: DeployQuestionDeps,
   pendingId: string,
-): Promise<Question | null> {
-  const outcome = await skillRunner.loadDeployOutcome(pendingId);
+): Promise<QuestionOutcome | null> {
+  let outcome: DeployOutcome | null;
+  try {
+    outcome = await skillRunner.loadDeployOutcome(pendingId);
+  } catch (error) {
+    logger.warn({ err: loggableError(error), pendingId }, "a pending deploy's version didn't read");
+    return stillOpen("Approve failed: this version couldn't be read, so nothing was approved.");
+  }
   if (outcome?.status !== "pending_approval") return null;
-  const question = deployQuestion(outcome);
-  return question.text.length > CUT_ABOVE ? question : null;
+  const asked = deployQuestion(outcome);
+  if (asked.text.length <= CUT_ABOVE) return null;
+  const text = "This deploy may be cut short here, so it wasn't approved. It follows in full.";
+  return { toast: text, question: { kind: "ask", text, asked } };
 }
 
 async function deny(deps: DeployQuestionDeps, pendingId: string): Promise<QuestionOutcome> {
