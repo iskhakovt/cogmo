@@ -168,8 +168,8 @@ describe("allocateWorktree", () => {
   });
 
   it("produces a tree whose git operations work after relocation (container-mount proxy)", async () => {
-    // Renaming the tree simulates the container's view: same files,
-    // different absolute path. git status/commit must keep working.
+    // The container's view: the same files at another absolute path, and no
+    // parent repo for a gitfile or an alternate to point back at.
     const worktreePath = uniqueWorktreePath();
     const branch = uniqueBranch();
     await allocateWorktree({
@@ -183,22 +183,28 @@ describe("allocateWorktree", () => {
 
     const movedPath = `${worktreePath}-moved`;
     renameSync(worktreePath, movedPath);
-    writeFileSync(join(movedPath, "change.txt"), "edited in container\n");
-    await execFileP("git", ["-C", movedPath, "add", "-A"]);
-    await execFileP("git", [
-      "-C",
-      movedPath,
-      "-c",
-      "commit.gpgsign=false",
-      "-c",
-      "user.email=t@t",
-      "-c",
-      "user.name=t",
-      "commit",
-      "-m",
-      "in-container commit",
-    ]);
-    expect(await headOf(movedPath)).toBe(branch);
+    const hiddenRepoPath = `${repoPath}-hidden`;
+    renameSync(repoPath, hiddenRepoPath);
+    try {
+      writeFileSync(join(movedPath, "change.txt"), "edited in container\n");
+      await execFileP("git", ["-C", movedPath, "add", "-A"]);
+      await execFileP("git", [
+        "-C",
+        movedPath,
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-m",
+        "in-container commit",
+      ]);
+      expect(await headOf(movedPath)).toBe(branch);
+    } finally {
+      renameSync(hiddenRepoPath, repoPath);
+    }
     rmSync(movedPath, { recursive: true, force: true });
   });
 
