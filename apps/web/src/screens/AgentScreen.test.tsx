@@ -95,6 +95,9 @@ describe("AgentScreen", () => {
     vi.mocked(api.skills.list)
       .mockResolvedValueOnce([{ ...echo, disabled: true }])
       .mockResolvedValue([{ ...echo, disabled: false }]);
+    vi.mocked(api.mcp.listServers)
+      .mockResolvedValueOnce([makeServer()])
+      .mockResolvedValue([makeServer({ approvedToolCount: 4 })]);
     await render(<AgentScreen />);
 
     await expect.element(page.getByText(deploy.text)).toBeVisible();
@@ -106,6 +109,7 @@ describe("AgentScreen", () => {
       .element(page.getByRole("status"))
       .toHaveTextContent("✅ Approved: 'echo' is now live (abc1234).");
     await expect.element(page.getByText("enabled", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("4/5")).toBeVisible();
     expect(vi.mocked(api.questions.answer).mock.calls).toEqual([[{ code: "skill2:d-1:approve" }]]);
   });
 

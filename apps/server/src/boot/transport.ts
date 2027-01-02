@@ -93,6 +93,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     agentStore: core.agentStore,
     relay: wiring.owedRelay,
   };
+  const toolDeps = { ownerUserId: core.user.id, mcpRegistry: wiring.mcpRegistry };
   // What every channel's Transport and the web UI's share.
   const transportDeps = {
     defaultUserId: core.user.id,
@@ -118,7 +119,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
         relay: wiring.owedRelay,
       }),
       ...deployQuestions({ ...deployDeps, answeredFrom: "chat" }),
-      ...toolQuestions({ ownerUserId: core.user.id, mcpRegistry: wiring.mcpRegistry }),
+      ...toolQuestions({ ...toolDeps, answeredFrom: "chat" }),
       ...gateQuestions({ ...gateDeps, answeredFrom: "chat" }),
       ...activationQuestions({ runInTx: core.runInTx, store: core.pipelineStore }),
     ]),
@@ -168,11 +169,15 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
           waitingPlans({ codingStore: core.codingStore }),
           waitingGates({ runStore: core.pipelineRunStore }),
         ],
-        ownerQuestions: [() => waitingDeploys(deployDeps)],
+        ownerQuestions: [
+          () => waitingDeploys(deployDeps),
+          () => wiring.mcpRegistry.waitingToolChanges(),
+        ],
         questions: new Map([
           ...planQuestions({ ...planDeps, answeredFrom: "page" }),
           ...gateQuestions({ ...gateDeps, answeredFrom: "page" }),
           ...deployQuestions({ ...deployDeps, answeredFrom: "page" }),
+          ...toolQuestions({ ...toolDeps, answeredFrom: "page" }),
         ]),
       })
     : null;

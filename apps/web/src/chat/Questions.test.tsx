@@ -51,6 +51,15 @@ describe("Questions", () => {
     expect(container.querySelector("article p")?.textContent).toBe(PLAN.text);
   });
 
+  it("shows each question that is decided elsewhere, with nothing to press", async () => {
+    const elsewhere = (tool: string) => ({ text: `Run this for ${tool}`, buttons: [] });
+    waiting.mockResolvedValue([elsewhere("a"), elsewhere("b")]);
+    const { container } = await render(<Questions conversationId={null} changes={0} />);
+    await expect.element(page.getByText("Run this for b")).toBeVisible();
+    expect(container.querySelectorAll("article")).toHaveLength(2);
+    expect(container.querySelector("button")).toBeNull();
+  });
+
   it("sends the pressed button's code, says what it did and drops the answered question", async () => {
     answer.mockImplementation(async () => {
       waiting.mockResolvedValue([]);
@@ -87,6 +96,22 @@ describe("Questions", () => {
     await expect.element(page.getByText("Plan approved.")).toBeVisible();
     await expect.element(button("✅ Approve")).not.toBeInTheDocument();
     await expect.element(button("❌ Cancel")).toBeEnabled();
+  });
+
+  it("asks again when an answered question was gone and is listed anew", async () => {
+    answer.mockImplementation(async () => {
+      waiting.mockResolvedValue([]);
+      return { toast: "Approved", question: { kind: "follow", text: "Approved." } };
+    });
+    const { rerender } = await render(<Questions conversationId="c-1" changes={0} />);
+    await button("✅ Approve").click();
+    await expect.element(button("✅ Approve")).not.toBeInTheDocument();
+    await expect.poll(() => waiting.mock.calls.length).toBe(2);
+
+    waiting.mockResolvedValue([PLAN]);
+    await rerender(<Questions conversationId="c-1" changes={1} />);
+
+    await expect.element(button("✅ Approve")).toBeVisible();
   });
 
   it("shows a read that comes back after the next one was sent", async () => {

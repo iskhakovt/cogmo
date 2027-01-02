@@ -1,0 +1,1 @@
+**A changed MCP tool can be approved in the browser.** The Agent page lists each tool whose definition changed since the installation's owner approved it, with all that changed and a button for that version. A change too long to ask about names the command that shows it.

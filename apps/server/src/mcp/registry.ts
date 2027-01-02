@@ -1,11 +1,11 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { ToolProvider } from "../agent/live-tool-catalog.js";
-import type { Question } from "../agent/question.js";
+import type { AnsweredFrom, Question } from "../agent/question.js";
 import { uniqueViolationAs } from "../agent/store/errors.js";
 import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import type { ToolSpec } from "../agent/tools.js";
-import type { Transactor } from "../db/index.js";
+import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
@@ -29,7 +29,7 @@ import {
   type McpSessionEnded,
 } from "./errors.js";
 import { MCP_SERVER_NAME_CONSTRAINT, type McpStore, type ToolApproval } from "./store/index.js";
-import { toolChange } from "./tool-change.js";
+import { describeTooLongChange, toolChange } from "./tool-change.js";
 import { checkToolDefinition, type ToolApprovalsWithdrawn } from "./tool-definitions.js";
 
 export interface ResolveToolsParams {
@@ -81,10 +81,20 @@ export interface McpRegistry extends ToolProvider {
    */
   approveToolOrAsk(serverId: string, toolName: string): Promise<ToolApprovalOrQuestion>;
   /**
-   * Approve the definition whose hash starts with `revision`, and no other,
-   * unless its change is longer than a question shows.
+   * What the owner is asked about the tools that changed since they were
+   * approved. One whose change is too long to ask about says where to decide,
+   * and has no button.
    */
-  approveTool(params: { pinId: string; revision: string }): Promise<ToolApproval | TooLongChange>;
+  waitingToolChanges(): Promise<readonly Question[]>;
+  /**
+   * Approve the definition whose hash starts with `revision`, and no other,
+   * unless its change is longer than a question shows. From a `page`, only a
+   * tool `waitingToolChanges` asks about.
+   */
+  approveTool(
+    params: { pinId: string; revision: string },
+    answeredFrom: AnsweredFrom,
+  ): Promise<ToolApproval | TooLongChange | { kind: "not_waiting"; toolName: string }>;
   /** Returns `false` if the server has no such tool. */
   rejectTool(serverId: string, toolName: string): Promise<boolean>;
 }
@@ -317,26 +327,60 @@ export class McpRegistryImpl implements McpRegistry {
       match(toolChange(serverName, pin))
         .returnType<Promise<ToolApprovalOrQuestion>>()
         // A transaction of its own, whose retry still approves the definition read above.
-        .with({ kind: "none" }, () => this.approveTool({ pinId: pin.id, revision: pin.schemaHash }))
+        .with({ kind: "none" }, () =>
+          this.#runInTx((tx) =>
+            this.#approveShown(tx, { pinId: pin.id, revision: pin.schemaHash }),
+          ),
+        )
         .with({ kind: "changed" }, async (changed) => changed)
         .with({ kind: "too_long" }, async ({ kind }) => ({ kind, serverName, toolName }))
         .exhaustive()
     );
   }
 
-  async approveTool(params: {
-    pinId: string;
-    revision: string;
-  }): Promise<ToolApproval | TooLongChange> {
+  async waitingToolChanges(): Promise<readonly Question[]> {
+    const changed = await this.#runInTx((tx) => this.#store.listChangedTools(tx));
+    return changed.flatMap(({ serverName, pin }) =>
+      match(toolChange(serverName, pin))
+        .returnType<Question[]>()
+        // Changed, and changed back.
+        .with({ kind: "none" }, () => [])
+        .with({ kind: "changed" }, ({ question }) => [question])
+        .with({ kind: "too_long" }, () => [
+          { text: describeTooLongChange({ serverName, toolName: pin.toolName }), buttons: [] },
+        ])
+        .exhaustive(),
+    );
+  }
+
+  async approveTool(
+    params: { pinId: string; revision: string },
+    answeredFrom: AnsweredFrom,
+  ): Promise<ToolApproval | TooLongChange | { kind: "not_waiting"; toolName: string }> {
     return this.#runInTx(async (tx) => {
       const found = await this.#store.getToolPinById(tx, params.pinId);
-      if (found?.pin.schemaHash.startsWith(params.revision)) {
+      if (answeredFrom === "page" && found?.pin.schemaHash.startsWith(params.revision)) {
         const { serverName, pin } = found;
-        const { kind } = toolChange(serverName, pin);
-        if (kind === "too_long") return { kind, serverName, toolName: pin.toolName };
+        const waits =
+          pin.approvalStatus === "pending" && toolChange(serverName, pin).kind !== "none";
+        if (!waits) return { kind: "not_waiting", toolName: pin.toolName };
       }
-      return this.#store.approveTool(tx, params);
+      return this.#approveShown(tx, params);
     });
+  }
+
+  /** Approve that definition, unless its change is longer than a question shows. */
+  async #approveShown(
+    tx: Transaction,
+    params: { pinId: string; revision: string },
+  ): Promise<ToolApproval | TooLongChange> {
+    const found = await this.#store.getToolPinById(tx, params.pinId);
+    if (found?.pin.schemaHash.startsWith(params.revision)) {
+      const { serverName, pin } = found;
+      const { kind } = toolChange(serverName, pin);
+      if (kind === "too_long") return { kind, serverName, toolName: pin.toolName };
+    }
+    return this.#store.approveTool(tx, params);
   }
 
   async rejectTool(serverId: string, toolName: string): Promise<boolean> {

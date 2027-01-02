@@ -6,7 +6,7 @@ import type { Service } from "../agent/service.js";
 import type { Database, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
-import { expectDefined } from "../test/assertions.js";
+import { assertKind, expectDefined } from "../test/assertions.js";
 import { toolCallContext } from "../test/factories.js";
 import { approvePinnedTool } from "../test/mcp.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
@@ -778,7 +778,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await call("echo");
     const { id, schemaHash } = await pin("echo");
 
-    expect(await reg.approveTool({ pinId: id, revision: schemaHash })).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: schemaHash }, "chat")).toEqual({
       kind: "approved",
       toolName: "echo",
     });
@@ -828,7 +828,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [CHANGED, OTHER];
     await call("echo");
     const { id, schemaHash } = await pin("echo");
-    await reg.approveTool({ pinId: id, revision: schemaHash });
+    await reg.approveTool({ pinId: id, revision: schemaHash }, "chat");
 
     expect((await older()).isOk()).toBe(true);
     expect((await pin("echo")).approvalStatus).toBe("approved");
@@ -904,7 +904,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [{ ...ECHO, description: "Something else again" }, OTHER];
     await call("other");
 
-    expect(await reg.approveTool({ pinId: id, revision: shown })).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: shown }, "chat")).toEqual({
       kind: "stale",
       toolName: "echo",
     });
@@ -928,6 +928,45 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     await reg.stop();
   });
 
+  it("asks a page about every tool that waits, and lets it approve no other", async () => {
+    const { reg, server, listing, call, pin } = await approved();
+    listing.tools = [CHANGED, { ...OTHER, description: "x".repeat(21_000) }];
+    await call("echo");
+    const waits = await pin("echo");
+    const tap = { pinId: waits.id, revision: waits.schemaHash };
+    const change = toolChange("github", waits);
+    assertKind(change, "changed");
+
+    expect(await reg.waitingToolChanges()).toEqual([
+      change.question,
+      { text: expect.stringContaining("cogmo mcp approve github other"), buttons: [] },
+    ]);
+
+    await reg.rejectTool(server.id, "echo");
+    const notWaiting = { kind: "not_waiting", toolName: "echo" };
+    expect(await reg.approveTool(tap, "page")).toEqual(notWaiting);
+    expect((await pin("echo")).approvalStatus).toBe("rejected");
+
+    await tx((trx) => store.approveTool(trx, tap));
+    expect(await reg.approveTool(tap, "page")).toEqual(notWaiting);
+    expect(await reg.waitingToolChanges()).toHaveLength(1);
+    await reg.stop();
+  });
+
+  it("lets a page approve the version it asks about", async () => {
+    const { reg, listing, call, pin } = await approved();
+    listing.tools = [CHANGED, OTHER];
+    await call("echo");
+    const { id, schemaHash } = await pin("echo");
+
+    expect(await reg.approveTool({ pinId: id, revision: schemaHash }, "page")).toEqual({
+      kind: "approved",
+      toolName: "echo",
+    });
+    expect(await reg.waitingToolChanges()).toEqual([]);
+    await reg.stop();
+  });
+
   it("neither asks about a change longer than a question shows, nor approves it", async () => {
     const { reg, server, listing, call, pin } = await approved();
     listing.tools = [{ ...ECHO, description: "x".repeat(21_000) }, OTHER];
@@ -936,46 +975,67 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     const tooLong = { kind: "too_long", serverName: "github", toolName: "echo" };
 
     expect(await reg.approveToolOrAsk(server.id, "echo")).toEqual(tooLong);
-    expect(await reg.approveTool({ pinId: before.id, revision: before.schemaHash })).toEqual(
-      tooLong,
-    );
+    expect(
+      await reg.approveTool({ pinId: before.id, revision: before.schemaHash }, "chat"),
+    ).toEqual(tooLong);
     expect(await pin("echo")).toEqual(before);
     await reg.stop();
   });
 
-  it("doesn't approve, on a retry, a definition that arrived after it read the tool", async () => {
-    const { reg: first, server } = await approved();
-    const NEW: McpToolDescriptor = { ...ECHO, name: "new" };
-    const list = (description: string) =>
-      tx((trx) =>
-        store.syncServerApproval(trx, {
-          serverId: server.id,
-          snapshots: [snapshotOf({ ...NEW, description })],
-        }),
-      );
-    await list("As first listed");
-    const conflict = new Error("could not serialize access");
-    const approving = vi.spyOn(store, "approveTool").mockRejectedValueOnce(conflict);
-    const retrying: Transactor = async (cb) => {
-      try {
-        return await tx(cb);
-      } catch (error) {
-        if (error !== conflict) throw error;
-        await list("As listed since");
-        return tx(cb);
-      }
-    };
+  describe("when the approval of a tool it read is retried", () => {
+    /** What the command answers about a tool first listed as "A" when `meanwhile` precedes its retry. */
+    async function retriedAfter(
+      meanwhile: (on: {
+        list: (description: string) => Promise<void>;
+        approve: () => Promise<void>;
+      }) => Promise<void>,
+    ) {
+      const { reg: first, server } = await approved();
+      const list = (description: string) =>
+        tx((trx) =>
+          store.syncServerApproval(trx, {
+            serverId: server.id,
+            snapshots: [snapshotOf({ ...ECHO, name: "new", description })],
+          }),
+        );
+      await list("A");
+      const conflict = new Error("could not serialize access");
+      const approving = vi.spyOn(store, "approveTool").mockRejectedValueOnce(conflict);
+      const retrying: Transactor = async (cb) => {
+        try {
+          return await tx(cb);
+        } catch (error) {
+          if (error !== conflict) throw error;
+          await meanwhile({ list, approve: () => approve(server.id, "new") });
+          return tx(cb);
+        }
+      };
+      const reg = makeRegistry(makeRunner({}), 25, 10, retrying);
+      const answer = await reg.approveToolOrAsk(server.id, "new");
+      approving.mockRestore();
+      await first.stop();
+      const pin = await tx((trx) => store.getToolPin(trx, server.id, "new"));
+      return { answer, status: pin?.approvalStatus };
+    }
 
-    const answer = await makeRegistry(makeRunner({}), 25, 10, retrying).approveToolOrAsk(
-      server.id,
-      "new",
-    );
-    approving.mockRestore();
+    it("doesn't approve a definition that arrived since", async () => {
+      expect(await retriedAfter(({ list }) => list("B"))).toEqual({
+        answer: { kind: "stale", toolName: "new" },
+        status: "pending",
+      });
+    });
 
-    expect(answer).toEqual({ kind: "stale", toolName: "new" });
-    const pin = await tx((trx) => store.getToolPin(trx, server.id, "new"));
-    expect(pin?.approvalStatus).toBe("pending");
-    await first.stop();
+    it("doesn't approve it once it differs from an approved one by more than a question shows", async () => {
+      const result = await retriedAfter(async ({ list, approve }) => {
+        await list("x".repeat(21_000));
+        await approve();
+        await list("A");
+      });
+      expect(result).toEqual({
+        answer: { kind: "too_long", serverName: "github", toolName: "new" },
+        status: "pending",
+      });
+    });
   });
 
   it("doesn't approve a definition other than the one shown", async () => {
@@ -984,7 +1044,7 @@ describe("McpRegistryImpl and a tool whose definition changed", () => {
     listing.tools = [CHANGED, OTHER];
     await call("echo");
 
-    expect(await reg.approveTool({ pinId: id, revision: shown })).toEqual({
+    expect(await reg.approveTool({ pinId: id, revision: shown }, "chat")).toEqual({
       kind: "stale",
       toolName: "echo",
     });

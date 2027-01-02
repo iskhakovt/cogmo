@@ -24,7 +24,7 @@ export function AgentScreen() {
       <Questions conversationId={null} changes={0} onAnswer={() => setAnswers((n) => n + 1)} />
       <ProfilesPanel />
       <ModelsPanel />
-      <McpPanel />
+      <McpPanel answers={answers} />
       <SkillsPanel answers={answers} />
     </Screen>
   );
@@ -101,8 +101,9 @@ const MCP_APPROVAL_TONE = {
   needs_reapproval: "bad",
 } as const;
 
-function McpPanel() {
-  const state = useResource(() => api.mcp.listServers(), []);
+/** `answers` counts those sent from this page; each may approve a tool, so the list is read again. */
+function McpPanel({ answers }: { answers: number }) {
+  const state = useResource(() => api.mcp.listServers(), [answers]);
   return (
     <PanelResource title="MCP servers" state={state}>
       {(servers) => (
@@ -145,7 +146,7 @@ function McpPanel() {
 
 const SKILL_RISK_TONE = { auto: "ok", notify: "warn", approve: "bad" } as const;
 
-/** `answers` counts those sent from this page; each may change a skill, so the list is read again. */
+/** `answers` as in `McpPanel`: each may change a skill. */
 function SkillsPanel({ answers }: { answers: number }) {
   const state = useResource(() => api.skills.list(), [answers]);
   return (
