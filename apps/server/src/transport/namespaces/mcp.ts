@@ -159,6 +159,7 @@ export function createMcp(
         .returnType<Result<Question | null, TransportError>>()
         .with({ kind: "approved" }, () => ok(null))
         .with({ kind: "changed" }, ({ question }) => ok(question))
+        .with({ kind: "stale" }, () => err({ code: "mcp_tool_changed", toolName }))
         .with({ kind: "not_found" }, () => err({ code: "mcp_tool_not_found", serverId, toolName }))
         .with({ kind: "too_long" }, ({ serverName }) =>
           err({ code: "mcp_tool_change_too_long", serverName, toolName }),
