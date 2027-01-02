@@ -155,7 +155,8 @@ async function resolveUnpromptedHold(
  * voice). Routes through the boundary-hold gate before falling back to the
  * normal `resolveSession` → `createConversation` → `emit` flow.
  *
- *   1. If a hold is already open for this address, append + return.
+ *   1. If a hold is already open for this address, append + return. One that
+ *      resolved before the append took nothing, so the inbound goes on.
  *   2. `resolveSession` — if active, emit normally.
  *   3. Else `boundary.peek` — if there's a substantive prior, fire the
  *      prompt + buffer the inbound and return.
@@ -177,8 +178,11 @@ async function doDispatch(
 
   const pending = await transport.boundary.findActive(addr);
   if (pending) {
-    await transport.boundary.append(pending.id, buffered);
-    return;
+    const held = match(await transport.boundary.append(pending.id, buffered))
+      .with({ kind: "appended" }, () => true)
+      .with({ kind: "not_found" }, () => false)
+      .exhaustive();
+    if (held) return;
   }
 
   let session = await transport.resolveSession(addr);

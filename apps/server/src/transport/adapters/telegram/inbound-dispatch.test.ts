@@ -143,7 +143,7 @@ describe("createInboundDispatch", () => {
         peek: vi.fn().mockResolvedValue(null),
         findActive: vi.fn().mockResolvedValue(null),
         start: vi.fn().mockResolvedValue({ boundaryId: "boundary-77" }),
-        append: vi.fn().mockResolvedValue(undefined),
+        append: vi.fn().mockResolvedValue({ kind: "appended" }),
         resolve: vi.fn().mockResolvedValue(
           ok({
             sessionId: "session-resolved",
@@ -286,7 +286,7 @@ describe("createInboundDispatch", () => {
             }
           : null,
       );
-      const appendMock = vi.fn().mockResolvedValue(undefined);
+      const appendMock = vi.fn().mockResolvedValue({ kind: "appended" });
       const { transport } = await createAdapterWithBoundary({
         peek: vi.fn().mockResolvedValue({
           conversationId: "conv-prior",

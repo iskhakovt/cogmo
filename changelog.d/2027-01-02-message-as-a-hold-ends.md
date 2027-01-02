@@ -1,0 +1,1 @@
+**A Telegram message sent just as "resume or start fresh?" is settled is kept.** One that arrives while the question is open waits behind it, as before. One that arrives as the question is answered or times out now goes to the conversation that was resumed or opened, after the messages that waited.
