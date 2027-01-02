@@ -264,7 +264,6 @@ One PR per slice; design/skills-authoring.md → Build steps has the order. The 
 
 ### Skills, voice & transport
 
-- [ ] `p2` Make `boundary.append` report a missing hold. The append updates no row when the hold resolved after `findActive`, so the inbound is lost; return the miss so the caller emits it as a normal inbound. (deep review 2026-10-27, M12)
 - [ ] `p2` Close the web UI's login and lifecycle gaps: an operator way to rotate or revoke the login token, a list of open sessions with a way to log out of all of them, and an event stream that returns to login on 401, 403 and 404 instead of reconnecting forever. (deep review 2026-10-27, M25)
 - [ ] `p2` Web chat shows nothing while a stored message waits for the publisher. The chat POST answers 202 once the inbound commits, so during a publisher outage the tab shows the turn running, with no error, until the relay publishes `inbound/arrived` ([design/transport/sessions.md](design/transport/sessions.md)). Not designed yet: decide the signal (the owed row's age over the event stream, or the `events:owed` check) and what the tab shows, then build it.
 - [ ] `p3` A `/sessions` button tapped during a boundary hold leaves the hold open: `handleResumeCallback` skips the pending check `/resume` makes, so the hold's timeout supersedes the resumed session with a fresh conversation. Resolve the hold as `resume-target` there too.

@@ -72,6 +72,9 @@ export interface SwapSessionOutcome {
   closedIds: ReadonlyArray<string>;
 }
 
+/** Result of `appendBoundaryBuffer`; `not_found` when the hold has resolved. */
+export type AppendBoundaryBufferOutcome = { kind: "appended" } | { kind: "not_found" };
+
 export type CloseActiveSessionOutcome = { kind: "closed"; sessionId: string } | { kind: "none" };
 
 /**
@@ -545,9 +548,14 @@ export interface TransportStore
    * appends on the same row don't race regardless of isolation level or
    * caller assumptions about per-chat mutexes. Safe under webhook
    * deployments and multi-process adapters that bypass the in-process
-   * dispatch mutex.
+   * dispatch mutex. `not_found` once the hold has resolved: nothing was
+   * buffered.
    */
-  appendBoundaryBuffer(tx: Transaction, id: string, entry: BufferedInboundEntry): Promise<void>;
+  appendBoundaryBuffer(
+    tx: Transaction,
+    id: string,
+    entry: BufferedInboundEntry,
+  ): Promise<AppendBoundaryBufferOutcome>;
 
   /** Delete a resolved boundary row. */
   deleteBoundaryPending(tx: Transaction, id: string): Promise<void>;
@@ -1582,18 +1590,18 @@ export class DrizzleTransportStore implements TransportStore {
     tx: Transaction,
     id: string,
     entry: BufferedInboundEntry,
-  ): Promise<void> {
+  ): Promise<AppendBoundaryBufferOutcome> {
     // Atomic JSONB-array concatenation: `existing || [entry]`. Postgres
     // resolves this on the server side — no select-then-update window,
-    // race-free regardless of isolation level. UPDATE on a missing id
-    // matches zero rows and is a no-op (matches the prior
-    // getBoundaryPendingById-then-skip behaviour).
-    await tx
+    // race-free regardless of isolation level.
+    const rows = await tx
       .update(boundaryPending)
       .set({
         bufferedInbounds: sql`${boundaryPending.bufferedInbounds} || ${JSON.stringify([entry])}::jsonb`,
       })
-      .where(eq(boundaryPending.id, id));
+      .where(eq(boundaryPending.id, id))
+      .returning({ id: boundaryPending.id });
+    return rows.length > 0 ? { kind: "appended" } : { kind: "not_found" };
   }
 
   async deleteBoundaryPending(tx: Transaction, id: string): Promise<void> {

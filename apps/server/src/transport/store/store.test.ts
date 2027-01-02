@@ -1911,12 +1911,13 @@ describe("DrizzleTransportStore", () => {
       expect(byAddr?.bufferedInbounds).toHaveLength(1);
       expect(byAddr?.bufferedInbounds[0]?.content).toBe("first");
 
-      await tx((trx) =>
+      const appended = await tx((trx) =>
         store.appendBoundaryBuffer(trx, created.id, {
           content: "second",
           platformTs: "2026-05-19T12:00:05.000Z",
         }),
       );
+      expect(appended).toEqual({ kind: "appended" });
 
       const afterAppend = await tx((trx) => store.getBoundaryPendingById(trx, created.id));
       expect(afterAppend?.bufferedInbounds).toHaveLength(2);
@@ -2076,14 +2077,14 @@ describe("DrizzleTransportStore", () => {
       expect(batch.map((row) => row.id)).toEqual([oldest.id, middle.id]);
     });
 
-    it("appendBoundaryBuffer is a no-op for a missing id", async () => {
-      await tx((trx) =>
+    it("appendBoundaryBuffer reports a missing id", async () => {
+      const outcome = await tx((trx) =>
         store.appendBoundaryBuffer(trx, "00000000-0000-7000-8000-000000000001", {
           content: "x",
           platformTs: "2026-05-19T12:00:00.000Z",
         }),
       );
-      // Reaching this point without throwing is the assertion.
+      expect(outcome).toEqual({ kind: "not_found" });
     });
   });
 

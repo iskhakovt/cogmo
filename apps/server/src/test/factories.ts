@@ -799,7 +799,7 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     createBoundaryPending: vi.fn().mockResolvedValue({ id: "boundary-1" }),
     getBoundaryPendingByAddress: vi.fn().mockResolvedValue(undefined),
     getBoundaryPendingById: vi.fn().mockResolvedValue(undefined),
-    appendBoundaryBuffer: vi.fn().mockResolvedValue(undefined),
+    appendBoundaryBuffer: vi.fn().mockResolvedValue({ kind: "appended" }),
     deleteBoundaryPending: vi.fn().mockResolvedValue(undefined),
     listExpiredBoundaryPending: vi.fn().mockResolvedValue([]),
     claimAttachmentDecode: vi.fn().mockResolvedValue({ kind: "claimed", attempt: 1 }),
@@ -858,7 +858,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       peek: vi.fn().mockResolvedValue(null),
       findActive: vi.fn().mockResolvedValue(null),
       start: vi.fn().mockResolvedValue({ boundaryId: "boundary-1" }),
-      append: vi.fn().mockResolvedValue(undefined),
+      append: vi.fn().mockResolvedValue({ kind: "appended" }),
       resolve: vi.fn().mockResolvedValue(
         ok({
           sessionId: "session-resolved",

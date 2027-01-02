@@ -123,10 +123,9 @@ Any message the user sends during a hold joins its buffer. Resolving drains the 
 
 The adapter attaches the keyboard after the hold commits. If that edit fails, the hold keeps the message and the adapter resolves it as a fresh chat at once (`prompt_failed`); if that fails too, its timeout does.
 
-**Known gaps in a hold** (`todo.md`):
+A message that finds the hold already resolved is dispatched as if there had been none, so it lands behind the drained ones, in the conversation the hold resumed or opened.
 
-- An append that races the resolve updates no row, and its message is lost.
-- A `/sessions` button tapped during a hold doesn't resolve it, so the timeout supersedes the session it resumed.
+**Known gap in a hold** (`todo.md`): a `/sessions` button tapped during a hold doesn't resolve it, so the timeout supersedes the session it resumed.
 
 ### Prompt cleanup on resolution `[confirmed]`
 
