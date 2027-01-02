@@ -676,6 +676,8 @@ describe("conversations.summary", () => {
     expect(agentStore.getActiveRules).toHaveBeenCalledWith(expect.anything(), {
       profileId: "p1",
       userId: "user-1",
+      seesUserRules: true,
+      mayBeShown: expect.any(Function),
     });
     // claude-sonnet-4-6: contextWindow 1_000_000 - maxOutputTokens 64_000 - safetyBuffer 10_000
     expect(value?.contextBudget).toBe(926_000);
@@ -705,8 +707,24 @@ describe("conversations.summary", () => {
 
     expect(agentStore.getActiveRules).toHaveBeenCalledWith(expect.anything(), {
       profileId: "p1",
-      userId: null,
+      userId: "user-1",
+      seesUserRules: false,
+      mayBeShown: expect.any(Function),
     });
+  });
+
+  it("counts the rules its profile may be shown, by their class", async () => {
+    const agentStore = makeAgentStore({
+      listProfileClasses: vi.fn().mockResolvedValue([{ name: "sealed", restricted: true }]),
+    });
+    const { conversations } = setup({ agentStore, transportStore: makeTransportStore() });
+
+    await conversations.summary("handle", "addr-1");
+
+    const [call] = vi.mocked(agentStore.getActiveRules).mock.calls;
+    const scope = call?.[1];
+    expect(scope?.mayBeShown({ kind: "unclassed" })).toBe(true);
+    expect(scope?.mayBeShown({ kind: "class", name: "sealed" })).toBe(false);
   });
 
   it("normalizes missing last-turn tokens to null", async () => {

@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schemas.js";
 import { type Transaction, transactor } from "../../db/transactor.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
+import { ruleScope } from "../../test/factories.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
 import { DrizzleProfileStore } from "./profiles.js";
 import { profiles, steeringRules } from "./schema.js";
@@ -144,8 +145,7 @@ describe("instruction rules against a concurrent writer (real Postgres)", () => 
       (trx) =>
         store.retireRulesByText(trx, {
           text: `${PREFIX}Be brief.`,
-          userId: fileDefaultUserId(),
-          profileId,
+          scope: ruleScope(profileId, fileDefaultUserId()),
           restricted: false,
         }),
       (trx) =>
@@ -158,6 +158,8 @@ describe("instruction rules against a concurrent writer (real Postgres)", () => 
             channelType: null,
             priority: 100,
             observationCount: 4,
+            userId: null,
+            origin: null,
           },
         }),
     );
@@ -182,12 +184,13 @@ describe("instruction rules against a concurrent writer (real Postgres)", () => 
       (trx) =>
         store.retireRulesByText(trx, {
           text: `${PREFIX}Use metric units.`,
-          userId: fileDefaultUserId(),
-          profileId,
+          scope: ruleScope(profileId, fileDefaultUserId()),
           restricted: false,
         }),
       (trx) =>
         store.upsertCorrection(trx, {
+          userId: fileDefaultUserId(),
+          origin: { kind: "unclassed" },
           saidAt: new Date(),
           rule: `${PREFIX}Use metric units.`,
           category: "style",

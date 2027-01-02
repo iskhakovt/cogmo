@@ -29,7 +29,7 @@ After a conversation goes idle, the Observer extracts the user's corrections fro
 | Consolidation | When live learned rules exceed 20, a model merges similar ones, summing their counts ([Observer and Consolidation](#observer-and-consolidation-confirmed)) |
 | Contradiction | Logged and not applied against a live rule. Against a learning one, the first resets its count and one from another turn retires it, each weighed by its turn's date ([Read late](observation.md#read-late)) |
 | Safety | `safety` rules are never extracted; only an operator writes them |
-| Scope | Two nullable axes, `profile_id` and `channel_type`, where null means everywhere. Extracted rules are global across profiles (`profile_id` null). The model tags a medium-specific one with one of the conversation's active channel types ([agents.md](agents.md) → Observation Lineage) |
+| Scope | Two nullable axes, `profile_id` and `channel_type`, where null means everywhere. Extracted rules apply to every profile of their user's that may be shown the words they came from ([Scope](#scope)). The model tags a medium-specific one with one of the conversation's active channel types ([agents.md](agents.md) → Observation Lineage) |
 
 **Evaluation:** `src/agent/evolution/correction-learning.live.test.ts` runs each correction in `test/fixtures/evals/correction-learning.json` through two conversations, observes them as the Observer does, then sends a probe with the rule in force and, as a baseline, without it. It reports rather than asserts ([testing.md](testing.md) → Live Tests). On `claude-sonnet-5`, three samples per scenario:
 
@@ -244,7 +244,20 @@ A rule follows the user across personas, except in a restricted class, whose ins
 | In a restricted class | Offered | `profile_id` that profile | Rendered |
 | Third-party (`memory_scope.trust` excludes `first-party`; a null `memory_scope` admits it), or unloadable | Not offered | — | Withheld from the prompt and from the Observer's model |
 
-`# Rules` renders the live rules whose `user_id` is null or the conversation's user, and whose `profile_id` is null or the profile's. A third-party profile gets none with a `user_id`: rule text can carry what core memory holds ("Never bring up my divorce"), so it follows [core memory's third-party boundary](memory.md#boundaries). Rules cross classes, so `rule` must stay free of facts about the user. Tools and rendering both read the scope the turn's inputs froze. Trust is in the configuration digest, so withholding opens no extra epoch. `/status` counts the rules a conversation renders.
+`# Rules` renders the live rules whose `user_id` is null or the conversation's user, and whose `profile_id` is null or the profile's. A third-party profile gets none of the user's instructions (`source`, not `user_id`, tells them): rule text can carry what core memory holds ("Never bring up my divorce"), so it follows [core memory's third-party boundary](memory.md#boundaries). Instruction rules cross classes, so `rule` must stay free of facts about the user. Tools and rendering both read the scope the turn's inputs froze. Trust is in the configuration digest, so withholding opens no extra epoch. `/status` counts the rules a conversation renders.
+
+**Learned rules carry their words' origin** `[confirmed]`. `origin` is the origin of the turn a rule was learned from, and [`mayBeShown`](memory.md#beyond-memory-confirmed) decides who sees the rule, as it does for a conversation or a task. One learned in an open class follows the user everywhere. One learned in a restricted class is shown, and used, only where that class may be read:
+
+| Use | Learned rules it sees |
+|-|-|
+| `# Rules`, `/status` | Those the turn's profile may be shown |
+| Extraction: the list, and what a turn reinforces, contradicts or repeats | Those the fire's profile may be shown that are also of the turn's own origin, or open to a profile of the turn's class alone. So a restricted turn still reinforces an open rule, and a cleared profile's open turn learns an open rule instead of reinforcing a restricted one |
+| Consolidation, its model call included | Those the fire's profile may be shown, merged within one user, origin and channel. The merged rule keeps all three |
+| `memory` rules on what is stored | Those the profile that stored it may be shown |
+
+- **The same words in two origins are two rules.** A contradiction counts against the one the turn matched. An instruction with those words retires both.
+- **A change applies from the next turn on:** a class restricted or opened, a grant, a profile's class, an `origin` set by hand. A turn already running keeps its prompt. Rules stay with their class when a profile leaves it.
+- **Residual.** A turn read after its profile left the class isn't held to that class's `memory` rules, which the profile may no longer be shown. Its facts carry the class's label.
 
 ### Tools
 
@@ -315,14 +328,14 @@ The Observer runs on the conversation's profile's model, so its extraction shows
 |-|-|
 | A correction that a successful `rule_set` or `rule_remove` in the transcript recorded | Extracts nothing, neither a correction nor a memory; a failed call recorded nothing |
 | A `rule_set` that returned "already set" | Reinforces the rule it names: the user had to say it again |
-| A `new` correction whose text a live instruction rule of the user's covers, in the scope it would get | Dropped with a warning (`hasInstructionRule`). The check reads the store, not the prompt, so it holds in a third-party fire too. A persona's own instruction so keeps its text out of a global learned rule |
+| A `new` correction whose text a live instruction rule of the user's covers, in the scope it would get | Dropped with a warning (`hasInstructionRule`). The check reads the store, not the prompt, so it holds in a third-party fire too. A persona's own instruction so keeps its text out of a learned rule |
 | A reinforcement of an instruction rule | Adds to `observation_count`; never a promotion |
 | A contradiction of an instruction rule or a live learned one | Logged, not applied: the user retracts those in the turn |
 | A contradiction of a rule still learning | The first resets its count and records the turn in `contradicted_in_turn_id`. One from any other turn, in this conversation or another, retires it. One from the recorded turn changes nothing. A turn read late is weighed by its own date ([observation.md](observation.md#read-late)): one older than the rule's last statement is recorded and takes no count (`recorded`), unless it is older than the recorded contradiction too, and one from before the rule was withdrawn is dropped. So a mislabelled contradiction costs the rule its evidence, not the rule. A rule on a channel the conversation isn't active on is skipped and counted, for reinforcements too |
 | A retired rule | Not listed, and the reinforce UPDATE matches only unretired rows. The same reaction in a later turn starts a new learning row; one from a turn before the retirement is dropped |
-| Memory extraction under live `memory` rules of any source | The prompt lists those the profile sees, so "Don't save anything about my health" binds extraction at idle as it binds the turn. A rule's channel isn't applied: extraction can't tell where a fact came from |
-| The [drain](memory.md#live-retains-via-staging-confirmed) under them | Each staged row is classified under the `memory` rules that bind its staging profile, and the classifier may answer `withhold` for a `live_retain` or `skill` row, which is then deleted without a retain and counted. `migration` rows pass. **Gap:** a row whose staging profile was deleted is classified under no rule, though global ones should bind it |
-| Consolidation | Loads live `correction` and `evolution` rows only. `replaceRules` deletes a group only while every row in it is an unretired learned rule; otherwise it returns `rule_group_changed` and the merge rolls back, so a rule retired during the model call is never folded into a live one |
+| Memory extraction under live `memory` rules of any source | The prompt lists those the profile sees, so "Don't save anything about my health" binds extraction at idle as it binds the turn; a learned one binds where the profile may be shown it ([Scope](#scope)). A rule's channel isn't applied: extraction can't tell where a fact came from |
+| The [drain](memory.md#live-retains-via-staging-confirmed) under them | Each staged row is classified under the `memory` rules that bind its staging profile, and the classifier may answer `withhold` for a `live_retain` or `skill` row, which is then deleted without a retain and counted. `migration` rows pass. **Gaps:** a row whose staging profile was deleted is classified under no rule, though global ones should bind it; and the fire's model reads the rules of every row it classifies, a restricted class's learned one included |
+| Consolidation | Loads live `correction` and `evolution` rows only. `replaceRules` deletes a group only while every row in it is an unretired learned rule of the merged rule's user and origin; otherwise it returns `rule_group_changed` and the merge rolls back, so a rule retired during the model call is never folded into a live one |
 
 ### Prompt Caching
 
@@ -394,12 +407,13 @@ Any other transition is illegal: a retired rule stays retired, and the same text
 | `status` | pgEnum `steering_rule_status` |
 | `retired_reason` | pgEnum: `contradicted`, `superseded`, `removed_by_user`; `unknown` marks a rule retired before reasons were kept |
 | `retracted_at` | Set exactly on retired rows |
-| `user_id` | FK → `users`, `ON DELETE CASCADE`. Set on every instruction rule and on no other, so one user's instructions stay out of another's prompt |
+| `user_id` | FK → `users`, `ON DELETE CASCADE`. Whose instruction it is, or whom it was learned from: no other user's prompt has it. Set on every instruction rule; null on a learned one only where migration 0158 couldn't tell, which every user sees |
+| `origin` | On learned rules only: `origin:unclassed`, `profile_class:<name>` of the user's registry, or null for unknown, which like a deleted class is shown only to profiles cleared for every restricted class. May be set by hand, on a row with a `user_id`. Migration 0158 gives an existing rule the user and origin of its turn, taking the class the profile had at the upgrade where the turn recorded none; a merged rule, and any whose turn isn't known, stays unknown |
 | `quote` | The `rule_set` quote, on instruction rules only |
 | `stated_at` | NOT NULL, default `now()`. When the user last said what the row's state rests on: the turn's date for a learned rule, the write's for the rest. It keeps a turn read late from undoing what was said since, and orders `# Rules` within a priority. Migration 0144 dates existing rows by the turn that contradicted them, else by `retracted_at`, else by `created_at`; a learning rule reinforced since its contradiction gets the migration's own time |
 | `contradicted_in_turn_id` | FK → `messages`, `ON DELETE SET NULL`. The latest turn, by its first message, to contradict the rule while it was learning, whether that reset the count, retired the rule or, for a turn older than the last statement, neither. Graduation and any other retirement clear it, so a turn is never credited with a retirement it didn't make |
 
-- **`chk_steering_rules_lifecycle`** ties `retracted_at` and `retired_reason` to `retired`, the contradiction marker to `learning` or `retired`, `learning` to learned sources, `disabled` to `manual` and `seed`, and `user_id` and `quote` to instruction rules.
+- **`chk_steering_rules_lifecycle`** ties `retracted_at` and `retired_reason` to `retired`, the contradiction marker to `learning` or `retired`, `learning` to learned sources, `disabled` to `manual` and `seed`, `quote` to instruction rules, which all have a `user_id`, and `origin` to learned rules that have one.
 - **`uq_steering_rules_instruction`** is a partial unique index over live instruction rules: normalized text, user, profile, channel. COALESCE stands in for NULLS NOT DISTINCT, which Drizzle's index builder can't emit. Its text expression is the one **normalization** (lowercase, trimmed, whitespace collapsed), applied in SQL to every text match. `setInstructionRule` inserts through raw `sql`, since `onConflictDoUpdate` takes column targets only.
 
 ### Evaluation
@@ -478,7 +492,7 @@ Steps 1 (source enum and precedence), 2 (schema and store) and 4 (Observer) are 
 
 ### Open Questions
 
-- **Learned rules carry no user and no persona.** A restricted class, a second user and a third-party profile all see them, and one user superseding or removing one retires it for everyone. The extraction prompt keeps topics and names out of their text. Scoping them needs consolidation to keep both axes (`todo.md`).
-- **Restricted-class instructions scope to the profile**, since `steering_rules` has no class axis, so two personas in one restricted class share core memory but not instructions. A `profile_class` column is the extension.
+- **A third-party profile sees learned rules,** as far as their origin lets it. The extraction prompt keeps topics and names out of their text. Hiding them there would also stop what is learned in its chats from graduating.
+- **Restricted-class instructions scope to the profile**, so two personas in one restricted class share core memory and learned rules but not instructions. Letting instruction rules carry an `origin` is the extension.
 - **Instructions about one persona** ("when you're my coding assistant, write tests first") can't be expressed and become global. The profile's base prompt covers them.
 - **Instructions for a period.** Rules carry no expiry. An `expires_at` would drop a rule and open an epoch with no event behind it; revisit if use shows the need.

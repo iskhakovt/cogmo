@@ -196,10 +196,16 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
     ),
     recordObservationAttempt: (attempt) => recordTurnAttempt({ runInTx, store }, attempt),
     consolidateCorrectionRules: resultActivity(
-      async ({ profileId, model }: Parameters<ObserverCalls["consolidateCorrectionRules"]>[0]) =>
-        (await providerFor(deps, model, cancel)).asyncMap((provider) =>
-          consolidateRules(profileId, { provider, model, runInTx, store }),
-        ),
+      async ({
+        profileId,
+        userId,
+        model,
+      }: Parameters<ObserverCalls["consolidateCorrectionRules"]>[0]) => {
+        if (userId === undefined) return ok({ mergedGroups: 0, rulesRemoved: 0 });
+        return (await providerFor(deps, model, cancel)).asyncMap((provider) =>
+          consolidateRules({ profileId, userId }, { provider, model, runInTx, store }),
+        );
+      },
       OBSERVER_STEP_DISPOSITIONS,
     ),
     async discoverMemoryTurns({ fire, limit }) {

@@ -34,7 +34,6 @@ import {
   type AgentStore,
   bindsUnseenUserRule,
   type MemoryRule,
-  memoryRulesFor,
   type PendingMemory,
   type PendingMemoryFilter,
   type PendingMemorySource,
@@ -48,6 +47,7 @@ import {
   type CoreCompartment,
   isCoreCompartment,
 } from "./memory-extraction-schema.js";
+import { loadMemoryRuleBindings, type RuleAccessStore } from "./rule-access.js";
 
 /**
  * Max in-flight classifier calls per chunk. Bounds parallelism so a
@@ -87,7 +87,7 @@ export interface ClassifyDeps {
    * Reads the pending rows, and the `memory`-category rules each row's
    * staging profile sees.
    */
-  store: Pick<AgentStore, "getMemoryRules" | "getPendingMemories">;
+  store: Pick<AgentStore, "getMemoryRules" | "getPendingMemories"> & RuleAccessStore;
 }
 
 export interface DrainPendingDeps extends ClassifyDeps {
@@ -95,7 +95,8 @@ export interface DrainPendingDeps extends ClassifyDeps {
   store: Pick<
     AgentStore,
     "getPendingMemories" | "countPendingMemories" | "deletePendingMemories" | "getMemoryRules"
-  >;
+  > &
+    RuleAccessStore;
 }
 
 export interface DrainPendingResult {
@@ -203,10 +204,11 @@ export async function loadPendingBatch(
         deferredToFirstParty: 0,
       };
     }
-    const rules = await deps.store.getMemoryRules(tx, {
+    const bindings = await loadMemoryRuleBindings(tx, deps.store, {
       profileIds: [fire.profileId],
       userId: fire.userId,
     });
+    const rules = bindings(fire.profileId);
     const filter: PendingMemoryFilter = {
       stagedBy: fire.profileId,
       ...(bindsUnseenUserRule(rules, fire.seesUserRules) && { sources: ["migration"] as const }),
@@ -285,13 +287,16 @@ async function loadMemoryRules(
   deps: Pick<ClassifyDeps, "fire" | "runInTx" | "store">,
 ): Promise<(p: ClassifierInput) => ReadonlyArray<MemoryRule>> {
   const { userId } = deps.fire;
-  const profileIds = R.unique(pending.flatMap((p) => (p.profileId === null ? [] : [p.profileId])));
-  const bound = pending.some((p) => p.source !== "migration");
-  const rules = bound
-    ? await deps.runInTx((tx) => deps.store.getMemoryRules(tx, { profileIds, userId }))
-    : [];
-  return (p) =>
-    p.source === "migration" || p.profileId === null ? [] : memoryRulesFor(rules, p.profileId);
+  const stagerOf = (p: ClassifierInput) => (p.source === "migration" ? null : p.profileId);
+  const profileIds = pending.map(stagerOf).filter(R.isNonNull);
+  if (profileIds.length === 0) return () => [];
+  const bindings = await deps.runInTx((tx) =>
+    loadMemoryRuleBindings(tx, deps.store, { profileIds, userId }),
+  );
+  return (p) => {
+    const stager = stagerOf(p);
+    return stager === null ? [] : bindings(stager);
+  };
 }
 
 /** The reference to a compartment the classifier's schema allowed, so one of `customs` or core. */

@@ -11,7 +11,6 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
 import { loggableError } from "../../../util/loggable-error.js";
-import { commonOrigin } from "../../memory-tags.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
@@ -24,6 +23,7 @@ import {
   extractTurnMemories,
   type MemoryExtractionDeps,
 } from "../extract-memories.js";
+import { loadMemoryRuleBindings } from "../rule-access.js";
 import { classifyTurnFailure } from "./failure.js";
 import { holdTurn } from "./hold-turn.js";
 import { recordTurnAttempt } from "./record-turn-attempt.js";
@@ -38,7 +38,7 @@ import type { ObserverStepError } from "./step-error.js";
 import { storeTurnExtraction } from "./store-turn-extraction.js";
 import type { StoredMemory } from "./turn-extraction.js";
 import type { MemoryTurnOutcome } from "./turn-outcome.js";
-import { quotes, renderContext, renderTurn, turnOriginOf } from "./turns.js";
+import { quotes, renderContext, renderTurn, sharesOrigin } from "./turns.js";
 
 export interface ObserveTurnMemoriesDeps extends MemoryExtractionDeps, RetainTurnMemoriesDeps {
   store: RetainTurnMemoriesDeps["store"] &
@@ -93,10 +93,11 @@ export async function observeTurnMemories(
       }))
       .with("extracted", async () => ({ kind: "extracted" }))
       .with("pending", async () => {
-        const rules = await store.getMemoryRules(tx, {
+        const bindings = await loadMemoryRuleBindings(tx, store, {
           profileIds: [fire.profileId],
           userId: fire.userId,
         });
+        const rules = bindings(fire.profileId);
         const previous = await store.findAnsweredCursorBefore(
           tx,
           fire.conversationId,
@@ -188,20 +189,6 @@ async function observePending(
     .with({ kind: "stale" }, async ({ status }) => ok({ kind: "taken", status }))
     .with({ kind: "stored" }, () => retainTurnMemories(deps, args))
     .exhaustive();
-}
-
-/**
- * Whether the turn before may be the context: only where both hold the words of
- * one known origin. Read beside another class's words, a pronoun of this turn
- * can stand for a detail of theirs, which the fact would then state as this turn's.
- */
-function sharesOrigin(
-  rows: ReadonlyArray<SpokenMessage>,
-  cursor: string,
-  previous: string | undefined,
-): previous is string {
-  if (previous === undefined) return false;
-  return commonOrigin([cursor, previous].map((c) => turnOriginOf(rows, c))).kind !== "unknown";
 }
 
 function stored(m: ExtractedMemory): StoredMemory {

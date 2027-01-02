@@ -1,7 +1,8 @@
 import type { Transaction, Transactor } from "../../db/index.js";
 import { type CoreMemoryScope, type CoreMemoryView, readCoreMemory } from "../core-memory/scope.js";
 import type { SectionedRule } from "../rule-sections.js";
-import type { CoreMemoryStore, Profile, SteeringRuleStore } from "../store/index.js";
+import type { AgentStore, CoreMemoryStore, Profile, SteeringRuleStore } from "../store/index.js";
+import { loadReaders } from "../turn-service.js";
 
 /**
  * Load what the prompt assembler renders: the steering rules the profile and
@@ -9,11 +10,13 @@ import type { CoreMemoryStore, Profile, SteeringRuleStore } from "../store/index
  * memory blocks the turn's scope sees. A scope without core memory (a
  * third-party or unloadable profile) withholds the user's instruction rules
  * as it withholds core memory: their text can carry what core memory holds.
+ * A learned rule renders only where the profile, as loaded and as it is now, may
+ * be shown the words it came from.
  * The reads share one tx and see a consistent snapshot under the project's
  * REPEATABLE READ default.
  *
- * The `Profile` row is NOT re-read here — the orchestrator passes the
- * row it already loaded for voice-mode + tool-catalog resolution, so a
+ * What renders comes from the `Profile` row the orchestrator passes, the
+ * one it already loaded for voice-mode + tool-catalog resolution, so a
  * concurrent `/settings` mid-turn can't make the prompt's tool-filter
  * disagree with its base prompt.
  *
@@ -23,8 +26,12 @@ import type { CoreMemoryStore, Profile, SteeringRuleStore } from "../store/index
  */
 export interface LoadConversationContextDeps {
   runInTx: Transactor;
-  agentStore: SteeringRuleStore & CoreMemoryStore;
+  agentStore: ConversationContextStore;
 }
+
+export type ConversationContextStore = SteeringRuleStore &
+  CoreMemoryStore &
+  Pick<AgentStore, "getProfile" | "listProfileClasses">;
 
 export interface LoadConversationContextArgs {
   /** The conversation's user, whose core memory blocks and instruction rules the prompt renders. */
@@ -54,13 +61,15 @@ export async function loadConversationContext(
 /** The same reads in a caller's transaction. */
 export async function readConversationContext(
   tx: Transaction,
-  agentStore: SteeringRuleStore & CoreMemoryStore,
+  agentStore: ConversationContextStore,
   args: LoadConversationContextArgs,
 ): Promise<ConversationContext> {
   const rules = args.profile
     ? await agentStore.getActiveRules(tx, {
         profileId: args.profile.id,
-        userId: args.coreMemoryScope.kind === "none" ? null : args.userId,
+        userId: args.userId,
+        seesUserRules: args.coreMemoryScope.kind !== "none",
+        mayBeShown: (await loadReaders(tx, { agentStore }, args.userId, args.profile)).mayBeShown,
       })
     : [];
   const coreMemory = await readCoreMemory(tx, agentStore, args.userId, args.coreMemoryScope);

@@ -10,7 +10,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
 import { loggableError } from "../../../util/loggable-error.js";
-import type { AgentStore, OpenTurn, TurnMessage } from "../../store/index.js";
+import type { AgentStore, OpenTurn, SpokenMessage } from "../../store/index.js";
 import {
   type ApplyCorrectionsStore,
   type ExtractionDeps,
@@ -24,7 +24,7 @@ import { recordTurnAttempt } from "./record-turn-attempt.js";
 import { skipEmptyTurn } from "./skip-empty-turn.js";
 import type { ObserverStepError } from "./step-error.js";
 import type { TurnOutcome } from "./turn-outcome.js";
-import { quotes, renderContext, renderTurn } from "./turns.js";
+import { quotes, renderContext, renderTurn, sharesOrigin, turnOriginOf } from "./turns.js";
 
 export interface ObserveTurnDeps extends Omit<ExtractionDeps, "store"> {
   store: ExtractionDeps["store"] &
@@ -53,7 +53,7 @@ interface LoadedTurn {
   attempts: number;
   /** The cursor of the turn answered before this one: the context. */
   previous: string | undefined;
-  rows: ReadonlyArray<TurnMessage>;
+  rows: ReadonlyArray<SpokenMessage>;
   saidAt: Date;
 }
 
@@ -117,11 +117,14 @@ async function observeLoaded(
 
   const text = {
     turn: rendered.transcript,
-    context: loaded.previous === undefined ? null : renderContext(loaded.rows, loaded.previous),
+    context: sharesOrigin(loaded.rows, turn.cursor, loaded.previous)
+      ? renderContext(loaded.rows, loaded.previous)
+      : null,
   };
+  const scope = { ...args.scope, origin: turnOriginOf(loaded.rows, turn.cursor) };
   let corrections: TurnCorrections;
   try {
-    corrections = await extractTurnCorrections(text, args.scope, args.activeChannelTypes, deps);
+    corrections = await extractTurnCorrections(text, scope, args.activeChannelTypes, deps);
   } catch (error) {
     const failure = classifyTurnFailure(error);
     if (failure === null) {
@@ -161,7 +164,7 @@ async function observeLoaded(
       saidAt: loaded.saidAt,
       corrections: { items: evidenced, rulesByLabel: corrections.rulesByLabel },
       droppedNoEvidence,
-      scope: args.scope,
+      scope,
       activeChannelTypes: args.activeChannelTypes,
     }),
   );

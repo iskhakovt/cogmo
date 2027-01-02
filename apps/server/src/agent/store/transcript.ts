@@ -12,8 +12,10 @@ import {
   ne,
   not,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -851,7 +853,15 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .values(params)
       .onConflictDoUpdate({
         target: [systemPromptSnapshots.conversationId, systemPromptSnapshots.openedBy],
-        set: { openedBy: params.openedBy },
+        // A row whose digest differs was rendered under another configuration, by a
+        // preparation that died before its turn sent it: another profile's, or rules
+        // this one may not be shown. This render replaces it, and with it the time
+        // its core memory was read.
+        set: {
+          rendered: whereDigestDiffers(systemPromptSnapshots.rendered),
+          createdAt: whereDigestDiffers(systemPromptSnapshots.createdAt),
+          configDigest: sql`excluded.config_digest`,
+        },
       })
       .returning({
         ...getTableColumns(systemPromptSnapshots),
@@ -1024,4 +1034,10 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .limit(1);
     return rows[0];
   }
+}
+
+/** On a snapshot's conflict: the new row's value if its configuration digest differs, else the stored one. */
+function whereDigestDiffers(column: PgColumn): SQL {
+  const { configDigest } = systemPromptSnapshots;
+  return sql`CASE WHEN ${configDigest} = excluded.config_digest THEN ${column} ELSE excluded.${sql.identifier(column.name)} END`;
 }

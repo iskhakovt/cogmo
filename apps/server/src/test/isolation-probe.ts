@@ -12,6 +12,7 @@ import { z } from "zod";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import * as schema from "../db/schemas.js";
 import { type Transactor, transactor } from "../db/transactor.js";
+import { ruleScope } from "./factories.js";
 import { fileDatabaseUrl, fileLlmockUrl } from "./integration-file.js";
 
 const PROBE = "isolation probe";
@@ -46,9 +47,7 @@ export function describeIsolationProbe(name: string): void {
           channelType: null,
         }),
       );
-      const rules = await runInTx((tx) =>
-        store.getActiveRules(tx, { profileId: randomUUID(), userId: null }),
-      );
+      const rules = await runInTx((tx) => store.getActiveRules(tx, ruleScope(randomUUID(), null)));
       expect(rules.map((r) => r.rule).filter((r) => r.startsWith(PROBE))).toEqual([
         `${PROBE} ${name}`,
       ]);

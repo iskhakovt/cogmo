@@ -20,6 +20,7 @@ import * as R from "remeda";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import { type MemoryOrigin, originFrom, recordedOrigin } from "../memory-tags.js";
 import {
   RULE_SECTIONS,
   type RuleSection,
@@ -50,13 +51,17 @@ export const INSTRUCTION_RULE_LIMIT = 20;
 const RETIRED_RULES_LISTED = 20;
 
 /**
- * The rules one turn can see: global and `profileId`'s own, and among
- * instruction rules only `userId`'s. A null `userId` sees none, which is how a
- * third-party or unloadable profile withholds them.
+ * The rules one reader sees: global and `profileId`'s own, no other user's, the
+ * user's instructions if `seesUserRules`, and the learned ones whose words it
+ * may be shown.
  */
 export interface RuleScope {
   profileId: string;
-  userId: string | null;
+  userId: string;
+  /** False for a third-party or unloadable profile, from which the user's instructions are withheld. */
+  seesUserRules: boolean;
+  /** Whether the reader may be shown words of an origin (`loadReaders`). */
+  mayBeShown: (origin: MemoryOrigin) => boolean;
 }
 
 /** A standing instruction the user stated; see `setInstructionRule`. */
@@ -181,13 +186,24 @@ const RULE_ORDER = [
   desc(steeringRules.id),
 ];
 
-function visibleTo(scope: RuleScope): SQL | undefined {
+/** The rows `scope` sees but for the learned rules' origins, which `isShown` decides. */
+function visibleTo(scope: Omit<RuleScope, "mayBeShown">): SQL | undefined {
   return and(
     or(isNull(steeringRules.profileId), eq(steeringRules.profileId, scope.profileId)),
-    scope.userId === null
-      ? isNull(steeringRules.userId)
-      : or(isNull(steeringRules.userId), eq(steeringRules.userId, scope.userId)),
+    ofUser(scope.userId),
+    scope.seesUserRules ? undefined : ne(steeringRules.source, "instruction"),
   );
+}
+
+/** The user's rules, and those of no one user. */
+function ofUser(userId: string): SQL | undefined {
+  return or(isNull(steeringRules.userId), eq(steeringRules.userId, userId));
+}
+
+/** Whether the scope may be shown a row: a learned rule by its words' origin, any other always. */
+function isShown(scope: Pick<RuleScope, "mayBeShown">) {
+  return (row: { source: SteeringRuleSourceValue; origin: string | null }): boolean =>
+    !LEARNED_RULE_SOURCES.includes(row.source) || scope.mayBeShown(originFrom(row.origin));
 }
 
 /** The user's live instruction rules. */
@@ -208,6 +224,9 @@ const EXTRACTION_RULE_COLUMNS = {
   observationCount: steeringRules.observationCount,
   priority: steeringRules.priority,
   channelType: steeringRules.channelType,
+  source: steeringRules.source,
+  userId: steeringRules.userId,
+  origin: steeringRules.origin,
 };
 
 type ExtractionRuleRow = Pick<
@@ -216,12 +235,12 @@ type ExtractionRuleRow = Pick<
 >;
 
 /** A steering rule as correction extraction reads it: live or learning. */
-export interface ExtractionRule extends Omit<ExtractionRuleRow, "status"> {
+export interface ExtractionRule extends Omit<ExtractionRuleRow, "status" | "source"> {
   status: ObserverStatus;
 }
 
 /** A row an extraction read selected, its status narrowed to the ones its WHERE admits. */
-function toExtractionRule(row: ExtractionRuleRow): ExtractionRule {
+function toExtractionRule({ source: _, ...row }: ExtractionRuleRow): ExtractionRule {
   return match(row.status)
     .with("live", "learning", (status) => ({ ...row, status }))
     .with("disabled", "retired", (status) => {
@@ -237,6 +256,8 @@ export interface MemoryRule {
   profileId: string | null;
   /** An instruction rule the user set, which a third-party profile doesn't see. */
   fromUser: boolean;
+  /** Whose words a learned rule came from; null for any other rule, which carries no label. */
+  origin: MemoryOrigin | null;
 }
 
 /** The rules of `rules` that a staging profile sees; a null profile sees the global ones. */
@@ -368,6 +389,7 @@ const REVIEWED_RULE_COLUMNS = {
   observationCount: steeringRules.observationCount,
   quote: steeringRules.quote,
   createdAt: steeringRules.createdAt,
+  origin: steeringRules.origin,
 };
 
 /**
@@ -400,8 +422,8 @@ export interface SteeringRuleStore {
     },
   ): Promise<{ id: string }>;
 
-  /** The live and learning learned rules, for extraction and consolidation. */
-  getCorrections(tx: Transaction, profileId: string): Promise<ReadonlyArray<ExtractionRule>>;
+  /** The live and learning learned rules the scope sees, for extraction and consolidation. */
+  getCorrections(tx: Transaction, scope: RuleScope): Promise<ReadonlyArray<ExtractionRule>>;
 
   /**
    * The user's live instruction rules the profile sees, for extraction:
@@ -409,7 +431,7 @@ export interface SteeringRuleStore {
    */
   getInstructionRules(
     tx: Transaction,
-    scope: { profileId: string; userId: string },
+    scope: Pick<RuleScope, "profileId" | "userId">,
   ): Promise<ReadonlyArray<ExtractionRule>>;
 
   /**
@@ -426,7 +448,7 @@ export interface SteeringRuleStore {
 
   /**
    * Whether a rule with this text (normalized), in exactly this channel scope
-   * and visible to the profile and user, was retired by something said after
+   * and visible to the scope, was retired by something said after
    * `since`: a correction older than the withdrawal neither brings it back nor
    * counts toward a rule learned again since.
    */
@@ -436,16 +458,15 @@ export interface SteeringRuleStore {
       text: string;
       channelType: string | null;
       since: Date;
-      profileId: string;
-      userId: string;
+      scope: RuleScope;
     },
   ): Promise<boolean>;
 
   /**
-   * Insert a new correction, learning (`inserted`), or reinforce an existing
-   * rule (`reinforced`), which promotes a learning rule to live when its
-   * observation count reaches 2 and clears its contradiction record
-   * (`promoted`). Either way the rule counts as stated at `saidAt`, when the
+   * Insert a new correction of `userId` and `origin`, learning (`inserted`), or
+   * reinforce an existing rule (`reinforced`), which promotes a learning rule to
+   * live when its observation count reaches 2 and clears its contradiction
+   * record (`promoted`). Either way the rule counts as stated at `saidAt`, when the
    * turn took place, unless it was stated later. `stale` when
    * `existingRuleId` names no live or learning rule (it was retired or merged
    * since the caller read it) or one contradicted by a turn later than
@@ -457,6 +478,9 @@ export interface SteeringRuleStore {
       rule: string;
       category: string;
       profileId: string | null;
+      userId: string;
+      /** Whose words a new rule holds; an existing one keeps its own. */
+      origin: MemoryOrigin;
       channelType?: string | null;
       saidAt: Date;
       existingRuleId?: string;
@@ -488,20 +512,21 @@ export interface SteeringRuleStore {
   /**
    * The live `memory`-category rules, of every source, that any of
    * `profileIds` sees: global ones and each profile's own, among instruction
-   * rules only `userId`'s. `memoryRulesFor` picks one profile's out of them.
+   * rules only `userId`'s. Learned ones come with their origin, unchecked:
+   * `loadMemoryRuleBindings` picks the rules that bind one profile.
    */
   getMemoryRules(
     tx: Transaction,
     scope: { profileIds: ReadonlyArray<string>; userId: string },
   ): Promise<ReadonlyArray<MemoryRule>>;
 
-  /** Count the live learned rules (`correction`, `evolution`) a profile sees: what consolidation merges. */
-  countLiveLearnedRules(tx: Transaction, profileId: string): Promise<number>;
+  /** Count the live learned rules (`correction`, `evolution`) the scope sees: what consolidation merges. */
+  countLiveLearnedRules(tx: Transaction, scope: RuleScope): Promise<number>;
 
   /**
    * Replace a group of learned rules with one consolidated rule, or, when a
-   * rule in the group is retired, gone, or not a learned rule, change
-   * nothing and return `rule_group_changed`.
+   * rule in the group is retired, gone, not learned, or not of the new rule's
+   * user and origin, change nothing and return `rule_group_changed`.
    */
   replaceRules(
     tx: Transaction,
@@ -511,6 +536,9 @@ export interface SteeringRuleStore {
         rule: string;
         category: string;
         profileId: string | null;
+        userId: string | null;
+        /** The recorded origin every rule of the group has (`recordedOrigin`). */
+        origin: string | null;
         channelType: string | null;
         priority: number;
         observationCount: number;
@@ -537,13 +565,13 @@ export interface SteeringRuleStore {
   /**
    * Retire the live `instruction`, `correction` and `evolution` rules visible
    * to the scope whose text matches `text` (normalized); `restricted` limits
-   * that to the rules scoped to `profileId`. Returns every live or retired
+   * that to the rules scoped to its profile. Returns every live or retired
    * visible match. Fits `rule_remove`; `replaces` needs its own shape
    * (design/evolution.md → Implementation Outline, step 3).
    */
   retireRulesByText(
     tx: Transaction,
-    params: { text: string; userId: string; profileId: string; restricted: boolean },
+    params: { text: string; scope: RuleScope; restricted: boolean },
   ): Promise<RetireRulesResult>;
 
   /**
@@ -551,7 +579,7 @@ export interface SteeringRuleStore {
    * the user's instruction rules included, the learning ones and the most
    * recently retired. A disabled rule is the operator's and is left out.
    */
-  listRules(tx: Transaction, scope: { profileId: string; userId: string }): Promise<RuleReview>;
+  listRules(tx: Transaction, scope: RuleScope): Promise<RuleReview>;
 }
 
 export class DrizzleSteeringRuleStore implements SteeringRuleStore {
@@ -561,11 +589,12 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
         rule: steeringRules.rule,
         source: steeringRules.source,
         channelType: steeringRules.channelType,
+        origin: steeringRules.origin,
       })
       .from(steeringRules)
       .where(and(eq(steeringRules.status, "live"), visibleTo(scope)))
       .orderBy(...RULE_ORDER);
-    return rows.map((r) => ({
+    return rows.filter(isShown(scope)).map((r) => ({
       rule: r.rule,
       section: ruleSection(r.source),
       channelType: r.channelType,
@@ -609,24 +638,24 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
 
   // --- Evolution: correction extraction ---
 
-  async getCorrections(tx: Transaction, profileId: string): Promise<ReadonlyArray<ExtractionRule>> {
-    return tx
+  async getCorrections(tx: Transaction, scope: RuleScope): Promise<ReadonlyArray<ExtractionRule>> {
+    const rows = await tx
       .select(EXTRACTION_RULE_COLUMNS)
       .from(steeringRules)
       .where(
         and(
           inArray(steeringRules.source, LEARNED_RULE_SOURCES),
           inArray(steeringRules.status, OBSERVER_STATUSES),
-          or(isNull(steeringRules.profileId), eq(steeringRules.profileId, profileId)),
+          visibleTo(scope),
         ),
       )
-      .orderBy(asc(steeringRules.priority), asc(steeringRules.id))
-      .then(R.map(toExtractionRule));
+      .orderBy(asc(steeringRules.priority), asc(steeringRules.id));
+    return rows.filter(isShown(scope)).map(toExtractionRule);
   }
 
   async getInstructionRules(
     tx: Transaction,
-    scope: { profileId: string; userId: string },
+    scope: Pick<RuleScope, "profileId" | "userId">,
   ): Promise<ReadonlyArray<ExtractionRule>> {
     return tx
       .select(EXTRACTION_RULE_COLUMNS)
@@ -671,26 +700,24 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       text: string;
       channelType: string | null;
       since: Date;
-      profileId: string;
-      userId: string;
+      scope: RuleScope;
     },
   ): Promise<boolean> {
     const rows = await tx
-      .select({ id: steeringRules.id })
+      .select({ source: steeringRules.source, origin: steeringRules.origin })
       .from(steeringRules)
       .where(
         and(
           eq(steeringRules.status, "retired"),
           gt(steeringRules.statedAt, params.since),
           textMatches(params.text),
-          visibleTo(params),
+          visibleTo(params.scope),
           params.channelType === null
             ? isNull(steeringRules.channelType)
             : eq(steeringRules.channelType, params.channelType),
         ),
-      )
-      .limit(1);
-    return rows.length > 0;
+      );
+    return rows.some(isShown(params.scope));
   }
 
   async contradictLearningRule(
@@ -759,7 +786,8 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       .select({
         rule: steeringRules.rule,
         profileId: steeringRules.profileId,
-        userId: steeringRules.userId,
+        source: steeringRules.source,
+        origin: steeringRules.origin,
       })
       .from(steeringRules)
       .where(
@@ -772,11 +800,16 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
                 isNull(steeringRules.profileId),
                 inArray(steeringRules.profileId, [...scope.profileIds]),
               ),
-          or(isNull(steeringRules.userId), eq(steeringRules.userId, scope.userId)),
+          ofUser(scope.userId),
         ),
       )
       .orderBy(...RULE_ORDER);
-    return rows.map((r) => ({ rule: r.rule, profileId: r.profileId, fromUser: r.userId !== null }));
+    return rows.map((r) => ({
+      rule: r.rule,
+      profileId: r.profileId,
+      fromUser: r.source === "instruction",
+      origin: LEARNED_RULE_SOURCES.includes(r.source) ? originFrom(r.origin) : null,
+    }));
   }
 
   async upsertCorrection(
@@ -785,6 +818,9 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       rule: string;
       category: string;
       profileId: string | null;
+      userId: string;
+      /** Whose words a new rule holds; an existing one keeps its own. */
+      origin: MemoryOrigin;
       channelType?: string | null;
       saidAt: Date;
       existingRuleId?: string;
@@ -831,6 +867,8 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
           priority: 100,
           observationCount: 1,
           profileId: params.profileId,
+          userId: params.userId,
+          origin: recordedOrigin(params.origin),
           channelType: params.channelType ?? null,
           statedAt: params.saidAt,
         })
@@ -839,18 +877,18 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
     return { kind: "inserted", id: row.id };
   }
 
-  async countLiveLearnedRules(tx: Transaction, profileId: string): Promise<number> {
+  async countLiveLearnedRules(tx: Transaction, scope: RuleScope): Promise<number> {
     const rows = await tx
-      .select({ value: count() })
+      .select({ source: steeringRules.source, origin: steeringRules.origin })
       .from(steeringRules)
       .where(
         and(
           eq(steeringRules.status, "live"),
           inArray(steeringRules.source, LEARNED_RULE_SOURCES),
-          or(isNull(steeringRules.profileId), eq(steeringRules.profileId, profileId)),
+          visibleTo(scope),
         ),
       );
-    return rows[0]?.value ?? 0;
+    return rows.filter(isShown(scope)).length;
   }
 
   async replaceRules(
@@ -861,6 +899,9 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
         rule: string;
         category: string;
         profileId: string | null;
+        userId: string | null;
+        /** The recorded origin every rule of the group has (`recordedOrigin`). */
+        origin: string | null;
         channelType: string | null;
         priority: number;
         observationCount: number;
@@ -879,6 +920,8 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
             inArray(steeringRules.id, params.oldIds),
             inArray(steeringRules.source, LEARNED_RULE_SOURCES),
             inArray(steeringRules.status, OBSERVER_STATUSES),
+            sql`${steeringRules.userId} IS NOT DISTINCT FROM ${params.newRule.userId}::uuid`,
+            sql`${steeringRules.origin} IS NOT DISTINCT FROM ${params.newRule.origin}::text`,
           ),
         )
         .returning({ statedAt: steeringRules.statedAt });
@@ -901,6 +944,8 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
               priority: params.newRule.priority,
               observationCount: params.newRule.observationCount,
               profileId: params.newRule.profileId,
+              userId: params.newRule.userId,
+              origin: params.newRule.origin,
               channelType: params.newRule.channelType,
               // The merged rule is as recent as its newest part, not as the merge.
               statedAt: newest.statedAt,
@@ -946,6 +991,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
         and(
           inArray(steeringRules.source, LEARNED_RULE_SOURCES),
           inArray(steeringRules.status, OBSERVER_STATUSES),
+          ofUser(params.userId),
           textMatches(params.rule),
           inScope(params.profileId, params.channelType),
         ),
@@ -955,26 +1001,11 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
 
   async retireRulesByText(
     tx: Transaction,
-    params: { text: string; userId: string; profileId: string; restricted: boolean },
+    params: { text: string; scope: RuleScope; restricted: boolean },
   ): Promise<RetireRulesResult> {
-    const scope = { profileId: params.profileId, userId: params.userId };
-    const retired = await tx
-      .update(steeringRules)
-      // Not a contradiction's retirement: no turn recorded it.
-      .set({ ...retirement("removed_by_user"), ...NO_CONTRADICTION_MARKER })
-      .where(
-        and(
-          textMatches(params.text),
-          eq(steeringRules.status, "live"),
-          inArray(steeringRules.source, REMOVABLE_RULE_SOURCES),
-          visibleTo(scope),
-          params.restricted ? eq(steeringRules.profileId, params.profileId) : undefined,
-        ),
-      )
-      .returning(RULE_MATCH_COLUMNS);
-    const retiredIds = new Set(retired.map((r) => r.id));
-    const others = await tx
-      .select(RULE_MATCH_COLUMNS)
+    const { scope } = params;
+    const matches = await tx
+      .select({ ...RULE_MATCH_COLUMNS, origin: steeringRules.origin })
       .from(steeringRules)
       .where(
         and(
@@ -984,17 +1015,32 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
         ),
       )
       .orderBy(...RULE_ORDER);
+    const shown = matches.filter(isShown(scope)).map(({ origin: _, ...m }): RuleMatch => m);
+    const retired = await tx
+      .update(steeringRules)
+      // Not a contradiction's retirement: no turn recorded it.
+      .set({ ...retirement("removed_by_user"), ...NO_CONTRADICTION_MARKER })
+      .where(
+        and(
+          inArray(
+            steeringRules.id,
+            shown.map((m) => m.id),
+          ),
+          eq(steeringRules.status, "live"),
+          inArray(steeringRules.source, REMOVABLE_RULE_SOURCES),
+          params.restricted ? eq(steeringRules.profileId, scope.profileId) : undefined,
+        ),
+      )
+      .returning(RULE_MATCH_COLUMNS);
+    const retiredIds = new Set(retired.map((r) => r.id));
     const [alreadyRetired, notRemovable] = R.partition(
-      others.filter((m) => !retiredIds.has(m.id)),
+      shown.filter((m) => !retiredIds.has(m.id)),
       (m) => m.status === "retired",
     );
     return { retired, alreadyRetired, notRemovable };
   }
 
-  async listRules(
-    tx: Transaction,
-    scope: { profileId: string; userId: string },
-  ): Promise<RuleReview> {
+  async listRules(tx: Transaction, scope: RuleScope): Promise<RuleReview> {
     const live = await tx
       .select(REVIEWED_RULE_COLUMNS)
       .from(steeringRules)
@@ -1009,14 +1055,15 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       .select(REVIEWED_RULE_COLUMNS)
       .from(steeringRules)
       .where(and(eq(steeringRules.status, "retired"), visibleTo(scope)))
-      .orderBy(desc(steeringRules.retractedAt), desc(steeringRules.id))
-      .limit(RETIRED_RULES_LISTED);
+      .orderBy(desc(steeringRules.retractedAt), desc(steeringRules.id));
     const reviewed = (rows: typeof live): ReadonlyArray<ReviewedRule> =>
-      rows.map((r) => ({ ...r, section: ruleSection(r.source) }));
+      rows
+        .filter(isShown(scope))
+        .map(({ origin: _, ...r }) => ({ ...r, section: ruleSection(r.source) }));
     return {
       live: R.sortBy(reviewed(live), (r) => RULE_SECTIONS.indexOf(r.section)),
       learning: reviewed(learning),
-      retired: reviewed(retired),
+      retired: reviewed(retired).slice(0, RETIRED_RULES_LISTED),
     };
   }
 }

@@ -852,7 +852,9 @@ describe("runObserver memories by turn", () => {
         }),
         getMemoryRules: vi
           .fn()
-          .mockResolvedValue([{ rule: "Don't save my health.", profileId: null, fromUser: true }]),
+          .mockResolvedValue([
+            { rule: "Don't save my health.", profileId: null, fromUser: true, origin: null },
+          ]),
         listOpenTurns: plan([], [MEMORY_TURN, second]),
       },
     });
@@ -1203,7 +1205,12 @@ describe("runObserver results", () => {
 
 describe("runObserver rules", () => {
   const HEALTH_RULE = "Don't save anything about my health.";
-  const USER_HEALTH_RULE: MemoryRule = { rule: HEALTH_RULE, profileId: null, fromUser: true };
+  const USER_HEALTH_RULE: MemoryRule = {
+    rule: HEALTH_RULE,
+    profileId: null,
+    fromUser: true,
+    origin: null,
+  };
 
   function promptsOf(provider: LlmProvider, marker: string): string[] {
     return vi

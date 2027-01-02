@@ -8,7 +8,7 @@ import type {
   AgentStore,
   ExtractionRule,
   OpenTurn,
-  TurnMessage,
+  SpokenMessage,
   TurnObservation,
 } from "../../store/index.js";
 import { observeTurnCorrections } from "./observe-turn-corrections.js";
@@ -25,6 +25,7 @@ const TURN: OpenTurn = {
   attempts: 0,
 };
 const SCOPE = { profileId: "profile-1", userId: "user-1", seesUserRules: true };
+const UNCLASSED = { kind: "unclassed" } as const;
 const SAID = "No, shorter please. I keep asking.";
 
 const IMAGE = {
@@ -45,13 +46,15 @@ const LEARNING: ExtractionRule = {
   observationCount: 1,
   priority: 100,
   channelType: null,
+  userId: "user-1",
+  origin: "origin:unclassed",
 };
 
-function rows(userText: string, extra: ReadonlyArray<TurnMessage>): TurnMessage[] {
+function rows(userText: string, extra: ReadonlyArray<SpokenMessage>): SpokenMessage[] {
   return [
     ...extra,
-    { id: "msg-1", role: "user", content: userText, cursor: TURN.cursor },
-    { id: "msg-2", role: "assistant", content: "Fine.", cursor: TURN.cursor },
+    { id: "msg-1", role: "user", content: userText, cursor: TURN.cursor, origin: UNCLASSED },
+    { id: "msg-2", role: "assistant", content: "Fine.", cursor: TURN.cursor, origin: UNCLASSED },
   ];
 }
 
@@ -200,9 +203,21 @@ describe("observeTurnCorrections", () => {
   });
 
   it("gives the model the turn answered before this one as context", async () => {
-    const earlier: TurnMessage[] = [
-      { id: "msg-a", role: "user", content: "Tell me about trams.", cursor: "cursor-0" },
-      { id: "msg-b", role: "assistant", content: "Trams are long ...", cursor: "cursor-0" },
+    const earlier: SpokenMessage[] = [
+      {
+        id: "msg-a",
+        role: "user",
+        content: "Tell me about trams.",
+        cursor: "cursor-0",
+        origin: UNCLASSED,
+      },
+      {
+        id: "msg-b",
+        role: "assistant",
+        content: "Trams are long ...",
+        cursor: "cursor-0",
+        origin: UNCLASSED,
+      },
     ];
     const { store, provider, run } = setup({
       provider: answering([]),
@@ -224,6 +239,31 @@ describe("observeTurnCorrections", () => {
     expect(call[0].messages[0]?.content).toBe(
       `<earlier_conversation>\nUser: Tell me about trams.\n\nAssistant: Trams are long ...\n</earlier_conversation>\n\n<turn>\nUser: ${SAID}\n\nAssistant: Fine.\n</turn>`,
     );
+  });
+
+  it("leaves out a turn before that holds another class's words", async () => {
+    const earlier: SpokenMessage[] = [
+      {
+        id: "msg-a",
+        role: "user",
+        content: "Tell me about trams.",
+        cursor: "cursor-0",
+        origin: { kind: "class", name: "sealed" },
+      },
+    ];
+    const { provider, run } = setup({
+      provider: answering([]),
+      row: PENDING,
+      store: {
+        findAnsweredCursorBefore: vi.fn().mockResolvedValue("cursor-0"),
+        listTurnMessages: vi.fn().mockResolvedValue(rows(SAID, earlier)),
+      },
+    });
+
+    await run();
+
+    const call = expectDefined(vi.mocked(provider.chat).mock.calls[0], "chat call");
+    expect(call[0].messages[0]?.content).toBe(`<turn>\nUser: ${SAID}\n\nAssistant: Fine.\n</turn>`);
   });
 
   describe("a failure", () => {

@@ -12,7 +12,7 @@ import { type MockProxy, mock } from "vitest-mock-extended";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
 import type { FileWorkspace } from "../agent/files.js";
 import type { Service } from "../agent/service.js";
-import type { AgentStore } from "../agent/store/index.js";
+import type { AgentStore, RuleScope } from "../agent/store/index.js";
 import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
 import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
@@ -259,6 +259,20 @@ export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDo
       if (turn.status !== "open") return { kind: "stale" as const, turn };
       return settle({ ...turn, status: "failed", failureKind });
     }),
+  };
+}
+
+/** What a profile sees of the rules, shown every origin; a null `userId` sees no one's instructions. */
+export function ruleScope(
+  profileId: string,
+  userId: string | null,
+  mayBeShown: RuleScope["mayBeShown"] = () => true,
+): RuleScope {
+  return {
+    profileId,
+    userId: userId ?? "00000000-0000-0000-0000-000000000000",
+    seesUserRules: userId !== null,
+    mayBeShown,
   };
 }
 

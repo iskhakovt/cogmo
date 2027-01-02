@@ -97,6 +97,8 @@ function mockDeps(
     runInTx: fakeRunInTx,
     memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
     store: {
+      getProfile: vi.fn().mockResolvedValue(undefined),
+      listProfileClasses: vi.fn().mockResolvedValue([]),
       ...pendingStore(pendingRows),
       deletePendingMemories: vi.fn().mockResolvedValue(undefined),
       // What the store returns: global rules and those of the profiles asked about.
@@ -113,7 +115,7 @@ function mockDeps(
 const HEALTH_RULE = "Don't save anything about my health.";
 
 function memoryRule(rule: string, overrides: Partial<MemoryRule> = {}): MemoryRule {
-  return { rule, profileId: null, fromUser: true, ...overrides };
+  return { rule, profileId: null, fromUser: true, origin: null, ...overrides };
 }
 
 function systemPrompts(deps: DrainPendingDeps): string[] {
@@ -457,6 +459,8 @@ describe("drainPendingMemories", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -484,6 +488,8 @@ describe("drainPendingMemories", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -530,6 +536,8 @@ describe("drainPendingMemories", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -572,6 +580,8 @@ describe("drainPendingMemories — customCompartments threading", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -612,6 +622,8 @@ describe("drainPendingMemories — customCompartments threading", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),
@@ -669,6 +681,8 @@ describe("drainPendingMemories — customCompartments threading", () => {
       runInTx: fakeRunInTx,
       memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
       store: {
+        getProfile: vi.fn().mockResolvedValue(undefined),
+        listProfileClasses: vi.fn().mockResolvedValue([]),
         ...pendingStore(rows),
         deletePendingMemories: vi.fn().mockResolvedValue(undefined),
         getMemoryRules: vi.fn().mockResolvedValue([]),

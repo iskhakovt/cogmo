@@ -1,0 +1,3 @@
+**A learned rule stays with the restricted class it came from.** Cogmo keeps the class of the conversation a rule was learned in. A rule from a restricted class is in the prompt, and is reinforced and merged, only for profiles that may read that class; a rule from any other class still follows you everywhere. A rule also belongs to the user it was learned from.
+
+Existing rules get the class and the user of the conversation they came from, as far as the database still tells. The rest count as unknown, as older conversations do: where there is a restricted class, only profiles cleared for every one see them. None is deleted, and `steering_rules.origin` can be set by hand ([design/evolution.md](../design/evolution.md)).
