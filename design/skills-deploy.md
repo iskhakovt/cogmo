@@ -430,7 +430,7 @@ Only the installation's owner may use the buttons ([identity.md](transport/ident
 | `pending_approval` | the same | Approve, Deny |
 | `rejected` | the findings | — |
 
-- **The message arrives whole**, as a `post_question` ([adapters.md](transport/adapters.md)) with its buttons under its last part. What they say and do is `skills/deploy/deploy-card.ts` and `deploy-question.ts`; their codes start with `skill2`. 4.2.0 and before wrote `skill`, and 3.1.0 and before could cut the message above it, so an Approve of that form on a deploy of more than 3,500 characters approves nothing and asks again whole.
+- **The message arrives whole**, as a `post_question` ([adapters.md](transport/adapters.md)) with its buttons under its last part. What they say and do is `skills/deploy/deploy-card.ts` and `deploy-question.ts`; their codes start with `skill2`. 4.2.0 and before wrote `skill`, and 3.1.0 and before could cut the message above it, so an Approve of that form approves nothing and asks again whole.
 - **A rejection** writes no row, so no event can name it. `register_skill`'s reaches the user through the model, and the auto-register posts its own, a [notice](transport/notices.md).
 - **Residual:** nothing replays a lost emit or a failed post. `/skills` and `cogmo skills list` name every skill and pending deploy.
 - A draft posts its pending deploy's card itself and retries it ([skill-drafts.md](skill-drafts.md)).
