@@ -422,19 +422,5 @@
       "severity": "error",
       "name": "schema-in-stores"
     }
-  },
-  {
-    "type": "dependency",
-    "from": "src/transport/types.ts",
-    "to": "src/skills/store/schema.ts",
-    "unresolvedTo": "../skills/store/schema.js",
-    "dependencyTypes": [
-      "local",
-      "require"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "schema-in-stores"
-    }
   }
 ]

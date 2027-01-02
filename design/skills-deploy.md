@@ -427,12 +427,13 @@ Only the installation's owner may use the buttons ([identity.md](transport/ident
 | Outcome | Message | Buttons |
 |-|-|-|
 | live, `notify` | the skill, new or `abc1234 → def5678`; its description, reasons, effects, hosts, secrets (raw, or the one destination each goes to), dependencies, schedule and run-as | Disable; Roll back for an edit |
-| `pending_approval` | the same | Approve, Deny. None when the message had to be cut: it names `cogmo skills approve` instead, and an approval from the chat checks the same |
+| `pending_approval` | the same | Approve, Deny |
 | `rejected` | the findings | — |
 
+- **The message arrives whole**, as a `post_question` ([adapters.md](transport/adapters.md)) with its buttons under its last part. What they say and do is `skills/deploy/deploy-card.ts` and `deploy-question.ts`; their codes start with `skill2`. 4.2.0 and before wrote `skill`, and 3.1.0 and before could cut the message above it, so an Approve of that form approves nothing and asks again whole.
 - **A rejection** writes no row, so no event can name it. `register_skill`'s reaches the user through the model, and the auto-register posts its own, a [notice](transport/notices.md).
 - **Residual:** nothing replays a lost emit or a failed post. `/skills` and `cogmo skills list` name every skill and pending deploy.
 - A draft posts its pending deploy's card itself and retries it ([skill-drafts.md](skill-drafts.md)).
 - `[proposed]` The owner gets the message when there is no conversation, a daily digest lists `auto` deploys, and a Details button opens the run view (S11, S12).
 
-**Roll back** `[confirmed]` is keyed by the deploy and restores the version it replaced. It acts only while the deploy's version runs, checked before the rollback and again inside its transaction, so a stale message can't undo newer code. A second tap reports it already rolled back; otherwise the refusal is `skill_deploy_superseded`, naming `cogmo skills rollback`.
+**Roll back** `[confirmed]` is keyed by the deploy and restores the version it replaced. It acts only while the deploy's version runs, checked before the rollback and again inside its transaction, so a stale message can't undo newer code. A second tap reports it already rolled back; otherwise the answer names `cogmo skills rollback`.

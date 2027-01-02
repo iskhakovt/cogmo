@@ -1,0 +1,1 @@
+**A skill deploy is asked about whole.** A message too long for one Telegram message arrives over several, with its buttons under the last, where it had no Approve before. An Approve already in a chat asks again in full and approves nothing; the other buttons there work as before. The skills module answers the buttons; the channel hands over their code and shows what comes back.

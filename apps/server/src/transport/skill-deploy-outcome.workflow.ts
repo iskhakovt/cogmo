@@ -2,10 +2,8 @@
 
 import { proxyActivities } from "@temporalio/workflow";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import type {
-  SkillDeployOutcomeActivities,
-  SkillDeployOutcomePost,
-} from "./skill-deploy-outcome.js";
+import type { QuestionPost } from "./post-question.js";
+import type { SkillDeployOutcomeActivities } from "./skill-deploy-outcome.js";
 
 const { postSkillDeployOutcome } = proxyActivities<SkillDeployOutcomeActivities>({
   startToCloseTimeout: "1m",
@@ -14,6 +12,6 @@ const { postSkillDeployOutcome } = proxyActivities<SkillDeployOutcomeActivities>
 
 export async function skillDeployOutcomeWorkflow(
   event: FlowEventOf<"skills/deploy/outcome">,
-): Promise<SkillDeployOutcomePost[]> {
+): Promise<QuestionPost[]> {
   return postSkillDeployOutcome(event.data);
 }

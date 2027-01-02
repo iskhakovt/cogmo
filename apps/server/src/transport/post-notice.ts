@@ -12,9 +12,7 @@ import type { ChannelAction } from "./types.js";
 /** The actions that put a notice in a chat. */
 export type NoticeAction = Extract<
   ChannelAction,
-  {
-    kind: "post_notice" | "post_coding_failure" | "post_skill_deploy_outcome" | "post_skill_result";
-  }
+  { kind: "post_notice" | "post_coding_failure" | "post_skill_result" }
 >;
 
 export type PostNoticeDeps = PerformOnSessionsDeps & SendNoticeDeps;

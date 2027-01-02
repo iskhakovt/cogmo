@@ -9,7 +9,7 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockAgentStore } from "../../test/factories.js";
-import { type AnsweredFrom, NOT_AUTHORIZED } from "../question.js";
+import { type AnsweredFrom, type AnswerSource, NOT_AUTHORIZED } from "../question.js";
 import { activationRequest } from "./activation-request.js";
 import { activationQuestions, gateQuestions } from "./pipeline-questions.js";
 import type {
@@ -30,6 +30,7 @@ const RUN_ID = "019d0000-0000-7000-8000-0000000000aa";
 
 // Callback data as 4.1.0 posted it for the plan gate of RUN_ID, written out:
 // keyboards already in a chat carry these bytes.
+const FROM: AnswerSource = { identityId: "identity-1", conversationId: null };
 const APPROVE = `pipe2:${RUN_ID}:approve:c4762cd0`;
 const CANCEL = `pipe2:${RUN_ID}:cancel:c4762cd0`;
 /** The same gate's Approve, under its whole text. */
@@ -77,7 +78,7 @@ function setup(
     ...activationQuestions({ runInTx: fakeRunInTx, store }),
   ]);
   const answer = (code: string, userId: string) =>
-    expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId);
+    expectDefined(questions.get(code.split(":")[0] ?? ""), "answerer")(code, userId, FROM);
   return { answer, send, store, runStore };
 }
 

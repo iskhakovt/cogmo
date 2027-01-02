@@ -80,7 +80,7 @@ type TransportError =
   | { code: "access_denied"; reason };     // shared
 ```
 
-Everything address-keyed stays here. The operator-side methods that take an address today (`conversations.summary`, `conversations.compact`, `evolution.triggerReflection`, `skills.approveDeploy`, `skills.enable`, `skills.rollbackDeploy`) become id-keyed on the operator: the adapter calls `transport.current(principal, address)` first and passes the conversation id (or `null`, for `approveDeploy`'s "tapped outside a conversation" case that `SkillDeployOrigin.user.conversation` already models). `current` returns a `Result` so a wrong-channel principal is `identity_rejected`, not `null`.
+Everything address-keyed stays here. The operator-side methods that take an address today (`conversations.summary`, `conversations.compact`, `evolution.triggerReflection`, `skills.enable`) become id-keyed on the operator: the adapter calls `transport.current(principal, address)` first and passes the conversation id (or `null`, for an enable outside a conversation, which `SkillDeployOrigin.user.conversation` already models). `current` returns a `Result` so a wrong-channel principal is `identity_rejected`, not `null`.
 
 ### `Operator` (one per process) `[proposed]`
 

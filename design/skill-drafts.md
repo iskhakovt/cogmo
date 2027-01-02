@@ -205,7 +205,7 @@ loop:
 - **`registerDraft`** runs register on the task's `published_commit`, never a branch, with the approved manifest and the draft's id and `park_seq`. A deploy of a draft is filed `approve` whatever the classifier said, in the row and in its classifier log, with the reason `no_review_panel` if it isn't there. Register's transaction locks the draft's row under its guard first, so a draft abandoned meanwhile makes it write nothing, and it moves the draft once the deploy is filed. For credentials it is a draftless register, with its own `skill_register_sessions` row where the egress proxy is on.
 - **One writer.** Any other register of a skill with an open draft is refused, `draft_open`.
 - Approve and deny find the draft that waits on a deploy by `state->>'deployId'`.
-- The approval card is the existing `post_skill_deploy_outcome` action, sent to the draft's chat alone. After a denial the card says that the draft kept its code. A card too long to show whole has no buttons and names `cogmo skills approve` and `deny`. The others are `post_question`s ([transport/adapters.md](transport/adapters.md) → Channel actions). A stuck card quotes as much of the findings or the task's failure as one message holds.
+- Every card is a `post_question` ([transport/adapters.md](transport/adapters.md) → Channel actions). The approval card is [every pending deploy's message](skills-deploy.md#notifications-and-undo), sent to the draft's chat alone; after a denial it says that the draft kept its code. A stuck card quotes as much of the findings or the task's failure as one message holds.
 
 ## Failure modes
 

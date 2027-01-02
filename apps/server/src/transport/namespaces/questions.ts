@@ -13,10 +13,11 @@ import type { TransportContext } from "./context.js";
 /** The questions Cogmo puts to its owner, and their answers, whichever feature asked. */
 export interface QuestionsNamespace {
   /**
-   * `code` is the tapped button's and `handle` is who tapped it. An unknown
+   * `code` is the tapped button's, `handle` is who tapped it, and
+   * `platformAddress` the chat they did it in, null on a page. An unknown
    * sender is refused before the code is read.
    */
-  answer(code: string, handle: string): Promise<QuestionOutcome>;
+  answer(code: string, handle: string, platformAddress: string | null): Promise<QuestionOutcome>;
   /** What waits for an answer in the sender's own private conversation. */
   waiting(
     handle: string,
@@ -38,11 +39,21 @@ export function createQuestions(
 ): QuestionsNamespace {
   const { channelId, runInTx, transportStore, agentStore, answerers, waiting } = deps;
   return {
-    async answer(code, handle) {
-      const tapper = await runInTx((tx) => transportStore.resolveUser(tx, channelId, handle));
+    async answer(code, handle, platformAddress) {
+      const { tapper, session } = await runInTx(async (tx) => ({
+        tapper: await transportStore.resolveIdentity(tx, channelId, handle),
+        session:
+          platformAddress === null
+            ? undefined
+            : await transportStore.resolveSession(tx, channelId, platformAddress),
+      }));
       if (!tapper) return NOT_AUTHORIZED;
       const answer = answerers.get(code.split(":", 1)[0] ?? "");
-      return (await answer?.(code, tapper.userId)) ?? OUT_OF_DATE;
+      const source = {
+        identityId: tapper.identityId,
+        conversationId: session?.conversationId ?? null,
+      };
+      return (await answer?.(code, tapper.userId, source)) ?? OUT_OF_DATE;
     },
 
     async waiting(handle, conversationId) {

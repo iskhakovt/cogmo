@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../../agent/coding/store/index.js";
+import type { AnswerSource } from "../../agent/question.js";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
@@ -35,6 +36,7 @@ let close: () => Promise<void>;
 let owner: string;
 let other: string;
 const draftStore = new DrizzleSkillDraftStore();
+const FROM: AnswerSource = { identityId: "identity-1", conversationId: null };
 const wake = vi.fn(async () => {});
 
 beforeAll(async () => {
@@ -59,7 +61,7 @@ function answer(code: string, userId: string) {
     owedEvents: new DrizzleOwedEventStore(),
     relay: { wake },
   });
-  return expectDefined(questions.get("draft"), "answerer")(code, userId);
+  return expectDefined(questions.get("draft"), "answerer")(code, userId, FROM);
 }
 
 const seed = (...path: SkillDraftTarget[]) => seedDraft(tx, owner, ...path);

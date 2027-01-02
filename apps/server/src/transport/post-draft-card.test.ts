@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { SecretMeta, SecretsStore } from "../secrets/store/index.js";
+import { deployQuestion } from "../skills/deploy/deploy-card.js";
 import { specCard, stuckCard } from "../skills/draft/draft-card.js";
 import type { SkillRunner } from "../skills/runner.js";
 import {
@@ -153,9 +154,10 @@ describe("postDraftCard", () => {
     h.skillRunner.loadDeployOutcome.mockResolvedValue(pending);
     expect(await postDraftCard(h.deps, draft.id)).toBe("posted");
     expect(h.channelActions.perform).toHaveBeenCalledWith("tg", {
-      kind: "post_skill_deploy_outcome",
+      kind: "post_question",
       platformAddress: "1",
-      outcome: pending,
+      listedIn: null,
+      question: deployQuestion(pending),
     });
   });
 

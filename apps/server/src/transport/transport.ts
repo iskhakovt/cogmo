@@ -8,7 +8,6 @@ import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillDraftStore } from "../skills/store/drafts.js";
-import type { SkillStore } from "../skills/store/index.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
@@ -103,16 +102,11 @@ export interface TransportDeps {
    */
   reposDir?: string;
   /**
-   * Skills runner for the approve-tier callback. Optional — when
+   * Skills runner behind `/skills`. Optional — when
    * undefined, `skills.*` returns `skills_disabled`. Production wiring
    * always supplies it; some test setups omit.
    */
   skillRunner?: SkillRunner;
-  /**
-   * Skills store for resolving the deploy → skill → user owner during the
-   * Telegram callback identity check. Optional — see `skillRunner`.
-   */
-  skillStore?: SkillStore;
   /** Skill drafts. Optional — when undefined, `skillDrafts.*` returns `skills_disabled`. */
   skillDraftStore?: SkillDraftStore;
   /** Optional — without it, every `questions.answer` says the button is out of date. */
@@ -220,9 +214,6 @@ export function createTransport(deps: TransportDeps): Transport {
       ...ctx,
       defaultUserId: deps.defaultUserId,
       skillRunner: deps.skillRunner,
-      skillStore: deps.skillStore,
-      draftStore: deps.skillDraftStore,
-      relay: deps.owedRelay,
     }),
     skillDrafts: createSkillDrafts({
       channelId: deps.channelId,

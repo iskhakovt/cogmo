@@ -1,7 +1,6 @@
 import { match } from "ts-pattern";
 import { readSkillSource } from "../skill-source.js";
-import type { SkillDeployRow, SkillRiskTier, SkillRow } from "../store/index.js";
-import type { SkillManifest } from "../types.js";
+import type { SkillRiskTier } from "../store/index.js";
 import { type DeployDeps, requireRepo } from "./deploy-deps.js";
 import { type DeployFacts, deployFacts } from "./deploy-facts.js";
 
@@ -14,22 +13,6 @@ export interface DeployOutcome {
   riskTier: SkillRiskTier;
   gitSha: string;
   facts: DeployFacts;
-}
-
-/** What `deploy`'s message shows, with `manifest` the one of its version. */
-export function deployOutcome(
-  status: DeployOutcome["status"],
-  { deploy, skill, manifest }: { deploy: SkillDeployRow; skill: SkillRow; manifest: SkillManifest },
-): DeployOutcome {
-  return {
-    status,
-    skillId: skill.id,
-    deployId: deploy.id,
-    skillName: skill.name,
-    riskTier: deploy.riskTier,
-    gitSha: deploy.gitSha,
-    facts: deployFacts(manifest, deploy),
-  };
 }
 
 /**
@@ -61,7 +44,15 @@ export async function loadDeployOutcome(
       if (source.isErr()) {
         throw new Error(`skill deploy ${deployId}'s source does not read: ${source.error.kind}`);
       }
-      return deployOutcome(status, { deploy, skill, manifest: source.value.manifest });
+      return {
+        status,
+        skillId: skill.id,
+        deployId: deploy.id,
+        skillName: skill.name,
+        riskTier: deploy.riskTier,
+        gitSha: deploy.gitSha,
+        facts: deployFacts(source.value.manifest, deploy),
+      };
     })
     .with("denied", "rolled_back", async () => null)
     .exhaustive();

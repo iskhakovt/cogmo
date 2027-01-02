@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { deployQuestion } from "../skills/deploy/deploy-card.js";
 import type { DeployOutcome } from "../skills/deploy/load-deploy-outcome.js";
 import type { SkillRunner } from "../skills/runner.js";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
@@ -25,6 +26,13 @@ const OUTCOME: DeployOutcome = {
   facts: deployFactsFixture(),
 };
 
+const ask = (platformAddress: string) => ({
+  kind: "post_question",
+  platformAddress,
+  listedIn: null,
+  question: deployQuestion(OUTCOME),
+});
+
 function setup(sessions: Array<{ channelId: string; platformAddress: string }>) {
   const transportStore = mockTransportStore({
     getActiveSessionsForConversation: vi.fn().mockResolvedValue(sessions),
@@ -42,7 +50,7 @@ function setup(sessions: Array<{ channelId: string; platformAddress: string }>) 
 }
 
 const performed = (outcome: "posted" | "post_failed") =>
-  ({ kind: "performed", action: "post_skill_deploy_outcome", outcome }) as const;
+  ({ kind: "performed", action: "post_question", outcome }) as const;
 
 describe("skillDeployOutcomeFunction", () => {
   it("runs once per outcome event, unlaned and uncancellable", () => {
@@ -84,8 +92,8 @@ describe("postSkillDeployOutcome", () => {
       "conv-1",
     );
     expect(channelActions.perform.mock.calls.slice(0, 2)).toEqual([
-      ["tg", { kind: "post_skill_deploy_outcome", platformAddress: "42", outcome: OUTCOME }],
-      ["tg", { kind: "post_skill_deploy_outcome", platformAddress: "43", outcome: OUTCOME }],
+      ["tg", ask("42")],
+      ["tg", ask("43")],
     ]);
   });
 
