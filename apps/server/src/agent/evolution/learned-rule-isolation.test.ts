@@ -14,6 +14,7 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockProvider, mockResolver, mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { loadConversationContext } from "../conversation/load-conversation-context.js";
+import { admitsFirstParty } from "../core-memory/scope.js";
 import { originOf, recordedOrigin } from "../memory-tags.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
@@ -462,29 +463,35 @@ describe("a learned memory rule", () => {
   it("leaves the staged rows it binds to a fire of a profile that may be shown it", async () => {
     await learn("sealed", "Don't save sealed things");
     await db.update(steeringRules).set({ category: "memory" });
-    const { id } = await tx((trx) =>
-      store.stagePendingMemory(trx, {
-        userId,
-        profileId: ids.sealed,
-        origin: originOf("sealed"),
-        content: "a fact",
-        source: "live_retain",
-      }),
-    );
+    const stage = (name: ReaderName) =>
+      tx((trx) =>
+        store.stagePendingMemory(trx, {
+          userId,
+          profileId: ids[name],
+          origin: originOf(PROFILES[name].profileClass),
+          content: "a fact",
+          source: "live_retain",
+        }),
+      );
+    const { id: bound } = await stage("sealed");
+    const { id: unbound } = await stage("thirdParty");
     const { id: conversationId } = await tx((trx) =>
       store.createConversation(trx, { userId, profileId: ids.plain, isPrivate: true }),
     );
 
     const taken = await Promise.all(
       READERS.map(async (reader) => {
-        const fire = { conversationId, userId, profileId: ids[reader], seesUserRules: true };
+        const seesUserRules = admitsFirstParty(PROFILES[reader]);
+        const fire = { conversationId, userId, profileId: ids[reader], seesUserRules };
         const batch = await loadPendingBatch(fire, 100, { runInTx: tx, store });
         return [reader, batch.pending.map((p) => p.id), batch.deferredToFirstParty];
       }),
     );
 
     expect(taken).toEqual(
-      READERS.map((r) => (MAY_READ_SEALED.includes(r) ? [r, [id], 0] : [r, [], 1])),
+      READERS.map((r) =>
+        MAY_READ_SEALED.includes(r) ? [r, [bound, unbound], 0] : [r, [unbound], 1],
+      ),
     );
   });
 

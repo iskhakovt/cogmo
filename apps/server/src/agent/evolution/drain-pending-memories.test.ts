@@ -365,6 +365,28 @@ describe("a learned memory rule of a restricted class", () => {
     expect(systemPrompts(deps).filter((p) => p.includes(RULE))).toHaveLength(2);
   });
 
+  it.each([
+    { access: "kept", taken: 9, deferred: 0 },
+    { access: "lost while the first eight were classified", taken: 8, deferred: 1 },
+  ])("is shown to the ninth row's call as the fire's access stands then: $access", async (c) => {
+    const nine = [
+      ...Array.from({ length: 8 }, (_, i) => pending({ id: `pm-${i}` })),
+      pending({ id: "pm-sealed", profileId: "profile-sealed" }),
+    ];
+    const deps = fireOf("sealed", nine);
+    const before = deps.store.getProfile;
+    const after = fireOf(null, nine).store.getProfile;
+    deps.store.getProfile = vi.fn((trx, id) =>
+      (c.deferred > 0 && systemPrompts(deps).length >= 8 ? after : before)(trx, id),
+    );
+
+    const result = await classifyPendingMemories(nine, deps);
+
+    expect(result.successful).toHaveLength(c.taken);
+    expect(result.deferredToFirstParty).toBe(c.deferred);
+    expect(systemPrompts(deps)[8]?.includes(RULE) ?? false).toBe(c.deferred === 0);
+  });
+
   it("reaches no other model when the row was picked before the class was restricted", async () => {
     const two = [
       pending({ id: "pm-sealed", profileId: "profile-sealed" }),

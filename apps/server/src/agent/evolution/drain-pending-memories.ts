@@ -211,8 +211,9 @@ function logDeferred(fire: ObserverFire, deferredToFirstParty: number): void {
  * Run the classifier prompt over a batch of pending rows. A `live_retain` or
  * `skill` row is classified under the `memory`-category rules its staging
  * profile sees, and withheld when one forbids it; a `migration` row is a
- * restaged memory and passes. A row the fire may no longer classify since
- * `loadPendingBatch` picked it is deferred. Single-row failures are counted, not propagated.
+ * restaged memory and passes. The rules and the fire's access are read before
+ * each chunk's calls, and a row the fire may no longer classify is deferred.
+ * Single-row failures are counted, not propagated.
  */
 export async function classifyPendingMemories(
   pending: ReadonlyArray<ClassifierInput>,
@@ -224,15 +225,17 @@ export async function classifyPendingMemories(
     plain: buildClassifiedMemorySchema(customNames),
     withholding: buildWithholdingClassifiedMemorySchema(customNames),
   };
-  const { rulesOf, defers } = await deps.runInTx((tx) => loadRowPolicy(tx, pending, deps));
-  const [deferred, classifiable] = R.partition(pending, defers);
-  logDeferred(fire, deferred.length);
   const classified: Array<ClassifiedOutcome | null> = [];
-  for (const chunk of R.chunk(classifiable, CLASSIFIER_CONCURRENCY)) {
+  let deferredToFirstParty = 0;
+  for (const chunk of R.chunk(pending, CLASSIFIER_CONCURRENCY)) {
+    const { rulesOf, defers } = await deps.runInTx((tx) => loadRowPolicy(tx, chunk, deps));
+    const [deferred, classifiable] = R.partition(chunk, defers);
+    deferredToFirstParty += deferred.length;
     classified.push(
-      ...(await Promise.all(chunk.map((p) => classifyOne(p, rulesOf(p), schemas, deps)))),
+      ...(await Promise.all(classifiable.map((p) => classifyOne(p, rulesOf(p), schemas, deps)))),
     );
   }
+  logDeferred(fire, deferredToFirstParty);
   const [withheldOutcomes, retained] = R.partition(
     R.filter(classified, (c) => c !== null),
     (c) => c.withhold,
@@ -243,7 +246,7 @@ export async function classifyPendingMemories(
     successful,
     withheld: withheldOutcomes.map((c) => c.row.id),
     byNetwork,
-    deferredToFirstParty: deferred.length,
+    deferredToFirstParty,
     unclassified: classified.filter((c) => c === null).length,
   };
 }
